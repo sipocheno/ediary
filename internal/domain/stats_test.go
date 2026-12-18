@@ -1,0 +1,131 @@
+package domain
+
+import (
+	"testing"
+	"time"
+)
+
+func TestGradesNeededFor(t *testing.T) {
+	tests := []struct {
+		name           string
+		wSum, wTotal   int
+		threshold100   int
+		incomingGrade  int
+		incomingWeight int
+		want           int
+	}{
+		{"4.00 to 4.50 with 5x1", 8, 2, 450, 5, 1, 2},
+		{"4.00 to 4.50 with 5x2", 8, 2, 450, 5, 2, 1},
+		{"4.00 to custom 4.65 with 5x1", 8, 2, 465, 5, 1, 4},
+		{"already at exact 4.50 boundary", 9, 2, 450, 5, 1, 0},
+		{"unreachable 4.50 with 4s", 8, 2, 450, 4, 1, -1},
+		{"3.00 to 3.50 with 4x1", 6, 2, 350, 4, 1, 2},
+		{"empty subject to 4.50 with 5", 0, 0, 450, 5, 1, 1},
+		{"empty subject to 4.50 with 4", 0, 0, 450, 4, 1, -1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := GradesNeededFor(tc.wSum, tc.wTotal, tc.threshold100, tc.incomingGrade, tc.incomingWeight)
+			if got != tc.want {
+				t.Fatalf("GradesNeededFor(%d, %d, %d, %d, %d) = %d, want %d",
+					tc.wSum, tc.wTotal, tc.threshold100, tc.incomingGrade, tc.incomingWeight, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSafetyMarginFor(t *testing.T) {
+	tests := []struct {
+		name         string
+		wSum, wTotal int
+		threshold100 int
+		badGrade     int
+		badWeight    int
+		want         int
+	}{
+		{"4.67 margin for 4x1 above 4.50", 14, 3, 450, 4, 1, 1},
+		{"exact 4.50 boundary has zero margin", 9, 2, 450, 4, 1, 0},
+		{"below threshold has zero margin", 8, 2, 450, 4, 1, 0},
+		{"5 cannot drop average below 4.50", 15, 3, 450, 5, 1, -1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SafetyMarginFor(tc.wSum, tc.wTotal, tc.threshold100, tc.badGrade, tc.badWeight)
+			if got != tc.want {
+				t.Fatalf("SafetyMarginFor = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSimulateSubjectAndSettingsNormalize(t *testing.T) {
+	cfg := Settings{Language: "de", Theme: "invalid", Threshold3: 4.0, Threshold4: 3.0, Threshold5: 4.5}
+	cfg.Normalize()
+	if cfg.Language != "en" || cfg.Theme != "auto" || cfg.Threshold3 != 2.50 || cfg.Threshold4 != 3.50 || cfg.Threshold5 != 4.50 {
+		t.Fatalf("unexpected normalized settings: %+v", cfg)
+	}
+
+	base := SubjectStat{Subject: "Mathematics", Count: 2, WeightedSum: 8, TotalWeight: 2, Average: 4.0, QuarterGrade: 4, Min: 4, Max: 4, Trend: []int{4, 4}}
+	sim := SimulateSubject(base, []SimulatedGrade{{Value: 5, Weight: 2}}, cfg)
+	if sim.QuarterGrade != 5 || sim.Average != 4.5 {
+		t.Fatalf("unexpected simulation result: avg=%.2f q=%d", sim.Average, sim.QuarterGrade)
+	}
+	if len(base.Trend) != 2 || len(sim.Trend) != 3 {
+		t.Fatalf("base trend mutated or sim trend invalid: base=%v sim=%v", base.Trend, sim.Trend)
+	}
+}
+
+func TestWeeklyAveragesAndSubjectNotes(t *testing.T) {
+	d := &Diary{
+		Settings: DefaultSettings(),
+		Grades: []Grade{
+			{ID: 1, Subject: "Mathematics", Value: 3, Weight: 1, Quarter: 2, Date: time.Date(2026, 11, 4, 10, 0, 0, 0, time.Local)},
+			{ID: 2, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: 2, Date: time.Date(2026, 11, 11, 10, 0, 0, 0, time.Local)},
+			{ID: 3, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: 2, Date: time.Date(2026, 11, 18, 10, 0, 0, 0, time.Local)},
+		},
+	}
+
+	pts := d.WeeklyAverages(2, "Mathematics", 10)
+	if len(pts) != 3 {
+		t.Fatalf("expected 3 weekly buckets, got %d", len(pts))
+	}
+	if pts[0].Label != "02.11" || pts[0].CumulativeAvg != 3.0 {
+		t.Fatalf("week 0 mismatch: %+v", pts[0])
+	}
+	if pts[2].Label != "16.11" || pts[2].CumulativeAvg != 4.5 {
+		t.Fatalf("week 2 mismatch: %+v", pts[2])
+	}
+
+	d.UpsertSubjectNote("Mathematics", "Dr. Smith", "Focus on trigonometry")
+	note, ok := d.GetSubjectNote("Mathematics")
+	if !ok || note.Teacher != "Dr. Smith" {
+		t.Fatalf("expected saved subject note, got ok=%v note=%+v", ok, note)
+	}
+	if deleted := d.UpsertSubjectNote("Mathematics", "", ""); !deleted {
+		t.Fatalf("expected clearing both fields to delete note")
+	}
+}
+
+func TestHistoryUndoRedo(t *testing.T) {
+	h := NewHistory(10)
+	d := NewDemoDiary("en")
+	origCount := len(d.Grades)
+
+	h.Push(d)
+	d.DeleteGradeByID(d.Grades[0].ID)
+	if len(d.Grades) != origCount-1 {
+		t.Fatalf("expected grade deletion")
+	}
+
+	restored, ok := h.Undo(d)
+	if !ok || len(restored.Grades) != origCount {
+		t.Fatalf("undo failed: ok=%v len=%d", ok, len(restored.Grades))
+	}
+
+	redone, ok := h.Redo(restored)
+	if !ok || len(redone.Grades) != origCount-1 {
+		t.Fatalf("redo failed: ok=%v len=%d", ok, len(redone.Grades))
+	}
+}

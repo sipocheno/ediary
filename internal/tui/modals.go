@@ -1,0 +1,618 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"ediary/internal/domain"
+	"ediary/internal/storage"
+)
+
+func (m Model) inputWidth() int {
+	return max(30, m.boxWidth(74)-10)
+}
+
+func newTextInput(placeholder string, charLimit, width int) textinput.Model {
+	ti := textinput.New()
+	ti.Placeholder = placeholder
+	ti.CharLimit = charLimit
+	ti.Width = width
+	return ti
+}
+
+// subjectFieldIndex returns the text input index that represents a subject name, or -1.
+func (m Model) subjectFieldIndex() int {
+	switch m.mode {
+	case modeAddGrade, modeEditGrade, modeAddHW, modeEditHW, modeAddExam, modeEditExam:
+		return 0
+	case modeAddLesson, modeEditLesson:
+		return 1
+	default:
+		return -1
+	}
+}
+
+// subjectSuggestion returns the first prefix-matching existing subject name.
+func (m Model) subjectSuggestion() string {
+	idx := m.subjectFieldIndex()
+	if idx < 0 || idx != m.focusIndex || idx >= len(m.inputs) {
+		return ""
+	}
+	cur := strings.TrimSpace(m.inputs[idx].Value())
+	if cur == "" {
+		return ""
+	}
+	low := strings.ToLower(cur)
+	for _, subj := range m.diary.UniqueSubjects() {
+		sLow := strings.ToLower(subj)
+		if strings.HasPrefix(sLow, low) && sLow != low {
+			return subj
+		}
+	}
+	return ""
+}
+
+func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
+	m.focusIndex = 0
+	w := m.inputWidth()
+	subj := newTextInput(m.tr.PhSubject, 40, w)
+	val := newTextInput(m.tr.PhGrade, 1, w)
+	weight := newTextInput(m.tr.PhWeight, 1, w)
+	quarter := newTextInput(m.tr.PhQuarter, 1, w)
+	dateIn := newTextInput(m.tr.PhDate, 10, w)
+	comm := newTextInput(m.tr.PhComment, 80, w)
+
+	if existing != nil {
+		m.mode = modeEditGrade
+		m.editID = existing.ID
+		subj.SetValue(existing.Subject)
+		val.SetValue(strconv.Itoa(existing.Value))
+		weight.SetValue(strconv.Itoa(existing.Weight))
+		quarter.SetValue(strconv.Itoa(existing.Quarter))
+		dateIn.SetValue(existing.Date.Format("2006-01-02"))
+		comm.SetValue(existing.Comment)
+	} else {
+		m.mode = modeAddGrade
+		m.editID = 0
+		weight.SetValue("1")
+		defaultQ := m.quarterFilter
+		if defaultQ == 0 {
+			defaultQ = domain.DefaultQuarter(time.Now())
+		}
+		quarter.SetValue(strconv.Itoa(defaultQ))
+		dateIn.SetValue(time.Now().Format("2006-01-02"))
+	}
+
+	cmd := subj.Focus()
+	m.inputs = []textinput.Model{subj, val, weight, quarter, dateIn, comm}
+	return m, cmd
+}
+
+func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
+	m.focusIndex = 0
+	w := m.inputWidth()
+	subj := newTextInput(m.tr.PhSubject, 40, w)
+	task := newTextInput(m.tr.PhTask, 100, w)
+	due := newTextInput(m.tr.PhDate, 10, w)
+	prio := newTextInput(m.tr.PhYesNo, 5, w)
+
+	if existing != nil {
+		m.mode = modeEditHW
+		m.editID = existing.ID
+		subj.SetValue(existing.Subject)
+		task.SetValue(existing.Task)
+		due.SetValue(existing.DueDate)
+		if existing.Priority {
+			prio.SetValue(m.tr.YesWord)
+		} else {
+			prio.SetValue(m.tr.NoWord)
+		}
+	} else {
+		m.mode = modeAddHW
+		m.editID = 0
+		due.SetValue(time.Now().AddDate(0, 0, 1).Format("2006-01-02"))
+		prio.SetValue(m.tr.NoWord)
+	}
+
+	cmd := subj.Focus()
+	m.inputs = []textinput.Model{subj, task, due, prio}
+	return m, cmd
+}
+
+func (m Model) openExamModal(existing *domain.Exam) (tea.Model, tea.Cmd) {
+	m.focusIndex = 0
+	w := m.inputWidth()
+	subj := newTextInput(m.tr.PhSubject, 40, w)
+	title := newTextInput(m.tr.PhExamTitle, 80, w)
+	kind := newTextInput(m.tr.PhExamKind, 24, w)
+	dateIn := newTextInput(m.tr.PhDate, 10, w)
+	room := newTextInput(m.tr.PhRoom, 15, w)
+	notes := newTextInput(m.tr.PhExamNotes, 100, w)
+
+	if existing != nil {
+		m.mode = modeEditExam
+		m.editID = existing.ID
+		subj.SetValue(existing.Subject)
+		title.SetValue(existing.Title)
+		kind.SetValue(existing.Kind)
+		dateIn.SetValue(existing.Date)
+		room.SetValue(existing.Room)
+		notes.SetValue(existing.Notes)
+	} else {
+		m.mode = modeAddExam
+		m.editID = 0
+		kind.SetValue(m.tr.DefaultKind)
+		dateIn.SetValue(time.Now().AddDate(0, 0, 7).Format("2006-01-02"))
+	}
+
+	cmd := subj.Focus()
+	m.inputs = []textinput.Model{subj, title, kind, dateIn, room, notes}
+	return m, cmd
+}
+
+func (m Model) openLessonModal(existing *domain.Lesson) (tea.Model, tea.Cmd) {
+	m.focusIndex = 0
+	w := m.inputWidth()
+	start := newTextInput(m.tr.PhStartTime, 5, w)
+	subj := newTextInput(m.tr.PhSubject, 40, w)
+	room := newTextInput(m.tr.PhRoom, 15, w)
+
+	if existing != nil {
+		m.mode = modeEditLesson
+		m.editID = existing.ID
+		start.SetValue(existing.StartTime)
+		subj.SetValue(existing.Subject)
+		room.SetValue(existing.Room)
+	} else {
+		m.mode = modeAddLesson
+		m.editID = 0
+		start.SetValue("08:30")
+	}
+
+	cmd := start.Focus()
+	m.inputs = []textinput.Model{start, subj, room}
+	return m, cmd
+}
+
+func (m Model) openSubjectNoteModal(subject string) (tea.Model, tea.Cmd) {
+	m.mode = modeEditSubjectNote
+	m.noteSubject = subject
+	m.focusIndex = 0
+	w := m.inputWidth()
+
+	teacher := newTextInput(m.tr.PhTeacher, 60, w)
+	notes := newTextInput(m.tr.PhNotes, 160, w)
+	if existing, ok := m.diary.GetSubjectNote(subject); ok {
+		teacher.SetValue(existing.Teacher)
+		notes.SetValue(existing.Notes)
+	}
+
+	cmd := teacher.Focus()
+	m.inputs = []textinput.Model{teacher, notes}
+	return m, cmd
+}
+
+func (m Model) openSettingsModal() (tea.Model, tea.Cmd) {
+	m.mode = modeEditSettings
+	m.focusIndex = 0
+	w := m.inputWidth()
+
+	owner := newTextInput(m.tr.PhOwner, 40, w)
+	owner.SetValue(m.diary.Owner)
+
+	t3 := newTextInput("2.50", 5, w)
+	t3.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold3))
+
+	t4 := newTextInput("3.50", 5, w)
+	t4.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold4))
+
+	t5 := newTextInput("4.50", 5, w)
+	t5.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold5))
+
+	cmd := owner.Focus()
+	m.inputs = []textinput.Model{owner, t3, t4, t5}
+	return m, cmd
+}
+
+func (m Model) openFilterModal() (tea.Model, tea.Cmd) {
+	m.mode = modeFilter
+	m.focusIndex = 0
+
+	q := newTextInput(m.tr.PhFilter, 50, m.inputWidth())
+	q.SetValue(m.searchQuery)
+	cmd := q.Focus()
+	m.inputs = []textinput.Model{q}
+	return m, cmd
+}
+
+func (m Model) openExportModal() (tea.Model, tea.Cmd) {
+	m.mode = modeExport
+	m.focusIndex = 0
+
+	f := newTextInput(m.tr.PhExport, 90, m.inputWidth())
+	f.SetValue(fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05")))
+	cmd := f.Focus()
+	m.inputs = []textinput.Model{f}
+	return m, cmd
+}
+
+func (m Model) openImportModal() (tea.Model, tea.Cmd) {
+	m.mode = modeImport
+	m.focusIndex = 0
+
+	f := newTextInput(m.tr.PhImport, 100, m.inputWidth())
+	cmd := f.Focus()
+	m.inputs = []textinput.Model{f}
+	return m, cmd
+}
+
+func (m Model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.mode = modeNormal
+		m.setStatus(m.tr.StatusCanceled, false)
+		return m, nil
+
+	case "ctrl+e":
+		if sugg := m.subjectSuggestion(); sugg != "" {
+			m.inputs[m.focusIndex].SetValue(sugg)
+			m.inputs[m.focusIndex].CursorEnd()
+			return m, nil
+		}
+
+	case "right":
+		// Accept autocomplete when the cursor is already at the end of the subject input.
+		if sugg := m.subjectSuggestion(); sugg != "" {
+			curRunes := len([]rune(m.inputs[m.focusIndex].Value()))
+			if m.inputs[m.focusIndex].Position() >= curRunes {
+				m.inputs[m.focusIndex].SetValue(sugg)
+				m.inputs[m.focusIndex].CursorEnd()
+				return m, nil
+			}
+		}
+
+	case "tab", "down":
+		if len(m.inputs) > 1 {
+			m.inputs[m.focusIndex].Blur()
+			m.focusIndex = (m.focusIndex + 1) % len(m.inputs)
+			return m, m.inputs[m.focusIndex].Focus()
+		}
+		return m, nil
+
+	case "shift+tab", "up":
+		if len(m.inputs) > 1 {
+			m.inputs[m.focusIndex].Blur()
+			m.focusIndex = (m.focusIndex + len(m.inputs) - 1) % len(m.inputs)
+			return m, m.inputs[m.focusIndex].Focus()
+		}
+		return m, nil
+
+	case "enter":
+		if m.focusIndex < len(m.inputs)-1 {
+			m.inputs[m.focusIndex].Blur()
+			m.focusIndex++
+			return m, m.inputs[m.focusIndex].Focus()
+		}
+		return m.submitModal()
+
+	case "ctrl+s":
+		return m.submitModal()
+	}
+
+	var cmd tea.Cmd
+	m.inputs[m.focusIndex], cmd = m.inputs[m.focusIndex].Update(msg)
+	return m, cmd
+}
+
+func parseYesNo(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s == "yes" || s == "y" || s == "да" || s == "д" || s == "1" || s == "!" || s == "+" || s == "true"
+}
+
+func parseThreshold(s string) (float64, error) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
+	return strconv.ParseFloat(s, 64)
+}
+
+func (m Model) submitModal() (tea.Model, tea.Cmd) {
+	switch m.mode {
+	case modeAddGrade, modeEditGrade:
+		subject := strings.TrimSpace(m.inputs[0].Value())
+		val, errVal := strconv.Atoi(strings.TrimSpace(m.inputs[1].Value()))
+		weight, errW := strconv.Atoi(strings.TrimSpace(m.inputs[2].Value()))
+		quarter, errQ := strconv.Atoi(strings.TrimSpace(m.inputs[3].Value()))
+		dateStr := strings.TrimSpace(m.inputs[4].Value())
+		comment := strings.TrimSpace(m.inputs[5].Value())
+
+		if subject == "" {
+			m.setStatus(m.tr.ErrSubjectEmpty, true)
+			return m, nil
+		}
+		if errVal != nil || val < 1 || val > 5 {
+			m.setStatus(m.tr.ErrGradeRange, true)
+			return m, nil
+		}
+		if errW != nil || weight < 1 || weight > 3 {
+			m.setStatus(m.tr.ErrWeightRange, true)
+			return m, nil
+		}
+		if errQ != nil || quarter < 1 || quarter > 4 {
+			m.setStatus(m.tr.ErrQuarterRange, true)
+			return m, nil
+		}
+
+		gradeDate := time.Now()
+		if dateStr != "" {
+			parsed, err := time.ParseInLocation("2006-01-02", dateStr, time.Local)
+			if err != nil {
+				m.setStatus(m.tr.ErrDateFormat, true)
+				return m, nil
+			}
+			gradeDate = parsed
+		}
+
+		var targetID int
+		if m.mode == modeEditGrade {
+			targetID = m.editID
+			m.commitMutation(func() {
+				m.diary.UpdateGradeByID(targetID, subject, val, weight, quarter, comment, gradeDate)
+			}, m.tr.StatusGradeUpdated)
+		} else {
+			m.commitMutation(func() {
+				targetID = m.diary.AddGrade(subject, val, weight, quarter, comment, gradeDate)
+			}, fmt.Sprintf(m.tr.StatusGradeAdded, val, weight, subject))
+		}
+		m.selectGradeByID(targetID)
+		m.mode = modeNormal
+
+	case modeAddHW, modeEditHW:
+		subject := strings.TrimSpace(m.inputs[0].Value())
+		task := strings.TrimSpace(m.inputs[1].Value())
+		due := strings.TrimSpace(m.inputs[2].Value())
+		priority := parseYesNo(m.inputs[3].Value())
+
+		if subject == "" || task == "" {
+			m.setStatus(m.tr.ErrHWFields, true)
+			return m, nil
+		}
+		if due == "" {
+			due = time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+		} else if _, err := time.Parse("2006-01-02", due); err != nil {
+			m.setStatus(m.tr.ErrDateFormat, true)
+			return m, nil
+		}
+
+		var targetID int
+		if m.mode == modeEditHW {
+			targetID = m.editID
+			m.commitMutation(func() {
+				m.diary.UpdateHomeworkByID(targetID, subject, task, due, priority)
+			}, m.tr.StatusHWUpdated)
+		} else {
+			m.commitMutation(func() {
+				targetID = m.diary.AddHomework(subject, task, due, priority)
+			}, fmt.Sprintf(m.tr.StatusHWAdded, subject))
+		}
+		m.selectHWByID(targetID)
+		m.mode = modeNormal
+
+	case modeAddExam, modeEditExam:
+		subject := strings.TrimSpace(m.inputs[0].Value())
+		title := strings.TrimSpace(m.inputs[1].Value())
+		kind := strings.TrimSpace(m.inputs[2].Value())
+		dateStr := strings.TrimSpace(m.inputs[3].Value())
+		room := strings.TrimSpace(m.inputs[4].Value())
+		notes := strings.TrimSpace(m.inputs[5].Value())
+
+		if subject == "" || title == "" {
+			m.setStatus(m.tr.ErrExamFields, true)
+			return m, nil
+		}
+		if _, err := time.Parse("2006-01-02", dateStr); err != nil {
+			m.setStatus(m.tr.ErrDateFormat, true)
+			return m, nil
+		}
+
+		var targetID int
+		if m.mode == modeEditExam {
+			targetID = m.editID
+			m.commitMutation(func() {
+				m.diary.UpdateExamByID(targetID, subject, title, kind, dateStr, room, notes)
+			}, m.tr.StatusExamUpdated)
+		} else {
+			m.commitMutation(func() {
+				targetID = m.diary.AddExam(subject, title, kind, dateStr, room, notes)
+			}, fmt.Sprintf(m.tr.StatusExamAdded, title, dateStr))
+		}
+		m.selectExamByID(targetID)
+		m.mode = modeNormal
+
+	case modeAddLesson, modeEditLesson:
+		start := strings.TrimSpace(m.inputs[0].Value())
+		subject := strings.TrimSpace(m.inputs[1].Value())
+		room := strings.TrimSpace(m.inputs[2].Value())
+
+		if _, err := time.Parse("15:04", start); err != nil {
+			m.setStatus(m.tr.ErrTimeFormat, true)
+			return m, nil
+		}
+		if subject == "" {
+			m.setStatus(m.tr.ErrSubjectEmpty, true)
+			return m, nil
+		}
+
+		var targetID int
+		if m.mode == modeEditLesson {
+			targetID = m.editID
+			m.commitMutation(func() {
+				m.diary.UpdateLessonByID(targetID, start, subject, room)
+			}, m.tr.StatusLessonUpdated)
+		} else {
+			day := m.dayCursor
+			m.commitMutation(func() {
+				targetID = m.diary.AddLesson(day, start, subject, room)
+			}, fmt.Sprintf(m.tr.StatusLessonAdded, subject, m.tr.Weekdays[day]))
+		}
+		m.selectLessonByID(targetID)
+		m.mode = modeNormal
+
+	case modeEditSubjectNote:
+		teacher := strings.TrimSpace(m.inputs[0].Value())
+		notes := strings.TrimSpace(m.inputs[1].Value())
+		m.history.Push(m.diary)
+		deleted := m.diary.UpsertSubjectNote(m.noteSubject, teacher, notes)
+		m.clampCursors()
+		if deleted {
+			m.saveAndNotify(fmt.Sprintf(m.tr.StatusNoteDeleted, m.noteSubject))
+		} else {
+			m.saveAndNotify(fmt.Sprintf(m.tr.StatusNoteSaved, m.noteSubject))
+		}
+		m.mode = modeNormal
+
+	case modeEditSettings:
+		owner := strings.TrimSpace(m.inputs[0].Value())
+		t3, err3 := parseThreshold(m.inputs[1].Value())
+		t4, err4 := parseThreshold(m.inputs[2].Value())
+		t5, err5 := parseThreshold(m.inputs[3].Value())
+
+		if owner == "" {
+			m.setStatus(m.tr.ErrOwnerEmpty, true)
+			return m, nil
+		}
+		if err3 != nil || err4 != nil || err5 != nil || !(t3 > 1.0 && t3 < t4 && t4 < t5 && t5 <= 5.0) {
+			m.setStatus(m.tr.ErrThreshOrder, true)
+			return m, nil
+		}
+		m.commitMutation(func() {
+			m.diary.Owner = owner
+			m.diary.Settings.Threshold3 = t3
+			m.diary.Settings.Threshold4 = t4
+			m.diary.Settings.Threshold5 = t5
+		}, m.tr.StatusSettingsSaved)
+		m.mode = modeNormal
+
+	case modeFilter:
+		m.searchQuery = strings.TrimSpace(m.inputs[0].Value())
+		m.clampCursors()
+		if m.searchQuery == "" {
+			m.setStatus(m.tr.StatusFilterCleared, false)
+		} else {
+			m.setStatus(fmt.Sprintf(m.tr.StatusFilterSet, m.searchQuery), false)
+		}
+		m.mode = modeNormal
+
+	case modeExport:
+		outFile, err := storage.Export(m.diary, m.quarterFilter, m.inputs[0].Value(), m.tr)
+		if err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.StatusExportErr, err), true)
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.setStatus(fmt.Sprintf(m.tr.StatusExported, outFile), false)
+
+	case modeImport:
+		imported, err := storage.ImportJSON(m.inputs[0].Value())
+		if err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
+			return m, nil
+		}
+		m.history.Push(m.diary)
+		m.diary = imported
+		m.syncPreferences()
+		m.clampCursors()
+		m.saveAndNotify(m.tr.StatusImported)
+		m.mode = modeNormal
+	}
+
+	return m, nil
+}
+
+func (m Model) renderModal() string {
+	var title string
+	var labels []string
+
+	switch m.mode {
+	case modeAddGrade:
+		title = m.tr.ModalAddGrade
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment}
+	case modeEditGrade:
+		title = m.tr.ModalEditGrade
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment}
+	case modeAddHW:
+		title = m.tr.ModalAddHW
+		labels = []string{m.tr.LblSubject, m.tr.LblTask, m.tr.LblDueDate, m.tr.LblPriority}
+	case modeEditHW:
+		title = m.tr.ModalEditHW
+		labels = []string{m.tr.LblSubject, m.tr.LblTask, m.tr.LblDueDate, m.tr.LblPriority}
+	case modeAddExam:
+		title = m.tr.ModalAddExam
+		labels = []string{m.tr.LblSubject, m.tr.LblExamTitle, m.tr.LblExamKind, m.tr.LblDate, m.tr.LblRoom, m.tr.LblExamNotes}
+	case modeEditExam:
+		title = m.tr.ModalEditExam
+		labels = []string{m.tr.LblSubject, m.tr.LblExamTitle, m.tr.LblExamKind, m.tr.LblDate, m.tr.LblRoom, m.tr.LblExamNotes}
+	case modeAddLesson:
+		title = fmt.Sprintf(m.tr.ModalAddLesson, m.tr.Weekdays[m.dayCursor])
+		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom}
+	case modeEditLesson:
+		title = fmt.Sprintf(m.tr.ModalEditLesson, m.tr.Weekdays[m.dayCursor])
+		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom}
+	case modeEditSubjectNote:
+		title = fmt.Sprintf(m.tr.ModalSubjectNote, m.noteSubject)
+		labels = []string{m.tr.LblTeacher, m.tr.LblNotes}
+	case modeEditSettings:
+		title = m.tr.ModalSettings
+		labels = []string{m.tr.LblOwner, m.tr.LblThresh3, m.tr.LblThresh4, m.tr.LblThresh5}
+	case modeFilter:
+		title = m.tr.ModalFilter
+		labels = []string{m.tr.LblFilterQuery}
+	case modeExport:
+		title = m.tr.ModalExport
+		labels = []string{m.tr.LblExportFile}
+	case modeImport:
+		title = m.tr.ModalImport
+		labels = []string{m.tr.LblImportFile}
+	}
+
+	var b strings.Builder
+	b.WriteString(m.theme.SectionTitle.Render(title))
+	b.WriteString("\n\n")
+
+	subjIdx := m.subjectFieldIndex()
+	sugg := m.subjectSuggestion()
+
+	for i, lbl := range labels {
+		b.WriteString(m.theme.Muted.Render(lbl))
+		b.WriteByte('\n')
+		b.WriteString(m.inputs[i].View())
+		if i == subjIdx && sugg != "" {
+			b.WriteByte('\n')
+			b.WriteString(m.theme.FilterBadge.Render(fmt.Sprintf("→ %s", sugg)))
+		}
+		b.WriteString("\n\n")
+	}
+
+	return m.theme.Modal.Width(m.boxWidth(74)).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+func (m Model) renderHelp() string {
+	var b strings.Builder
+	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.HelpTitleFmt, Version)))
+	b.WriteString("\n\n")
+
+	colKey := lipgloss.NewStyle().Width(32).Bold(true)
+	for _, r := range m.tr.HelpRows {
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top,
+			colKey.Render(r.Key),
+			m.theme.RowNormal.Render(r.Desc),
+		))
+		b.WriteByte('\n')
+	}
+
+	return m.theme.Modal.Width(m.boxWidth(88)).Render(strings.TrimRight(b.String(), "\n"))
+}

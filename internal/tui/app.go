@@ -1,0 +1,983 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"ediary/internal/domain"
+	"ediary/internal/i18n"
+	"ediary/internal/storage"
+)
+
+const Version = "2.0.0"
+
+// Layout row/column coordinates used to map terminal mouse clicks to UI regions.
+const (
+	layoutLeftPad  = 2
+	tabBarY        = 3
+	scheduleDayY   = 5
+	tableFirstRowY = 9
+)
+
+type activeTab int
+
+const (
+	tabDashboard activeTab = iota
+	tabGrades
+	tabHomework
+	tabExams
+	tabStats
+	tabSchedule
+	tabSettings
+)
+
+const tabCount = 7
+
+type uiMode int
+
+const (
+	modeNormal uiMode = iota
+	modeAddGrade
+	modeEditGrade
+	modeAddHW
+	modeEditHW
+	modeAddExam
+	modeEditExam
+	modeAddLesson
+	modeEditLesson
+	modeEditSubjectNote
+	modeEditSettings
+	modeCalculator
+	modeFilter
+	modeExport
+	modeImport
+	modeHelp
+)
+
+// Model is the root Bubble Tea application state.
+type Model struct {
+	diary   *domain.Diary
+	history *domain.History
+	store   storage.Store
+	theme   Theme
+	tr      i18n.Catalog
+
+	tab  activeTab
+	mode uiMode
+
+	quarterFilter   int // 0 = all quarters, 1..4 = specific quarter
+	sortMode        domain.GradeSortMode
+	searchQuery     string
+	hideDoneHW      bool
+	hidePastExams   bool
+	chartOverall    bool
+	chartCumulative bool
+
+	gradeCursor  int
+	hwCursor     int
+	examCursor   int
+	statCursor   int
+	dayCursor    int
+	lessonCursor int
+
+	editID      int
+	noteSubject string
+	calcWeight  int
+	simGrades   []domain.SimulatedGrade
+
+	inputs     []textinput.Model
+	focusIndex int
+
+	statusMsg string
+	isError   bool
+	width     int
+	height    int
+}
+
+// NewModel initializes the TUI state from a loaded diary and storage backend.
+func NewModel(d *domain.Diary, store storage.Store) Model {
+	todayDay := int(time.Now().Weekday()) - 1
+	if todayDay < 0 || todayDay >= domain.WeekdayCount {
+		todayDay = 0
+	}
+	tr := i18n.Get(d.Settings.Language)
+	return Model{
+		diary:           d,
+		history:         domain.NewHistory(50),
+		store:           store,
+		theme:           NewTheme(d.Settings.Theme),
+		tr:              tr,
+		tab:             tabDashboard,
+		mode:            modeNormal,
+		hidePastExams:   true,
+		chartCumulative: true,
+		dayCursor:       todayDay,
+		calcWeight:      1,
+		statusMsg:       fmt.Sprintf(tr.StatusLoaded, Version, store.Path(), store.Kind()),
+		width:           112,
+		height:          40,
+	}
+}
+
+func (m Model) Init() tea.Cmd { return nil }
+
+func (m *Model) setStatus(msg string, isErr bool) {
+	m.statusMsg = msg
+	m.isError = isErr
+}
+
+// syncPreferences refreshes the active theme and translation catalog from diary settings.
+func (m *Model) syncPreferences() {
+	m.theme = NewTheme(m.diary.Settings.Theme)
+	m.tr = i18n.Get(m.diary.Settings.Language)
+}
+
+func (m Model) boxWidth(preferred int) int {
+	avail := m.width - 6
+	if avail < 44 {
+		avail = 44
+	}
+	return min(preferred, avail)
+}
+
+func (m Model) gradesMaxRows() int { return max(5, m.height-16) }
+func (m Model) hwMaxRows() int     { return max(5, m.height-16) }
+func (m Model) examsMaxRows() int  { return max(5, m.height-16) }
+func (m Model) statsMaxRows() int  { return max(4, min(7, m.height-32)) }
+
+func (m *Model) clampCursors() {
+	if n := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)); n == 0 {
+		m.gradeCursor = 0
+	} else if m.gradeCursor >= n {
+		m.gradeCursor = n - 1
+	}
+
+	if n := len(m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)); n == 0 {
+		m.hwCursor = 0
+	} else if m.hwCursor >= n {
+		m.hwCursor = n - 1
+	}
+
+	if n := len(m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())); n == 0 {
+		m.examCursor = 0
+	} else if m.examCursor >= n {
+		m.examCursor = n - 1
+	}
+
+	if n := len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery)); n == 0 {
+		m.statCursor = 0
+	} else if m.statCursor >= n {
+		m.statCursor = n - 1
+	}
+
+	if n := len(m.diary.LessonsForDay(m.dayCursor)); n == 0 {
+		m.lessonCursor = 0
+	} else if m.lessonCursor >= n {
+		m.lessonCursor = n - 1
+	}
+}
+
+func (m *Model) selectGradeByID(id int) {
+	for i, g := range m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode) {
+		if g.ID == id {
+			m.gradeCursor = i
+			return
+		}
+	}
+	m.clampCursors()
+}
+
+func (m *Model) selectHWByID(id int) {
+	for i, h := range m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW) {
+		if h.ID == id {
+			m.hwCursor = i
+			return
+		}
+	}
+	m.clampCursors()
+}
+
+func (m *Model) selectExamByID(id int) {
+	for i, ex := range m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now()) {
+		if ex.ID == id {
+			m.examCursor = i
+			return
+		}
+	}
+	m.clampCursors()
+}
+
+func (m *Model) selectLessonByID(id int) {
+	for i, l := range m.diary.LessonsForDay(m.dayCursor) {
+		if l.ID == id {
+			m.lessonCursor = i
+			return
+		}
+	}
+	m.clampCursors()
+}
+
+func (m *Model) commitMutation(mutate func(), okMsg string) {
+	m.history.Push(m.diary)
+	mutate()
+	m.clampCursors()
+	m.saveAndNotify(okMsg)
+}
+
+func (m *Model) saveAndNotify(okMsg string) {
+	if err := m.store.Save(m.diary); err != nil {
+		m.setStatus(fmt.Sprintf(m.tr.StatusSaveErr, err), true)
+		return
+	}
+	m.setStatus(okMsg, false)
+}
+
+func (m *Model) cycleTheme() {
+	idx := 0
+	for i, name := range ThemeOrder {
+		if name == m.theme.Name {
+			idx = i
+			break
+		}
+	}
+	next := ThemeOrder[(idx+1)%len(ThemeOrder)]
+	m.diary.Settings.Theme = next
+	m.syncPreferences()
+	m.saveAndNotify(fmt.Sprintf(m.tr.StatusThemeSet, next))
+}
+
+func (m *Model) toggleLanguage() {
+	next := i18n.NextLang(m.diary.Settings.Language)
+	m.diary.Settings.Language = next
+	m.syncPreferences()
+	m.saveAndNotify(fmt.Sprintf(m.tr.StatusLangSet, m.tr.LangName))
+}
+
+func (m *Model) createBackup() {
+	path, err := m.store.Backup()
+	if err != nil {
+		m.setStatus(fmt.Sprintf(m.tr.StatusBackupErr, err), true)
+		return
+	}
+	m.setStatus(fmt.Sprintf(m.tr.StatusBackupOK, path), false)
+}
+
+func (m Model) renderedTabBar() []string {
+	out := make([]string, len(m.tr.Tabs))
+	for i, t := range m.tr.Tabs {
+		if activeTab(i) == m.tab {
+			out[i] = m.theme.TabActive.Render(t)
+		} else {
+			out[i] = m.theme.TabInactive.Render(t)
+		}
+	}
+	return out
+}
+
+func (m Model) currentSelectedSubject() string {
+	switch m.tab {
+	case tabStats:
+		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+		if m.statCursor >= 0 && m.statCursor < len(stats) {
+			return stats[m.statCursor].Subject
+		}
+	case tabGrades:
+		grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+		if m.gradeCursor >= 0 && m.gradeCursor < len(grades) {
+			return grades[m.gradeCursor].Subject
+		}
+	case tabHomework:
+		hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+		if m.hwCursor >= 0 && m.hwCursor < len(hws) {
+			return hws[m.hwCursor].Subject
+		}
+	case tabExams:
+		exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+		if m.examCursor >= 0 && m.examCursor < len(exams) {
+			return exams[m.examCursor].Subject
+		}
+	case tabSchedule:
+		lessons := m.diary.LessonsForDay(m.dayCursor)
+		if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+			return lessons[m.lessonCursor].Subject
+		}
+	}
+	return ""
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case tea.MouseMsg:
+		return m.updateMouse(msg)
+
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		switch m.mode {
+		case modeHelp:
+			if msg.String() == "esc" || msg.String() == "?" || msg.String() == "q" || msg.String() == "enter" {
+				m.mode = modeNormal
+			}
+			return m, nil
+		case modeCalculator:
+			return m.updateCalculator(msg)
+		case modeNormal:
+			return m.updateNormal(msg)
+		default:
+			return m.updateModal(msg)
+		}
+	}
+
+	if m.mode != modeNormal && m.mode != modeCalculator && m.mode != modeHelp && len(m.inputs) > 0 {
+		var cmd tea.Cmd
+		m.inputs[m.focusIndex], cmd = m.inputs[m.focusIndex].Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+
+	if m.mode == modeHelp {
+		if msg.Button == tea.MouseButtonLeft {
+			m.mode = modeNormal
+		}
+		return m, nil
+	}
+
+	if m.mode == modeCalculator {
+		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			if len(stats) > 0 {
+				m.statCursor = (m.statCursor + len(stats) - 1) % len(stats)
+				m.simGrades = nil
+			}
+		case tea.MouseButtonWheelDown:
+			if len(stats) > 0 {
+				m.statCursor = (m.statCursor + 1) % len(stats)
+				m.simGrades = nil
+			}
+		}
+		return m, nil
+	}
+
+	if m.mode != modeNormal {
+		return m, nil
+	}
+
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.moveCursor(-1)
+		return m, nil
+	case tea.MouseButtonWheelDown:
+		m.moveCursor(1)
+		return m, nil
+	}
+
+	// Click on the top tab bar.
+	if msg.Button == tea.MouseButtonLeft && msg.Y == tabBarY {
+		x := layoutLeftPad
+		for i, rendered := range m.renderedTabBar() {
+			w := lipgloss.Width(rendered)
+			if msg.X >= x && msg.X < x+w {
+				m.tab = activeTab(i)
+				return m, nil
+			}
+			x += w
+		}
+	}
+
+	// Click on the weekday selector in the Schedule tab.
+	if m.tab == tabSchedule && msg.Button == tea.MouseButtonLeft && msg.Y == scheduleDayY {
+		x := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix)
+		for i, d := range m.tr.ShortWeekdays {
+			w := lipgloss.Width(m.theme.Muted.Render(fmt.Sprintf(" %s ", d)))
+			if msg.X >= x && msg.X < x+w {
+				m.dayCursor = i
+				m.lessonCursor = 0
+				return m, nil
+			}
+			x += w
+		}
+	}
+
+	// Click on table rows.
+	if msg.Y >= tableFirstRowY && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
+		relRow := msg.Y - tableFirstRowY
+		switch m.tab {
+		case tabGrades:
+			grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+			start, end := visibleWindow(len(grades), m.gradeCursor, m.gradesMaxRows())
+			if idx := start + relRow; idx >= start && idx < end {
+				m.gradeCursor = idx
+			}
+
+		case tabHomework:
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			start, end := visibleWindow(len(hws), m.hwCursor, m.hwMaxRows())
+			if idx := start + relRow; idx >= start && idx < end {
+				m.hwCursor = idx
+				id := hws[idx].ID
+				if msg.Button == tea.MouseButtonRight {
+					m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id) }, m.tr.StatusHWPrioToggled)
+					m.selectHWByID(id)
+				} else if msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+10 {
+					m.commitMutation(func() { m.diary.ToggleHomeworkByID(id) }, m.tr.StatusHWToggled)
+					if !m.hideDoneHW {
+						m.selectHWByID(id)
+					}
+				}
+			}
+
+		case tabExams:
+			exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+			start, end := visibleWindow(len(exams), m.examCursor, m.examsMaxRows())
+			if idx := start + relRow; idx >= start && idx < end {
+				m.examCursor = idx
+				if msg.Button == tea.MouseButtonRight || (msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+8) {
+					id := exams[idx].ID
+					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
+					m.selectExamByID(id)
+				}
+			}
+
+		case tabStats:
+			stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+			start, end := visibleWindow(len(stats), m.statCursor, m.statsMaxRows())
+			if idx := start + relRow; idx >= start && idx < end {
+				alreadySelected := m.statCursor == idx
+				m.statCursor = idx
+				if msg.Button == tea.MouseButtonRight || alreadySelected {
+					return m.openCalculator()
+				}
+			}
+
+		case tabSchedule:
+			lessons := m.diary.LessonsForDay(m.dayCursor)
+			if relRow >= 0 && relRow < len(lessons) {
+				m.lessonCursor = relRow
+			}
+		}
+	}
+
+	return m, nil
+}
+
+func (m *Model) moveCursor(delta int) {
+	switch m.tab {
+	case tabGrades:
+		n := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode))
+		if n > 0 {
+			m.gradeCursor = max(0, min(n-1, m.gradeCursor+delta))
+		}
+	case tabHomework:
+		n := len(m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW))
+		if n > 0 {
+			m.hwCursor = max(0, min(n-1, m.hwCursor+delta))
+		}
+	case tabExams:
+		n := len(m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now()))
+		if n > 0 {
+			m.examCursor = max(0, min(n-1, m.examCursor+delta))
+		}
+	case tabStats:
+		n := len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery))
+		if n > 0 {
+			m.statCursor = max(0, min(n-1, m.statCursor+delta))
+		}
+	case tabSchedule:
+		n := len(m.diary.LessonsForDay(m.dayCursor))
+		if n > 0 {
+			m.lessonCursor = max(0, min(n-1, m.lessonCursor+delta))
+		}
+	}
+}
+
+func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+
+	case "?":
+		m.mode = modeHelp
+		return m, nil
+
+	case "esc":
+		if m.searchQuery != "" {
+			m.searchQuery = ""
+			m.clampCursors()
+			m.setStatus(m.tr.StatusFilterCleared, false)
+		}
+
+	case "tab":
+		m.tab = (m.tab + 1) % tabCount
+	case "shift+tab":
+		m.tab = (m.tab + tabCount - 1) % tabCount
+	case "1":
+		m.tab = tabDashboard
+	case "2":
+		m.tab = tabGrades
+	case "3":
+		m.tab = tabHomework
+	case "4":
+		m.tab = tabExams
+	case "5":
+		m.tab = tabStats
+	case "6":
+		m.tab = tabSchedule
+	case "7":
+		m.tab = tabSettings
+
+	case "left", "h":
+		if m.tab == tabSchedule {
+			m.dayCursor = (m.dayCursor + domain.WeekdayCount - 1) % domain.WeekdayCount
+			m.lessonCursor = 0
+		} else {
+			m.tab = (m.tab + tabCount - 1) % tabCount
+		}
+
+	case "right", "l":
+		if m.tab == tabSchedule {
+			m.dayCursor = (m.dayCursor + 1) % domain.WeekdayCount
+			m.lessonCursor = 0
+		} else {
+			m.tab = (m.tab + 1) % tabCount
+		}
+
+	case "0":
+		if m.tab == tabSchedule {
+			todayDay := int(time.Now().Weekday()) - 1
+			if todayDay < 0 || todayDay >= domain.WeekdayCount {
+				todayDay = 0
+			}
+			m.dayCursor = todayDay
+			m.lessonCursor = 0
+			m.setStatus(fmt.Sprintf(m.tr.StatusTodayJump, m.tr.Weekdays[todayDay]), false)
+		}
+
+	case "[":
+		m.quarterFilter = (m.quarterFilter + 4) % 5
+		m.clampCursors()
+		m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
+
+	case "]":
+		m.quarterFilter = (m.quarterFilter + 1) % 5
+		m.clampCursors()
+		m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
+
+	case "s":
+		if m.tab == tabGrades {
+			m.sortMode = (m.sortMode + 1) % 4
+			m.setStatus(fmt.Sprintf(m.tr.StatusSortSet, m.tr.SortLabels[m.sortMode]), false)
+		}
+
+	case "g":
+		if m.tab == tabStats {
+			m.chartOverall = !m.chartOverall
+			if m.chartOverall {
+				m.setStatus(m.tr.StatusChartAll, false)
+			} else {
+				m.setStatus(m.tr.StatusChartSubj, false)
+			}
+		}
+
+	case "m":
+		if m.tab == tabStats {
+			m.chartCumulative = !m.chartCumulative
+			if m.chartCumulative {
+				m.setStatus(m.tr.StatusChartCum, false)
+			} else {
+				m.setStatus(m.tr.StatusChartWeek, false)
+			}
+		}
+
+	case "f":
+		switch m.tab {
+		case tabHomework:
+			m.hideDoneHW = !m.hideDoneHW
+			m.clampCursors()
+			if m.hideDoneHW {
+				m.setStatus(m.tr.StatusHWHidden, false)
+			} else {
+				m.setStatus(m.tr.StatusHWShown, false)
+			}
+		case tabExams:
+			m.hidePastExams = !m.hidePastExams
+			m.clampCursors()
+			if m.hidePastExams {
+				m.setStatus(m.tr.StatusExamsUpOnly, false)
+			} else {
+				m.setStatus(m.tr.StatusExamsAll, false)
+			}
+		}
+
+	case "X":
+		if m.tab == tabHomework {
+			m.history.Push(m.diary)
+			removed := m.diary.ClearDoneHomeworks()
+			if removed == 0 {
+				_, _ = m.history.Undo(nil)
+				m.setStatus(m.tr.StatusHWNoneClear, true)
+			} else {
+				m.clampCursors()
+				m.saveAndNotify(fmt.Sprintf(m.tr.StatusHWCleared, removed))
+			}
+		}
+
+	case "t":
+		m.cycleTheme()
+
+	case "L":
+		m.toggleLanguage()
+
+	case "b":
+		m.createBackup()
+
+	case "n":
+		subj := m.currentSelectedSubject()
+		if subj == "" {
+			m.setStatus(m.tr.ErrNoSubjectPick, true)
+			return m, nil
+		}
+		return m.openSubjectNoteModal(subj)
+
+	case "u":
+		if prev, ok := m.history.Undo(m.diary); ok {
+			m.diary = prev
+			m.syncPreferences()
+			m.clampCursors()
+			m.saveAndNotify(m.tr.StatusUndoOK)
+		} else {
+			m.setStatus(m.tr.StatusUndoEmpty, true)
+		}
+
+	case "ctrl+r":
+		if next, ok := m.history.Redo(m.diary); ok {
+			m.diary = next
+			m.syncPreferences()
+			m.clampCursors()
+			m.saveAndNotify(m.tr.StatusRedoOK)
+		} else {
+			m.setStatus(m.tr.StatusRedoEmpty, true)
+		}
+
+	case "up", "k":
+		m.moveCursor(-1)
+
+	case "down", "j":
+		m.moveCursor(1)
+
+	case "a":
+		switch m.tab {
+		case tabHomework:
+			return m.openHWModal(nil)
+		case tabExams:
+			return m.openExamModal(nil)
+		case tabSchedule:
+			return m.openLessonModal(nil)
+		case tabSettings:
+			return m.openSettingsModal()
+		default:
+			m.tab = tabGrades
+			return m.openGradeModal(nil)
+		}
+
+	case "r":
+		switch m.tab {
+		case tabGrades:
+			grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+			if len(grades) > 0 {
+				g := grades[m.gradeCursor]
+				return m.openGradeModal(&g)
+			}
+		case tabHomework:
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			if len(hws) > 0 {
+				h := hws[m.hwCursor]
+				return m.openHWModal(&h)
+			}
+		case tabExams:
+			exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+			if len(exams) > 0 {
+				ex := exams[m.examCursor]
+				return m.openExamModal(&ex)
+			}
+		case tabSchedule:
+			lessons := m.diary.LessonsForDay(m.dayCursor)
+			if len(lessons) > 0 {
+				l := lessons[m.lessonCursor]
+				return m.openLessonModal(&l)
+			}
+		case tabSettings:
+			return m.openSettingsModal()
+		}
+
+	case "p":
+		if m.tab == tabHomework {
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			if len(hws) > 0 {
+				id := hws[m.hwCursor].ID
+				m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id) }, m.tr.StatusHWPrioToggled)
+				m.selectHWByID(id)
+			}
+		}
+
+	case " ":
+		switch m.tab {
+		case tabHomework:
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			if len(hws) > 0 {
+				id := hws[m.hwCursor].ID
+				m.commitMutation(func() { m.diary.ToggleHomeworkByID(id) }, m.tr.StatusHWToggled)
+				if !m.hideDoneHW {
+					m.selectHWByID(id)
+				}
+			}
+		case tabExams:
+			exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+			if len(exams) > 0 {
+				id := exams[m.examCursor].ID
+				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
+				m.selectExamByID(id)
+			}
+		}
+
+	case "enter":
+		switch m.tab {
+		case tabHomework:
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			if len(hws) > 0 {
+				id := hws[m.hwCursor].ID
+				m.commitMutation(func() { m.diary.ToggleHomeworkByID(id) }, m.tr.StatusHWToggled)
+				if !m.hideDoneHW {
+					m.selectHWByID(id)
+				}
+			}
+		case tabExams:
+			exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+			if len(exams) > 0 {
+				id := exams[m.examCursor].ID
+				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
+				m.selectExamByID(id)
+			}
+		case tabStats:
+			return m.openCalculator()
+		case tabSettings:
+			return m.openSettingsModal()
+		}
+
+	case "c":
+		return m.openCalculator()
+
+	case "/":
+		return m.openFilterModal()
+
+	case "d", "delete":
+		switch m.tab {
+		case tabGrades:
+			grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+			if len(grades) > 0 {
+				id := grades[m.gradeCursor].ID
+				m.commitMutation(func() { m.diary.DeleteGradeByID(id) }, m.tr.StatusGradeDeleted)
+			}
+		case tabHomework:
+			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
+			if len(hws) > 0 {
+				id := hws[m.hwCursor].ID
+				m.commitMutation(func() { m.diary.DeleteHomeworkByID(id) }, m.tr.StatusHWDeleted)
+			}
+		case tabExams:
+			exams := m.diary.FilterExams(m.searchQuery, m.hidePastExams, time.Now())
+			if len(exams) > 0 {
+				id := exams[m.examCursor].ID
+				m.commitMutation(func() { m.diary.DeleteExamByID(id) }, m.tr.StatusExamDeleted)
+			}
+		case tabSchedule:
+			lessons := m.diary.LessonsForDay(m.dayCursor)
+			if len(lessons) > 0 {
+				id := lessons[m.lessonCursor].ID
+				m.commitMutation(func() { m.diary.DeleteLessonByID(id) }, m.tr.StatusLessonDeleted)
+			}
+		}
+
+	case "e":
+		return m.openExportModal()
+
+	case "i":
+		return m.openImportModal()
+	}
+
+	return m, nil
+}
+
+func (m Model) openCalculator() (tea.Model, tea.Cmd) {
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+	if len(stats) == 0 {
+		m.setStatus(m.tr.StatusNoCalcData, true)
+		return m, nil
+	}
+	if m.tab == tabGrades {
+		grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+		if len(grades) > 0 {
+			subj := grades[m.gradeCursor].Subject
+			for i, s := range stats {
+				if s.Subject == subj {
+					m.statCursor = i
+					break
+				}
+			}
+		}
+	}
+	if m.statCursor >= len(stats) {
+		m.statCursor = 0
+	}
+	m.simGrades = nil
+	m.mode = modeCalculator
+	return m, nil
+}
+
+func (m Model) updateCalculator(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+	switch msg.String() {
+	case "esc", "q", "c":
+		m.simGrades = nil
+		m.mode = modeNormal
+
+	case "left", "h", "up", "k":
+		if len(stats) > 0 {
+			m.statCursor = (m.statCursor + len(stats) - 1) % len(stats)
+			m.simGrades = nil
+		}
+
+	case "right", "l", "down", "j":
+		if len(stats) > 0 {
+			m.statCursor = (m.statCursor + 1) % len(stats)
+			m.simGrades = nil
+		}
+
+	case "w":
+		m.calcWeight = (m.calcWeight % 3) + 1
+
+	case "2":
+		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 2, Weight: m.calcWeight})
+	case "3":
+		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 3, Weight: m.calcWeight})
+	case "4":
+		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 4, Weight: m.calcWeight})
+	case "5":
+		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 5, Weight: m.calcWeight})
+
+	case "backspace", "u":
+		if len(m.simGrades) > 0 {
+			m.simGrades = m.simGrades[:len(m.simGrades)-1]
+		}
+
+	case "x":
+		m.simGrades = nil
+	}
+	return m, nil
+}
+
+func (m Model) View() string {
+	var b strings.Builder
+
+	// Row 1: Header badges.
+	headerParts := []string{
+		m.theme.AppTitle.Render(m.tr.AppTitle),
+		m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))),
+		m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)),
+		" ",
+		m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)),
+	}
+	if m.searchQuery != "" {
+		headerParts = append(headerParts, " ", m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)))
+	}
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, headerParts...))
+	b.WriteString("\n\n")
+
+	// Row 3: Tab bar.
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, m.renderedTabBar()...))
+	b.WriteString("\n\n")
+
+	// Row 5+: Active screen or modal overlay.
+	switch m.mode {
+	case modeNormal:
+		switch m.tab {
+		case tabDashboard:
+			b.WriteString(m.renderDashboard())
+		case tabGrades:
+			b.WriteString(m.renderGrades())
+		case tabHomework:
+			b.WriteString(m.renderHomework())
+		case tabExams:
+			b.WriteString(m.renderExams())
+		case tabStats:
+			b.WriteString(m.renderStats())
+		case tabSchedule:
+			b.WriteString(m.renderSchedule())
+		case tabSettings:
+			b.WriteString(m.renderSettings())
+		}
+	case modeCalculator:
+		b.WriteString(m.renderCalculator())
+	case modeHelp:
+		b.WriteString(m.renderHelp())
+	default:
+		b.WriteString(m.renderModal())
+	}
+
+	// Status bar.
+	b.WriteByte('\n')
+	if m.statusMsg != "" {
+		if m.isError {
+			b.WriteString(m.theme.StatusErr.Render("✖", m.statusMsg))
+		} else {
+			b.WriteString(m.theme.StatusOK.Render("✔", m.statusMsg))
+		}
+		b.WriteByte('\n')
+	}
+
+	// Contextual footer hint.
+	switch m.mode {
+	case modeNormal:
+		help := m.tr.FooterDefault
+		switch m.tab {
+		case tabGrades:
+			help = m.tr.FooterGrades
+		case tabHomework:
+			help = m.tr.FooterHW
+		case tabExams:
+			help = m.tr.FooterExams
+		case tabStats:
+			help = m.tr.FooterStats
+		case tabSchedule:
+			help = m.tr.FooterSchedule
+		case tabSettings:
+			help = m.tr.FooterSettings
+		}
+		b.WriteString(m.theme.Help.Render(help))
+	case modeCalculator:
+		b.WriteString(m.theme.Help.Render(m.tr.FooterCalc))
+	case modeHelp:
+		b.WriteString(m.theme.Help.Render(m.tr.FooterHelp))
+	default:
+		b.WriteString(m.theme.Help.Render(m.tr.FooterModal))
+	}
+
+	return m.theme.ContainerPad.Render(b.String())
+}
