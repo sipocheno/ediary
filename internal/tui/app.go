@@ -14,7 +14,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "2.3.0"
+const Version = "2.4.0"
 
 // Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
@@ -183,7 +183,7 @@ func (m Model) gradesMaxRows() int { return max(5, m.height-16) }
 func (m Model) hwMaxRows() int     { return max(5, m.height-16) }
 func (m Model) examsMaxRows() int  { return max(5, m.height-16) }
 func (m Model) statsMaxRows() int  { return max(4, min(7, m.height-32)) }
-func (m Model) focusMaxRows() int  { return max(5, min(8, m.height-24)) }
+func (m Model) focusMaxRows() int  { return max(4, min(6, m.height-28)) }
 
 func (m *Model) clampCursors() {
 	if n := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)); n == 0 {
@@ -757,13 +757,16 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "g":
-		if m.tab == tabStats {
+		switch m.tab {
+		case tabStats:
 			m.chartOverall = !m.chartOverall
 			if m.chartOverall {
 				m.setStatus(m.tr.StatusChartAll, false)
 			} else {
 				m.setStatus(m.tr.StatusChartSubj, false)
 			}
+		case tabFocus:
+			m.toggleFocusHeatmapScope()
 		}
 
 	case "m":

@@ -49,6 +49,7 @@ type Catalog struct {
 	Tabs            [8]string
 	Weekdays        [6]string
 	ShortWeekdays   [6]string
+	ShortMonths     [12]string
 	Sunday          string
 	SortLabels      [4]string
 	SortPrefix      string
@@ -152,7 +153,7 @@ type Catalog struct {
 	ChartEmpty    string
 	ChartHint     string
 
-	// Focus / Pomodoro tab
+	// Focus / Pomodoro & 12-week heatmap
 	FocusTitle         string
 	FocusPhaseWork     string
 	FocusPhaseBreak    string
@@ -171,6 +172,11 @@ type Catalog struct {
 	FocusControlsNote  string
 	FocusMinShort      string
 	FocusHourShort     string
+	HeatmapTitleFmt    string
+	HeatmapLess        string
+	HeatmapMore        string
+	HeatmapSummaryFmt  string
+	HeatmapScaleHint   string
 	StatusFocusStarted string
 	StatusFocusPaused  string
 	StatusFocusReset   string
@@ -180,6 +186,8 @@ type Catalog struct {
 	StatusFocusDeleted string
 	StatusFocusDone    string
 	StatusBreakDone    string
+	StatusHeatmapAll   string
+	StatusHeatmapSubj  string
 
 	// Settings
 	SettingsTitleFmt string
@@ -497,6 +505,7 @@ var catalogEN = Catalog{
 	Tabs:            [8]string{"1. Overview", "2. Grades", "3. HW", "4. Exams", "5. Stats", "6. Focus", "7. Schedule", "8. Settings"},
 	Weekdays:        [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
 	ShortWeekdays:   [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+	ShortMonths:     [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
 	Sunday:          "Sunday",
 	SortLabels:      [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (×3→×1)"},
 	SortPrefix:      "  Sort: %s (press s)",
@@ -610,9 +619,14 @@ var catalogEN = Catalog{
 	FocusBySubjectSec:  "Time by subject",
 	FocusRecentSec:     "Recent focus sessions",
 	FocusNoSessions:    "  No sessions recorded yet. Start the timer [Space] or log manually [a].",
-	FocusControlsNote:  "  Space: start/pause • ←/→: subject • p: preset • s: skip phase • x: reset • a: log manual",
+	FocusControlsNote:  "  Space: start/pause • ←/→: subject • p: preset • g: heatmap scope • s: skip • x: reset • a: log",
 	FocusMinShort:      "m",
 	FocusHourShort:     "h",
+	HeatmapTitleFmt:    "Activity (12w • %s)",
+	HeatmapLess:        "Less",
+	HeatmapMore:        "More",
+	HeatmapSummaryFmt:  "Active: %dd • 12w: %s • Peak: %s",
+	HeatmapScaleHint:   "0 / 1–24m / 25–59m / 1–2h / 2h+",
 	StatusFocusStarted: "Focus timer started (%s)",
 	StatusFocusPaused:  "Focus timer paused",
 	StatusFocusReset:   "Focus timer reset",
@@ -622,6 +636,8 @@ var catalogEN = Catalog{
 	StatusFocusDeleted: "Study session deleted (u to undo)",
 	StatusFocusDone:    "Focus block finished! Logged %d min for «%s» — break time",
 	StatusBreakDone:    "Break finished! Ready for the next focus block",
+	StatusHeatmapAll:   "Heatmap: all subjects",
+	StatusHeatmapSubj:  "Heatmap: %s",
 
 	SettingsTitleFmt: "DIARY SETTINGS • v%s",
 	SetOwner:         "  Owner:                 %s\n",
@@ -664,7 +680,7 @@ var catalogEN = Catalog{
 		{"n  /  R", "Edit subject note & goal / rename subject everywhere"},
 		{"c / Enter / RMB in Stats", "Quarter calculator & What-If simulator"},
 		{"g  and  m  (in Stats)", "Weekly chart: subject/all & cumulative/weekly"},
-		{"Space / p / s / x  (Focus)", "Start-pause / preset / skip phase / reset Pomodoro"},
+		{"Space / p / g / s / x (Focus)", "Start-pause / preset / heatmap scope / skip / reset"},
 		{"s  (in Grades)", "Cycle sort order (date, subject, grade, weight)"},
 		{"Space / click [ ] / RMB (HW)", "Toggle done / priority (!); f hide, X clear done"},
 		{"Space / f  (in Exams)", "Toggle prepared / hide or show past exams"},
@@ -800,7 +816,7 @@ var catalogEN = Catalog{
 	FooterHW:       "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
 	FooterExams:    "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
 	FooterStats:    "Enter/2×Click/c: calc • n: note/goal • R: rename • g: subject/all • m: cum/week • ?: help",
-	FooterFocus:    "Space: start/pause • ←/→: subject • p: preset • s: skip • x: reset • a: manual log • d: delete • ?: help",
+	FooterFocus:    "Space: start/pause • ←/→: subject • p: preset • g: heatmap scope • s: skip • x: reset • a: log • d: del • ?: help",
 	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • e: export .ics • u: undo • ?: help",
 	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
 	FooterCalc:     "←/→/Wheel: subject • 2-5: sim • w: weight • A: apply to diary • Backspace: pop • x: reset • Esc: close",
@@ -842,6 +858,7 @@ var catalogRU = Catalog{
 	Tabs:            [8]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Фокус", "7. Расписание", "8. Настройки"},
 	Weekdays:        [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
 	ShortWeekdays:   [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
+	ShortMonths:     [12]string{"Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"},
 	Sunday:          "Воскресенье",
 	SortLabels:      [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (×3→×1)"},
 	SortPrefix:      "  Сортировка: %s (клавиша s)",
@@ -955,9 +972,14 @@ var catalogRU = Catalog{
 	FocusBySubjectSec:  "Время по предметам",
 	FocusRecentSec:     "Последние сессии фокуса",
 	FocusNoSessions:    "  Сессий пока нет. Запустите таймер [Space] или добавьте вручную [a].",
-	FocusControlsNote:  "  Space: старт/пауза • ←/→: предмет • p: режим • s: след. фаза • x: сброс • a: запись вручную",
+	FocusControlsNote:  "  Space: старт/пауза • ←/→: предмет • p: режим • g: карта (все/предмет) • s: пропуск • x: сброс • a: запись",
 	FocusMinShort:      "м",
 	FocusHourShort:     "ч",
+	HeatmapTitleFmt:    "Активность (12 нед. • %s)",
+	HeatmapLess:        "Меньше",
+	HeatmapMore:        "Больше",
+	HeatmapSummaryFmt:  "Активных: %dд • 12н: %s • Пик: %s",
+	HeatmapScaleHint:   "0 / 1–24м / 25–59м / 1–2ч / 2ч+",
 	StatusFocusStarted: "Таймер запущен (%s)",
 	StatusFocusPaused:  "Таймер на паузе",
 	StatusFocusReset:   "Таймер сброшен",
@@ -967,6 +989,8 @@ var catalogRU = Catalog{
 	StatusFocusDeleted: "Сессия фокуса удалена (u — отменить)",
 	StatusFocusDone:    "Фокус завершен! Записано %d мин по «%s» — время перерыва",
 	StatusBreakDone:    "Перерыв окончен! Готово к новому подходу",
+	StatusHeatmapAll:   "Тепловая карта: все предметы",
+	StatusHeatmapSubj:  "Тепловая карта: %s",
 
 	SettingsTitleFmt: "ПАРАМЕТРЫ ДНЕВНИКА • v%s",
 	SetOwner:         "  Владелец:              %s\n",
@@ -1009,7 +1033,7 @@ var catalogRU = Catalog{
 		{"n  /  R", "Заметка и цель по предмету / переименовать везде"},
 		{"c / Enter / ПКМ в Статистике", "Калькулятор четверти и симулятор «Что если»"},
 		{"g  и  m  (в Статистике)", "График: предмет/общий и накопительный/за неделю"},
-		{"Space / p / s / x  (Фокус)", "Старт-пауза / режим / пропуск фазы / сброс Pomodoro"},
+		{"Space / p / g / s / x (Фокус)", "Старт-пауза / режим / охват карты / пропуск / сброс"},
 		{"s  (во вкладке Оценки)", "Сортировка (дата, предмет, балл, вес)"},
 		{"Space / клик [ ] / ПКМ (в ДЗ)", "Выполнено / важно (!); f — скрыть, X — очистить"},
 		{"Space / f  (в Экзаменах)", "Отметить готовность / скрыть или показать прошедшие"},
@@ -1145,7 +1169,7 @@ var catalogRU = Catalog{
 	FooterHW:       "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
 	FooterExams:    "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
 	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка/цель • R: переим • g: предмет/все • m: накопительный/неделя • ?: справка",
-	FooterFocus:    "Space: старт/пауза • ←/→: предмет • p: режим • s: пропуск • x: сброс • a: запись вручную • d: удалить • ?: справка",
+	FooterFocus:    "Space: старт/пауза • ←/→: предмет • p: режим • g: охват карты • s: пропуск • x: сброс • a: запись • d: удал • ?: справка",
 	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • e: экспорт .ics • u: undo • ?: справка",
 	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
 	FooterCalc:     "←/→/Колесо: предмет • 2-5: симуляция • w: вес • A: сохранить в дневник • Backspace: назад • x: сброс • Esc: закрыть",

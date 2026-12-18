@@ -44,6 +44,7 @@ type Theme struct {
 	Grade4       lipgloss.Style
 	Grade3       lipgloss.Style
 	Grade2       lipgloss.Style
+	HeatLevels   [5]lipgloss.Style
 	SimBadge     lipgloss.Style
 	ContainerPad lipgloss.Style
 }
@@ -65,6 +66,7 @@ func NewTheme(name string, terminalDark bool) Theme {
 		cGreen, cBlue        color.Color
 		cAmber, cRed         color.Color
 		cSimBg, cSimFg       color.Color
+		cHeat                [5]color.Color
 	)
 
 	switch name {
@@ -83,6 +85,13 @@ func NewTheme(name string, terminalDark bool) Theme {
 		cGreen, cBlue = lipgloss.Color("#79740E"), lipgloss.Color("#076678")
 		cAmber, cRed = lipgloss.Color("#B57614"), lipgloss.Color("#9D0006")
 		cSimBg, cSimFg = lipgloss.Color("#F2E5BC"), lipgloss.Color("#8F3F71")
+		cHeat = [5]color.Color{
+			lipgloss.Color("#DDD5C0"),
+			lipgloss.Color("#A9D18E"),
+			lipgloss.Color("#68B25B"),
+			lipgloss.Color("#3D8B40"),
+			lipgloss.Color("#1E5631"),
+		}
 
 	case "dark":
 		effectiveDark = true
@@ -98,6 +107,13 @@ func NewTheme(name string, terminalDark bool) Theme {
 		cGreen, cBlue = lipgloss.Color("#34D399"), lipgloss.Color("#38BDF8")
 		cAmber, cRed = lipgloss.Color("#FBBF24"), lipgloss.Color("#F87171")
 		cSimBg, cSimFg = lipgloss.Color("#4C1D95"), lipgloss.Color("#DDD6FE")
+		cHeat = [5]color.Color{
+			lipgloss.Color("#27272A"),
+			lipgloss.Color("#0E4429"),
+			lipgloss.Color("#006D32"),
+			lipgloss.Color("#26A641"),
+			lipgloss.Color("#39D353"),
+		}
 
 	default:
 		name = "auto"
@@ -125,6 +141,18 @@ func NewTheme(name string, terminalDark bool) Theme {
 		cRed = ld(lipgloss.Color("#DC2626"), lipgloss.Color("#F87171"))
 		cSimBg = ld(lipgloss.Color("#EDE9FE"), lipgloss.Color("#4C1D95"))
 		cSimFg = ld(lipgloss.Color("#5B21B6"), lipgloss.Color("#DDD6FE"))
+		cHeat = [5]color.Color{
+			ld(lipgloss.Color("#E5E7EB"), lipgloss.Color("#27272A")),
+			ld(lipgloss.Color("#9BE9A8"), lipgloss.Color("#0E4429")),
+			ld(lipgloss.Color("#40C463"), lipgloss.Color("#006D32")),
+			ld(lipgloss.Color("#30A14E"), lipgloss.Color("#26A641")),
+			ld(lipgloss.Color("#216E39"), lipgloss.Color("#39D353")),
+		}
+	}
+
+	var heatStyles [5]lipgloss.Style
+	for i := range heatStyles {
+		heatStyles[i] = lipgloss.NewStyle().Foreground(cHeat[i])
 	}
 
 	return Theme{
@@ -155,9 +183,15 @@ func NewTheme(name string, terminalDark bool) Theme {
 		Grade4:       lipgloss.NewStyle().Bold(true).Foreground(cBlue),
 		Grade3:       lipgloss.NewStyle().Bold(true).Foreground(cAmber),
 		Grade2:       lipgloss.NewStyle().Bold(true).Foreground(cRed),
+		HeatLevels:   heatStyles,
 		SimBadge:     lipgloss.NewStyle().Bold(true).Foreground(cSimFg).Background(cSimBg).Padding(0, 1),
 		ContainerPad: lipgloss.NewStyle().Padding(1, 2),
 	}
+}
+
+// HeatmapStyle returns the color style for a study heatmap intensity level (0..4).
+func (t Theme) HeatmapStyle(level int) lipgloss.Style {
+	return t.HeatLevels[max(0, min(4, level))]
 }
 
 // Cell builds a table cell style while preserving a continuous selection background across ANSI resets.

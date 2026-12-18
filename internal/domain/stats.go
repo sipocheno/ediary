@@ -68,6 +68,24 @@ type StudySummary struct {
 	BySubject    []StudyStat `json:"by_subject"`
 }
 
+// HeatmapCell represents a single calendar day in the GitHub-style study activity grid.
+type HeatmapCell struct {
+	Date    string `json:"date"`    // YYYY-MM-DD
+	Minutes int    `json:"minutes"` // total study minutes on this day
+	Level   int    `json:"level"`   // intensity bucket 0..4
+	Future  bool   `json:"future"`  // true for remaining days after today in the current week
+}
+
+// StudyHeatmap holds a Mon–Sun weekly matrix of study activity for the last N weeks.
+type StudyHeatmap struct {
+	Weeks        int              `json:"weeks"`
+	WeekStarts   []time.Time      `json:"week_starts"` // Monday timestamp for each column
+	Columns      [][7]HeatmapCell `json:"columns"`     // [weekIdx][0=Mon .. 6=Sun]
+	ActiveDays   int              `json:"active_days"`
+	TotalMinutes int              `json:"total_minutes"`
+	MaxMinutes   int              `json:"max_minutes"`
+}
+
 // DashboardSummary aggregates data rendered on the daily overview tab and CLI summary.
 type DashboardSummary struct {
 	Now           time.Time
@@ -95,6 +113,88 @@ type ExportPayload struct {
 	Stats      []SubjectStat `json:"subject_stats"`
 	Study      StudySummary  `json:"study_summary"`
 	Diary      Diary         `json:"diary"`
+}
+
+// StudyHeatmapLevel maps daily study minutes to a 5-step intensity bucket (0..4):
+// 0 = none, 1 = 1–24m, 2 = 25–59m, 3 = 60–119m, 4 = 120m+.
+func StudyHeatmapLevel(minutes int) int {
+	switch {
+	case minutes <= 0:
+		return 0
+	case minutes < 25:
+		return 1
+	case minutes < 60:
+		return 2
+	case minutes < 120:
+		return 3
+	default:
+		return 4
+	}
+}
+
+// StudyHeatmap builds a GitHub-contributions-style Mon–Sun grid covering the last N weeks
+// ending with the week containing now. Pass an empty subject for overall activity across all subjects.
+func (d *Diary) StudyHeatmap(now time.Time, weeks int, subject string) StudyHeatmap {
+	if weeks <= 0 {
+		weeks = 12
+	}
+	filterSubj := strings.TrimSpace(subject)
+
+	localNow := now.In(time.Local)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+	endMonday := mondayOfWeek(today)
+	startMonday := endMonday.AddDate(0, 0, -(weeks-1)*7)
+
+	dailyMinutes := make(map[string]int)
+	for _, s := range d.StudySessions {
+		if s.Minutes <= 0 {
+			continue
+		}
+		if filterSubj != "" && s.Subject != filterSubj {
+			continue
+		}
+		t := s.CompletedAt.In(time.Local)
+		if t.Before(startMonday) {
+			continue
+		}
+		key := t.Format("2006-01-02")
+		dailyMinutes[key] += s.Minutes
+	}
+
+	hm := StudyHeatmap{
+		Weeks:      weeks,
+		WeekStarts: make([]time.Time, weeks),
+		Columns:    make([][7]HeatmapCell, weeks),
+	}
+
+	for w := range weeks {
+		colMonday := startMonday.AddDate(0, 0, w*7)
+		hm.WeekStarts[w] = colMonday
+		for day := range 7 {
+			cellDate := colMonday.AddDate(0, 0, day)
+			key := cellDate.Format("2006-01-02")
+			future := cellDate.After(today)
+			mins := 0
+			if !future {
+				mins = dailyMinutes[key]
+				if mins > 0 {
+					hm.ActiveDays++
+					hm.TotalMinutes += mins
+					if mins > hm.MaxMinutes {
+						hm.MaxMinutes = mins
+					}
+				}
+			}
+			hm.Columns[w][day] = HeatmapCell{
+				Date:    key,
+				Minutes: mins,
+				Level:   StudyHeatmapLevel(mins),
+				Future:  future,
+			}
+		}
+	}
+
+	return hm
 }
 
 // QuarterGrade computes the resulting quarter mark using exact integer-hundredths thresholds.

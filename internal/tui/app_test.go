@@ -36,6 +36,10 @@ func pressKey(m Model, key string) Model {
 		msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
 	case "space":
 		msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "right":
+		msg = tea.KeyPressMsg{Code: tea.KeyRight}
+	case "left":
+		msg = tea.KeyPressMsg{Code: tea.KeyLeft}
 	default:
 		r := []rune(key)[0]
 		msg = tea.KeyPressMsg{Code: r, Text: key}
@@ -112,7 +116,7 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	}
 }
 
-func TestFocusPomodoroLifecycleAndAutoLog(t *testing.T) {
+func TestFocusPomodoroLifecycleAndHeatmapToggle(t *testing.T) {
 	m := newTestModel(t)
 	origSessions := len(m.diary.StudySessions)
 
@@ -120,6 +124,34 @@ func TestFocusPomodoroLifecycleAndAutoLog(t *testing.T) {
 	if m.tab != tabFocus {
 		t.Fatalf("expected tabFocus, got %v", m.tab)
 	}
+
+	// Verify 12-week heatmap renders in English by default.
+	viewEN := m.View().Content
+	for _, token := range []string{"Activity (12w", "Less", "More", "Active:"} {
+		if !strings.Contains(viewEN, token) {
+			t.Fatalf("Focus view missing heatmap token %q", token)
+		}
+	}
+
+	// Select a subject and toggle heatmap scope with 'g'.
+	m = pressKey(m, "right")
+	m = pressKey(m, "g")
+	if !m.focus.heatmapBySubject {
+		t.Fatalf("expected heatmapBySubject=true after pressing g")
+	}
+	if !strings.Contains(m.statusMsg, m.currentFocusSubject()) {
+		t.Fatalf("expected status message to mention selected subject %q, got %q", m.currentFocusSubject(), m.statusMsg)
+	}
+
+	// Toggle Russian and confirm heatmap labels localize.
+	m = pressKey(m, "L")
+	viewRU := m.View().Content
+	for _, token := range []string{"Активность (12 нед.", "Меньше", "Больше"} {
+		if !strings.Contains(viewRU, token) {
+			t.Fatalf("Russian Focus view missing heatmap token %q", token)
+		}
+	}
+	m = pressKey(m, "L")
 
 	// Switch preset to 50/10 and back to 25/5.
 	m = pressKey(m, "p")

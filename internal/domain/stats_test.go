@@ -114,7 +114,7 @@ func TestStudyAnalyticsAndStreak(t *testing.T) {
 	d.AddStudySession("Physics", 25, "", now.AddDate(0, 0, -2))
 	d.AddStudySession("Mathematics", 50, "", now.AddDate(0, 0, -1))
 	d.AddStudySession("Mathematics", 25, "", now.Add(-1*time.Hour))
-	d.AddStudySession("History", 30, "", now.AddDate(0, 0, -5)) // gap breaks streak before day -2
+	d.AddStudySession("History", 30, "", now.AddDate(0, 0, -5))
 
 	summary := d.StudyAnalytics(now)
 	if summary.TodayMinutes != 25 || summary.TotalMinutes != 130 || summary.TotalCount != 4 {
@@ -125,6 +125,43 @@ func TestStudyAnalyticsAndStreak(t *testing.T) {
 	}
 	if len(summary.BySubject) != 3 || summary.BySubject[0].Subject != "Mathematics" || summary.BySubject[0].Minutes != 75 {
 		t.Fatalf("unexpected per-subject breakdown: %+v", summary.BySubject)
+	}
+}
+
+func TestStudyHeatmap(t *testing.T) {
+	// Friday, December 18, 2026 (Monday of this week is Dec 14; Sat Dec 19 & Sun Dec 20 are future).
+	now := time.Date(2026, 12, 18, 16, 0, 0, 0, time.Local)
+	d := &Diary{Settings: DefaultSettings()}
+
+	// Add sessions hitting every intensity level (1..4) plus one outside the 12-week window.
+	d.AddStudySession("Mathematics", 15, "", time.Date(2026, 12, 14, 10, 0, 0, 0, time.Local)) // Mon: level 1
+	d.AddStudySession("Mathematics", 30, "", time.Date(2026, 12, 15, 10, 0, 0, 0, time.Local)) // Tue: level 2
+	d.AddStudySession("Physics", 75, "", time.Date(2026, 12, 16, 10, 0, 0, 0, time.Local))     // Wed: level 3
+	d.AddStudySession("Mathematics", 60, "", time.Date(2026, 12, 18, 9, 0, 0, 0, time.Local))  // Fri: 60 + 70 = 130 -> level 4
+	d.AddStudySession("Physics", 70, "", time.Date(2026, 12, 18, 14, 0, 0, 0, time.Local))
+	d.AddStudySession("History", 50, "", now.AddDate(0, 0, -100)) // Outside 12-week window
+
+	hm := d.StudyHeatmap(now, 12, "")
+	if hm.Weeks != 12 || len(hm.Columns) != 12 || len(hm.WeekStarts) != 12 {
+		t.Fatalf("unexpected heatmap dimensions: weeks=%d cols=%d", hm.Weeks, len(hm.Columns))
+	}
+	if hm.ActiveDays != 4 || hm.TotalMinutes != 250 || hm.MaxMinutes != 130 {
+		t.Fatalf("unexpected heatmap aggregates: active=%d total=%d max=%d", hm.ActiveDays, hm.TotalMinutes, hm.MaxMinutes)
+	}
+
+	lastWeek := hm.Columns[11]
+	if lastWeek[0].Level != 1 || lastWeek[1].Level != 2 || lastWeek[2].Level != 3 || lastWeek[3].Level != 0 || lastWeek[4].Level != 4 {
+		t.Fatalf("unexpected intensity levels in current week: %+v", lastWeek)
+	}
+	if !lastWeek[5].Future || !lastWeek[6].Future {
+		t.Fatalf("expected Saturday and Sunday of current week to be marked Future")
+	}
+
+	// Verify subject-scoped filtering.
+	mathHM := d.StudyHeatmap(now, 12, "Mathematics")
+	if mathHM.ActiveDays != 3 || mathHM.TotalMinutes != 105 || mathHM.Columns[11][4].Level != 3 {
+		t.Fatalf("unexpected subject-filtered heatmap: active=%d total=%d friLevel=%d",
+			mathHM.ActiveDays, mathHM.TotalMinutes, mathHM.Columns[11][4].Level)
 	}
 }
 

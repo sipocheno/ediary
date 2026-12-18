@@ -200,7 +200,7 @@ func NewDemoDiary(lang string) *Diary {
 			NextHWID:      4,
 			NextLessonID:  13,
 			NextExamID:    4,
-			NextSessionID: 4,
+			NextSessionID: 15,
 			Grades: []Grade{
 				{ID: 1, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
 				{ID: 2, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
@@ -215,7 +215,7 @@ func NewDemoDiary(lang string) *Diary {
 			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.3", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.4", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -242,9 +242,20 @@ func NewDemoDiary(lang string) *Diary {
 				{Subject: "Физика", Teacher: "Петров А.С.", TargetGrade: 5, Notes: "Добирать баллы на задачах и лабораторных", UpdatedAt: now},
 			},
 			StudySessions: []StudySession{
-				{ID: 1, Subject: "Математика", Minutes: 25, Notes: "Тригонометрия", CompletedAt: now.AddDate(0, 0, -1)},
-				{ID: 2, Subject: "Информатика", Minutes: 50, Notes: "Алгоритмы на графах", CompletedAt: now.Add(-2 * time.Hour)},
-				{ID: 3, Subject: "Физика", Minutes: 25, Notes: "Задачи на импульс", CompletedAt: now.Add(-30 * time.Minute)},
+				{ID: 1, Subject: "Математика", Minutes: 20, Notes: "Повторение формул", CompletedAt: now.AddDate(0, 0, -64)},
+				{ID: 2, Subject: "Информатика", Minutes: 50, Notes: "Сортировки", CompletedAt: now.AddDate(0, 0, -57)},
+				{ID: 3, Subject: "Физика", Minutes: 75, Notes: "Кинематика", CompletedAt: now.AddDate(0, 0, -49)},
+				{ID: 4, Subject: "Математика", Minutes: 125, Notes: "Пробная контрольная", CompletedAt: now.AddDate(0, 0, -42)},
+				{ID: 5, Subject: "Русский язык", Minutes: 15, Notes: "Орфография", CompletedAt: now.AddDate(0, 0, -36)},
+				{ID: 6, Subject: "Информатика", Minutes: 50, Notes: "Деревья и кучи", CompletedAt: now.AddDate(0, 0, -29)},
+				{ID: 7, Subject: "Математика", Minutes: 90, Notes: "Логарифмы", CompletedAt: now.AddDate(0, 0, -21)},
+				{ID: 8, Subject: "Физика", Minutes: 45, Notes: "Динамика", CompletedAt: now.AddDate(0, 0, -14)},
+				{ID: 9, Subject: "Информатика", Minutes: 130, Notes: "Разбор олимпиадных задач", CompletedAt: now.AddDate(0, 0, -9)},
+				{ID: 10, Subject: "Математика", Minutes: 50, Notes: "Уравнения", CompletedAt: now.AddDate(0, 0, -5)},
+				{ID: 11, Subject: "Физика", Minutes: 25, Notes: "Задачи", CompletedAt: now.AddDate(0, 0, -2)},
+				{ID: 12, Subject: "Математика", Minutes: 65, Notes: "Тригонометрия", CompletedAt: now.AddDate(0, 0, -1)},
+				{ID: 13, Subject: "Информатика", Minutes: 50, Notes: "Алгоритмы на графах", CompletedAt: now.Add(-2 * time.Hour)},
+				{ID: 14, Subject: "Физика", Minutes: 25, Notes: "Задачи на импульс", CompletedAt: now.Add(-30 * time.Minute)},
 			},
 		}
 	}
@@ -257,7 +268,7 @@ func NewDemoDiary(lang string) *Diary {
 		NextHWID:      4,
 		NextLessonID:  13,
 		NextExamID:    4,
-		NextSessionID: 4,
+		NextSessionID: 15,
 		Grades: []Grade{
 			{ID: 1, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
 			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
@@ -272,7 +283,7 @@ func NewDemoDiary(lang string) *Diary {
 		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.3 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.4 heatmap", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
@@ -299,9 +310,20 @@ func NewDemoDiary(lang string) *Diary {
 			{Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on lab reports and problem sets", UpdatedAt: now},
 		},
 		StudySessions: []StudySession{
-			{ID: 1, Subject: "Mathematics", Minutes: 25, Notes: "Trigonometry identities", CompletedAt: now.AddDate(0, 0, -1)},
-			{ID: 2, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", CompletedAt: now.Add(-2 * time.Hour)},
-			{ID: 3, Subject: "Physics", Minutes: 25, Notes: "Momentum problems", CompletedAt: now.Add(-30 * time.Minute)},
+			{ID: 1, Subject: "Mathematics", Minutes: 20, Notes: "Formula review", CompletedAt: now.AddDate(0, 0, -64)},
+			{ID: 2, Subject: "Computer Science", Minutes: 50, Notes: "Sorting algorithms", CompletedAt: now.AddDate(0, 0, -57)},
+			{ID: 3, Subject: "Physics", Minutes: 75, Notes: "Kinematics", CompletedAt: now.AddDate(0, 0, -49)},
+			{ID: 4, Subject: "Mathematics", Minutes: 125, Notes: "Mock unit test", CompletedAt: now.AddDate(0, 0, -42)},
+			{ID: 5, Subject: "Literature", Minutes: 15, Notes: "Essay outline", CompletedAt: now.AddDate(0, 0, -36)},
+			{ID: 6, Subject: "Computer Science", Minutes: 50, Notes: "Trees and heaps", CompletedAt: now.AddDate(0, 0, -29)},
+			{ID: 7, Subject: "Mathematics", Minutes: 90, Notes: "Logarithms", CompletedAt: now.AddDate(0, 0, -21)},
+			{ID: 8, Subject: "Physics", Minutes: 45, Notes: "Dynamics", CompletedAt: now.AddDate(0, 0, -14)},
+			{ID: 9, Subject: "Computer Science", Minutes: 130, Notes: "Contest problem set", CompletedAt: now.AddDate(0, 0, -9)},
+			{ID: 10, Subject: "Mathematics", Minutes: 50, Notes: "Equations", CompletedAt: now.AddDate(0, 0, -5)},
+			{ID: 11, Subject: "Physics", Minutes: 25, Notes: "Problem set", CompletedAt: now.AddDate(0, 0, -2)},
+			{ID: 12, Subject: "Mathematics", Minutes: 65, Notes: "Trigonometry identities", CompletedAt: now.AddDate(0, 0, -1)},
+			{ID: 13, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", CompletedAt: now.Add(-2 * time.Hour)},
+			{ID: 14, Subject: "Physics", Minutes: 25, Notes: "Momentum problems", CompletedAt: now.Add(-30 * time.Minute)},
 		},
 	}
 }
