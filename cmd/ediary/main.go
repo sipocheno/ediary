@@ -16,31 +16,37 @@ import (
 	"ediary/internal/tui"
 )
 
-// parseQuickGrade parses "Subject:Value[:Weight[:Comment]]" for one-line CLI logging.
-func parseQuickGrade(spec string) (subject string, value, weight int, comment string, err error) {
-	parts := strings.SplitN(spec, ":", 4)
+// parseQuickGrade parses "Subject:Value[:Weight[:Comment[:draft]]]" for one-line CLI logging.
+func parseQuickGrade(spec string) (subject string, value int, weight float64, comment string, draft bool, err error) {
+	parts := strings.SplitN(spec, ":", 5)
 	if len(parts) < 2 {
-		return "", 0, 0, "", fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment]]\"")
+		return "", 0, 0, "", false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\"")
 	}
 	subject = strings.TrimSpace(parts[0])
 	if subject == "" {
-		return "", 0, 0, "", fmt.Errorf("subject name cannot be empty")
+		return "", 0, 0, "", false, fmt.Errorf("subject name cannot be empty")
 	}
 	value, err = strconv.Atoi(strings.TrimSpace(parts[1]))
 	if err != nil || value < 1 || value > 5 {
-		return "", 0, 0, "", fmt.Errorf("grade value must be an integer from 1 to 5")
+		return "", 0, 0, "", false, fmt.Errorf("grade value must be an integer from 1 to 5")
 	}
-	weight = 1
+	weight = 1.0
 	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-		weight, err = strconv.Atoi(strings.TrimSpace(parts[2]))
-		if err != nil || weight < 1 || weight > 3 {
-			return "", 0, 0, "", fmt.Errorf("weight must be 1, 2, or 3")
+		wStr := strings.ReplaceAll(strings.TrimSpace(parts[2]), ",", ".")
+		weight, err = strconv.ParseFloat(wStr, 64)
+		if err != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
+			return "", 0, 0, "", false, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
 		}
+		weight = domain.NormalizeWeight(weight)
 	}
-	if len(parts) == 4 {
+	if len(parts) >= 4 {
 		comment = strings.TrimSpace(parts[3])
 	}
-	return subject, value, weight, comment, nil
+	if len(parts) == 5 {
+		flagStr := strings.ToLower(strings.TrimSpace(parts[4]))
+		draft = flagStr == "draft" || flagStr == "true" || flagStr == "yes" || flagStr == "1" || flagStr == "да" || flagStr == "черновик"
+	}
+	return subject, value, weight, comment, draft, nil
 }
 
 // parseLogStudy parses "Subject:Minutes[:Notes]" for CLI focus logging.
@@ -69,7 +75,8 @@ func main() {
 	exportPath := flag.String("export", "", "export report/calendar without launching TUI (.json, .md, .csv, .ics)")
 	importCSV := flag.String("import-csv", "", "append grades from a CSV file without launching TUI")
 	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade (0 = all / auto)")
-	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment]]\"")
+	includeDrafts := flag.Bool("include-drafts", false, "include draft/forecast grades in statistics, summary, export, and TUI")
+	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment[:draft]]]\"")
 	logStudy := flag.String("log-study", "", "log a focus session from CLI without TUI: \"Subject:Minutes[:Notes]\"")
 	restorePath := flag.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
 	showSummary := flag.Bool("summary", false, "print a concise summary to stdout and exit")
@@ -128,7 +135,7 @@ func main() {
 			os.Exit(1)
 		}
 		for _, g := range grades {
-			diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date)
+			diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date, g.Draft)
 		}
 		if err := store.Save(diary); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to save imported grades: %v\n", err)
@@ -143,7 +150,7 @@ func main() {
 	}
 
 	if strings.TrimSpace(*quickGrade) != "" {
-		subj, val, weight, comm, err := parseQuickGrade(*quickGrade)
+		subj, val, weight, comm, draft, err := parseQuickGrade(*quickGrade)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Invalid -quick-grade: %v\n", err)
 			os.Exit(1)
@@ -152,12 +159,12 @@ func main() {
 		if q < 1 || q > 4 {
 			q = domain.DefaultQuarter(time.Now())
 		}
-		diary.AddGrade(subj, val, weight, q, comm, time.Now())
+		diary.AddGrade(subj, val, weight, q, comm, time.Now(), draft)
 		if err := store.Save(diary); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to save grade: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, weight, subj))
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, domain.FormatWeight(weight), subj))
 		return
 	}
 
@@ -187,7 +194,7 @@ func main() {
 	}
 
 	if *exportPath != "" {
-		out, err := storage.Export(diary, *quarter, *exportPath, tr)
+		out, err := storage.Export(diary, *quarter, *exportPath, *includeDrafts, tr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Export failed: %v\n", err)
 			os.Exit(1)
@@ -197,7 +204,7 @@ func main() {
 	}
 
 	if *showSummary {
-		fmt.Print(storage.FormatConsoleSummary(diary, *quarter, time.Now(), tr))
+		fmt.Print(storage.FormatConsoleSummary(diary, *quarter, time.Now(), *includeDrafts, tr))
 		return
 	}
 
@@ -206,7 +213,11 @@ func main() {
 		_ = store.Save(diary)
 	}
 
-	p := tea.NewProgram(tui.NewModel(diary, store))
+	model := tui.NewModel(diary, store)
+	if *includeDrafts {
+		model.SetIncludeDrafts(true)
+	}
+	p := tea.NewProgram(model)
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI runtime error: %v\n", err)
 		os.Exit(1)

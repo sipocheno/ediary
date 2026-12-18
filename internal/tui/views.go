@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,9 +41,36 @@ func visibleWindow(total, cursor, maxRows int) (int, int) {
 	return start, end
 }
 
+func (m Model) draftsStateLabel() string {
+	if m.includeDrafts {
+		return m.tr.YesWord
+	}
+	return m.tr.NoWord
+}
+
+func formatScenarioMix(sc domain.QuarterScenario) string {
+	parts := make([]string, 0, 4)
+	if sc.Count5 > 0 {
+		parts = append(parts, fmt.Sprintf("%d×«5»", sc.Count5))
+	}
+	if sc.Count4 > 0 {
+		parts = append(parts, fmt.Sprintf("%d×«4»", sc.Count4))
+	}
+	if sc.Count3 > 0 {
+		parts = append(parts, fmt.Sprintf("%d×«3»", sc.Count3))
+	}
+	if sc.Count2 > 0 {
+		parts = append(parts, fmt.Sprintf("%d×«2»", sc.Count2))
+	}
+	if len(parts) == 0 {
+		return "—"
+	}
+	return strings.Join(parts, " + ")
+}
+
 func (m Model) renderDashboard() string {
 	now := time.Now()
-	dash := m.diary.Dashboard(m.quarterFilter, now)
+	dash := m.diary.Dashboard(m.quarterFilter, now, m.includeDrafts)
 	totalW := m.boxWidth(104)
 
 	// Top metrics bar using exact weighted totals for color selection.
@@ -67,7 +95,7 @@ func (m Model) renderDashboard() string {
 		top.WriteString(m.theme.Grade5.Render(fmt.Sprintf(m.tr.DashStreakMetric, dash.Study.StreakDays)))
 	}
 
-	// Left column: Grade distribution + Today's schedule.
+	// Left column: Grade distribution + Today's schedule + 30-day drift & anomalies.
 	var left strings.Builder
 	left.WriteString(m.theme.SectionTitle.Render(m.tr.DashDistribution))
 	left.WriteByte('\n')
@@ -118,6 +146,32 @@ func (m Model) renderDashboard() string {
 				room = "—"
 			}
 			left.WriteString(st.Render(fmt.Sprintf("%s%d. %s %-18s %s %s", marker, i+1, l.StartTime, truncate(l.Subject, 17), m.tr.RoomShort, room)))
+			left.WriteByte('\n')
+		}
+	}
+	left.WriteByte('\n')
+
+	left.WriteString(m.theme.SectionTitle.Render(m.tr.DashDriftSec))
+	left.WriteByte('\n')
+	if len(dash.DriftAlerts) == 0 {
+		left.WriteString(m.theme.StatusOK.Render(m.tr.DashNoDrift))
+		left.WriteByte('\n')
+	} else {
+		limit := min(3, len(dash.DriftAlerts))
+		for i := range limit {
+			st := dash.DriftAlerts[i]
+			left.WriteString("  ")
+			left.WriteString(m.theme.Urgent.Render("! "))
+			left.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-13s ", truncate(st.Subject, 12))))
+			var tags []string
+			if st.HasDrift && st.Drift30d <= -0.30 {
+				tags = append(tags, m.theme.StatusErr.Render(fmt.Sprintf("%+.2f", st.Drift30d)))
+			}
+			if len(st.Anomalies) > 0 {
+				w := st.Anomalies[0]
+				tags = append(tags, m.theme.Soon.Render(fmt.Sprintf("«%d»×%s (%.2f)", w.Value, domain.FormatWeight(w.Weight), w.Impact)))
+			}
+			left.WriteString(strings.Join(tags, " • "))
 			left.WriteByte('\n')
 		}
 	}
@@ -219,7 +273,7 @@ func (m Model) renderGrades() string {
 	var b strings.Builder
 	grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
 
-	b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.SortPrefix, m.tr.SortLabels[m.sortMode])))
+	b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.SortPrefix, m.tr.SortLabels[m.sortMode], m.draftsStateLabel())))
 	b.WriteString("\n\n")
 
 	header := lipgloss.JoinHorizontal(lipgloss.Top,
@@ -227,8 +281,8 @@ func (m Model) renderGrades() string {
 		lipgloss.NewStyle().Width(11).Render(m.tr.ColDate),
 		lipgloss.NewStyle().Width(5).Render(m.tr.ColQuarter),
 		lipgloss.NewStyle().Width(20).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(10).Render(m.tr.ColGrade),
-		lipgloss.NewStyle().Width(38).Render(m.tr.ColComment),
+		lipgloss.NewStyle().Width(12).Render(m.tr.ColGrade),
+		lipgloss.NewStyle().Width(36).Render(m.tr.ColComment),
 	)
 	b.WriteString(m.theme.TableHeader.Render(header))
 	b.WriteByte('\n')
@@ -248,18 +302,33 @@ func (m Model) renderGrades() string {
 		}
 
 		valLabel := fmt.Sprintf("%d", g.Value)
-		if g.Weight > 1 {
-			valLabel = fmt.Sprintf("%d (×%d)", g.Value, g.Weight)
+		if domain.NormalizeWeight(g.Weight) != 1.0 {
+			valLabel = fmt.Sprintf("%d (×%s)", g.Value, domain.FormatWeight(g.Weight))
 		}
+		comment := g.Comment
+		if g.Draft {
+			if comment == "" {
+				comment = "[~]"
+			} else {
+				comment = "[~] " + comment
+			}
+		}
+
 		gStyle := m.theme.GradeStyle(g.Value)
+		var textAccent *lipgloss.Style
+		if g.Draft && !sel {
+			st := m.theme.Muted
+			textAccent = &st
+			gStyle = m.theme.Soon
+		}
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(11, sel, nil).Render(g.Date.Format("2006-01-02")),
-			m.theme.Cell(5, sel, nil).Render(fmt.Sprintf(m.tr.QuarterShortFmt, g.Quarter)),
-			m.theme.Cell(20, sel, nil).Render(truncate(g.Subject, 18)),
-			m.theme.Cell(10, sel, &gStyle).Render(valLabel),
-			m.theme.Cell(38, sel, nil).Render(truncate(g.Comment, 36)),
+			m.theme.Cell(2, sel, textAccent).Render(prefix),
+			m.theme.Cell(11, sel, textAccent).Render(g.Date.Format("2006-01-02")),
+			m.theme.Cell(5, sel, textAccent).Render(fmt.Sprintf(m.tr.QuarterShortFmt, g.Quarter)),
+			m.theme.Cell(20, sel, textAccent).Render(truncate(g.Subject, 18)),
+			m.theme.Cell(12, sel, &gStyle).Render(valLabel),
+			m.theme.Cell(36, sel, textAccent).Render(truncate(comment, 34)),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -440,21 +509,19 @@ func (m Model) renderStats() string {
 	}
 
 	var b strings.Builder
-
-	doneHW := 0
-	for _, h := range m.diary.Homeworks {
-		if h.Done {
-			doneHW++
-		}
+	now := time.Now()
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, now)
+	totalGrades := 0
+	for _, s := range stats {
+		totalGrades += s.Count
 	}
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
-	totalGrades := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode))
 
 	summary := fmt.Sprintf(
 		m.tr.StatsSummaryFmt,
-		m.tr.QuarterLabel(m.quarterFilter), totalGrades, doneHW, len(m.diary.Homeworks),
-		m.diary.OverallAverage(m.quarterFilter),
+		m.tr.QuarterLabel(m.quarterFilter), totalGrades,
+		m.diary.OverallAverage(m.quarterFilter, m.includeDrafts),
 		m.diary.Settings.Threshold3, m.diary.Settings.Threshold4, m.diary.Settings.Threshold5,
+		m.draftsStateLabel(),
 	)
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, max(40, m.width-6))))
 	b.WriteString("\n\n")
@@ -466,14 +533,15 @@ func (m Model) renderStats() string {
 
 	header := lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(19).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(8).Render(m.tr.ColAvg),
-		lipgloss.NewStyle().Width(7).Render(m.tr.ColFinal),
-		lipgloss.NewStyle().Width(10).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold3)),
-		lipgloss.NewStyle().Width(10).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold4)),
-		lipgloss.NewStyle().Width(10).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5)),
+		lipgloss.NewStyle().Width(17).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(7).Render(m.tr.ColAvg),
+		lipgloss.NewStyle().Width(6).Render(m.tr.ColFinal),
+		lipgloss.NewStyle().Width(7).Render(m.tr.ColDrift),
+		lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold3)),
+		lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold4)),
+		lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5)),
 		lipgloss.NewStyle().Width(10).Render(m.tr.ColTrend),
-		lipgloss.NewStyle().Width(16).Render(m.tr.ColProgress),
+		lipgloss.NewStyle().Width(14).Render(m.tr.ColProgress),
 	)
 	b.WriteString(m.theme.TableHeader.Render(header))
 	b.WriteByte('\n')
@@ -491,6 +559,21 @@ func (m Model) renderStats() string {
 		filled = max(0, min(12, filled))
 		bar := strings.Repeat("█", filled) + strings.Repeat("░", 12-filled)
 
+		driftText := "—"
+		driftStyle := m.theme.Muted
+		switch {
+		case s.HasDrift:
+			driftText = fmt.Sprintf("%+.2f", s.Drift30d)
+			if s.Drift30d >= 0.25 {
+				driftStyle = m.theme.StatusOK
+			} else if s.Drift30d <= -0.25 {
+				driftStyle = m.theme.StatusErr
+			}
+		case len(s.Anomalies) > 0:
+			driftText = "!"
+			driftStyle = m.theme.Urgent
+		}
+
 		qStyle := m.theme.GradeStyle(s.QuarterGrade)
 		t3Text, t3Style := m.formatCompactTarget(s.Targets[0])
 		t4Text, t4Style := m.formatCompactTarget(s.Targets[1])
@@ -498,14 +581,15 @@ func (m Model) renderStats() string {
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(19, sel, nil).Render(truncate(s.Subject, 17)),
-			m.theme.Cell(8, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
-			m.theme.Cell(7, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
-			m.theme.Cell(10, sel, t3Style).Render(t3Text),
-			m.theme.Cell(10, sel, t4Style).Render(t4Text),
-			m.theme.Cell(10, sel, t5Style).Render(t5Text),
+			m.theme.Cell(17, sel, nil).Render(truncate(s.Subject, 15)),
+			m.theme.Cell(7, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
+			m.theme.Cell(6, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
+			m.theme.Cell(7, sel, &driftStyle).Render(driftText),
+			m.theme.Cell(9, sel, t3Style).Render(t3Text),
+			m.theme.Cell(9, sel, t4Style).Render(t4Text),
+			m.theme.Cell(9, sel, t5Style).Render(t5Text),
 			m.theme.Cell(10, sel, &qStyle).Render(Sparkline(s.Trend)),
-			m.theme.Cell(16, sel, &qStyle).Render(bar),
+			m.theme.Cell(14, sel, &qStyle).Render(bar),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -542,6 +626,24 @@ func (m Model) renderStats() string {
 			b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.NoSubjectNote, selectedSubj)))
 		}
 		b.WriteByte('\n')
+
+		// Weight profile, 30-day drift, and anomaly summary for the selected subject.
+		analyticsParts := []string{
+			fmt.Sprintf(m.tr.DriftAlertLineFmt, selectedSubj, selectedStat.AvgWeight, selectedStat.HeavyWeightPct),
+		}
+		if selectedStat.HasDrift {
+			analyticsParts = append(analyticsParts, fmt.Sprintf(m.tr.WeightProfileFmt, selectedStat.Drift30d, selectedStat.Recent30dAvg, selectedStat.PriorAvg))
+		}
+		if len(selectedStat.Anomalies) > 0 {
+			w := selectedStat.Anomalies[0]
+			analyticsParts = append(analyticsParts, fmt.Sprintf(m.tr.AnomalyTagFmt, len(selectedStat.Anomalies), w.Value, domain.FormatWeight(w.Weight), w.Date, w.Impact))
+		}
+		analyticsStyle := m.theme.Muted
+		if (selectedStat.HasDrift && selectedStat.Drift30d <= -0.30) || len(selectedStat.Anomalies) > 0 {
+			analyticsStyle = m.theme.Soon
+		}
+		b.WriteString(analyticsStyle.Render(truncate(strings.Join(analyticsParts, " • "), max(44, m.width-6))))
+		b.WriteByte('\n')
 	}
 
 	b.WriteByte('\n')
@@ -553,7 +655,7 @@ func (m Model) renderStats() string {
 
 func (m Model) renderStatsMatrix() string {
 	var b strings.Builder
-	rows := m.diary.AnnualMatrix(m.searchQuery)
+	rows := m.diary.AnnualMatrix(m.searchQuery, m.includeDrafts)
 
 	annualSum, annualCnt := 0, 0
 	for _, r := range rows {
@@ -567,11 +669,7 @@ func (m Model) renderStatsMatrix() string {
 		annualGPA = float64(annualSum) / float64(annualCnt)
 	}
 
-	summary := fmt.Sprintf(
-		m.tr.MatrixHeaderFmt,
-		len(rows), annualGPA,
-		m.diary.Settings.Threshold3, m.diary.Settings.Threshold4, m.diary.Settings.Threshold5,
-	)
+	summary := fmt.Sprintf(m.tr.MatrixHeaderFmt, len(rows), annualGPA, m.draftsStateLabel())
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, max(40, m.width-6))))
 	b.WriteString("\n\n")
 
@@ -654,7 +752,7 @@ func (m Model) renderStatsMatrix() string {
 }
 
 func (m Model) renderCalculator() string {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
 	if len(stats) == 0 {
 		return ""
 	}
@@ -663,18 +761,85 @@ func (m Model) renderCalculator() string {
 	}
 	base := stats[m.statCursor]
 	sim := domain.SimulateSubject(base, m.simGrades, m.diary.Settings)
+	w := m.calcWeight()
+	w100 := domain.WeightHundredths(w)
+	wStr := domain.FormatWeight(w)
 
 	var b strings.Builder
 	title := fmt.Sprintf(m.tr.CalcTitleFmt, strings.ToUpper(base.Subject), m.statCursor+1, len(stats))
-	b.WriteString(m.theme.SectionTitle.Render(title))
+	modeWhatIf := m.theme.TabInactive.Render(m.tr.CalcModeWhatIf)
+	modeScen := m.theme.TabInactive.Render(m.tr.CalcModeScenarios)
+	if m.calcScenarios {
+		modeScen = m.theme.TabActive.Render(m.tr.CalcModeScenarios)
+	} else {
+		modeWhatIf = m.theme.TabActive.Render(m.tr.CalcModeWhatIf)
+	}
+
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
+		m.theme.SectionTitle.Render(title),
+		"   ",
+		modeWhatIf,
+		" ",
+		modeScen,
+	))
 	b.WriteString("\n\n")
 
 	fmt.Fprintf(&b, m.tr.CalcActualFmt,
 		m.theme.GradeStyle(base.QuarterGrade).Render(fmt.Sprintf("%.2f → «%d»", base.Average, base.QuarterGrade)),
-		base.WeightedSum, base.TotalWeight, base.Count,
+		float64(base.WeightedSum)/100.0, float64(base.TotalWeight)/100.0, base.Count,
 		m.theme.GradeStyle(base.QuarterGrade).Render(Sparkline(base.Trend)),
 	)
 
+	type rowSpec struct {
+		target     int
+		threshold  float64
+		options    []int
+		marginMark int
+	}
+	specs := []rowSpec{
+		{target: 3, threshold: m.diary.Settings.Threshold3, options: []int{5, 4, 3}, marginMark: 2},
+		{target: 4, threshold: m.diary.Settings.Threshold4, options: []int{5, 4}, marginMark: 3},
+		{target: 5, threshold: m.diary.Settings.Threshold5, options: []int{5}, marginMark: 4},
+	}
+
+	if m.calcScenarios {
+		fmt.Fprintf(&b, m.tr.ScenHeaderFmt,
+			m.theme.QuarterBadge.Render(strconv.Itoa(m.calcRemaining)),
+			wStr,
+		)
+
+		for _, sp := range specs {
+			thr100 := m.diary.Settings.ThresholdHundredths(sp.target)
+			rep := domain.SolveQuarterScenarios(base.WeightedSum, base.TotalWeight, sp.target, thr100, m.calcRemaining, w)
+			b.WriteString(m.theme.GradeStyle(sp.target).Render(fmt.Sprintf(m.tr.CalcGoalFmt, sp.target, sp.threshold)))
+
+			switch {
+			case !rep.Reachable:
+				b.WriteString(m.theme.StatusErr.Render(fmt.Sprintf(m.tr.ScenUnreachableFmt, rep.RemainingLessons, rep.MaxPossibleAvg)))
+			case len(rep.Scenarios) == 0:
+				b.WriteString(m.theme.Muted.Render(m.tr.ScenNoMixes))
+				b.WriteByte('\n')
+			case rep.AlreadyReached:
+				first := rep.Scenarios[0]
+				b.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.ScenAlreadyNote, formatScenarioMix(first), first.FinalAvg)))
+			default:
+				limit := min(3, len(rep.Scenarios))
+				combos := make([]string, 0, limit)
+				for i := range limit {
+					sc := rep.Scenarios[i]
+					combos = append(combos, fmt.Sprintf("%s (→ %.2f)", formatScenarioMix(sc), sc.FinalAvg))
+				}
+				b.WriteString(m.theme.RowNormal.Render(strings.Join(combos, m.tr.CalcOrWord)))
+				b.WriteByte('\n')
+			}
+		}
+
+		b.WriteByte('\n')
+		b.WriteString(m.theme.Muted.Render("  " + m.tr.CalcTabHint))
+		return m.theme.Modal.Width(m.boxWidth(92)).Render(strings.TrimRight(b.String(), "\n"))
+	}
+
+	// What-If simulator mode.
 	b.WriteString(m.tr.CalcSimLabel)
 	if len(m.simGrades) == 0 {
 		b.WriteString(m.theme.Muted.Render(m.tr.CalcSimEmpty))
@@ -682,8 +847,8 @@ func (m Model) renderCalculator() string {
 	} else {
 		chips := make([]string, len(m.simGrades))
 		for i, sg := range m.simGrades {
-			if sg.Weight > 1 {
-				chips[i] = m.theme.SimBadge.Render(fmt.Sprintf("%d×%d", sg.Value, sg.Weight))
+			if domain.NormalizeWeight(sg.Weight) != 1.0 {
+				chips[i] = m.theme.SimBadge.Render(fmt.Sprintf("%d×%s", sg.Value, domain.FormatWeight(sg.Weight)))
 			} else {
 				chips[i] = m.theme.SimBadge.Render(fmt.Sprintf("%d", sg.Value))
 			}
@@ -704,33 +869,21 @@ func (m Model) renderCalculator() string {
 	}
 
 	fmt.Fprintf(&b, m.tr.CalcWeightFmt,
-		m.theme.QuarterBadge.Render(fmt.Sprintf("×%d", m.calcWeight)),
+		m.theme.QuarterBadge.Render("×"+wStr),
 	)
-
-	type rowSpec struct {
-		target     int
-		threshold  float64
-		options    []int
-		marginMark int
-	}
-	specs := []rowSpec{
-		{target: 3, threshold: m.diary.Settings.Threshold3, options: []int{5, 4, 3}, marginMark: 2},
-		{target: 4, threshold: m.diary.Settings.Threshold4, options: []int{5, 4}, marginMark: 3},
-		{target: 5, threshold: m.diary.Settings.Threshold5, options: []int{5}, marginMark: 4},
-	}
 
 	for _, sp := range specs {
 		thr100 := m.diary.Settings.ThresholdHundredths(sp.target)
 		b.WriteString(m.theme.GradeStyle(sp.target).Render(fmt.Sprintf(m.tr.CalcGoalFmt, sp.target, sp.threshold)))
 
 		if sim.WeightedSum*100 >= thr100*sim.TotalWeight {
-			margin := domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.marginMark, m.calcWeight)
+			margin := domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.marginMark, w100)
 			b.WriteString(m.theme.StatusOK.Render(m.tr.CalcReached))
 			switch {
 			case margin == 0:
-				b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.CalcMarginZero, sp.marginMark, m.calcWeight)))
+				b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.CalcMarginZero, sp.marginMark, wStr)))
 			case margin > 0:
-				b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.CalcMarginAllow, margin, sp.marginMark, m.calcWeight)))
+				b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.CalcMarginAllow, margin, sp.marginMark, wStr)))
 			}
 			b.WriteByte('\n')
 			continue
@@ -738,7 +891,7 @@ func (m Model) renderCalculator() string {
 
 		parts := make([]string, 0, len(sp.options))
 		for _, g := range sp.options {
-			n := domain.GradesNeededFor(sim.WeightedSum, sim.TotalWeight, thr100, g, m.calcWeight)
+			n := domain.GradesNeededFor(sim.WeightedSum, sim.TotalWeight, thr100, g, w100)
 			if n > 0 {
 				parts = append(parts, fmt.Sprintf(m.tr.CalcNeedItemFmt, n, g))
 			}
@@ -747,11 +900,11 @@ func (m Model) renderCalculator() string {
 			b.WriteString(m.theme.StatusErr.Render(m.tr.CalcUnreachable))
 			b.WriteByte('\n')
 		} else {
-			fmt.Fprintf(&b, m.tr.CalcNeedFmt, strings.Join(parts, m.tr.CalcOrWord), m.calcWeight)
+			fmt.Fprintf(&b, m.tr.CalcNeedFmt, strings.Join(parts, m.tr.CalcOrWord), wStr)
 		}
 	}
 
-	return m.theme.Modal.Width(m.boxWidth(88)).Render(strings.TrimRight(b.String(), "\n"))
+	return m.theme.Modal.Width(m.boxWidth(92)).Render(strings.TrimRight(b.String(), "\n"))
 }
 
 func (m Model) renderSchedule() string {

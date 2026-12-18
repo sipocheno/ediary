@@ -14,7 +14,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "2.5.0"
+const Version = "2.6.0"
 
 // Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
@@ -24,6 +24,8 @@ const (
 	scheduleDayY   = 5
 	tableFirstRowY = 9
 )
+
+var calcWeightPresets = []float64{0.5, 1.0, 1.5, 2.0, 3.0}
 
 type activeTab int
 
@@ -70,6 +72,7 @@ const (
 	headerNone headerAction = iota
 	headerQuarter
 	headerLang
+	headerDrafts
 	headerFilter
 	headerFocus
 )
@@ -96,6 +99,7 @@ type Model struct {
 	searchQuery     string
 	hideDoneHW      bool
 	hidePastExams   bool
+	includeDrafts   bool // true = include draft/forecast grades in live stats
 	statsMatrix     bool // true = Q1–Q4 & Annual matrix, false = targets + weekly chart
 	chartOverall    bool
 	chartCumulative bool
@@ -113,7 +117,9 @@ type Model struct {
 	editID        int
 	noteSubject   string
 	renameSubject string
-	calcWeight    int
+	calcWeightIdx int
+	calcScenarios bool
+	calcRemaining int
 	simGrades     []domain.SimulatedGrade
 	backups       []storage.BackupInfo
 
@@ -147,16 +153,27 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 		chartCumulative: true,
 		dayCursor:       todayDay,
 		focus:           newFocusState(),
-		calcWeight:      1,
+		calcWeightIdx:   1, // default weight 1.0
+		calcRemaining:   4, // default remaining graded works in Scenarios mode
 		statusMsg:       fmt.Sprintf(tr.StatusLoaded, Version, store.Path(), store.Kind()),
 		width:           112,
 		height:          40,
 	}
 }
 
+// SetIncludeDrafts sets initial draft-forecast preview mode (e.g. from CLI -include-drafts).
+func (m *Model) SetIncludeDrafts(include bool) {
+	m.includeDrafts = include
+	m.clampCursors()
+}
+
 // Init queries the terminal background color so "auto" theme adapts accurately.
 func (m Model) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
+}
+
+func (m Model) calcWeight() float64 {
+	return calcWeightPresets[m.calcWeightIdx%len(calcWeightPresets)]
 }
 
 func (m *Model) setStatus(msg string, isErr bool) {
@@ -189,14 +206,14 @@ func (m Model) statsMaxRows() int {
 	if m.statsMatrix {
 		return max(5, m.height-18)
 	}
-	return max(4, min(7, m.height-32))
+	return max(4, min(6, m.height-34))
 }
 
 func (m Model) statsItemCount() int {
 	if m.statsMatrix {
-		return len(m.diary.AnnualMatrix(m.searchQuery))
+		return len(m.diary.AnnualMatrix(m.searchQuery, m.includeDrafts))
 	}
-	return len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery))
+	return len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now()))
 }
 
 func (m *Model) clampCursors() {
@@ -323,6 +340,16 @@ func (m *Model) toggleLanguage() {
 	m.saveAndNotify(fmt.Sprintf(m.tr.StatusLangSet, m.tr.LangName))
 }
 
+func (m *Model) toggleDraftPreview() {
+	m.includeDrafts = !m.includeDrafts
+	m.clampCursors()
+	if m.includeDrafts {
+		m.setStatus(m.tr.StatusDraftsOn, false)
+	} else {
+		m.setStatus(m.tr.StatusDraftsOff, false)
+	}
+}
+
 func (m *Model) createBackup() {
 	path, err := m.store.Backup()
 	if err != nil {
@@ -335,10 +362,16 @@ func (m *Model) createBackup() {
 func (m Model) renderedHeaderSegments() []headerSegment {
 	segs := []headerSegment{
 		{text: m.theme.AppTitle.Render(m.tr.AppTitle), action: headerNone},
-		{text: m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))), action: headerNone},
+		{text: m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter, m.includeDrafts))), action: headerNone},
 		{text: m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)), action: headerQuarter},
 		{text: " ", action: headerNone},
 		{text: m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)), action: headerLang},
+	}
+	if m.includeDrafts {
+		segs = append(segs,
+			headerSegment{text: " ", action: headerNone},
+			headerSegment{text: m.theme.SimBadge.Render(fmt.Sprintf(m.tr.DraftsBadgeFmt, m.diary.DraftGradeCount(m.quarterFilter))), action: headerDrafts},
+		)
 	}
 	if m.focus.running {
 		segs = append(segs,
@@ -384,13 +417,13 @@ func (m Model) currentSelectedSubject() string {
 	switch m.tab {
 	case tabStats:
 		if m.statsMatrix {
-			rows := m.diary.AnnualMatrix(m.searchQuery)
+			rows := m.diary.AnnualMatrix(m.searchQuery, m.includeDrafts)
 			if m.statCursor >= 0 && m.statCursor < len(rows) {
 				return rows[m.statCursor].Subject
 			}
 			return ""
 		}
-		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
 		if m.statCursor >= 0 && m.statCursor < len(stats) {
 			return stats[m.statCursor].Subject
 		}
@@ -489,7 +522,7 @@ func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modeCalculator:
-		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			if len(stats) > 0 {
@@ -527,7 +560,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Click on header badges (Quarter, EN/RU, live Focus timer, active search filter).
+	// Click on header badges (Quarter, EN/RU, Drafts preview, live Focus timer, active search filter).
 	if msg.Button == tea.MouseLeft && msg.Y == headerBarY {
 		x := layoutLeftPad
 		for _, seg := range m.renderedHeaderSegments() {
@@ -541,6 +574,9 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case headerLang:
 					m.toggleLanguage()
+					return m, nil
+				case headerDrafts:
+					m.toggleDraftPreview()
 					return m, nil
 				case headerFocus:
 					m.tab = tabFocus
@@ -592,6 +628,11 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			start, end := visibleWindow(len(grades), m.gradeCursor, m.gradesMaxRows())
 			if idx := start + relRow; idx >= start && idx < end {
 				m.gradeCursor = idx
+				if msg.Button == tea.MouseRight {
+					id := grades[idx].ID
+					m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id) }, m.tr.StatusDraftToggled)
+					m.selectGradeByID(id)
+				}
 			}
 
 		case tabHomework:
@@ -761,6 +802,19 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.quarterFilter = (m.quarterFilter + 1) % 5
 		m.clampCursors()
 		m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
+
+	case "P":
+		m.toggleDraftPreview()
+
+	case "D":
+		if m.tab == tabGrades {
+			grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
+			if len(grades) > 0 {
+				id := grades[m.gradeCursor].ID
+				m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id) }, m.tr.StatusDraftToggled)
+				m.selectGradeByID(id)
+			}
+		}
 
 	case "s":
 		switch m.tab {
@@ -1109,7 +1163,7 @@ func (m Model) updateBackups(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) openCalculator() (tea.Model, tea.Cmd) {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
 	if len(stats) == 0 {
 		m.setStatus(m.tr.StatusNoCalcData, true)
 		return m, nil
@@ -1132,11 +1186,14 @@ func (m Model) openCalculator() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
+	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
 	switch msg.String() {
 	case "esc", "q", "c":
 		m.simGrades = nil
 		m.mode = modeNormal
+
+	case "tab":
+		m.calcScenarios = !m.calcScenarios
 
 	case "left", "h", "up", "k":
 		if len(stats) > 0 {
@@ -1151,26 +1208,49 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "w":
-		m.calcWeight = (m.calcWeight % 3) + 1
+		m.calcWeightIdx = (m.calcWeightIdx + 1) % len(calcWeightPresets)
+
+	case "+", "=":
+		if m.calcScenarios && m.calcRemaining < 20 {
+			m.calcRemaining++
+		}
+
+	case "-", "_":
+		if m.calcScenarios && m.calcRemaining > 1 {
+			m.calcRemaining--
+		}
 
 	case "2":
-		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 2, Weight: m.calcWeight})
+		if !m.calcScenarios {
+			m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 2, Weight: m.calcWeight()})
+		}
 	case "3":
-		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 3, Weight: m.calcWeight})
+		if !m.calcScenarios {
+			m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 3, Weight: m.calcWeight()})
+		}
 	case "4":
-		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 4, Weight: m.calcWeight})
+		if !m.calcScenarios {
+			m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 4, Weight: m.calcWeight()})
+		}
 	case "5":
-		m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 5, Weight: m.calcWeight})
+		if !m.calcScenarios {
+			m.simGrades = append(m.simGrades, domain.SimulatedGrade{Value: 5, Weight: m.calcWeight()})
+		}
 
 	case "backspace", "u":
-		if len(m.simGrades) > 0 {
+		if !m.calcScenarios && len(m.simGrades) > 0 {
 			m.simGrades = m.simGrades[:len(m.simGrades)-1]
 		}
 
 	case "x":
-		m.simGrades = nil
+		if !m.calcScenarios {
+			m.simGrades = nil
+		}
 
 	case "A":
+		if m.calcScenarios {
+			return m, nil
+		}
 		if len(m.simGrades) == 0 {
 			m.setStatus(m.tr.StatusSimEmptyApply, true)
 			return m, nil
@@ -1186,7 +1266,7 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.commitMutation(func() {
 				now := time.Now()
 				for _, sg := range simCopy {
-					m.diary.AddGrade(subj, sg.Value, sg.Weight, q, "", now)
+					m.diary.AddGrade(subj, sg.Value, sg.Weight, q, "", now, false)
 				}
 			}, fmt.Sprintf(m.tr.StatusSimApplied, count, subj))
 			m.simGrades = nil
@@ -1276,7 +1356,11 @@ func (m Model) View() tea.View {
 		}
 		b.WriteString(m.theme.Help.Render(help))
 	case modeCalculator:
-		b.WriteString(m.theme.Help.Render(m.tr.FooterCalc))
+		if m.calcScenarios {
+			b.WriteString(m.theme.Help.Render(m.tr.FooterCalcScenarios))
+		} else {
+			b.WriteString(m.theme.Help.Render(m.tr.FooterCalc))
+		}
 	case modeBackups:
 		b.WriteString(m.theme.Help.Render(m.tr.FooterBackups))
 	case modeHelp:

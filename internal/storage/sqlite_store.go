@@ -62,9 +62,10 @@ func (s *SQLiteStore) initSchema() error {
 			id      INTEGER PRIMARY KEY,
 			subject TEXT NOT NULL,
 			value   INTEGER NOT NULL,
-			weight  INTEGER NOT NULL,
+			weight  REAL NOT NULL DEFAULT 1.0,
 			quarter INTEGER NOT NULL,
 			comment TEXT NOT NULL DEFAULT '',
+			draft   INTEGER NOT NULL DEFAULT 0,
 			date    TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
@@ -120,8 +121,11 @@ func (s *SQLiteStore) initSchema() error {
 		}
 	}
 
-	// Non-destructive migration for pre-v2.3 databases missing subject_notes.target_grade.
-	return s.ensureColumn("subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0")
+	// Non-destructive migrations for pre-v2.6 databases.
+	if err := s.ensureColumn("subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	return s.ensureColumn("grades", "draft", "INTEGER NOT NULL DEFAULT 0")
 }
 
 func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
@@ -249,17 +253,19 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	gRows, err := s.db.Query(`SELECT id, subject, value, weight, quarter, comment, date FROM grades ORDER BY id ASC`)
+	gRows, err := s.db.Query(`SELECT id, subject, value, weight, quarter, comment, draft, date FROM grades ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer gRows.Close()
 	for gRows.Next() {
 		var g domain.Grade
+		var draft int
 		var dateStr string
-		if err := gRows.Scan(&g.ID, &g.Subject, &g.Value, &g.Weight, &g.Quarter, &g.Comment, &dateStr); err != nil {
+		if err := gRows.Scan(&g.ID, &g.Subject, &g.Value, &g.Weight, &g.Quarter, &g.Comment, &draft, &dateStr); err != nil {
 			return nil, err
 		}
+		g.Draft = draft != 0
 		if t, err := parseStoredTime(dateStr); err == nil {
 			g.Date = t
 		}
@@ -416,13 +422,13 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	gStmt, err := tx.Prepare(`INSERT INTO grades(id, subject, value, weight, quarter, comment, date) VALUES(?, ?, ?, ?, ?, ?, ?)`)
+	gStmt, err := tx.Prepare(`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, date) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer gStmt.Close()
 	for _, g := range d.Grades {
-		if _, err := gStmt.Exec(g.ID, g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date.Format(time.RFC3339Nano)); err != nil {
+		if _, err := gStmt.Exec(g.ID, g.Subject, g.Value, domain.NormalizeWeight(g.Weight), g.Quarter, g.Comment, boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}

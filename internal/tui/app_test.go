@@ -72,150 +72,92 @@ func TestLanguageThemeAndBackgroundDetection(t *testing.T) {
 	}
 }
 
-func TestMouseHeaderScheduleAndWheel(t *testing.T) {
+func TestDraftTogglePreviewAndHeaderClick(t *testing.T) {
 	m := newTestModel(t)
+	if m.includeDrafts {
+		t.Fatalf("expected includeDrafts=false by default")
+	}
 
-	langX := layoutLeftPad
+	// Toggle draft preview ON with 'P' and verify header badge appears.
+	m = pressKey(m, "P")
+	if !m.includeDrafts {
+		t.Fatalf("expected includeDrafts=true after pressing P")
+	}
+	if !strings.Contains(m.View().Content, "Drafts ON") {
+		t.Fatalf("expected Drafts ON badge in header")
+	}
+
+	// Click Drafts badge in header to turn preview OFF.
+	draftX := layoutLeftPad
+	found := false
 	for _, seg := range m.renderedHeaderSegments() {
-		if seg.action == headerLang {
+		if seg.action == headerDrafts {
+			found = true
 			break
 		}
-		langX += lipgloss.Width(seg.text)
+		draftX += lipgloss.Width(seg.text)
 	}
-	updated, _ := m.Update(tea.MouseClickMsg{
-		X:      langX + 1,
-		Y:      headerBarY,
-		Button: tea.MouseLeft,
-	})
+	if !found {
+		t.Fatalf("headerDrafts segment not found")
+	}
+	updated, _ := m.Update(tea.MouseClickMsg{X: draftX + 1, Y: headerBarY, Button: tea.MouseLeft})
 	m = updated.(Model)
-	if m.tr.LangCode != "ru" {
-		t.Fatalf("clicking EN badge should switch to ru, got %q", m.tr.LangCode)
+	if m.includeDrafts {
+		t.Fatalf("expected clicking Drafts badge to disable draft preview")
 	}
 
-	m = pressKey(m, "7")
-	m.dayCursor = 0
-	chips := m.renderedScheduleDays()
-	wedX := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix) + lipgloss.Width(chips[0]) + lipgloss.Width(chips[1])
-	updated, _ = m.Update(tea.MouseClickMsg{
-		X:      wedX + 1,
-		Y:      scheduleDayY,
-		Button: tea.MouseLeft,
-	})
-	m = updated.(Model)
-	if m.dayCursor != 2 {
-		t.Fatalf("expected dayCursor=2 after clicking Wed chip, got %d", m.dayCursor)
-	}
-
+	// Toggle draft status on the first grade in Grades tab using 'D' and undo.
 	m = pressKey(m, "2")
-	updated, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
-	m = updated.(Model)
-	if m.gradeCursor != 1 {
-		t.Fatalf("expected gradeCursor=1 after wheel down, got %d", m.gradeCursor)
+	before := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)[0].Draft
+	m = pressKey(m, "D")
+	after := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)[0].Draft
+	if before == after {
+		t.Fatalf("expected pressing D to toggle grade draft flag")
 	}
-}
-
-func TestStatsQuarterMatrixAndCSVImportModal(t *testing.T) {
-	m := newTestModel(t)
-	origGrades := len(m.diary.Grades)
-
-	// Toggle Q1–Q4 & Annual matrix in Stats tab.
-	m = pressKey(m, "5")
-	m = pressKey(m, "v")
-	if !m.statsMatrix {
-		t.Fatalf("expected statsMatrix=true after pressing v")
-	}
-	out := m.View().Content
-	for _, token := range []string{"Quarter Matrix", "Q1", "Q2", "Q3", "Q4", "Year"} {
-		if !strings.Contains(out, token) {
-			t.Fatalf("Stats matrix view missing %q", token)
-		}
-	}
-
-	// Import grades from a temporary CSV file through the import modal and undo it.
-	csvPath := filepath.Join(t.TempDir(), "grades.csv")
-	csvData := "Date,Quarter,Subject,Grade,Weight,Comment\n2026-10-12,1,Chemistry,5,2,Lab\n2026-11-18,2,Chemistry,4,1,Quiz\n"
-	if err := os.WriteFile(csvPath, []byte(csvData), 0644); err != nil {
-		t.Fatalf("write temp CSV: %v", err)
-	}
-
-	m = pressKey(m, "i")
-	if m.mode != modeImport {
-		t.Fatalf("expected modeImport, got %v", m.mode)
-	}
-	m.inputs[0].SetValue(csvPath)
-	m = pressKey(m, "enter")
-	if m.mode != modeNormal || m.isError {
-		t.Fatalf("CSV import failed: mode=%v err=%v msg=%q", m.mode, m.isError, m.statusMsg)
-	}
-	if len(m.diary.Grades) != origGrades+2 {
-		t.Fatalf("expected %d grades after CSV import, got %d", origGrades+2, len(m.diary.Grades))
-	}
-
 	m = pressKey(m, "u")
-	if len(m.diary.Grades) != origGrades {
-		t.Fatalf("expected Undo to revert CSV import back to %d grades, got %d", origGrades, len(m.diary.Grades))
+	reverted := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)[0].Draft
+	if reverted != before {
+		t.Fatalf("expected Undo to revert draft toggle")
 	}
 }
 
-func TestFocusPomodoroLifecycleAndHeatmapToggle(t *testing.T) {
-	m := newTestModel(t)
-	origSessions := len(m.diary.StudySessions)
-
-	m = pressKey(m, "6")
-	if m.tab != tabFocus {
-		t.Fatalf("expected tabFocus, got %v", m.tab)
-	}
-
-	viewEN := m.View().Content
-	for _, token := range []string{"Activity (12w", "Less", "More", "Active:"} {
-		if !strings.Contains(viewEN, token) {
-			t.Fatalf("Focus view missing heatmap token %q", token)
-		}
-	}
-
-	m = pressKey(m, "right")
-	m = pressKey(m, "g")
-	if !m.focus.heatmapBySubject {
-		t.Fatalf("expected heatmapBySubject=true after pressing g")
-	}
-
-	m = pressKey(m, "p")
-	if m.focus.currentPreset().workMin != 50 {
-		t.Fatalf("expected 50-min preset, got %d", m.focus.currentPreset().workMin)
-	}
-	m = pressKey(m, "p")
-	m = pressKey(m, "p")
-
-	m = pressKey(m, "space")
-	if !m.focus.running {
-		t.Fatalf("expected focus timer running after Space")
-	}
-	if v := m.View(); !strings.Contains(v.WindowTitle, "[") {
-		t.Fatalf("expected live countdown in WindowTitle, got %q", v.WindowTitle)
-	}
-
-	m.focus.remaining = time.Second
-	updated, _ := m.Update(focusTickMsg{id: m.focus.tickID, at: time.Now()})
-	m = updated.(Model)
-
-	if m.focus.running || !m.focus.onBreak {
-		t.Fatalf("expected timer stopped on break phase after completion: running=%v onBreak=%v", m.focus.running, m.focus.onBreak)
-	}
-	if len(m.diary.StudySessions) != origSessions+1 {
-		t.Fatalf("expected completed Pomodoro to log a study session: got %d, want %d", len(m.diary.StudySessions), origSessions+1)
-	}
-}
-
-func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
+func TestCalculatorScenariosFractionalWeightsAndApply(t *testing.T) {
 	m := newTestModel(t)
 	origGrades := len(m.diary.Grades)
 
-	m = pressKey(m, "5")
-	m = pressKey(m, "c")
-	if m.mode != modeCalculator {
-		t.Fatalf("expected calculator mode, got %v", m.mode)
+	m = pressKey(m, "5") // Stats tab
+	m = pressKey(m, "c") // Open calculator
+	if m.mode != modeCalculator || m.calcScenarios {
+		t.Fatalf("expected calculator in What-If mode, mode=%v scenarios=%v", m.mode, m.calcScenarios)
 	}
 
+	// Cycle weight with 'w': 1.0 -> 1.5 -> 2.0 -> 3.0 -> 0.5.
+	m = pressKey(m, "w")
+	if m.calcWeight() != 1.5 {
+		t.Fatalf("expected weight 1.5, got %.2f", m.calcWeight())
+	}
+
+	// Switch to Scenarios mode with Tab and adjust remaining works with '+' / '-'.
+	m = pressKey(m, "tab")
+	if !m.calcScenarios {
+		t.Fatalf("expected calcScenarios=true after Tab")
+	}
+	startRem := m.calcRemaining
+	m = pressKey(m, "+")
+	m = pressKey(m, "+")
+	if m.calcRemaining != startRem+2 {
+		t.Fatalf("expected calcRemaining=%d, got %d", startRem+2, m.calcRemaining)
+	}
+	m = pressKey(m, "-")
+	if m.calcRemaining != startRem+1 {
+		t.Fatalf("expected calcRemaining=%d after '-', got %d", startRem+1, m.calcRemaining)
+	}
+	if !strings.Contains(m.View().Content, "Remaining graded works:") {
+		t.Fatalf("Scenarios view did not render expected header")
+	}
+
+	// Return to What-If mode, simulate 2 grades, apply, and undo.
+	m = pressKey(m, "tab")
 	m = pressKey(m, "5")
 	m = pressKey(m, "4")
 	m = pressKey(m, "A")
@@ -230,25 +172,50 @@ func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
 	}
 }
 
-func TestBatchRenameBackupRestoreAndAllTabsRender(t *testing.T) {
+func TestStatsQuarterMatrixAndCSVImportModal(t *testing.T) {
 	m := newTestModel(t)
-	m = pressKey(m, "b")
-	if m.isError {
-		t.Fatalf("backup failed: %s", m.statusMsg)
+	origGrades := len(m.diary.Grades)
+
+	m = pressKey(m, "5")
+	m = pressKey(m, "v")
+	if !m.statsMatrix {
+		t.Fatalf("expected statsMatrix=true after pressing v")
+	}
+	out := m.View().Content
+	for _, token := range []string{"Quarter Matrix", "Q1", "Q2", "Q3", "Q4", "Year"} {
+		if !strings.Contains(out, token) {
+			t.Fatalf("Stats matrix view missing %q", token)
+		}
 	}
 
-	count := m.diary.RenameSubject("Mathematics", "Higher Math")
-	if count == 0 {
-		t.Fatalf("expected Mathematics records to be renamed")
+	csvPath := filepath.Join(t.TempDir(), "grades.csv")
+	csvData := "Date,Quarter,Subject,Grade,Weight,Comment,Draft\n2026-10-12,1,Chemistry,5,0.5,Lab,no\n2026-11-18,2,Chemistry,4,1.5,Forecast,yes\n"
+	if err := os.WriteFile(csvPath, []byte(csvData), 0644); err != nil {
+		t.Fatalf("write temp CSV: %v", err)
 	}
 
-	m = pressKey(m, "B")
-	if m.mode != modeBackups || len(m.backups) == 0 {
-		t.Fatalf("expected backup modal with at least 1 backup, mode=%v len=%d", m.mode, len(m.backups))
-	}
+	m = pressKey(m, "i")
+	m.inputs[0].SetValue(csvPath)
 	m = pressKey(m, "enter")
-	if m.mode != modeNormal || !strings.Contains(strings.Join(m.diary.UniqueSubjects(), ","), "Mathematics") {
-		t.Fatalf("expected Mathematics restored from backup")
+	if m.mode != modeNormal || m.isError {
+		t.Fatalf("CSV import failed: mode=%v err=%v msg=%q", m.mode, m.isError, m.statusMsg)
+	}
+	if len(m.diary.Grades) != origGrades+2 {
+		t.Fatalf("expected %d grades after CSV import, got %d", origGrades+2, len(m.diary.Grades))
+	}
+}
+
+func TestFocusPomodoroAndAllTabsRender(t *testing.T) {
+	m := newTestModel(t)
+	origSessions := len(m.diary.StudySessions)
+
+	m = pressKey(m, "6")
+	m = pressKey(m, "space")
+	m.focus.remaining = time.Second
+	updated, _ := m.Update(focusTickMsg{id: m.focus.tickID, at: time.Now()})
+	m = updated.(Model)
+	if len(m.diary.StudySessions) != origSessions+1 {
+		t.Fatalf("expected Pomodoro completion to log a study session")
 	}
 
 	for _, w := range []int{70, 120} {

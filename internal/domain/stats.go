@@ -7,13 +7,13 @@ import (
 	"time"
 )
 
-// SimulatedGrade represents a hypothetical grade used in the What-If calculator.
+// SimulatedGrade represents a hypothetical weighted grade used in the What-If calculator.
 type SimulatedGrade struct {
-	Value  int `json:"value"`
-	Weight int `json:"weight"`
+	Value  int     `json:"value"`
+	Weight float64 `json:"weight"`
 }
 
-// TargetRequirement describes how many incoming grades are needed to reach a quarter threshold.
+// TargetRequirement describes how many incoming grades (weight 1.0) are needed to reach a quarter threshold.
 type TargetRequirement struct {
 	TargetGrade int     `json:"target_grade"` // 3, 4, or 5
 	Threshold   float64 `json:"threshold"`
@@ -23,26 +23,65 @@ type TargetRequirement struct {
 	NeedBy3     int     `json:"need_by_3"`
 }
 
-// SubjectStat aggregates weighted grades, sparkline trend, personal goal, and quarter targets.
+// GradeAnomaly flags an outlier grade that pulls a subject's weighted average sharply downward.
+type GradeAnomaly struct {
+	GradeID     int     `json:"grade_id"`
+	Value       int     `json:"value"`
+	Weight      float64 `json:"weight"`
+	Date        string  `json:"date"`
+	Comment     string  `json:"comment,omitempty"`
+	Impact      float64 `json:"impact"` // subject avg with grade minus avg without grade (negative)
+	LeaveOutAvg float64 `json:"leave_out_avg"`
+}
+
+// QuarterScenario represents one realistic mix of marks over the remaining graded works of a quarter.
+type QuarterScenario struct {
+	Count5   int     `json:"count_5"`
+	Count4   int     `json:"count_4"`
+	Count3   int     `json:"count_3"`
+	Count2   int     `json:"count_2"`
+	FinalAvg float64 `json:"final_avg"`
+}
+
+// ScenarioReport summarizes reachability and minimal grade combinations for a target quarter grade.
+type ScenarioReport struct {
+	TargetGrade      int               `json:"target_grade"`
+	Threshold        float64           `json:"threshold"`
+	RemainingLessons int               `json:"remaining_lessons"`
+	GradeWeight      float64           `json:"grade_weight"`
+	AlreadyReached   bool              `json:"already_reached"`
+	Reachable        bool              `json:"reachable"`
+	MaxPossibleAvg   float64           `json:"max_possible_avg"`
+	Scenarios        []QuarterScenario `json:"scenarios"`
+}
+
+// SubjectStat aggregates weighted grades (in exact hundredths), 30-day drift, anomalies, and quarter targets.
 type SubjectStat struct {
-	Subject      string              `json:"subject"`
-	Count        int                 `json:"count"`
-	WeightedSum  int                 `json:"weighted_sum"`
-	TotalWeight  int                 `json:"total_weight"`
-	Average      float64             `json:"average"`
-	QuarterGrade int                 `json:"quarter_grade"`
-	PersonalGoal int                 `json:"personal_goal,omitempty"` // 0 = unset, or 3..5
-	Min          int                 `json:"min"`
-	Max          int                 `json:"max"`
-	Trend        []int               `json:"trend"`
-	Targets      []TargetRequirement `json:"targets"`
+	Subject        string              `json:"subject"`
+	Count          int                 `json:"count"`
+	WeightedSum    int                 `json:"weighted_sum_100"` // sum(value * weight_100)
+	TotalWeight    int                 `json:"total_weight_100"` // sum(weight_100)
+	Average        float64             `json:"average"`
+	AvgWeight      float64             `json:"avg_weight"`       // mean weight per grade
+	HeavyWeightPct int                 `json:"heavy_weight_pct"` // percentage of weight from marks with weight > 1.0
+	QuarterGrade   int                 `json:"quarter_grade"`
+	PersonalGoal   int                 `json:"personal_goal,omitempty"` // 0 = unset, or 3..5
+	Min            int                 `json:"min"`
+	Max            int                 `json:"max"`
+	Trend          []int               `json:"trend"`
+	Targets        []TargetRequirement `json:"targets"`
+	HasDrift       bool                `json:"has_drift,omitempty"`
+	Recent30dAvg   float64             `json:"recent_30d_avg,omitempty"`
+	PriorAvg       float64             `json:"prior_avg,omitempty"`
+	Drift30d       float64             `json:"drift_30d,omitempty"`
+	Anomalies      []GradeAnomaly      `json:"anomalies,omitempty"`
 }
 
 // QuarterCell holds the aggregated weighted average and rounded grade for one subject in one quarter.
 type QuarterCell struct {
 	Count        int     `json:"count"`
-	WeightedSum  int     `json:"weighted_sum"`
-	TotalWeight  int     `json:"total_weight"`
+	WeightedSum  int     `json:"weighted_sum_100"`
+	TotalWeight  int     `json:"total_weight_100"`
 	Average      float64 `json:"average"`
 	QuarterGrade int     `json:"quarter_grade"` // 0 when no grades exist in this quarter
 }
@@ -64,10 +103,10 @@ type WeeklyPoint struct {
 	Label         string  `json:"label"`    // DD.MM
 	WeekAvg       float64 `json:"week_avg"`
 	CumulativeAvg float64 `json:"cumulative_avg"`
-	WeekSum       int     `json:"week_sum"`
-	WeekWeight    int     `json:"week_weight"`
-	CumSum        int     `json:"cum_sum"`
-	CumWeight     int     `json:"cum_weight"`
+	WeekSum       int     `json:"week_sum_100"`
+	WeekWeight    int     `json:"week_weight_100"`
+	CumSum        int     `json:"cum_sum_100"`
+	CumWeight     int     `json:"cum_weight_100"`
 	GradeCount    int     `json:"grade_count"`
 }
 
@@ -116,28 +155,409 @@ type DashboardSummary struct {
 	ActiveHW      int
 	DoneHW        int
 	OverdueHW     int
-	OverallSum    int
-	OverallWeight int
+	OverallSum    int // weighted_sum_100
+	OverallWeight int // total_weight_100
 	OverallAvg    float64
 	TotalGrades   int
+	DraftGrades   int
 	Distribution  [6]int // counts indexed by grade value 1..5
 	RiskSubjects  []SubjectStat
+	DriftAlerts   []SubjectStat
 	Study         StudySummary
 }
 
 // ExportPayload is the envelope written when exporting a full JSON report.
 type ExportPayload struct {
-	ExportedAt time.Time          `json:"exported_at"`
-	Period     string             `json:"period"`
-	OverallAvg float64            `json:"overall_average"`
-	Stats      []SubjectStat      `json:"subject_stats"`
-	Annual     []AnnualSubjectRow `json:"annual_matrix,omitempty"`
-	Study      StudySummary       `json:"study_summary"`
-	Diary      Diary              `json:"diary"`
+	ExportedAt    time.Time          `json:"exported_at"`
+	Period        string             `json:"period"`
+	IncludeDrafts bool               `json:"include_drafts"`
+	OverallAvg    float64            `json:"overall_average"`
+	Stats         []SubjectStat      `json:"subject_stats"`
+	Annual        []AnnualSubjectRow `json:"annual_matrix,omitempty"`
+	Study         StudySummary       `json:"study_summary"`
+	Diary         Diary              `json:"diary"`
+}
+
+// QuarterGrade computes the resulting quarter mark using exact integer-hundredths thresholds.
+// Works identically for any consistent weight scaling (raw or hundredths).
+func QuarterGrade(weightedSum, totalWeight int, cfg Settings) int {
+	if totalWeight <= 0 {
+		return 0
+	}
+	s100 := weightedSum * 100
+	switch {
+	case s100 >= cfg.ThresholdHundredths(5)*totalWeight:
+		return 5
+	case s100 >= cfg.ThresholdHundredths(4)*totalWeight:
+		return 4
+	case s100 >= cfg.ThresholdHundredths(3)*totalWeight:
+		return 3
+	default:
+		return 2
+	}
+}
+
+// GradesNeededFor computes the minimum count of incomingGrade (with incomingWeight100 in hundredths)
+// required to reach at least threshold100 (in hundredths, e.g. 450 for 4.50).
+func GradesNeededFor(weightedSum100, totalWeight100, threshold100, incomingGrade, incomingWeight100 int) int {
+	if incomingWeight100 <= 0 {
+		incomingWeight100 = 100
+	}
+	if totalWeight100 <= 0 {
+		if incomingGrade*100 >= threshold100 {
+			return 1
+		}
+		return -1
+	}
+	deficit := threshold100*totalWeight100 - weightedSum100*100
+	if deficit <= 0 {
+		return 0
+	}
+	step := incomingWeight100 * (incomingGrade*100 - threshold100)
+	if step <= 0 {
+		return -1
+	}
+	return (deficit + step - 1) / step
+}
+
+// SafetyMarginFor computes how many lower marks (badGrade with badWeight100 in hundredths)
+// can be received while remaining at or above threshold100.
+func SafetyMarginFor(weightedSum100, totalWeight100, threshold100, badGrade, badWeight100 int) int {
+	if totalWeight100 <= 0 {
+		return 0
+	}
+	if badWeight100 <= 0 {
+		badWeight100 = 100
+	}
+	surplus := weightedSum100*100 - threshold100*totalWeight100
+	if surplus < 0 {
+		return 0
+	}
+	loss := badWeight100 * (threshold100 - badGrade*100)
+	if loss <= 0 {
+		return -1
+	}
+	return surplus / loss
+}
+
+// SolveQuarterScenarios computes realistic minimal combinations of grades over remainingLessons
+// (each with weight gradeWeight) that reach threshold100 for targetGrade.
+func SolveQuarterScenarios(weightedSum100, totalWeight100, targetGrade, threshold100, remainingLessons int, gradeWeight float64) ScenarioReport {
+	remainingLessons = max(1, min(20, remainingLessons))
+	w := NormalizeWeight(gradeWeight)
+	w100 := WeightHundredths(w)
+
+	newTotalW := totalWeight100 + remainingLessons*w100
+	maxSum := weightedSum100 + remainingLessons*5*w100
+	maxPossibleAvg := 0.0
+	if newTotalW > 0 {
+		maxPossibleAvg = float64(maxSum) / float64(newTotalW)
+	}
+
+	report := ScenarioReport{
+		TargetGrade:      targetGrade,
+		Threshold:        float64(threshold100) / 100.0,
+		RemainingLessons: remainingLessons,
+		GradeWeight:      w,
+		AlreadyReached:   totalWeight100 > 0 && weightedSum100*100 >= threshold100*totalWeight100,
+		MaxPossibleAvg:   maxPossibleAvg,
+	}
+
+	if maxSum*100 < threshold100*newTotalW {
+		report.Reachable = false
+		return report
+	}
+	report.Reachable = true
+
+	// Compute exact minimum sum S of the remainingLessons integer marks in {2,3,4,5}.
+	deficit := threshold100*newTotalW - weightedSum100*100
+	minS := 0
+	if deficit > 0 {
+		step := w100 * 100
+		minS = (deficit + step - 1) / step
+	}
+	targetS := max(minS, 2*remainingLessons)
+
+	candidates := make([]QuarterScenario, 0)
+	for c2 := 0; c2 <= remainingLessons; c2++ {
+		for c3 := 0; c3 <= remainingLessons-c2; c3++ {
+			for c4 := 0; c4 <= remainingLessons-c2-c3; c4++ {
+				c5 := remainingLessons - c2 - c3 - c4
+				if 5*c5+4*c4+3*c3+2*c2 != targetS {
+					continue
+				}
+				finalSum := weightedSum100 + targetS*w100
+				candidates = append(candidates, QuarterScenario{
+					Count5:   c5,
+					Count4:   c4,
+					Count3:   c3,
+					Count2:   c2,
+					FinalAvg: float64(finalSum) / float64(newTotalW),
+				})
+			}
+		}
+	}
+
+	// Prefer realistic combinations: fewest 2s first, then fewest 3s, then fewest 5s required.
+	slices.SortFunc(candidates, func(a, b QuarterScenario) int {
+		if c := cmp.Compare(a.Count2, b.Count2); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Count3, b.Count3); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Count5, b.Count5)
+	})
+
+	if len(candidates) > 4 {
+		candidates = candidates[:4]
+	}
+	report.Scenarios = candidates
+	return report
+}
+
+func buildTargets(wSum100, wTotal100 int, cfg Settings) []TargetRequirement {
+	targets := make([]TargetRequirement, 0, 3)
+	for _, t := range []int{3, 4, 5} {
+		thr100 := cfg.ThresholdHundredths(t)
+		targets = append(targets, TargetRequirement{
+			TargetGrade: t,
+			Threshold:   float64(thr100) / 100.0,
+			Reached:     wTotal100 > 0 && wSum100*100 >= thr100*wTotal100,
+			NeedBy5:     GradesNeededFor(wSum100, wTotal100, thr100, 5, 100),
+			NeedBy4:     GradesNeededFor(wSum100, wTotal100, thr100, 4, 100),
+			NeedBy3:     GradesNeededFor(wSum100, wTotal100, thr100, 3, 100),
+		})
+	}
+	return targets
+}
+
+// SimulateSubject applies hypothetical grades on top of an existing subject statistic without mutating base.
+func SimulateSubject(base SubjectStat, extra []SimulatedGrade, cfg Settings) SubjectStat {
+	res := base
+	res.Trend = slices.Clone(base.Trend)
+	for _, sg := range extra {
+		w100 := WeightHundredths(sg.Weight)
+		res.WeightedSum += sg.Value * w100
+		res.TotalWeight += w100
+		res.Count++
+		if sg.Value < res.Min || res.Min == 0 {
+			res.Min = sg.Value
+		}
+		if sg.Value > res.Max {
+			res.Max = sg.Value
+		}
+		res.Trend = append(res.Trend, sg.Value)
+	}
+	if len(res.Trend) > 10 {
+		res.Trend = res.Trend[len(res.Trend)-10:]
+	}
+	if res.TotalWeight > 0 {
+		res.Average = float64(res.WeightedSum) / float64(res.TotalWeight)
+	}
+	if res.Count > 0 {
+		res.AvgWeight = (float64(res.TotalWeight) / 100.0) / float64(res.Count)
+	}
+	res.QuarterGrade = QuarterGrade(res.WeightedSum, res.TotalWeight, cfg)
+	res.Targets = buildTargets(res.WeightedSum, res.TotalWeight, cfg)
+	return res
+}
+
+// OverallWeightedTotals returns exact weighted sum and total weight (in hundredths) for the selected quarter.
+func (d *Diary) OverallWeightedTotals(quarter int, includeDrafts bool) (sum100, weight100 int) {
+	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
+		if quarter > 0 && g.Quarter != quarter {
+			continue
+		}
+		w100 := WeightHundredths(g.Weight)
+		sum100 += g.Value * w100
+		weight100 += w100
+	}
+	return sum100, weight100
+}
+
+// OverallAverage computes the weighted arithmetic mean for the selected quarter (0 = all).
+func (d *Diary) OverallAverage(quarter int, includeDrafts bool) float64 {
+	sum100, weight100 := d.OverallWeightedTotals(quarter, includeDrafts)
+	if weight100 == 0 {
+		return 0
+	}
+	return float64(sum100) / float64(weight100)
+}
+
+// GradeDistribution returns grade counts indexed by mark value (1..5).
+func (d *Diary) GradeDistribution(quarter int, includeDrafts bool) [6]int {
+	var dist [6]int
+	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
+		if quarter > 0 && g.Quarter != quarter {
+			continue
+		}
+		if g.Value >= 1 && g.Value <= 5 {
+			dist[g.Value]++
+		}
+	}
+	return dist
+}
+
+// SubjectStats builds per-subject statistics including 30-day drift and anomaly detection.
+func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now time.Time) []SubjectStat {
+	type item struct {
+		grade Grade
+		w100  int
+	}
+	type acc struct {
+		wSum, wTotal, heavyW, count, min, max int
+		items                                 []item
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	grouped := make(map[string]*acc)
+	cutoff30 := now.AddDate(0, 0, -30)
+
+	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
+		if quarter > 0 && g.Quarter != quarter {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
+			continue
+		}
+		w100 := WeightHundredths(g.Weight)
+		a, ok := grouped[g.Subject]
+		if !ok {
+			a = &acc{min: g.Value, max: g.Value}
+			grouped[g.Subject] = a
+		}
+		a.wSum += g.Value * w100
+		a.wTotal += w100
+		if w100 > 100 {
+			a.heavyW += w100
+		}
+		a.count++
+		if g.Value < a.min {
+			a.min = g.Value
+		}
+		if g.Value > a.max {
+			a.max = g.Value
+		}
+		a.items = append(a.items, item{grade: g, w100: w100})
+	}
+
+	stats := make([]SubjectStat, 0, len(grouped))
+	for subj, a := range grouped {
+		slices.SortFunc(a.items, func(x, y item) int {
+			if c := x.grade.Date.Compare(y.grade.Date); c != 0 {
+				return c
+			}
+			return cmp.Compare(x.grade.ID, y.grade.ID)
+		})
+		start := max(0, len(a.items)-8)
+		trend := make([]int, 0, len(a.items)-start)
+		for _, it := range a.items[start:] {
+			trend = append(trend, it.grade.Value)
+		}
+
+		personalGoal := 0
+		if note, ok := d.GetSubjectNote(subj); ok {
+			personalGoal = note.TargetGrade
+		}
+
+		avg := float64(a.wSum) / float64(a.wTotal)
+		heavyPct := 0
+		if a.wTotal > 0 {
+			heavyPct = (a.heavyW * 100) / a.wTotal
+		}
+
+		// Compute 30-day drift (recent <= 30d vs prior > 30d).
+		var recSum, recW, priorSum, priorW int
+		for _, it := range a.items {
+			if !it.grade.Date.Before(cutoff30) {
+				recSum += it.grade.Value * it.w100
+				recW += it.w100
+			} else {
+				priorSum += it.grade.Value * it.w100
+				priorW += it.w100
+			}
+		}
+
+		var hasDrift bool
+		var recentAvg, priorAvg, drift30d float64
+		if recW > 0 {
+			recentAvg = float64(recSum) / float64(recW)
+		}
+		if priorW > 0 {
+			priorAvg = float64(priorSum) / float64(priorW)
+		}
+		if recW > 0 && priorW > 0 {
+			hasDrift = true
+			drift30d = recentAvg - priorAvg
+		}
+
+		// Detect sharp negative anomalies using leave-one-out weighted average comparison.
+		var anomalies []GradeAnomaly
+		if a.count >= 3 {
+			for _, it := range a.items {
+				remW := a.wTotal - it.w100
+				if remW <= 0 {
+					continue
+				}
+				leaveOutAvg := float64(a.wSum-it.grade.Value*it.w100) / float64(remW)
+				diffFromRest := float64(it.grade.Value) - leaveOutAvg
+				impact := avg - leaveOutAvg
+				if diffFromRest <= -1.25 || impact <= -0.35 {
+					anomalies = append(anomalies, GradeAnomaly{
+						GradeID:     it.grade.ID,
+						Value:       it.grade.Value,
+						Weight:      NormalizeWeight(it.grade.Weight),
+						Date:        it.grade.Date.Format("2006-01-02"),
+						Comment:     it.grade.Comment,
+						Impact:      impact,
+						LeaveOutAvg: leaveOutAvg,
+					})
+				}
+			}
+			slices.SortFunc(anomalies, func(x, y GradeAnomaly) int {
+				return cmp.Compare(x.Impact, y.Impact) // most negative impact first
+			})
+		}
+
+		stats = append(stats, SubjectStat{
+			Subject:        subj,
+			Count:          a.count,
+			WeightedSum:    a.wSum,
+			TotalWeight:    a.wTotal,
+			Average:        avg,
+			AvgWeight:      (float64(a.wTotal) / 100.0) / float64(a.count),
+			HeavyWeightPct: heavyPct,
+			QuarterGrade:   QuarterGrade(a.wSum, a.wTotal, d.Settings),
+			PersonalGoal:   personalGoal,
+			Min:            a.min,
+			Max:            a.max,
+			Trend:          trend,
+			Targets:        buildTargets(a.wSum, a.wTotal, d.Settings),
+			HasDrift:       hasDrift,
+			Recent30dAvg:   recentAvg,
+			PriorAvg:       priorAvg,
+			Drift30d:       drift30d,
+			Anomalies:      anomalies,
+		})
+	}
+
+	slices.SortFunc(stats, func(a, b SubjectStat) int {
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	return stats
 }
 
 // AnnualMatrix builds a Q1–Q4 and annual grade matrix for every subject matching query.
-func (d *Diary) AnnualMatrix(query string) []AnnualSubjectRow {
+func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRow {
 	type qAcc struct {
 		count  int
 		wSum   int
@@ -153,6 +573,9 @@ func (d *Diary) AnnualMatrix(query string) []AnnualSubjectRow {
 	grouped := make(map[string]*subjAcc)
 
 	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
 		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
 			continue
 		}
@@ -160,20 +583,17 @@ func (d *Diary) AnnualMatrix(query string) []AnnualSubjectRow {
 		if qi < 0 || qi > 3 {
 			continue
 		}
-		w := g.Weight
-		if w <= 0 {
-			w = 1
-		}
+		w100 := WeightHundredths(g.Weight)
 		acc, ok := grouped[g.Subject]
 		if !ok {
 			acc = &subjAcc{}
 			grouped[g.Subject] = acc
 		}
 		acc.q[qi].count++
-		acc.q[qi].wSum += g.Value * w
-		acc.q[qi].wTotal += w
-		acc.ySum += g.Value * w
-		acc.yTotal += w
+		acc.q[qi].wSum += g.Value * w100
+		acc.q[qi].wTotal += w100
+		acc.ySum += g.Value * w100
+		acc.yTotal += w100
 	}
 
 	rows := make([]AnnualSubjectRow, 0, len(grouped))
@@ -298,242 +718,6 @@ func (d *Diary) StudyHeatmap(now time.Time, weeks int, subject string) StudyHeat
 	return hm
 }
 
-// QuarterGrade computes the resulting quarter mark using exact integer-hundredths thresholds.
-func QuarterGrade(weightedSum, totalWeight int, cfg Settings) int {
-	if totalWeight <= 0 {
-		return 0
-	}
-	s100 := weightedSum * 100
-	switch {
-	case s100 >= cfg.ThresholdHundredths(5)*totalWeight:
-		return 5
-	case s100 >= cfg.ThresholdHundredths(4)*totalWeight:
-		return 4
-	case s100 >= cfg.ThresholdHundredths(3)*totalWeight:
-		return 3
-	default:
-		return 2
-	}
-}
-
-// GradesNeededFor computes the minimum count of incomingGrade (with incomingWeight)
-// required to reach at least threshold100 (in hundredths, e.g. 450 for 4.50).
-func GradesNeededFor(weightedSum, totalWeight, threshold100, incomingGrade, incomingWeight int) int {
-	if incomingWeight <= 0 {
-		incomingWeight = 1
-	}
-	if totalWeight <= 0 {
-		if incomingGrade*100 >= threshold100 {
-			return 1
-		}
-		return -1
-	}
-	deficit := threshold100*totalWeight - weightedSum*100
-	if deficit <= 0 {
-		return 0
-	}
-	step := incomingWeight * (incomingGrade*100 - threshold100)
-	if step <= 0 {
-		return -1
-	}
-	return (deficit + step - 1) / step
-}
-
-// SafetyMarginFor computes how many lower marks (badGrade with badWeight) can be received
-// while remaining at or above threshold100.
-func SafetyMarginFor(weightedSum, totalWeight, threshold100, badGrade, badWeight int) int {
-	if totalWeight <= 0 {
-		return 0
-	}
-	if badWeight <= 0 {
-		badWeight = 1
-	}
-	surplus := weightedSum*100 - threshold100*totalWeight
-	if surplus < 0 {
-		return 0
-	}
-	loss := badWeight * (threshold100 - badGrade*100)
-	if loss <= 0 {
-		return -1
-	}
-	return surplus / loss
-}
-
-func buildTargets(wSum, wTotal int, cfg Settings) []TargetRequirement {
-	targets := make([]TargetRequirement, 0, 3)
-	for _, t := range []int{3, 4, 5} {
-		thr100 := cfg.ThresholdHundredths(t)
-		targets = append(targets, TargetRequirement{
-			TargetGrade: t,
-			Threshold:   float64(thr100) / 100.0,
-			Reached:     wTotal > 0 && wSum*100 >= thr100*wTotal,
-			NeedBy5:     GradesNeededFor(wSum, wTotal, thr100, 5, 1),
-			NeedBy4:     GradesNeededFor(wSum, wTotal, thr100, 4, 1),
-			NeedBy3:     GradesNeededFor(wSum, wTotal, thr100, 3, 1),
-		})
-	}
-	return targets
-}
-
-// SimulateSubject applies hypothetical grades on top of an existing subject statistic without mutating base.
-func SimulateSubject(base SubjectStat, extra []SimulatedGrade, cfg Settings) SubjectStat {
-	res := base
-	res.Trend = slices.Clone(base.Trend)
-	for _, sg := range extra {
-		w := sg.Weight
-		if w <= 0 {
-			w = 1
-		}
-		res.WeightedSum += sg.Value * w
-		res.TotalWeight += w
-		res.Count++
-		if sg.Value < res.Min || res.Min == 0 {
-			res.Min = sg.Value
-		}
-		if sg.Value > res.Max {
-			res.Max = sg.Value
-		}
-		res.Trend = append(res.Trend, sg.Value)
-	}
-	if len(res.Trend) > 10 {
-		res.Trend = res.Trend[len(res.Trend)-10:]
-	}
-	if res.TotalWeight > 0 {
-		res.Average = float64(res.WeightedSum) / float64(res.TotalWeight)
-	}
-	res.QuarterGrade = QuarterGrade(res.WeightedSum, res.TotalWeight, cfg)
-	res.Targets = buildTargets(res.WeightedSum, res.TotalWeight, cfg)
-	return res
-}
-
-// OverallWeightedTotals returns exact weighted sum and total weight for the selected quarter (0 = all).
-func (d *Diary) OverallWeightedTotals(quarter int) (sum, weight int) {
-	for _, g := range d.Grades {
-		if quarter > 0 && g.Quarter != quarter {
-			continue
-		}
-		w := g.Weight
-		if w <= 0 {
-			w = 1
-		}
-		sum += g.Value * w
-		weight += w
-	}
-	return sum, weight
-}
-
-// OverallAverage computes the weighted arithmetic mean for the selected quarter (0 = all).
-func (d *Diary) OverallAverage(quarter int) float64 {
-	sum, weight := d.OverallWeightedTotals(quarter)
-	if weight == 0 {
-		return 0
-	}
-	return float64(sum) / float64(weight)
-}
-
-// GradeDistribution returns grade counts indexed by mark value (1..5).
-func (d *Diary) GradeDistribution(quarter int) [6]int {
-	var dist [6]int
-	for _, g := range d.Grades {
-		if quarter > 0 && g.Quarter != quarter {
-			continue
-		}
-		if g.Value >= 1 && g.Value <= 5 {
-			dist[g.Value]++
-		}
-	}
-	return dist
-}
-
-// SubjectStats builds per-subject statistics sorted alphabetically by subject name.
-func (d *Diary) SubjectStats(quarter int, query string) []SubjectStat {
-	type timedGrade struct {
-		date  time.Time
-		id    int
-		value int
-	}
-	type acc struct {
-		wSum, wTotal, count, min, max int
-		items                         []timedGrade
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	grouped := make(map[string]*acc)
-
-	for _, g := range d.Grades {
-		if quarter > 0 && g.Quarter != quarter {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
-			continue
-		}
-		w := g.Weight
-		if w <= 0 {
-			w = 1
-		}
-		a, ok := grouped[g.Subject]
-		if !ok {
-			grouped[g.Subject] = &acc{
-				wSum:   g.Value * w,
-				wTotal: w,
-				count:  1,
-				min:    g.Value,
-				max:    g.Value,
-				items:  []timedGrade{{date: g.Date, id: g.ID, value: g.Value}},
-			}
-			continue
-		}
-		a.wSum += g.Value * w
-		a.wTotal += w
-		a.count++
-		if g.Value < a.min {
-			a.min = g.Value
-		}
-		if g.Value > a.max {
-			a.max = g.Value
-		}
-		a.items = append(a.items, timedGrade{date: g.Date, id: g.ID, value: g.Value})
-	}
-
-	stats := make([]SubjectStat, 0, len(grouped))
-	for subj, a := range grouped {
-		slices.SortFunc(a.items, func(x, y timedGrade) int {
-			if c := x.date.Compare(y.date); c != 0 {
-				return c
-			}
-			return cmp.Compare(x.id, y.id)
-		})
-		start := max(0, len(a.items)-8)
-		trend := make([]int, 0, len(a.items)-start)
-		for _, it := range a.items[start:] {
-			trend = append(trend, it.value)
-		}
-
-		personalGoal := 0
-		if note, ok := d.GetSubjectNote(subj); ok {
-			personalGoal = note.TargetGrade
-		}
-
-		stats = append(stats, SubjectStat{
-			Subject:      subj,
-			Count:        a.count,
-			WeightedSum:  a.wSum,
-			TotalWeight:  a.wTotal,
-			Average:      float64(a.wSum) / float64(a.wTotal),
-			QuarterGrade: QuarterGrade(a.wSum, a.wTotal, d.Settings),
-			PersonalGoal: personalGoal,
-			Min:          a.min,
-			Max:          a.max,
-			Trend:        trend,
-			Targets:      buildTargets(a.wSum, a.wTotal, d.Settings),
-		})
-	}
-
-	slices.SortFunc(stats, func(a, b SubjectStat) int {
-		return cmp.Compare(a.Subject, b.Subject)
-	})
-	return stats
-}
-
 func mondayOfWeek(t time.Time) time.Time {
 	local := t.In(time.Local)
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
@@ -546,7 +730,7 @@ func mondayOfWeek(t time.Time) time.Time {
 
 // WeeklyAverages groups grades into Monday–Sunday buckets.
 // Passing an empty subject computes the overall average trend across all subjects.
-func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int) []WeeklyPoint {
+func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int, includeDrafts bool) []WeeklyPoint {
 	type bucket struct {
 		monday time.Time
 		wSum   int
@@ -556,25 +740,25 @@ func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int) []Week
 
 	buckets := make(map[string]*bucket)
 	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
 		if quarter > 0 && g.Quarter != quarter {
 			continue
 		}
 		if subject != "" && g.Subject != subject {
 			continue
 		}
-		w := g.Weight
-		if w <= 0 {
-			w = 1
-		}
+		w100 := WeightHundredths(g.Weight)
 		mon := mondayOfWeek(g.Date)
 		key := mon.Format("2006-01-02")
 		b, ok := buckets[key]
 		if !ok {
-			buckets[key] = &bucket{monday: mon, wSum: g.Value * w, wTotal: w, count: 1}
+			buckets[key] = &bucket{monday: mon, wSum: g.Value * w100, wTotal: w100, count: 1}
 			continue
 		}
-		b.wSum += g.Value * w
-		b.wTotal += w
+		b.wSum += g.Value * w100
+		b.wTotal += w100
 		b.count++
 	}
 
@@ -674,14 +858,14 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 	return summary
 }
 
-// Dashboard builds the overview summary for the given quarter and timestamp.
-func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
+// Dashboard builds the overview summary for the given quarter, timestamp, and draft preview mode.
+func (d *Diary) Dashboard(quarter int, now time.Time, includeDrafts bool) DashboardSummary {
 	dayIdx := int(now.Weekday()) - 1
 	if dayIdx < 0 || dayIdx >= WeekdayCount {
 		dayIdx = -1
 	}
 
-	wSum, wTotal := d.OverallWeightedTotals(quarter)
+	wSum, wTotal := d.OverallWeightedTotals(quarter, includeDrafts)
 	avg := 0.0
 	if wTotal > 0 {
 		avg = float64(wSum) / float64(wTotal)
@@ -693,7 +877,8 @@ func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 		OverallSum:    wSum,
 		OverallWeight: wTotal,
 		OverallAvg:    avg,
-		Distribution:  d.GradeDistribution(quarter),
+		DraftGrades:   d.DraftGradeCount(quarter),
+		Distribution:  d.GradeDistribution(quarter, includeDrafts),
 		UpcomingExams: d.FilterExams("", true, now),
 		Study:         d.StudyAnalytics(now),
 	}
@@ -702,6 +887,9 @@ func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 	}
 
 	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
 		if quarter == 0 || g.Quarter == quarter {
 			summary.TotalGrades++
 		}
@@ -722,7 +910,10 @@ func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 		}
 	}
 
-	for _, st := range d.SubjectStats(quarter, "") {
+	for _, st := range d.SubjectStats(quarter, "", includeDrafts, now) {
+		if (st.HasDrift && st.Drift30d <= -0.30) || len(st.Anomalies) > 0 {
+			summary.DriftAlerts = append(summary.DriftAlerts, st)
+		}
 		if st.QuarterGrade <= 3 {
 			summary.RiskSubjects = append(summary.RiskSubjects, st)
 			continue

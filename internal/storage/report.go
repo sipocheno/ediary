@@ -15,7 +15,7 @@ import (
 )
 
 // Export atomically writes a localized report in JSON (.json), Markdown (.md), CSV (.csv), or iCalendar (.ics).
-func Export(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) (string, error) {
+func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
 		filename = fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05"))
@@ -28,9 +28,9 @@ func Export(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) (str
 
 	switch ext {
 	case ".json":
-		return filename, exportJSON(d, quarter, filename, tr)
+		return filename, exportJSON(d, quarter, filename, includeDrafts, tr)
 	case ".md":
-		return filename, exportMarkdown(d, quarter, filename, tr)
+		return filename, exportMarkdown(d, quarter, filename, includeDrafts, tr)
 	case ".csv":
 		return filename, exportCSV(d, quarter, filename, tr)
 	case ".ics":
@@ -40,16 +40,17 @@ func Export(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) (str
 	}
 }
 
-func exportJSON(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) error {
+func exportJSON(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) error {
 	now := time.Now()
 	payload := domain.ExportPayload{
-		ExportedAt: now,
-		Period:     tr.QuarterLabel(quarter),
-		OverallAvg: d.OverallAverage(quarter),
-		Stats:      d.SubjectStats(quarter, ""),
-		Annual:     d.AnnualMatrix(""),
-		Study:      d.StudyAnalytics(now),
-		Diary:      *d,
+		ExportedAt:    now,
+		Period:        tr.QuarterLabel(quarter),
+		IncludeDrafts: includeDrafts,
+		OverallAvg:    d.OverallAverage(quarter, includeDrafts),
+		Stats:         d.SubjectStats(quarter, "", includeDrafts, now),
+		Annual:        d.AnnualMatrix("", includeDrafts),
+		Study:         d.StudyAnalytics(now),
+		Diary:         *d,
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -58,35 +59,45 @@ func exportJSON(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) 
 	return writeFileAtomic(filename, data)
 }
 
-func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) error {
+func exportMarkdown(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) error {
 	var b strings.Builder
 	now := time.Now()
-	stats := d.SubjectStats(quarter, "")
+	stats := d.SubjectStats(quarter, "", includeDrafts, now)
+
+	draftsState := tr.ReportDraftsExcl
+	if includeDrafts {
+		draftsState = tr.ReportDraftsIncl
+	}
 
 	fmt.Fprintf(&b, tr.ReportTitleFmt, d.Owner)
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.PeriodLabel, tr.QuarterLabel(quarter))
-	fmt.Fprintf(&b, "- **%s:** %.2f\n", tr.ReportOverallAvg, d.OverallAverage(quarter))
+	fmt.Fprintf(&b, "- **%s:** %.2f\n", tr.ReportOverallAvg, d.OverallAverage(quarter, includeDrafts))
 	fmt.Fprintf(&b, "- **%s:** %.2f / %.2f / %.2f\n", tr.ReportThresholds, d.Settings.Threshold3, d.Settings.Threshold4, d.Settings.Threshold5)
+	fmt.Fprintf(&b, "- **%s:** %s\n", tr.ReportDraftsMode, draftsState)
 	fmt.Fprintf(&b, "- **%s:** %s\n\n", tr.GeneratedLabel, now.Format("2006-01-02 15:04"))
 
 	b.WriteString(tr.ReportStatsSec)
-	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
-		tr.ColSubject, tr.ColGrade, tr.ColAvg, tr.ColFinal,
+	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		tr.ColSubject, tr.ColGrade, tr.ColAvg, tr.ColFinal, tr.ColDrift,
 		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold3),
 		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold4),
 		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold5),
 	)
-	b.WriteString("|---|---:|---:|---:|---|---|---|\n")
+	b.WriteString("|---|---:|---:|---:|---:|---|---|---|\n")
 
 	for _, s := range stats {
-		fmt.Fprintf(&b, "| %s | %d | %.2f | %d | %s | %s | %s |\n",
-			s.Subject, s.Count, s.Average, s.QuarterGrade,
+		driftStr := "—"
+		if s.HasDrift {
+			driftStr = fmt.Sprintf("%+.2f", s.Drift30d)
+		}
+		fmt.Fprintf(&b, "| %s | %d | %.2f | %d | %s | %s | %s | %s |\n",
+			s.Subject, s.Count, s.Average, s.QuarterGrade, driftStr,
 			formatMDTarget(s.Targets[0], tr), formatMDTarget(s.Targets[1], tr), formatMDTarget(s.Targets[2], tr),
 		)
 	}
 
 	if quarter == 0 {
-		matrix := d.AnnualMatrix("")
+		matrix := d.AnnualMatrix("", includeDrafts)
 		if len(matrix) > 0 {
 			b.WriteString(tr.ReportAnnualSec)
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
@@ -113,15 +124,48 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catal
 		}
 	}
 
+	// 30-day drift & anomaly detection section.
+	var flagged []domain.SubjectStat
+	for _, s := range stats {
+		if (s.HasDrift && (s.Drift30d <= -0.30 || s.Drift30d >= 0.30)) || len(s.Anomalies) > 0 {
+			flagged = append(flagged, s)
+		}
+	}
+	if len(flagged) > 0 {
+		b.WriteString(tr.ReportDriftSec)
+		for _, s := range flagged {
+			var details []string
+			if s.HasDrift {
+				details = append(details, fmt.Sprintf(tr.WeightProfileFmt, s.Drift30d, s.Recent30dAvg, s.PriorAvg))
+			}
+			if len(s.Anomalies) > 0 {
+				worst := s.Anomalies[0]
+				details = append(details, fmt.Sprintf(tr.AnomalyTagFmt, len(s.Anomalies), worst.Value, domain.FormatWeight(worst.Weight), worst.Date, worst.Impact))
+			}
+			fmt.Fprintf(&b, "- **%s:** %s\n", s.Subject, strings.Join(details, " • "))
+		}
+	}
+
+	// Calculation formulas reference section.
+	b.WriteString(tr.ReportFormulaSec)
+	b.WriteString(tr.ReportFormulaIntro)
+	b.WriteString(tr.ReportFormulaAvg)
+	fmt.Fprintf(&b, tr.ReportFormulaRound, d.Settings.Threshold5, d.Settings.Threshold4, d.Settings.Threshold3)
+	b.WriteString(tr.ReportFormulaNeeded)
+
 	grades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
 	if len(grades) > 0 {
 		b.WriteString(tr.ReportGradesSec)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment)
-		b.WriteString("|---|---:|---|---:|---:|---|\n")
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColDraft, tr.ColComment)
+		b.WriteString("|---|---:|---|---:|---:|---|---|\n")
 		for _, g := range grades {
-			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%d | %s |\n",
-				g.Date.Format("2006-01-02"), g.Quarter, g.Subject, g.Value, g.Weight, g.Comment)
+			draftMark := tr.NoWord
+			if g.Draft {
+				draftMark = tr.YesWord
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s |\n",
+				g.Date.Format("2006-01-02"), g.Quarter, g.Subject, g.Value, domain.FormatWeight(g.Weight), draftMark, g.Comment)
 		}
 	}
 
@@ -195,17 +239,22 @@ func exportCSV(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) e
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment}); err != nil {
+	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft}); err != nil {
 		return err
 	}
 	for _, g := range d.FilterGrades(quarter, "", domain.SortByDateDesc) {
+		draftStr := tr.NoWord
+		if g.Draft {
+			draftStr = tr.YesWord
+		}
 		row := []string{
 			g.Date.Format("2006-01-02"),
 			strconv.Itoa(g.Quarter),
 			g.Subject,
 			strconv.Itoa(g.Value),
-			strconv.Itoa(g.Weight),
+			domain.FormatWeight(g.Weight),
 			g.Comment,
+			draftStr,
 		}
 		if err := w.Write(row); err != nil {
 			return err
@@ -332,9 +381,9 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 }
 
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
-func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, tr i18n.Catalog) string {
+func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDrafts bool, tr i18n.Catalog) string {
 	var b strings.Builder
-	dash := d.Dashboard(quarter, now)
+	dash := d.Dashboard(quarter, now, includeDrafts)
 
 	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, tr.QuarterLabel(quarter))
 	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveHW, dash.OverdueHW)
@@ -382,7 +431,23 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, tr i18n.C
 		b.WriteByte('\n')
 	}
 
-	stats := d.SubjectStats(quarter, "")
+	if len(dash.DriftAlerts) > 0 {
+		fmt.Fprintf(&b, "%s:\n", tr.DashDriftSec)
+		for _, st := range dash.DriftAlerts {
+			var parts []string
+			if st.HasDrift {
+				parts = append(parts, fmt.Sprintf(tr.WeightProfileFmt, st.Drift30d, st.Recent30dAvg, st.PriorAvg))
+			}
+			if len(st.Anomalies) > 0 {
+				w := st.Anomalies[0]
+				parts = append(parts, fmt.Sprintf(tr.AnomalyTagFmt, len(st.Anomalies), w.Value, domain.FormatWeight(w.Weight), w.Date, w.Impact))
+			}
+			fmt.Fprintf(&b, "  ! %-16s  %s\n", st.Subject, strings.Join(parts, " • "))
+		}
+		b.WriteByte('\n')
+	}
+
+	stats := d.SubjectStats(quarter, "", includeDrafts, now)
 	if len(stats) > 0 {
 		b.WriteString(tr.SummaryStats)
 		for _, s := range stats {

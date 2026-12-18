@@ -75,20 +75,26 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
 	val := newTextInput(m.tr.PhGrade, 1, w, dark)
-	weight := newTextInput(m.tr.PhWeight, 1, w, dark)
+	weight := newTextInput(m.tr.PhWeight, 5, w, dark)
 	quarter := newTextInput(m.tr.PhQuarter, 1, w, dark)
 	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
 	comm := newTextInput(m.tr.PhComment, 80, w, dark)
+	draftIn := newTextInput(m.tr.PhDraft, 5, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditGrade
 		m.editID = existing.ID
 		subj.SetValue(existing.Subject)
 		val.SetValue(strconv.Itoa(existing.Value))
-		weight.SetValue(strconv.Itoa(existing.Weight))
+		weight.SetValue(domain.FormatWeight(existing.Weight))
 		quarter.SetValue(strconv.Itoa(existing.Quarter))
 		dateIn.SetValue(existing.Date.Format("2006-01-02"))
 		comm.SetValue(existing.Comment)
+		if existing.Draft {
+			draftIn.SetValue(m.tr.YesWord)
+		} else {
+			draftIn.SetValue(m.tr.NoWord)
+		}
 	} else {
 		m.mode = modeAddGrade
 		m.editID = 0
@@ -99,10 +105,11 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 		}
 		quarter.SetValue(strconv.Itoa(defaultQ))
 		dateIn.SetValue(time.Now().Format("2006-01-02"))
+		draftIn.SetValue(m.tr.NoWord)
 	}
 
 	cmd := subj.Focus()
-	m.inputs = []textinput.Model{subj, val, weight, quarter, dateIn, comm}
+	m.inputs = []textinput.Model{subj, val, weight, quarter, dateIn, comm, draftIn}
 	return m, cmd
 }
 
@@ -361,10 +368,10 @@ func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func parseYesNo(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
-	return s == "yes" || s == "y" || s == "да" || s == "д" || s == "1" || s == "!" || s == "+" || s == "true"
+	return s == "yes" || s == "y" || s == "да" || s == "д" || s == "1" || s == "!" || s == "+" || s == "~" || s == "true"
 }
 
-func parseThreshold(s string) (float64, error) {
+func parseDecimal(s string) (float64, error) {
 	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
 	return strconv.ParseFloat(s, 64)
 }
@@ -374,10 +381,11 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 	case modeAddGrade, modeEditGrade:
 		subject := strings.TrimSpace(m.inputs[0].Value())
 		val, errVal := strconv.Atoi(strings.TrimSpace(m.inputs[1].Value()))
-		weight, errW := strconv.Atoi(strings.TrimSpace(m.inputs[2].Value()))
+		weight, errW := parseDecimal(m.inputs[2].Value())
 		quarter, errQ := strconv.Atoi(strings.TrimSpace(m.inputs[3].Value()))
 		dateStr := strings.TrimSpace(m.inputs[4].Value())
 		comment := strings.TrimSpace(m.inputs[5].Value())
+		draft := parseYesNo(m.inputs[6].Value())
 
 		if subject == "" {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
@@ -387,7 +395,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			m.setStatus(m.tr.ErrGradeRange, true)
 			return m, m.focusField(1)
 		}
-		if errW != nil || weight < 1 || weight > 3 {
+		if errW != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
 			m.setStatus(m.tr.ErrWeightRange, true)
 			return m, m.focusField(2)
 		}
@@ -410,12 +418,12 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		if m.mode == modeEditGrade {
 			targetID = m.editID
 			m.commitMutation(func() {
-				m.diary.UpdateGradeByID(targetID, subject, val, weight, quarter, comment, gradeDate)
+				m.diary.UpdateGradeByID(targetID, subject, val, weight, quarter, comment, gradeDate, draft)
 			}, m.tr.StatusGradeUpdated)
 		} else {
 			m.commitMutation(func() {
-				targetID = m.diary.AddGrade(subject, val, weight, quarter, comment, gradeDate)
-			}, fmt.Sprintf(m.tr.StatusGradeAdded, val, weight, subject))
+				targetID = m.diary.AddGrade(subject, val, weight, quarter, comment, gradeDate, draft)
+			}, fmt.Sprintf(m.tr.StatusGradeAdded, val, domain.FormatWeight(weight), subject))
 		}
 		m.selectGradeByID(targetID)
 		m.mode = modeNormal
@@ -579,9 +587,9 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 	case modeEditSettings:
 		owner := strings.TrimSpace(m.inputs[0].Value())
-		t3, err3 := parseThreshold(m.inputs[1].Value())
-		t4, err4 := parseThreshold(m.inputs[2].Value())
-		t5, err5 := parseThreshold(m.inputs[3].Value())
+		t3, err3 := parseDecimal(m.inputs[1].Value())
+		t4, err4 := parseDecimal(m.inputs[2].Value())
+		t5, err5 := parseDecimal(m.inputs[3].Value())
 
 		if owner == "" {
 			m.setStatus(m.tr.ErrOwnerEmpty, true)
@@ -618,7 +626,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		m.mode = modeNormal
 
 	case modeExport:
-		outFile, err := storage.Export(m.diary, m.quarterFilter, m.inputs[0].Value(), m.tr)
+		outFile, err := storage.Export(m.diary, m.quarterFilter, m.inputs[0].Value(), m.includeDrafts, m.tr)
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusExportErr, err), true)
 			return m, m.focusField(0)
@@ -640,7 +648,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			}
 			m.commitMutation(func() {
 				for _, g := range grades {
-					m.diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date)
+					m.diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date, g.Draft)
 				}
 			}, msg)
 			m.mode = modeNormal
@@ -670,10 +678,10 @@ func (m Model) renderModal() string {
 	switch m.mode {
 	case modeAddGrade:
 		title = m.tr.ModalAddGrade
-		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment}
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft}
 	case modeEditGrade:
 		title = m.tr.ModalEditGrade
-		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment}
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft}
 	case modeAddHW:
 		title = m.tr.ModalAddHW
 		labels = []string{m.tr.LblSubject, m.tr.LblTask, m.tr.LblDueDate, m.tr.LblPriority}

@@ -4,11 +4,16 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const WeekdayCount = 6 // Monday (0) through Saturday (5)
+const (
+	WeekdayCount = 6 // Monday (0) through Saturday (5)
+	MinWeight    = 0.1
+	MaxWeight    = 10.0
+)
 
 // GradeSortMode determines the ordering of grades in the grades table.
 type GradeSortMode int
@@ -19,6 +24,24 @@ const (
 	SortByValueDesc
 	SortByWeightDesc
 )
+
+// NormalizeWeight clamps invalid weights to 1.0 and rounds to two decimal places.
+func NormalizeWeight(w float64) float64 {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w < MinWeight || w > MaxWeight {
+		return 1.0
+	}
+	return math.Round(w*100) / 100
+}
+
+// WeightHundredths converts a grade weight (e.g. 0.5 -> 50, 1.5 -> 150) for exact integer arithmetic.
+func WeightHundredths(w float64) int {
+	return int(math.Round(NormalizeWeight(w) * 100))
+}
+
+// FormatWeight renders a grade weight concisely (1.0 -> "1", 0.5 -> "0.5", 1.5 -> "1.5").
+func FormatWeight(w float64) string {
+	return strconv.FormatFloat(NormalizeWeight(w), 'f', -1, 64)
+}
 
 // Settings stores user-configurable preferences and rounding thresholds.
 type Settings struct {
@@ -103,14 +126,15 @@ func (s *Settings) Normalize() {
 	}
 }
 
-// Grade represents a single weighted academic mark.
+// Grade represents a single weighted academic mark (official or draft/forecast).
 type Grade struct {
 	ID      int       `json:"id"`
 	Subject string    `json:"subject"`
 	Value   int       `json:"value"`   // 1..5
-	Weight  int       `json:"weight"`  // 1..3
+	Weight  float64   `json:"weight"`  // 0.1..10.0 (e.g. 0.5, 1, 1.5, 2, 3)
 	Quarter int       `json:"quarter"` // 1..4
 	Comment string    `json:"comment,omitempty"`
+	Draft   bool      `json:"draft,omitempty"` // true = forecast/draft excluded from official stats by default
 	Date    time.Time `json:"date"`
 }
 
@@ -183,10 +207,12 @@ type Diary struct {
 	StudySessions []StudySession `json:"study_sessions,omitempty"`
 }
 
-// NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru"),
+// including fractional weights, a forecast draft grade, and >30d history for drift analytics.
 func NewDemoDiary(lang string) *Diary {
 	now := time.Now()
 	q := DefaultQuarter(now)
+	prevQ := max(1, q-1)
 	cfg := DefaultSettings()
 	cfg.Language = lang
 	cfg.Normalize()
@@ -196,26 +222,29 @@ func NewDemoDiary(lang string) *Diary {
 			Owner:         "Ученик",
 			Settings:      cfg,
 			UpdatedAt:     now,
-			NextGradeID:   11,
+			NextGradeID:   14,
 			NextHWID:      4,
 			NextLessonID:  13,
 			NextExamID:    4,
 			NextSessionID: 15,
 			Grades: []Grade{
-				{ID: 1, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
-				{ID: 2, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
-				{ID: 3, Subject: "Математика", Value: 5, Weight: 2, Quarter: q, Comment: "Контрольная работа", Date: now.AddDate(0, 0, -9)},
-				{ID: 4, Subject: "Математика", Value: 5, Weight: 1, Quarter: q, Comment: "Ответ у доски", Date: now.AddDate(0, 0, -1)},
-				{ID: 5, Subject: "Информатика", Value: 4, Weight: 1, Quarter: q, Comment: "Алгоритмы", Date: now.AddDate(0, 0, -19)},
-				{ID: 6, Subject: "Информатика", Value: 5, Weight: 2, Quarter: q, Comment: "Практика по Go", Date: now.AddDate(0, 0, -4)},
-				{ID: 7, Subject: "Физика", Value: 3, Weight: 1, Quarter: q, Comment: "Опрос", Date: now.AddDate(0, 0, -15)},
-				{ID: 8, Subject: "Физика", Value: 4, Weight: 1, Quarter: q, Comment: "Лабораторная", Date: now.AddDate(0, 0, -7)},
-				{ID: 9, Subject: "Физика", Value: 5, Weight: 1, Quarter: q, Comment: "Задачи", Date: now.AddDate(0, 0, -1)},
-				{ID: 10, Subject: "Русский язык", Value: 3, Weight: 2, Quarter: q, Comment: "Диктант", Date: now.AddDate(0, 0, -10)},
+				{ID: 1, Subject: "Математика", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Входная работа", Date: now.AddDate(0, 0, -44)},
+				{ID: 2, Subject: "Математика", Value: 4, Weight: 0.5, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
+				{ID: 3, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
+				{ID: 4, Subject: "Математика", Value: 5, Weight: 2, Quarter: q, Comment: "Контрольная работа", Date: now.AddDate(0, 0, -9)},
+				{ID: 5, Subject: "Математика", Value: 5, Weight: 1, Quarter: q, Comment: "Ответ у доски", Date: now.AddDate(0, 0, -1)},
+				{ID: 6, Subject: "Информатика", Value: 4, Weight: 1, Quarter: q, Comment: "Алгоритмы", Date: now.AddDate(0, 0, -19)},
+				{ID: 7, Subject: "Информатика", Value: 5, Weight: 2, Quarter: q, Comment: "Практика по Go", Date: now.AddDate(0, 0, -4)},
+				{ID: 8, Subject: "Физика", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Механика", Date: now.AddDate(0, 0, -41)},
+				{ID: 9, Subject: "Физика", Value: 3, Weight: 1.5, Quarter: q, Comment: "Проверочная", Date: now.AddDate(0, 0, -15)},
+				{ID: 10, Subject: "Физика", Value: 4, Weight: 1, Quarter: q, Comment: "Лабораторная", Date: now.AddDate(0, 0, -7)},
+				{ID: 11, Subject: "Физика", Value: 5, Weight: 2, Quarter: q, Comment: "Прогноз за зачет", Draft: true, Date: now},
+				{ID: 12, Subject: "Русский язык", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Изложение", Date: now.AddDate(0, 0, -38)},
+				{ID: 13, Subject: "Русский язык", Value: 3, Weight: 2, Quarter: q, Comment: "Диктант", Date: now.AddDate(0, 0, -10)},
 			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.4", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.6", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -238,7 +267,7 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 3, Subject: "Информатика", Title: "Итоговая работа за четверть", Kind: "Экзамен", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Графы и ДП", Prepared: false, Created: now},
 			},
 			Notes: []SubjectNote{
-				{Subject: "Математика", Teacher: "Иванова Е.В.", TargetGrade: 5, Notes: "Контрольные имеют вес ×2, порог пятерки 4.50", UpdatedAt: now},
+				{Subject: "Математика", Teacher: "Иванова Е.В.", TargetGrade: 5, Notes: "Контрольные имеют вес ×2, домашние ×0.5", UpdatedAt: now},
 				{Subject: "Физика", Teacher: "Петров А.С.", TargetGrade: 5, Notes: "Добирать баллы на задачах и лабораторных", UpdatedAt: now},
 			},
 			StudySessions: []StudySession{
@@ -264,26 +293,29 @@ func NewDemoDiary(lang string) *Diary {
 		Owner:         "Student",
 		Settings:      cfg,
 		UpdatedAt:     now,
-		NextGradeID:   11,
+		NextGradeID:   14,
 		NextHWID:      4,
 		NextLessonID:  13,
 		NextExamID:    4,
 		NextSessionID: 15,
 		Grades: []Grade{
-			{ID: 1, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
-			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
-			{ID: 3, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: q, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
-			{ID: 4, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: q, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
-			{ID: 5, Subject: "Computer Science", Value: 4, Weight: 1, Quarter: q, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
-			{ID: 6, Subject: "Computer Science", Value: 5, Weight: 2, Quarter: q, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
-			{ID: 7, Subject: "Physics", Value: 3, Weight: 1, Quarter: q, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
-			{ID: 8, Subject: "Physics", Value: 4, Weight: 1, Quarter: q, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
-			{ID: 9, Subject: "Physics", Value: 5, Weight: 1, Quarter: q, Comment: "Problem set", Date: now.AddDate(0, 0, -1)},
-			{ID: 10, Subject: "Literature", Value: 3, Weight: 2, Quarter: q, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
+			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Baseline test", Date: now.AddDate(0, 0, -44)},
+			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 0.5, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
+			{ID: 3, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
+			{ID: 4, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: q, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
+			{ID: 5, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: q, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
+			{ID: 6, Subject: "Computer Science", Value: 4, Weight: 1, Quarter: q, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
+			{ID: 7, Subject: "Computer Science", Value: 5, Weight: 2, Quarter: q, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
+			{ID: 8, Subject: "Physics", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Mechanics", Date: now.AddDate(0, 0, -41)},
+			{ID: 9, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: q, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
+			{ID: 10, Subject: "Physics", Value: 4, Weight: 1, Quarter: q, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
+			{ID: 11, Subject: "Physics", Value: 5, Weight: 2, Quarter: q, Comment: "Forecast exam", Draft: true, Date: now},
+			{ID: 12, Subject: "Literature", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
+			{ID: 13, Subject: "Literature", Value: 3, Weight: 2, Quarter: q, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
 		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.4 heatmap", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.6 analytics", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
@@ -306,7 +338,7 @@ func NewDemoDiary(lang string) *Diary {
 			{ID: 3, Subject: "Computer Science", Title: "Quarter final exam", Kind: "Exam", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Graphs and dynamic programming", Prepared: false, Created: now},
 		},
 		Notes: []SubjectNote{
-			{Subject: "Mathematics", Teacher: "Dr. Smith", TargetGrade: 5, Notes: "Unit tests carry ×2 weight; keep weekly practice steady", UpdatedAt: now},
+			{Subject: "Mathematics", Teacher: "Dr. Smith", TargetGrade: 5, Notes: "Unit tests carry ×2 weight, homework ×0.5", UpdatedAt: now},
 			{Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on lab reports and problem sets", UpdatedAt: now},
 		},
 		StudySessions: []StudySession{
@@ -343,7 +375,7 @@ func (d *Diary) Clone() *Diary {
 	return &cp
 }
 
-// Normalize repairs missing defaults, trims subject names, and fixes ID counters after loading data.
+// Normalize repairs missing defaults, trims subject names, normalizes weights, and fixes ID counters.
 func (d *Diary) Normalize() {
 	d.Settings.Normalize()
 	if strings.TrimSpace(d.Owner) == "" {
@@ -359,9 +391,7 @@ func (d *Diary) Normalize() {
 	}
 	for i := range d.Grades {
 		d.Grades[i].Subject = strings.TrimSpace(d.Grades[i].Subject)
-		if d.Grades[i].Weight < 1 || d.Grades[i].Weight > 3 {
-			d.Grades[i].Weight = 1
-		}
+		d.Grades[i].Weight = NormalizeWeight(d.Grades[i].Weight)
 		if d.Grades[i].Quarter < 1 || d.Grades[i].Quarter > 4 {
 			d.Grades[i].Quarter = 1
 		}
@@ -495,6 +525,21 @@ func (d *Diary) UniqueSubjects() []string {
 	}
 	slices.Sort(res)
 	return res
+}
+
+// DraftGradeCount returns the number of forecast/draft grades in the given quarter (0 = all).
+func (d *Diary) DraftGradeCount(quarter int) int {
+	count := 0
+	for _, g := range d.Grades {
+		if !g.Draft {
+			continue
+		}
+		if quarter > 0 && g.Quarter != quarter {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 // RenameSubject renames a subject across grades, homework, exams, schedule, notes, and focus sessions.
@@ -699,7 +744,7 @@ func (d *Diary) RecentStudySessions(query string) []StudySession {
 	return res
 }
 
-func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment string, date time.Time) int {
+func (d *Diary) AddGrade(subject string, value int, weight float64, quarter int, comment string, date time.Time, draft bool) int {
 	if d.NextGradeID <= 0 {
 		d.NextGradeID = 1
 	}
@@ -711,9 +756,10 @@ func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment str
 		ID:      id,
 		Subject: strings.TrimSpace(subject),
 		Value:   value,
-		Weight:  weight,
+		Weight:  NormalizeWeight(weight),
 		Quarter: quarter,
 		Comment: comment,
+		Draft:   draft,
 		Date:    date,
 	})
 	d.NextGradeID++
@@ -721,17 +767,30 @@ func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment str
 	return id
 }
 
-func (d *Diary) UpdateGradeByID(id int, subject string, value, weight, quarter int, comment string, date time.Time) bool {
+func (d *Diary) UpdateGradeByID(id int, subject string, value int, weight float64, quarter int, comment string, date time.Time, draft bool) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades[i].Subject = strings.TrimSpace(subject)
 			d.Grades[i].Value = value
-			d.Grades[i].Weight = weight
+			d.Grades[i].Weight = NormalizeWeight(weight)
 			d.Grades[i].Quarter = quarter
 			d.Grades[i].Comment = comment
+			d.Grades[i].Draft = draft
 			if !date.IsZero() {
 				d.Grades[i].Date = date
 			}
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// ToggleGradeDraftByID flips a grade between official and draft/forecast status.
+func (d *Diary) ToggleGradeDraftByID(id int) bool {
+	for i := range d.Grades {
+		if d.Grades[i].ID == id {
+			d.Grades[i].Draft = !d.Grades[i].Draft
 			d.UpdatedAt = time.Now()
 			return true
 		}

@@ -43,6 +43,7 @@ type Catalog struct {
 	AppTitle        string
 	AvgBadge        string
 	FilterBadge     string
+	DraftsBadgeFmt  string
 	AllQuarters     string
 	QuarterFmt      string
 	QuarterShortFmt string
@@ -78,6 +79,8 @@ type Catalog struct {
 	DashNoExams      string
 	DashFocus        string
 	DashAllSafe      string
+	DashDriftSec     string
+	DashNoDrift      string
 	DashDistribution string
 	DashNoGradesYet  string
 	RoomShort        string
@@ -92,6 +95,7 @@ type Catalog struct {
 	ColSubject    string
 	ColGrade      string
 	ColWeight     string
+	ColDraft      string
 	ColComment    string
 	ColStatus     string
 	ColDue        string
@@ -105,6 +109,7 @@ type Catalog struct {
 	ColYearAvg    string
 	ColAnnual     string
 	ColToFmt      string
+	ColDrift      string
 	ColTrend      string
 	ColProgress   string
 	ColNum        string
@@ -115,7 +120,7 @@ type Catalog struct {
 	ColNotes      string
 	ColMinutes    string
 
-	// Empty states, filter notes & quarter matrix
+	// Empty states, filter notes, analytics & quarter matrix
 	NoGrades           string
 	NoHW               string
 	NoExams            string
@@ -126,30 +131,44 @@ type Catalog struct {
 	HWHiddenNote       string
 	ExamsUpNote        string
 	ExamsAllNote       string
+	GradesDraftsHint   string
 	StatsSummaryFmt    string
 	MatrixHeaderFmt    string
 	MatrixFooterFmt    string
 	SubjectNoteLine    string
 	NoSubjectNote      string
+	DriftAlertLineFmt  string
+	AnomalyTagFmt      string
+	WeightProfileFmt   string
 	StatusStatsMatrix  string
 	StatusStatsTargets string
+	StatusDraftToggled string
+	StatusDraftsOn     string
+	StatusDraftsOff    string
 
-	// Calculator & What-If simulator
-	CalcTitleFmt    string
-	CalcActualFmt   string
-	CalcSimLabel    string
-	CalcSimEmpty    string
-	CalcForecastFmt string
-	CalcWeightFmt   string
-	CalcGoalFmt     string
-	CalcReached     string
-	CalcReachedTag  string
-	CalcMarginZero  string
-	CalcMarginAllow string
-	CalcUnreachable string
-	CalcNeedFmt     string
-	CalcNeedItemFmt string
-	CalcOrWord      string
+	// Calculator, What-If simulator & end-of-quarter scenarios
+	CalcTitleFmt       string
+	CalcModeWhatIf     string
+	CalcModeScenarios  string
+	CalcTabHint        string
+	CalcActualFmt      string
+	CalcSimLabel       string
+	CalcSimEmpty       string
+	CalcForecastFmt    string
+	CalcWeightFmt      string
+	CalcGoalFmt        string
+	CalcReached        string
+	CalcReachedTag     string
+	CalcMarginZero     string
+	CalcMarginAllow    string
+	CalcUnreachable    string
+	CalcNeedFmt        string
+	CalcNeedItemFmt    string
+	CalcOrWord         string
+	ScenHeaderFmt      string
+	ScenUnreachableFmt string
+	ScenAlreadyNote    string
+	ScenNoMixes        string
 
 	// Weekly chart
 	ChartTitleFmt string
@@ -239,6 +258,7 @@ type Catalog struct {
 	LblQuarter     string
 	LblDate        string
 	LblComment     string
+	LblDraft       string
 	LblTask        string
 	LblDueDate     string
 	LblPriority    string
@@ -266,6 +286,7 @@ type Catalog struct {
 	PhQuarter     string
 	PhDate        string
 	PhComment     string
+	PhDraft       string
 	PhTask        string
 	PhYesNo       string
 	PhExamTitle   string
@@ -357,40 +378,50 @@ type Catalog struct {
 	ErrNoSubjectPick string
 
 	// Footer hints
-	FooterDefault  string
-	FooterGrades   string
-	FooterHW       string
-	FooterExams    string
-	FooterStats    string
-	FooterFocus    string
-	FooterSchedule string
-	FooterSettings string
-	FooterCalc     string
-	FooterBackups  string
-	FooterHelp     string
-	FooterModal    string
+	FooterDefault       string
+	FooterGrades        string
+	FooterHW            string
+	FooterExams         string
+	FooterStats         string
+	FooterFocus         string
+	FooterSchedule      string
+	FooterSettings      string
+	FooterCalc          string
+	FooterCalcScenarios string
+	FooterBackups       string
+	FooterHelp          string
+	FooterModal         string
 
 	// Reports & CLI summary
-	ReportTitleFmt   string
-	ReportOverallAvg string
-	ReportThresholds string
-	ReportStatsSec   string
-	ReportAnnualSec  string
-	ReportGradesSec  string
-	ReportExamsSec   string
-	ReportNotesSec   string
-	ReportStudySec   string
-	ReportReached    string
-	SummaryHeaderFmt string
-	SummaryMetrics   string
-	SummaryStudyLine string
-	SummaryLessons   string
-	SummaryHW        string
-	SummaryExams     string
-	SummaryStats     string
-	ICSExamPrefix    string
-	ICSHWPrefix      string
-	ICSReminderDesc  string
+	ReportTitleFmt      string
+	ReportOverallAvg    string
+	ReportThresholds    string
+	ReportDraftsMode    string
+	ReportDraftsIncl    string
+	ReportDraftsExcl    string
+	ReportStatsSec      string
+	ReportAnnualSec     string
+	ReportDriftSec      string
+	ReportFormulaSec    string
+	ReportFormulaIntro  string
+	ReportFormulaAvg    string
+	ReportFormulaRound  string
+	ReportFormulaNeeded string
+	ReportGradesSec     string
+	ReportExamsSec      string
+	ReportNotesSec      string
+	ReportStudySec      string
+	ReportReached       string
+	SummaryHeaderFmt    string
+	SummaryMetrics      string
+	SummaryStudyLine    string
+	SummaryLessons      string
+	SummaryHW           string
+	SummaryExams        string
+	SummaryStats        string
+	ICSExamPrefix       string
+	ICSHWPrefix         string
+	ICSReminderDesc     string
 }
 
 // Get returns the translation catalog for the given language code (defaults to English).
@@ -508,6 +539,7 @@ var catalogEN = Catalog{
 	AppTitle:        "ELECTRONIC DIARY",
 	AvgBadge:        "Avg: %.2f",
 	FilterBadge:     "Filter: %s",
+	DraftsBadgeFmt:  "Drafts ON (%d)",
 	AllQuarters:     "All quarters",
 	QuarterFmt:      "Quarter %d",
 	QuarterShortFmt: "Q%d",
@@ -516,8 +548,8 @@ var catalogEN = Catalog{
 	ShortWeekdays:   [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
 	ShortMonths:     [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
 	Sunday:          "Sunday",
-	SortLabels:      [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (×3→×1)"},
-	SortPrefix:      "  Sort: %s (press s)",
+	SortLabels:      [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (high→low)"},
+	SortPrefix:      "  Sort: %s (s) • [~] = draft (D toggle, P preview: %s)",
 	DayPrefix:       "  Day: ",
 	ShowingRange:    "  Showing %d–%d of %d",
 	DefaultKind:     "Test",
@@ -542,6 +574,8 @@ var catalogEN = Catalog{
 	DashNoExams:      "  ✓ No upcoming tests or exams.",
 	DashFocus:        "Subjects to watch (at risk or below personal goal)",
 	DashAllSafe:      "  ✓ All subjects are comfortably above thresholds and goals.",
+	DashDriftSec:     "30-day drift & grade anomalies",
+	DashNoDrift:      "  ✓ No negative 30-day drift or outlier drops detected.",
 	DashDistribution: "Grade distribution",
 	DashNoGradesYet:  "  No grades recorded for this period yet.",
 	RoomShort:        "rm.",
@@ -555,6 +589,7 @@ var catalogEN = Catalog{
 	ColSubject:    "Subject",
 	ColGrade:      "Grade",
 	ColWeight:     "Weight",
+	ColDraft:      "Draft",
 	ColComment:    "Comment",
 	ColStatus:     "Status",
 	ColDue:        "Due",
@@ -568,6 +603,7 @@ var catalogEN = Catalog{
 	ColYearAvg:    "Yr Avg",
 	ColAnnual:     "Year",
 	ColToFmt:      "To %.2f",
+	ColDrift:      "30d",
 	ColTrend:      "Trend",
 	ColProgress:   "Progress",
 	ColNum:        "#",
@@ -588,29 +624,43 @@ var catalogEN = Catalog{
 	HWHiddenNote:       "  Completed homework hidden (f — show all)",
 	ExamsUpNote:        "  Showing upcoming exams (f — show past, Space — toggle ready)",
 	ExamsAllNote:       "  Showing all tests and exams (f — hide past)",
-	StatsSummaryFmt:    "Period: %s • Grades: %d • HW: %d/%d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f • [v] Matrix",
-	MatrixHeaderFmt:    "Quarter Matrix (Q1–Q4 & Annual) • Subjects: %d • Annual GPA: %.2f • Thresholds: %.2f/%.2f/%.2f • [v] Chart",
+	GradesDraftsHint:   "excluded",
+	StatsSummaryFmt:    "Period: %s • Grades: %d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f • [v] Matrix • [P] Drafts: %s",
+	MatrixHeaderFmt:    "Quarter Matrix (Q1–Q4 & Annual) • Subjects: %d • Annual GPA: %.2f • [v] Chart • [P] Drafts: %s",
 	MatrixFooterFmt:    "  Annual grade is calculated from existing quarter grades using your rounding thresholds • Enter/c: calculator",
 	SubjectNoteLine:    "  Note (%s): %s",
 	NoSubjectNote:      "  No note/goal for %s yet (press n to set teacher, goal, or notes).",
+	DriftAlertLineFmt:  "  Analytics (%s): avg weight ×%.2f (heavy %d%%)",
+	AnomalyTagFmt:      "outliers: %d (worst %d ×%s on %s, impact %.2f)",
+	WeightProfileFmt:   "30d drift: %+.2f (recent %.2f vs prior %.2f)",
 	StatusStatsMatrix:  "Stats view: Quarter Matrix (Q1–Q4 & Annual)",
 	StatusStatsTargets: "Stats view: Targets & Weekly Chart",
+	StatusDraftToggled: "Toggled grade draft status (u to undo)",
+	StatusDraftsOn:     "Draft/forecast grades INCLUDED in live statistics",
+	StatusDraftsOff:    "Draft/forecast grades EXCLUDED (official stats only)",
 
-	CalcTitleFmt:    "QUARTER CALCULATOR & SIMULATOR: %s (%d/%d)",
-	CalcActualFmt:   "Actual average: %s  (sum: %d, weight: %d, grades: %d)  trend: %s\n",
-	CalcSimLabel:    "What-If simulation: ",
-	CalcSimEmpty:    "empty (press 2/3/4/5 to try hypothetical grades)",
-	CalcForecastFmt: "Simulated forecast: %s  (%s%.2f)  trend: %s\n",
-	CalcWeightFmt:   "Weight of planned grades: %s  (press w to cycle)\n\n",
-	CalcGoalFmt:     "Target «%d» (from %.2f): ",
-	CalcReached:     "✓ Threshold reached",
-	CalcReachedTag:  "✓ ok",
-	CalcMarginZero:  "  (safety margin on «%d» ×%d: 0 — on the edge)",
-	CalcMarginAllow: "  (margin: up to %d× «%d» ×%d allowed)",
-	CalcUnreachable: "unreachable",
-	CalcNeedFmt:     "need %s (weight ×%d)\n",
-	CalcNeedItemFmt: "%d× «%d»",
-	CalcOrWord:      "  or  ",
+	CalcTitleFmt:       "QUARTER CALCULATOR & SCENARIOS: %s (%d/%d)",
+	CalcModeWhatIf:     "WHAT-IF",
+	CalcModeScenarios:  "SCENARIOS",
+	CalcTabHint:        "Tab: switch What-If / Scenarios",
+	CalcActualFmt:      "Actual average: %s  (sum: %.2f, weight: %.2f, grades: %d)  trend: %s\n",
+	CalcSimLabel:       "What-If simulation: ",
+	CalcSimEmpty:       "empty (press 2/3/4/5 to try hypothetical grades)",
+	CalcForecastFmt:    "Simulated forecast: %s  (%s%.2f)  trend: %s\n",
+	CalcWeightFmt:      "Weight of planned grades: %s  (press w to cycle 0.5 / 1 / 1.5 / 2 / 3)\n\n",
+	CalcGoalFmt:        "Target «%d» (from %.2f): ",
+	CalcReached:        "✓ Threshold reached",
+	CalcReachedTag:     "✓ ok",
+	CalcMarginZero:     "  (safety margin on «%d» ×%s: 0 — on the edge)",
+	CalcMarginAllow:    "  (margin: up to %d× «%d» ×%s allowed)",
+	CalcUnreachable:    "unreachable",
+	CalcNeedFmt:        "need %s (weight ×%s)\n",
+	CalcNeedItemFmt:    "%d× «%d»",
+	CalcOrWord:         "  or  ",
+	ScenHeaderFmt:      "Remaining graded works: %s  (press - / + to adjust, w for weight ×%s)\n\n",
+	ScenUnreachableFmt: "unreachable in %d works (max possible: %.2f)\n",
+	ScenAlreadyNote:    "already safe (e.g. %s → %.2f)\n",
+	ScenNoMixes:        "no exact combinations",
 
 	ChartTitleFmt: "WEEKLY TREND • %s (%s)",
 	ChartAllSubj:  "All subjects",
@@ -692,8 +742,9 @@ var catalogEN = Catalog{
 		{"[  and  ]  (or click badge)", "Switch quarter filter (All, Q1–Q4)"},
 		{"/  and  Esc", "Search by subject/text and clear filter"},
 		{"a / r / d", "Add / edit / delete selected item"},
+		{"D  /  P", "Mark grade as draft [~] / toggle draft preview in stats"},
 		{"n  /  R", "Edit subject note & goal / rename subject everywhere"},
-		{"c / Enter / RMB in Stats", "Quarter calculator & What-If simulator"},
+		{"c / Enter / RMB in Stats", "Calculator: What-If & End-of-Quarter Scenarios (Tab, +/-)"},
 		{"v / g / m  (in Stats)", "Q1–Q4 Matrix toggle / chart scope / cumulative mode"},
 		{"Space / p / g / s / x (Focus)", "Start-pause / preset / heatmap scope / skip / reset"},
 		{"s  (in Grades)", "Cycle sort order (date, subject, grade, weight)"},
@@ -710,10 +761,11 @@ var catalogEN = Catalog{
 	LblSubject:     "Subject:",
 	LblNewSubject:  "New subject name (updates grades, HW, exams, schedule, notes, focus):",
 	LblGradeVal:    "Grade (1–5):",
-	LblWeight:      "Weight (1–3):",
+	LblWeight:      "Weight (0.1–10.0, e.g. 0.5, 1, 1.5, 2, 3):",
 	LblQuarter:     "Quarter (1–4):",
 	LblDate:        "Date (YYYY-MM-DD):",
 	LblComment:     "Comment:",
+	LblDraft:       "Draft / forecast only (yes/no):",
 	LblTask:        "Task description:",
 	LblDueDate:     "Due date (YYYY-MM-DD):",
 	LblPriority:    "Important (yes/no):",
@@ -736,10 +788,11 @@ var catalogEN = Catalog{
 
 	PhSubject:     "e.g. Mathematics",
 	PhGrade:       "1 to 5",
-	PhWeight:      "1 (regular), 2 (test), 3 (final)",
+	PhWeight:      "0.5, 1, 1.5, 2, or 3",
 	PhQuarter:     "1, 2, 3, or 4",
 	PhDate:        "YYYY-MM-DD",
 	PhComment:     "Optional comment",
+	PhDraft:       "no (official) / yes (draft)",
 	PhTask:        "Assignment details",
 	PhYesNo:       "yes / no",
 	PhExamTitle:   "Topic or exam name",
@@ -769,7 +822,7 @@ var catalogEN = Catalog{
 	StatusRedoOK:        "Change restored (Redo)",
 	StatusRedoEmpty:     "Nothing to redo",
 	StatusSaveErr:       "Save error: %v",
-	StatusGradeAdded:    "Added grade %d (×%d) for «%s»",
+	StatusGradeAdded:    "Added grade %d (×%s) for «%s»",
 	StatusGradeUpdated:  "Grade updated",
 	StatusGradeDeleted:  "Grade deleted (u to undo)",
 	StatusHWAdded:       "Added homework for «%s»",
@@ -817,7 +870,7 @@ var catalogEN = Catalog{
 	ErrSameSubject:   "Enter a different non-empty subject name",
 	ErrGradeRange:    "Grade must be an integer from 1 to 5",
 	ErrTargetRange:   "Goal grade must be 3, 4, 5, or empty",
-	ErrWeightRange:   "Weight must be 1, 2, or 3",
+	ErrWeightRange:   "Weight must be between 0.1 and 10.0 (e.g. 0.5, 1, 1.5, 2, 3)",
 	ErrQuarterRange:  "Quarter must be 1, 2, 3, or 4",
 	ErrMinutesRange:  "Duration must be between 1 and 600 minutes",
 	ErrDateFormat:    "Invalid date format: use YYYY-MM-DD",
@@ -828,39 +881,49 @@ var catalogEN = Catalog{
 	ErrThreshOrder:   "Thresholds must satisfy: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Select a grade or subject first",
 
-	FooterDefault:  "1-8/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b/B: backup • ?: help • q: quit",
-	FooterGrades:   "a/r/d: add/edit/del • n: note/goal • R: rename • s: sort • c: calc • i: import CSV/JSON • u: undo • ?: help",
-	FooterHW:       "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
-	FooterExams:    "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
-	FooterStats:    "v: Q1-Q4 matrix/chart • Enter/2×Click/c: calc • n: note/goal • R: rename • g: scope • m: mode • ?: help",
-	FooterFocus:    "Space: start/pause • ←/→: subject • p: preset • g: heatmap scope • s: skip • x: reset • a: log • d: del • ?: help",
-	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • e: export .ics • u: undo • ?: help",
-	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
-	FooterCalc:     "←/→/Wheel: subject • 2-5: sim • w: weight • A: apply to diary • Backspace: pop • x: reset • Esc: close",
-	FooterBackups:  "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
-	FooterHelp:     "Press Esc, Enter, ?, or click anywhere to close help",
-	FooterModal:    "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
+	FooterDefault:       "1-8/Tab/Mouse: tabs • [/]: quarter • P: drafts • c: calc • /: search • L: EN/RU • t: theme • ?: help • q: quit",
+	FooterGrades:        "a/r/d: add/edit/del • D: draft [~] • P: preview drafts • n: goal • R: rename • s: sort • i: CSV • ?: help",
+	FooterHW:            "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
+	FooterExams:         "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
+	FooterStats:         "v: Q1-Q4 matrix • P: drafts • Enter/c: calc & scenarios • n: goal • g/m: chart • ?: help",
+	FooterFocus:         "Space: start/pause • ←/→: subject • p: preset • g: heatmap scope • s: skip • x: reset • a: log • ?: help",
+	FooterSchedule:      "←/→/Click: day • 0: today • a/r/d: add/edit/del • e: export .ics • u: undo • ?: help",
+	FooterSettings:      "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
+	FooterCalc:          "Tab: scenarios • ←/→: subject • 2-5: sim • w: weight • A: apply • Backspace: pop • x: reset • Esc: close",
+	FooterCalcScenarios: "Tab: What-If • ←/→: subject • -/+: remaining works • w: weight (0.5..3) • Esc: close",
+	FooterBackups:       "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
+	FooterHelp:          "Press Esc, Enter, ?, or click anywhere to close help",
+	FooterModal:         "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
 
-	ReportTitleFmt:   "# Academic Report — %s\n\n",
-	ReportOverallAvg: "Overall average",
-	ReportThresholds: "Rounding thresholds",
-	ReportStatsSec:   "## Statistics & Targets\n\n",
-	ReportAnnualSec:  "\n## Quarter Matrix (Q1–Q4 & Annual)\n\n",
-	ReportGradesSec:  "\n## Grades\n\n",
-	ReportExamsSec:   "\n## Upcoming Tests & Exams\n\n",
-	ReportNotesSec:   "\n## Subject Notes & Goals\n\n",
-	ReportStudySec:   "\n## Focus Time Summary\n\n",
-	ReportReached:    "ok",
-	SummaryHeaderFmt: "Electronic Diary — %s (%s)\n",
-	SummaryMetrics:   "Overall avg: %.2f (grades: %d) | Active HW: %d (overdue: %d)\n",
-	SummaryStudyLine: "Focus today: %s | This week: %s | Streak: %d d\n\n",
-	SummaryLessons:   "Today's lessons (%s):\n",
-	SummaryHW:        "Upcoming / important homework:\n",
-	SummaryExams:     "Upcoming tests & exams:\n",
-	SummaryStats:     "Subject averages:\n",
-	ICSExamPrefix:    "Exam",
-	ICSHWPrefix:      "HW",
-	ICSReminderDesc:  "Reminder from ediary",
+	ReportTitleFmt:      "# Academic Report — %s\n\n",
+	ReportOverallAvg:    "Overall average",
+	ReportThresholds:    "Rounding thresholds",
+	ReportDraftsMode:    "Draft grades",
+	ReportDraftsIncl:    "included (forecast mode)",
+	ReportDraftsExcl:    "excluded (official grades only)",
+	ReportStatsSec:      "## Statistics & Targets\n\n",
+	ReportAnnualSec:     "\n## Quarter Matrix (Q1–Q4 & Annual)\n\n",
+	ReportDriftSec:      "\n## 30-Day Drift & Anomaly Detection\n\n",
+	ReportFormulaSec:    "\n## Calculation Formulas\n\n",
+	ReportFormulaIntro:  "All averages and target counts are evaluated in exact integer hundredths to avoid floating-point rounding drift:\n\n",
+	ReportFormulaAvg:    "- **Weighted average:** `avg = sum(grade_i * weight_i) / sum(weight_i)`\n",
+	ReportFormulaRound:  "- **Quarter rounding:** `5` if `avg >= %.2f`, `4` if `avg >= %.2f`, `3` if `avg >= %.2f`, else `2`\n",
+	ReportFormulaNeeded: "- **Minimum incoming grades `n` of mark `g` (weight `w`) to reach threshold `T`:** `n = ceil((T * W - S) / (w * (g - T)))`, where `S = sum(grade_i * weight_i)` and `W = sum(weight_i)`\n",
+	ReportGradesSec:     "\n## Grades\n\n",
+	ReportExamsSec:      "\n## Upcoming Tests & Exams\n\n",
+	ReportNotesSec:      "\n## Subject Notes & Goals\n\n",
+	ReportStudySec:      "\n## Focus Time Summary\n\n",
+	ReportReached:       "ok",
+	SummaryHeaderFmt:    "Electronic Diary — %s (%s)\n",
+	SummaryMetrics:      "Overall avg: %.2f (grades: %d) | Active HW: %d (overdue: %d)\n",
+	SummaryStudyLine:    "Focus today: %s | This week: %s | Streak: %d d\n\n",
+	SummaryLessons:      "Today's lessons (%s):\n",
+	SummaryHW:           "Upcoming / important homework:\n",
+	SummaryExams:        "Upcoming tests & exams:\n",
+	SummaryStats:        "Subject averages:\n",
+	ICSExamPrefix:       "Exam",
+	ICSHWPrefix:         "HW",
+	ICSReminderDesc:     "Reminder from ediary",
 }
 
 var catalogRU = Catalog{
@@ -870,6 +933,7 @@ var catalogRU = Catalog{
 	AppTitle:        "ЭЛЕКТРОННЫЙ ДНЕВНИК",
 	AvgBadge:        "Ср. балл: %.2f",
 	FilterBadge:     "Фильтр: %s",
+	DraftsBadgeFmt:  "Черновики ВКЛ (%d)",
 	AllQuarters:     "Все четверти",
 	QuarterFmt:      "%d четверть",
 	QuarterShortFmt: "Ч%d",
@@ -878,8 +942,8 @@ var catalogRU = Catalog{
 	ShortWeekdays:   [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
 	ShortMonths:     [12]string{"Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"},
 	Sunday:          "Воскресенье",
-	SortLabels:      [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (×3→×1)"},
-	SortPrefix:      "  Сортировка: %s (клавиша s)",
+	SortLabels:      [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (убыв.)"},
+	SortPrefix:      "  Сортировка: %s (s) • [~] = черновик (D статус, P учет: %s)",
 	DayPrefix:       "  День: ",
 	ShowingRange:    "  Показаны %d–%d из %d",
 	DefaultKind:     "Контрольная",
@@ -904,6 +968,8 @@ var catalogRU = Catalog{
 	DashNoExams:      "  ✓ Предстоящих контрольных и экзаменов нет.",
 	DashFocus:        "Фокус по оценкам (риск или ниже личной цели)",
 	DashAllSafe:      "  ✓ Все предметы уверенно выше порогов и целей.",
+	DashDriftSec:     "Дрейф за 30 дней и аномальные оценки",
+	DashNoDrift:      "  ✓ Просадок за 30 дней и резких выбросов не обнаружено.",
 	DashDistribution: "Распределение оценок",
 	DashNoGradesYet:  "  За выбранный период оценок пока нет.",
 	RoomShort:        "каб.",
@@ -917,6 +983,7 @@ var catalogRU = Catalog{
 	ColSubject:    "Предмет",
 	ColGrade:      "Оценка",
 	ColWeight:     "Вес",
+	ColDraft:      "Черновик",
 	ColComment:    "Комментарий",
 	ColStatus:     "Статус",
 	ColDue:        "Срок",
@@ -930,6 +997,7 @@ var catalogRU = Catalog{
 	ColYearAvg:    "Ср. год",
 	ColAnnual:     "Год",
 	ColToFmt:      "До %.2f",
+	ColDrift:      "30д",
 	ColTrend:      "Динамика",
 	ColProgress:   "Прогресс",
 	ColNum:        "№",
@@ -950,29 +1018,43 @@ var catalogRU = Catalog{
 	HWHiddenNote:       "  Выполненные ДЗ скрыты (f — показать все)",
 	ExamsUpNote:        "  Показаны предстоящие работы (f — показать прошедшие, Space — готовность)",
 	ExamsAllNote:       "  Показаны все контрольные и экзамены (f — скрыть прошедшие)",
-	StatsSummaryFmt:    "Период: %s • Оценок: %d • ДЗ: %d/%d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f • [v] Матрица",
-	MatrixHeaderFmt:    "Матрица четвертей (Ч1–Ч4 и год) • Предметов: %d • Ср. годовая: %.2f • Пороги: %.2f/%.2f/%.2f • [v] График",
+	GradesDraftsHint:   "не учтены",
+	StatsSummaryFmt:    "Период: %s • Оценок: %d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f • [v] Матрица • [P] Черновики: %s",
+	MatrixHeaderFmt:    "Матрица четвертей (Ч1–Ч4 и год) • Предметов: %d • Ср. год: %.2f • [v] График • [P] Черновики: %s",
 	MatrixFooterFmt:    "  Годовая оценка рассчитывается по четвертным с учетом ваших порогов округления • Enter/c: калькулятор",
 	SubjectNoteLine:    "  Заметка (%s): %s",
 	NoSubjectNote:      "  Для «%s» нет заметки/цели (нажмите n, чтобы задать цель или преподавателя).",
+	DriftAlertLineFmt:  "  Аналитика (%s): ср. вес ×%.2f (тяжелых %d%%)",
+	AnomalyTagFmt:      "выбросов: %d (худший %d ×%s от %s, эффект %.2f)",
+	WeightProfileFmt:   "дрейф 30д: %+.2f (недавние %.2f vs ранее %.2f)",
 	StatusStatsMatrix:  "Статистика: матрица четвертей (Ч1–Ч4 и годовая)",
 	StatusStatsTargets: "Статистика: цели и график по неделям",
+	StatusDraftToggled: "Статус черновика оценки переключен (u — отменить)",
+	StatusDraftsOn:     "Черновики/прогнозы ВКЛЮЧЕНЫ в расчет статистики",
+	StatusDraftsOff:    "Черновики/прогнозы ИСКЛЮЧЕНЫ (только официальные оценки)",
 
-	CalcTitleFmt:    "КАЛЬКУЛЯТОР И СИМУЛЯТОР: %s (%d/%d)",
-	CalcActualFmt:   "Фактический балл: %s  (сумма: %d, вес: %d, оценок: %d)  тренд: %s\n",
-	CalcSimLabel:    "Симуляция «Что если»: ",
-	CalcSimEmpty:    "пусто (нажмите 2/3/4/5, чтобы примерить оценки)",
-	CalcForecastFmt: "Прогноз после симуляции: %s  (%s%.2f)  тренд: %s\n",
-	CalcWeightFmt:   "Вес новых оценок: %s  (клавиша w для переключения)\n\n",
-	CalcGoalFmt:     "Цель «%d» (от %.2f): ",
-	CalcReached:     "✓ Порог достигнут",
-	CalcReachedTag:  "✓ есть",
-	CalcMarginZero:  "  (запас на «%d» ×%d: 0 — на границе)",
-	CalcMarginAllow: "  (запас: до %d шт. «%d» ×%d)",
-	CalcUnreachable: "недостижимо",
-	CalcNeedFmt:     "нужно %s (вес ×%d)\n",
-	CalcNeedItemFmt: "%d шт. «%d»",
-	CalcOrWord:      "  или  ",
+	CalcTitleFmt:       "КАЛЬКУЛЯТОР И СЦЕНАРИИ: %s (%d/%d)",
+	CalcModeWhatIf:     "ЧТО ЕСЛИ",
+	CalcModeScenarios:  "СЦЕНАРИИ",
+	CalcTabHint:        "Tab: Что если / Сценарии",
+	CalcActualFmt:      "Фактический балл: %s  (сумма: %.2f, вес: %.2f, оценок: %d)  тренд: %s\n",
+	CalcSimLabel:       "Симуляция «Что если»: ",
+	CalcSimEmpty:       "пусто (нажмите 2/3/4/5, чтобы примерить оценки)",
+	CalcForecastFmt:    "Прогноз после симуляции: %s  (%s%.2f)  тренд: %s\n",
+	CalcWeightFmt:      "Вес планируемых оценок: %s  (клавиша w: 0.5 / 1 / 1.5 / 2 / 3)\n\n",
+	CalcGoalFmt:        "Цель «%d» (от %.2f): ",
+	CalcReached:        "✓ Порог достигнут",
+	CalcReachedTag:     "✓ есть",
+	CalcMarginZero:     "  (запас на «%d» ×%s: 0 — на границе)",
+	CalcMarginAllow:    "  (запас: до %d шт. «%d» ×%s)",
+	CalcUnreachable:    "недостижимо",
+	CalcNeedFmt:        "нужно %s (вес ×%s)\n",
+	CalcNeedItemFmt:    "%d шт. «%d»",
+	CalcOrWord:         "  или  ",
+	ScenHeaderFmt:      "Осталось оценок до конца четверти: %s  (- / + изменить, w — вес ×%s)\n\n",
+	ScenUnreachableFmt: "недостижимо за %d раб. (максимум: %.2f)\n",
+	ScenAlreadyNote:    "порог уже держится (напр., %s → %.2f)\n",
+	ScenNoMixes:        "нет точных комбинаций",
 
 	ChartTitleFmt: "ДИНАМИКА ПО НЕДЕЛЯМ • %s (%s)",
 	ChartAllSubj:  "Все предметы",
@@ -1054,8 +1136,9 @@ var catalogRU = Catalog{
 		{"[  и  ]  (или клик по бейджу)", "Фильтр четверти (Все, 1–4 четв.)"},
 		{"/  и  Esc", "Поиск по предмету/тексту и сброс фильтра"},
 		{"a / r / d", "Добавить / редактировать / удалить запись"},
+		{"D  /  P", "Пометить черновиком [~] / вкл-выкл учет черновиков"},
 		{"n  /  R", "Заметка и цель по предмету / переименовать везде"},
-		{"c / Enter / ПКМ в Статистике", "Калькулятор четверти и симулятор «Что если»"},
+		{"c / Enter / ПКМ в Статистике", "Калькулятор: Что если и Сценарии до конца четверти (Tab, +/-)"},
 		{"v / g / m  (в Статистике)", "Матрица Ч1–Ч4 / охват графика / накопительный режим"},
 		{"Space / p / g / s / x (Фокус)", "Старт-пауза / режим / охват карты / пропуск / сброс"},
 		{"s  (во вкладке Оценки)", "Сортировка (дата, предмет, балл, вес)"},
@@ -1072,10 +1155,11 @@ var catalogRU = Catalog{
 	LblSubject:     "Предмет:",
 	LblNewSubject:  "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки, фокус):",
 	LblGradeVal:    "Оценка (1–5):",
-	LblWeight:      "Вес (1–3):",
+	LblWeight:      "Вес (0.1–10.0, напр. 0.5, 1, 1.5, 2, 3):",
 	LblQuarter:     "Четверть (1–4):",
 	LblDate:        "Дата (ГГГГ-ММ-ДД):",
 	LblComment:     "Комментарий:",
+	LblDraft:       "Черновик / прогноз (да/нет):",
 	LblTask:        "Описание задания:",
 	LblDueDate:     "Дедлайн (ГГГГ-ММ-ДД):",
 	LblPriority:    "Важное (да/нет):",
@@ -1098,10 +1182,11 @@ var catalogRU = Catalog{
 
 	PhSubject:     "Например: Математика",
 	PhGrade:       "От 1 до 5",
-	PhWeight:      "1 (обычная), 2 (контрольная), 3 (итоговая)",
+	PhWeight:      "0.5, 1, 1.5, 2 или 3",
 	PhQuarter:     "1, 2, 3 или 4",
 	PhDate:        "ГГГГ-ММ-ДД",
 	PhComment:     "Комментарий (необязательно)",
+	PhDraft:       "нет (в журнал) / да (черновик)",
 	PhTask:        "Описание задания",
 	PhYesNo:       "да / нет",
 	PhExamTitle:   "Тема или название работы",
@@ -1131,7 +1216,7 @@ var catalogRU = Catalog{
 	StatusRedoOK:        "Действие возвращено (Redo)",
 	StatusRedoEmpty:     "Нет действий для повтора",
 	StatusSaveErr:       "Ошибка сохранения: %v",
-	StatusGradeAdded:    "Добавлена оценка %d (×%d) по предмету «%s»",
+	StatusGradeAdded:    "Добавлена оценка %d (×%s) по предмету «%s»",
 	StatusGradeUpdated:  "Оценка обновлена",
 	StatusGradeDeleted:  "Оценка удалена (u — отменить)",
 	StatusHWAdded:       "Добавлено ДЗ по предмету «%s»",
@@ -1179,7 +1264,7 @@ var catalogRU = Catalog{
 	ErrSameSubject:   "Введите новое непустое название предмета",
 	ErrGradeRange:    "Оценка должна быть от 1 до 5",
 	ErrTargetRange:   "Целевая оценка должна быть 3, 4, 5 или пустой",
-	ErrWeightRange:   "Вес должен быть 1, 2 или 3",
+	ErrWeightRange:   "Вес должен быть от 0.1 до 10.0 (например, 0.5, 1, 1.5, 2, 3)",
 	ErrQuarterRange:  "Четверть должна быть от 1 до 4",
 	ErrMinutesRange:  "Длительность должна быть от 1 до 600 минут",
 	ErrDateFormat:    "Формат даты: ГГГГ-ММ-ДД",
@@ -1190,37 +1275,47 @@ var catalogRU = Catalog{
 	ErrThreshOrder:   "Пороги должны удовлетворять условию: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Сначала выберите оценку или предмет",
 
-	FooterDefault:  "1-8/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b/B: бэкап • ?: справка • q: выход",
-	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка/цель • R: переим • s: сорт • c: калькулятор • i: импорт CSV/JSON • u: undo • ?: справка",
-	FooterHW:       "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
-	FooterExams:    "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
-	FooterStats:    "v: матрица Ч1-Ч4/график • Enter/Клик×2/c: калькулятор • n: цель • R: переим • g/m: график • ?: справка",
-	FooterFocus:    "Space: старт/пауза • ←/→: предмет • p: режим • g: охват карты • s: пропуск • x: сброс • a: запись • d: удал • ?: справка",
-	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • e: экспорт .ics • u: undo • ?: справка",
-	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
-	FooterCalc:     "←/→/Колесо: предмет • 2-5: симуляция • w: вес • A: сохранить в дневник • Backspace: назад • x: сброс • Esc: закрыть",
-	FooterBackups:  "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
-	FooterHelp:     "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
-	FooterModal:    "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
+	FooterDefault:       "1-8/Tab/Мышь: вкладки • [/]: четверть • P: черновики • c: калькулятор • /: поиск • L: EN/RU • ?: справка • q: выход",
+	FooterGrades:        "a/r/d: доб/прав/удал • D: черновик [~] • P: учет черновиков • n: цель • R: переим • s: сорт • i: CSV • ?: справка",
+	FooterHW:            "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
+	FooterExams:         "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
+	FooterStats:         "v: матрица Ч1-Ч4 • P: черновики • Enter/c: калькулятор и сценарии • n: цель • g/m: график • ?: справка",
+	FooterFocus:         "Space: старт/пауза • ←/→: предмет • p: режим • g: охват карты • s: пропуск • x: сброс • a: запись • ?: справка",
+	FooterSchedule:      "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • e: экспорт .ics • u: undo • ?: справка",
+	FooterSettings:      "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
+	FooterCalc:          "Tab: сценарии • ←/→: предмет • 2-5: симуляция • w: вес • A: применить • Backspace: назад • x: сброс • Esc: закрыть",
+	FooterCalcScenarios: "Tab: Что если • ←/→: предмет • -/+: осталось работ • w: вес (0.5..3) • Esc: закрыть",
+	FooterBackups:       "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
+	FooterHelp:          "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
+	FooterModal:         "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
 
-	ReportTitleFmt:   "# Отчет по успеваемости — %s\n\n",
-	ReportOverallAvg: "Общий средний балл",
-	ReportThresholds: "Пороги округления",
-	ReportStatsSec:   "## Статистика и цели\n\n",
-	ReportAnnualSec:  "\n## Сводная матрица четвертей (Ч1–Ч4 и год)\n\n",
-	ReportGradesSec:  "\n## Оценки\n\n",
-	ReportExamsSec:   "\n## Предстоящие контрольные и экзамены\n\n",
-	ReportNotesSec:   "\n## Заметки и цели по предметам\n\n",
-	ReportStudySec:   "\n## Статистика фокуса\n\n",
-	ReportReached:    "есть",
-	SummaryHeaderFmt: "Электронный дневник — %s (%s)\n",
-	SummaryMetrics:   "Общий средний балл: %.2f (оценок: %d) | Активных ДЗ: %d (просрочено: %d)\n",
-	SummaryStudyLine: "Фокус сегодня: %s | За неделю: %s | Серия: %d дн.\n\n",
-	SummaryLessons:   "Уроки сегодня (%s):\n",
-	SummaryHW:        "Ближайшие / важные ДЗ:\n",
-	SummaryExams:     "Ближайшие контрольные и экзамены:\n",
-	SummaryStats:     "Средний балл по предметам:\n",
-	ICSExamPrefix:    "Экзамен",
-	ICSHWPrefix:      "ДЗ",
-	ICSReminderDesc:  "Напоминание из ediary",
+	ReportTitleFmt:      "# Отчет по успеваемости — %s\n\n",
+	ReportOverallAvg:    "Общий средний балл",
+	ReportThresholds:    "Пороги округления",
+	ReportDraftsMode:    "Черновики оценок",
+	ReportDraftsIncl:    "включены (режим прогноза)",
+	ReportDraftsExcl:    "исключены (только официальные оценки)",
+	ReportStatsSec:      "## Статистика и цели\n\n",
+	ReportAnnualSec:     "\n## Сводная матрица четвертей (Ч1–Ч4 и год)\n\n",
+	ReportDriftSec:      "\n## Дрейф за 30 дней и аномальные оценки\n\n",
+	ReportFormulaSec:    "\n## Формулы расчета\n\n",
+	ReportFormulaIntro:  "Все средние баллы и добор оценок вычисляются в целых сотых долях без погрешностей float64:\n\n",
+	ReportFormulaAvg:    "- **Взвешенный средний балл:** `avg = sum(оценка_i * вес_i) / sum(вес_i)`\n",
+	ReportFormulaRound:  "- **Округление четверти:** `5` при `avg >= %.2f`, `4` при `avg >= %.2f`, `3` при `avg >= %.2f`, иначе `2`\n",
+	ReportFormulaNeeded: "- **Минимум оценок `n` достоинством `g` (вес `w`) до порога `T`:** `n = ceil((T * W - S) / (w * (g - T)))`, где `S = sum(оценка_i * вес_i)`, `W = sum(вес_i)`\n",
+	ReportGradesSec:     "\n## Оценки\n\n",
+	ReportExamsSec:      "\n## Предстоящие контрольные и экзамены\n\n",
+	ReportNotesSec:      "\n## Заметки и цели по предметам\n\n",
+	ReportStudySec:      "\n## Статистика фокуса\n\n",
+	ReportReached:       "есть",
+	SummaryHeaderFmt:    "Электронный дневник — %s (%s)\n",
+	SummaryMetrics:      "Общий средний балл: %.2f (оценок: %d) | Активных ДЗ: %d (просрочено: %d)\n",
+	SummaryStudyLine:    "Фокус сегодня: %s | За неделю: %s | Серия: %d дн.\n\n",
+	SummaryLessons:      "Уроки сегодня (%s):\n",
+	SummaryHW:           "Ближайшие / важные ДЗ:\n",
+	SummaryExams:        "Ближайшие контрольные и экзамены:\n",
+	SummaryStats:        "Средний балл по предметам:\n",
+	ICSExamPrefix:       "Экзамен",
+	ICSHWPrefix:         "ДЗ",
+	ICSReminderDesc:     "Напоминание из ediary",
 }

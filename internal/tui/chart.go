@@ -25,7 +25,7 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		modeLabel = m.tr.ChartModeWeek
 	}
 
-	points := m.diary.WeeklyAverages(m.quarterFilter, scopeSubject, maxWeeks)
+	points := m.diary.WeeklyAverages(m.quarterFilter, scopeSubject, maxWeeks, m.includeDrafts)
 
 	var b strings.Builder
 	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.ChartTitleFmt, scopeLabel, modeLabel)))

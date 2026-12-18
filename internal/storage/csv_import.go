@@ -19,10 +19,11 @@ type csvColMap struct {
 	value   int
 	weight  int
 	comment int
+	draft   int
 }
 
 // ImportGradesCSV parses grades from a CSV file supporting UTF-8 BOM, comma or semicolon delimiters,
-// English/Russian headers, and headerless exports. Returns parsed grades and skipped invalid row count.
+// fractional weights (0.1..10.0), optional draft flags, English/Russian headers, and headerless exports.
 func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
@@ -85,11 +86,10 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 			gradeDate = parsed
 		}
 
-		weight := 1
+		weight := 1.0
 		if wStr := cellAt(row, cols.weight); wStr != "" {
-			cleaned := strings.TrimLeft(wStr, "×xX* ")
-			w, errW := strconv.Atoi(strings.TrimSpace(cleaned))
-			if errW != nil || w < 1 || w > 3 {
+			w, ok := parseCSVWeight(wStr)
+			if !ok {
 				skipped++
 				continue
 			}
@@ -107,12 +107,18 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 			quarter = q
 		}
 
+		draft := false
+		if dStr := cellAt(row, cols.draft); dStr != "" {
+			draft = parseCSVBool(dStr)
+		}
+
 		grades = append(grades, domain.Grade{
 			Subject: subj,
 			Value:   val,
-			Weight:  weight,
+			Weight:  domain.NormalizeWeight(weight),
 			Quarter: quarter,
 			Comment: cellAt(row, cols.comment),
+			Draft:   draft,
 			Date:    gradeDate,
 		})
 	}
@@ -138,7 +144,7 @@ func detectCSVDelimiter(data []byte) rune {
 }
 
 func detectCSVHeader(row []string) (csvColMap, bool) {
-	m := csvColMap{date: -1, quarter: -1, subject: -1, value: -1, weight: -1, comment: -1}
+	m := csvColMap{date: -1, quarter: -1, subject: -1, value: -1, weight: -1, comment: -1, draft: -1}
 	for i, cell := range row {
 		key := strings.ToLower(strings.TrimSpace(cell))
 		switch key {
@@ -154,6 +160,8 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 			m.weight = i
 		case "comment", "comments", "note", "notes", "комментарий", "заметка":
 			m.comment = i
+		case "draft", "forecast", "черновик", "прогноз":
+			m.draft = i
 		}
 	}
 	if m.subject >= 0 && m.value >= 0 {
@@ -163,14 +171,33 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 }
 
 func inferHeaderlessColumns(firstRow []string) csvColMap {
-	// Standard ediary CSV export order: Date, Quarter, Subject, Grade, Weight, Comment.
+	// Standard ediary CSV export order: Date, Quarter, Subject, Grade, Weight, Comment, [Draft].
 	if len(firstRow) >= 4 {
 		if _, ok := parseFlexibleDate(cellAt(firstRow, 0)); ok {
-			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5}
+			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6}
 		}
 	}
-	// Minimal order: Subject, Grade, [Weight], [Comment].
-	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3}
+	// Minimal order: Subject, Grade, [Weight], [Comment], [Draft].
+	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4}
+}
+
+func parseCSVWeight(s string) (float64, bool) {
+	cleaned := strings.TrimLeft(strings.TrimSpace(s), "×xX* ")
+	cleaned = strings.ReplaceAll(strings.TrimSpace(cleaned), ",", ".")
+	w, err := strconv.ParseFloat(cleaned, 64)
+	if err != nil || w < domain.MinWeight || w > domain.MaxWeight {
+		return 0, false
+	}
+	return domain.NormalizeWeight(w), true
+}
+
+func parseCSVBool(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "y", "да", "д", "draft", "черновик", "~", "+":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseFlexibleDate(s string) (time.Time, bool) {
