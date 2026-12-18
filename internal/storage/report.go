@@ -14,7 +14,7 @@ import (
 	"ediary/internal/i18n"
 )
 
-// Export atomically writes a localized report in JSON (.json), Markdown (.md), or CSV (.csv).
+// Export atomically writes a localized report in JSON (.json), Markdown (.md), CSV (.csv), or iCalendar (.ics).
 func Export(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) (string, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
@@ -33,17 +33,21 @@ func Export(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) (str
 		return filename, exportMarkdown(d, quarter, filename, tr)
 	case ".csv":
 		return filename, exportCSV(d, quarter, filename, tr)
+	case ".ics":
+		return filename, exportICS(d, filename, tr)
 	default:
-		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .csv)", ext)
+		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .csv, .ics)", ext)
 	}
 }
 
 func exportJSON(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) error {
+	now := time.Now()
 	payload := domain.ExportPayload{
-		ExportedAt: time.Now(),
+		ExportedAt: now,
 		Period:     tr.QuarterLabel(quarter),
 		OverallAvg: d.OverallAverage(quarter),
 		Stats:      d.SubjectStats(quarter, ""),
+		Study:      d.StudyAnalytics(now),
 		Diary:      *d,
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
@@ -110,10 +114,29 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catal
 
 	if len(d.Notes) > 0 {
 		b.WriteString(tr.ReportNotesSec)
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", tr.ColSubject, tr.ColTeacher, tr.ColNotes)
-		b.WriteString("|---|---|---|\n")
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.ColSubject, tr.ColTeacher, tr.ColTarget, tr.ColNotes)
+		b.WriteString("|---|---|---:|---|\n")
 		for _, n := range d.Notes {
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", n.Subject, n.Teacher, n.Notes)
+			goal := "—"
+			if n.TargetGrade >= 3 {
+				goal = strconv.Itoa(n.TargetGrade)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", n.Subject, n.Teacher, goal, n.Notes)
+		}
+	}
+
+	study := d.StudyAnalytics(now)
+	if study.TotalCount > 0 {
+		b.WriteString(tr.ReportStudySec)
+		fmt.Fprintf(&b, "- **%s** | **%s** | **%s**\n\n",
+			fmt.Sprintf(tr.FocusTodayLabel, tr.FormatDuration(study.TodayMinutes)),
+			fmt.Sprintf(tr.FocusWeekLabel, tr.FormatDuration(study.WeekMinutes)),
+			fmt.Sprintf(tr.FocusStreakLabel, study.StreakDays),
+		)
+		fmt.Fprintf(&b, "| %s | %s |\n", tr.ColSubject, tr.ColMinutes)
+		b.WriteString("|---|---:|\n")
+		for _, st := range study.BySubject {
+			fmt.Fprintf(&b, "| %s | %s |\n", st.Subject, tr.FormatDuration(st.Minutes))
 		}
 	}
 
@@ -159,6 +182,123 @@ func exportCSV(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) e
 	return writeFileAtomic(filename, buf.Bytes())
 }
 
+var icsWeekdays = [6]string{"MO", "TU", "WE", "TH", "FR", "SA"}
+
+func escapeICS(s string) string {
+	replacer := strings.NewReplacer(
+		`\`, `\\`,
+		`;`, `\;`,
+		`,`, `\,`,
+		"\r\n", `\n`,
+		"\n", `\n`,
+	)
+	return replacer.Replace(strings.TrimSpace(s))
+}
+
+func writeICSLine(b *strings.Builder, line string) {
+	b.WriteString(line)
+	b.WriteString("\r\n")
+}
+
+// exportICS writes an RFC 5545 iCalendar file containing the weekly schedule (recurring VEVENTs),
+// upcoming exams, and active homework deadlines with 1-day VALARM reminders.
+func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
+	now := time.Now()
+	dtStamp := now.UTC().Format("20060102T150405Z")
+
+	// Anchor recurring lessons to the Monday of the current week.
+	localNow := now.In(time.Local)
+	wd := int(localNow.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	weekMonday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, -(wd - 1))
+
+	var b strings.Builder
+	writeICSLine(&b, "BEGIN:VCALENDAR")
+	writeICSLine(&b, "VERSION:2.0")
+	writeICSLine(&b, "PRODID:-//ediary//Academic Diary//EN")
+	writeICSLine(&b, "CALSCALE:GREGORIAN")
+	writeICSLine(&b, "METHOD:PUBLISH")
+	writeICSLine(&b, fmt.Sprintf("X-WR-CALNAME:ediary - %s", escapeICS(d.Owner)))
+
+	// 1. Recurring weekly schedule lessons (45-minute blocks).
+	for day := range domain.WeekdayCount {
+		dayDate := weekMonday.AddDate(0, 0, day)
+		for _, l := range d.LessonsForDay(day) {
+			parsed, err := time.Parse("15:04", l.StartTime)
+			if err != nil {
+				continue
+			}
+			start := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), parsed.Hour(), parsed.Minute(), 0, 0, time.Local)
+			end := start.Add(45 * time.Minute)
+
+			writeICSLine(&b, "BEGIN:VEVENT")
+			writeICSLine(&b, fmt.Sprintf("UID:ediary-lesson-%d@ediary.local", l.ID))
+			writeICSLine(&b, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+			writeICSLine(&b, fmt.Sprintf("DTSTART:%s", start.Format("20060102T150405")))
+			writeICSLine(&b, fmt.Sprintf("DTEND:%s", end.Format("20060102T150405")))
+			writeICSLine(&b, fmt.Sprintf("RRULE:FREQ=WEEKLY;BYDAY=%s", icsWeekdays[day]))
+			writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(l.Subject)))
+			if l.Room != "" {
+				writeICSLine(&b, fmt.Sprintf("LOCATION:%s %s", escapeICS(tr.RoomShort), escapeICS(l.Room)))
+			}
+			writeICSLine(&b, "END:VEVENT")
+		}
+	}
+
+	// 2. Upcoming tests & exams (all-day events with 1-day alarm).
+	for _, ex := range d.FilterExams("", true, now) {
+		exDate, err := time.Parse("2006-01-02", ex.Date)
+		if err != nil {
+			continue
+		}
+		summary := fmt.Sprintf("[%s] %s — %s", ex.Kind, ex.Subject, ex.Title)
+		writeICSLine(&b, "BEGIN:VEVENT")
+		writeICSLine(&b, fmt.Sprintf("UID:ediary-exam-%d@ediary.local", ex.ID))
+		writeICSLine(&b, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+		writeICSLine(&b, fmt.Sprintf("DTSTART;VALUE=DATE:%s", exDate.Format("20060102")))
+		writeICSLine(&b, fmt.Sprintf("DTEND;VALUE=DATE:%s", exDate.AddDate(0, 0, 1).Format("20060102")))
+		writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+		if ex.Room != "" {
+			writeICSLine(&b, fmt.Sprintf("LOCATION:%s %s", escapeICS(tr.RoomShort), escapeICS(ex.Room)))
+		}
+		if ex.Notes != "" {
+			writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s", escapeICS(ex.Notes)))
+		}
+		writeICSLine(&b, "BEGIN:VALARM")
+		writeICSLine(&b, "ACTION:DISPLAY")
+		writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.ICSReminderDesc), escapeICS(summary)))
+		writeICSLine(&b, "TRIGGER:-P1D")
+		writeICSLine(&b, "END:VALARM")
+		writeICSLine(&b, "END:VEVENT")
+	}
+
+	// 3. Active homework deadlines (all-day events with 1-day alarm).
+	for _, h := range d.FilterHomeworks("", true) {
+		dueDate, err := time.Parse("2006-01-02", h.DueDate)
+		if err != nil {
+			continue
+		}
+		summary := fmt.Sprintf("%s: %s — %s", tr.ICSHWPrefix, h.Subject, h.Task)
+		writeICSLine(&b, "BEGIN:VEVENT")
+		writeICSLine(&b, fmt.Sprintf("UID:ediary-hw-%d@ediary.local", h.ID))
+		writeICSLine(&b, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+		writeICSLine(&b, fmt.Sprintf("DTSTART;VALUE=DATE:%s", dueDate.Format("20060102")))
+		writeICSLine(&b, fmt.Sprintf("DTEND;VALUE=DATE:%s", dueDate.AddDate(0, 0, 1).Format("20060102")))
+		writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+		writeICSLine(&b, "BEGIN:VALARM")
+		writeICSLine(&b, "ACTION:DISPLAY")
+		writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.ICSReminderDesc), escapeICS(summary)))
+		writeICSLine(&b, "TRIGGER:-P1D")
+		writeICSLine(&b, "END:VALARM")
+		writeICSLine(&b, "END:VEVENT")
+	}
+
+	writeICSLine(&b, "END:VCALENDAR")
+	return writeFileAtomic(filename, []byte(b.String()))
+}
+
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
 func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, tr i18n.Catalog) string {
 	var b strings.Builder
@@ -166,6 +306,11 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, tr i18n.C
 
 	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, tr.QuarterLabel(quarter))
 	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveHW, dash.OverdueHW)
+	fmt.Fprintf(&b, tr.SummaryStudyLine,
+		tr.FormatDuration(dash.Study.TodayMinutes),
+		tr.FormatDuration(dash.Study.WeekMinutes),
+		dash.Study.StreakDays,
+	)
 
 	if dash.DayIndex >= 0 && len(dash.TodayLessons) > 0 {
 		fmt.Fprintf(&b, tr.SummaryLessons, tr.Weekdays[dash.DayIndex])

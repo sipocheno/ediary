@@ -60,6 +60,12 @@ func (m Model) renderDashboard() string {
 		top.WriteString("  •  ")
 		top.WriteString(m.theme.Urgent.Render(fmt.Sprintf(m.tr.DashOverdue, dash.OverdueHW)))
 	}
+	top.WriteString("  •  ")
+	fmt.Fprintf(&top, m.tr.DashStudyMetric, m.tr.FormatDuration(dash.Study.TodayMinutes))
+	if dash.Study.StreakDays > 0 {
+		top.WriteString("  •  ")
+		top.WriteString(m.theme.Grade5.Render(fmt.Sprintf(m.tr.DashStreakMetric, dash.Study.StreakDays)))
+	}
 
 	// Left column: Grade distribution + Today's schedule.
 	var left strings.Builder
@@ -125,7 +131,7 @@ func (m Model) renderDashboard() string {
 		right.WriteByte('\n')
 	} else {
 		limit := min(4, len(dash.UrgentHWs))
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			h := dash.UrgentHWs[i]
 			dueText, dueStyle := m.theme.DeadlineStyle(h.DueDate, h.Done, now, m.tr)
 			right.WriteString("  ")
@@ -149,7 +155,7 @@ func (m Model) renderDashboard() string {
 		right.WriteByte('\n')
 	} else {
 		limit := min(4, len(dash.UpcomingExams))
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			ex := dash.UpcomingExams[i]
 			cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
 			right.WriteString("  ")
@@ -178,9 +184,15 @@ func (m Model) renderDashboard() string {
 			right.WriteByte(' ')
 			right.WriteString(m.theme.GradeStyle(st.QuarterGrade).Render(fmt.Sprintf("%.2f («%d»)", st.Average, st.QuarterGrade)))
 			right.WriteString("  ")
-			if st.QuarterGrade <= 3 && st.Targets[1].NeedBy5 > 0 {
+			switch {
+			case st.PersonalGoal >= 3 && st.QuarterGrade < st.PersonalGoal:
+				need := st.Targets[st.PersonalGoal-3].NeedBy5
+				if need > 0 {
+					right.WriteString(m.theme.Soon.Render(fmt.Sprintf(m.tr.GoalMissFmt, st.PersonalGoal, need)))
+				}
+			case st.QuarterGrade <= 3 && st.Targets[1].NeedBy5 > 0:
 				right.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ToGrade4Fmt, st.Targets[1].NeedBy5)))
-			} else if st.QuarterGrade == 4 && st.Targets[2].NeedBy5 > 0 {
+			case st.QuarterGrade == 4 && st.Targets[2].NeedBy5 > 0:
 				right.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ToGrade5Fmt, st.Targets[2].NeedBy5)))
 			}
 			right.WriteByte('\n')
@@ -496,14 +508,24 @@ func (m Model) renderStats() string {
 	}
 
 	selectedSubj := ""
+	var selectedStat domain.SubjectStat
 	if m.statCursor >= 0 && m.statCursor < len(stats) {
-		selectedSubj = stats[m.statCursor].Subject
+		selectedStat = stats[m.statCursor]
+		selectedSubj = selectedStat.Subject
 	}
 
 	if selectedSubj != "" {
 		b.WriteByte('\n')
 		if note, ok := m.diary.GetSubjectNote(selectedSubj); ok {
 			var parts []string
+			if note.TargetGrade >= 3 {
+				if selectedStat.QuarterGrade >= note.TargetGrade {
+					parts = append(parts, fmt.Sprintf(m.tr.GoalMetTag, note.TargetGrade))
+				} else {
+					need := selectedStat.Targets[note.TargetGrade-3].NeedBy5
+					parts = append(parts, fmt.Sprintf(m.tr.GoalMissFmt, note.TargetGrade, need))
+				}
+			}
 			if note.Teacher != "" {
 				parts = append(parts, fmt.Sprintf("%s: %s", m.tr.ColTeacher, note.Teacher))
 			}
@@ -677,6 +699,7 @@ func (m Model) renderSchedule() string {
 
 func (m Model) renderSettings() string {
 	var b strings.Builder
+	study := m.diary.StudyAnalytics(time.Now())
 
 	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.SettingsTitleFmt, Version)))
 	b.WriteString("\n\n")
@@ -691,6 +714,7 @@ func (m Model) renderSettings() string {
 	fmt.Fprintf(&b, m.tr.SetUndoRedo, m.history.UndoLen(), m.history.RedoLen())
 	fmt.Fprintf(&b, m.tr.SetSubjects, len(m.diary.UniqueSubjects()))
 	fmt.Fprintf(&b, m.tr.SetNotes, len(m.diary.Notes))
+	fmt.Fprintf(&b, m.tr.SetStudyTotals, m.tr.FormatDuration(study.TotalMinutes), study.TotalCount)
 
 	b.WriteString(m.theme.Muted.Render(m.tr.SettingsHint1))
 	b.WriteByte('\n')

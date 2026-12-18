@@ -40,7 +40,7 @@ func (m *Model) focusField(idx int) tea.Cmd {
 // subjectFieldIndex returns the text input index that represents a subject name, or -1.
 func (m Model) subjectFieldIndex() int {
 	switch m.mode {
-	case modeAddGrade, modeEditGrade, modeAddHW, modeEditHW, modeAddExam, modeEditExam, modeRenameSubject:
+	case modeAddGrade, modeEditGrade, modeAddHW, modeEditHW, modeAddExam, modeEditExam, modeRenameSubject, modeLogStudy:
 		return 0
 	case modeAddLesson, modeEditLesson:
 		return 1
@@ -198,14 +198,18 @@ func (m Model) openSubjectNoteModal(subject string) (tea.Model, tea.Cmd) {
 	w, dark := m.inputWidth(), m.theme.IsDark
 
 	teacher := newTextInput(m.tr.PhTeacher, 60, w, dark)
+	goal := newTextInput(m.tr.PhTargetGrade, 1, w, dark)
 	notes := newTextInput(m.tr.PhNotes, 160, w, dark)
 	if existing, ok := m.diary.GetSubjectNote(subject); ok {
 		teacher.SetValue(existing.Teacher)
+		if existing.TargetGrade >= 3 && existing.TargetGrade <= 5 {
+			goal.SetValue(strconv.Itoa(existing.TargetGrade))
+		}
 		notes.SetValue(existing.Notes)
 	}
 
 	cmd := teacher.Focus()
-	m.inputs = []textinput.Model{teacher, notes}
+	m.inputs = []textinput.Model{teacher, goal, notes}
 	return m, cmd
 }
 
@@ -219,6 +223,22 @@ func (m Model) openRenameSubjectModal(subject string) (tea.Model, tea.Cmd) {
 	in.CursorEnd()
 	cmd := in.Focus()
 	m.inputs = []textinput.Model{in}
+	return m, cmd
+}
+
+func (m Model) openLogStudyModal() (tea.Model, tea.Cmd) {
+	m.mode = modeLogStudy
+	m.focusIndex = 0
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
+	subj.SetValue(m.currentFocusSubject())
+	mins := newTextInput(m.tr.PhStudyMin, 3, w, dark)
+	mins.SetValue(strconv.Itoa(m.focus.currentPreset().workMin))
+	notes := newTextInput(m.tr.PhComment, 80, w, dark)
+
+	cmd := subj.Focus()
+	m.inputs = []textinput.Model{subj, mins, notes}
 	return m, cmd
 }
 
@@ -260,7 +280,11 @@ func (m Model) openExportModal() (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
 
 	f := newTextInput(m.tr.PhExport, 90, m.inputWidth(), m.theme.IsDark)
-	f.SetValue(fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05")))
+	if m.tab == tabSchedule || m.tab == tabExams {
+		f.SetValue(fmt.Sprintf("ediary_calendar_%s.ics", time.Now().Format("2006-01-02")))
+	} else {
+		f.SetValue(fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05")))
+	}
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
 	return m, cmd
@@ -496,9 +520,21 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 	case modeEditSubjectNote:
 		teacher := strings.TrimSpace(m.inputs[0].Value())
-		notes := strings.TrimSpace(m.inputs[1].Value())
+		goalStr := strings.TrimSpace(m.inputs[1].Value())
+		notes := strings.TrimSpace(m.inputs[2].Value())
+
+		targetGrade := 0
+		if goalStr != "" {
+			g, err := strconv.Atoi(goalStr)
+			if err != nil || g < 3 || g > 5 {
+				m.setStatus(m.tr.ErrTargetRange, true)
+				return m, m.focusField(1)
+			}
+			targetGrade = g
+		}
+
 		m.history.Push(m.diary)
-		deleted := m.diary.UpsertSubjectNote(m.noteSubject, teacher, notes)
+		deleted := m.diary.UpsertSubjectNote(m.noteSubject, teacher, notes, targetGrade)
 		m.clampCursors()
 		if deleted {
 			m.saveAndNotify(fmt.Sprintf(m.tr.StatusNoteDeleted, m.noteSubject))
@@ -518,6 +554,26 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		m.commitMutation(func() {
 			count = m.diary.RenameSubject(oldName, newName)
 		}, fmt.Sprintf(m.tr.StatusSubjRenamed, oldName, newName, count))
+		m.mode = modeNormal
+
+	case modeLogStudy:
+		subject := strings.TrimSpace(m.inputs[0].Value())
+		mins, errM := strconv.Atoi(strings.TrimSpace(m.inputs[1].Value()))
+		notes := strings.TrimSpace(m.inputs[2].Value())
+
+		if subject == "" {
+			m.setStatus(m.tr.ErrSubjectEmpty, true)
+			return m, m.focusField(0)
+		}
+		if errM != nil || mins < 1 || mins > 600 {
+			m.setStatus(m.tr.ErrMinutesRange, true)
+			return m, m.focusField(1)
+		}
+
+		m.commitMutation(func() {
+			m.diary.AddStudySession(subject, mins, notes, time.Now())
+		}, fmt.Sprintf(m.tr.StatusFocusLogged, mins, subject))
+		m.focus.sessionCursor = 0
 		m.mode = modeNormal
 
 	case modeEditSettings:
@@ -617,10 +673,13 @@ func (m Model) renderModal() string {
 		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom}
 	case modeEditSubjectNote:
 		title = fmt.Sprintf(m.tr.ModalSubjectNote, m.noteSubject)
-		labels = []string{m.tr.LblTeacher, m.tr.LblNotes}
+		labels = []string{m.tr.LblTeacher, m.tr.LblTargetGrade, m.tr.LblNotes}
 	case modeRenameSubject:
 		title = fmt.Sprintf(m.tr.ModalRenameSubj, m.renameSubject)
 		labels = []string{m.tr.LblNewSubject}
+	case modeLogStudy:
+		title = m.tr.ModalLogStudy
+		labels = []string{m.tr.LblSubject, m.tr.LblStudyMin, m.tr.LblComment}
 	case modeEditSettings:
 		title = m.tr.ModalSettings
 		labels = []string{m.tr.LblOwner, m.tr.LblThresh3, m.tr.LblThresh4, m.tr.LblThresh5}

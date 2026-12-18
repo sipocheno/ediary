@@ -77,7 +77,7 @@ func TestSimulateSubjectAndSettingsNormalize(t *testing.T) {
 	}
 }
 
-func TestWeeklyAveragesNotesAndRename(t *testing.T) {
+func TestWeeklyAveragesNotesGoalsAndRename(t *testing.T) {
 	d := &Diary{
 		Settings: DefaultSettings(),
 		Grades: []Grade{
@@ -92,17 +92,39 @@ func TestWeeklyAveragesNotesAndRename(t *testing.T) {
 		t.Fatalf("unexpected weekly buckets: %+v", pts)
 	}
 
-	d.UpsertSubjectNote("Mathematics", "Dr. Smith", "Focus on trigonometry")
+	d.UpsertSubjectNote("Mathematics", "Dr. Smith", "Focus on trigonometry", 5)
+	d.AddStudySession("Mathematics", 25, "Practice", time.Now())
+
 	updated := d.RenameSubject("Mathematics", "Algebra")
-	if updated != 4 {
-		t.Fatalf("expected 4 updated records (3 grades + 1 note), got %d", updated)
+	if updated != 5 {
+		t.Fatalf("expected 5 updated records (3 grades + 1 note + 1 study session), got %d", updated)
 	}
 	note, ok := d.GetSubjectNote("Algebra")
-	if !ok || note.Teacher != "Dr. Smith" {
-		t.Fatalf("expected moved subject note, got ok=%v note=%+v", ok, note)
+	if !ok || note.Teacher != "Dr. Smith" || note.TargetGrade != 5 {
+		t.Fatalf("expected moved subject note with goal, got ok=%v note=%+v", ok, note)
 	}
-	if deleted := d.UpsertSubjectNote("Algebra", "", ""); !deleted {
-		t.Fatalf("expected clearing both fields to delete note")
+	if deleted := d.UpsertSubjectNote("Algebra", "", "", 0); !deleted {
+		t.Fatalf("expected clearing all fields to delete note")
+	}
+}
+
+func TestStudyAnalyticsAndStreak(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.Local)
+	d := &Diary{Settings: DefaultSettings()}
+	d.AddStudySession("Physics", 25, "", now.AddDate(0, 0, -2))
+	d.AddStudySession("Mathematics", 50, "", now.AddDate(0, 0, -1))
+	d.AddStudySession("Mathematics", 25, "", now.Add(-1*time.Hour))
+	d.AddStudySession("History", 30, "", now.AddDate(0, 0, -5)) // gap breaks streak before day -2
+
+	summary := d.StudyAnalytics(now)
+	if summary.TodayMinutes != 25 || summary.TotalMinutes != 130 || summary.TotalCount != 4 {
+		t.Fatalf("unexpected totals: %+v", summary)
+	}
+	if summary.StreakDays != 3 {
+		t.Fatalf("expected 3-day streak, got %d", summary.StreakDays)
+	}
+	if len(summary.BySubject) != 3 || summary.BySubject[0].Subject != "Mathematics" || summary.BySubject[0].Minutes != 75 {
+		t.Fatalf("unexpected per-subject breakdown: %+v", summary.BySubject)
 	}
 }
 

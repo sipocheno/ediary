@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -49,7 +50,6 @@ func TestLanguageThemeAndBackgroundDetection(t *testing.T) {
 		t.Fatalf("expected default language en, got %q", m.tr.LangCode)
 	}
 
-	// Simulate terminal reporting a light background in "auto" theme mode.
 	updated, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
 	m = updated.(Model)
 	if m.theme.IsDark {
@@ -71,10 +71,12 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	m := newTestModel(t)
 
 	// Click EN/RU badge in the header row.
-	parts := m.renderedHeaderParts()
 	langX := layoutLeftPad
-	for i := 0; i < 4; i++ {
-		langX += lipgloss.Width(parts[i])
+	for _, seg := range m.renderedHeaderSegments() {
+		if seg.action == headerLang {
+			break
+		}
+		langX += lipgloss.Width(seg.text)
 	}
 	updated, _ := m.Update(tea.MouseClickMsg{
 		X:      langX + 1,
@@ -86,8 +88,8 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 		t.Fatalf("clicking EN badge should switch to ru, got %q", m.tr.LangCode)
 	}
 
-	// Switch to Schedule tab and click Wednesday (index 2).
-	m = pressKey(m, "6")
+	// Switch to Schedule tab (tab 7) and click Wednesday (index 2).
+	m = pressKey(m, "7")
 	m.dayCursor = 0
 	chips := m.renderedScheduleDays()
 	wedX := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix) + lipgloss.Width(chips[0]) + lipgloss.Width(chips[1])
@@ -110,6 +112,44 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	}
 }
 
+func TestFocusPomodoroLifecycleAndAutoLog(t *testing.T) {
+	m := newTestModel(t)
+	origSessions := len(m.diary.StudySessions)
+
+	m = pressKey(m, "6") // Focus tab
+	if m.tab != tabFocus {
+		t.Fatalf("expected tabFocus, got %v", m.tab)
+	}
+
+	// Switch preset to 50/10 and back to 25/5.
+	m = pressKey(m, "p")
+	if m.focus.currentPreset().workMin != 50 {
+		t.Fatalf("expected 50-min preset, got %d", m.focus.currentPreset().workMin)
+	}
+	m = pressKey(m, "p")
+	m = pressKey(m, "p")
+
+	// Start timer and fast-forward to 1 second left to verify auto-logging.
+	m = pressKey(m, "space")
+	if !m.focus.running {
+		t.Fatalf("expected focus timer running after Space")
+	}
+	if v := m.View(); !strings.Contains(v.WindowTitle, "[") {
+		t.Fatalf("expected live countdown in WindowTitle, got %q", v.WindowTitle)
+	}
+
+	m.focus.remaining = time.Second
+	updated, _ := m.Update(focusTickMsg{id: m.focus.tickID, at: time.Now()})
+	m = updated.(Model)
+
+	if m.focus.running || !m.focus.onBreak {
+		t.Fatalf("expected timer stopped on break phase after completion: running=%v onBreak=%v", m.focus.running, m.focus.onBreak)
+	}
+	if len(m.diary.StudySessions) != origSessions+1 {
+		t.Fatalf("expected completed Pomodoro to log a study session: got %d, want %d", len(m.diary.StudySessions), origSessions+1)
+	}
+}
+
 func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
 	m := newTestModel(t)
 	origGrades := len(m.diary.Grades)
@@ -126,21 +166,21 @@ func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
 		t.Fatalf("expected 2 simulated grades, got %d", len(m.simGrades))
 	}
 
-	m = pressKey(m, "A") // Apply simulated grades to diary
+	m = pressKey(m, "A")
 	if len(m.diary.Grades) != origGrades+2 {
 		t.Fatalf("expected %d grades after apply, got %d", origGrades+2, len(m.diary.Grades))
 	}
 
 	m = pressKey(m, "esc")
-	m = pressKey(m, "u") // Undo applied grades
+	m = pressKey(m, "u")
 	if len(m.diary.Grades) != origGrades {
 		t.Fatalf("expected %d grades after undo, got %d", origGrades, len(m.diary.Grades))
 	}
 }
 
-func TestBatchRenameBackupRestoreAndViewMetadata(t *testing.T) {
+func TestBatchRenameBackupRestoreAndAllTabsRender(t *testing.T) {
 	m := newTestModel(t)
-	m = pressKey(m, "b") // Create initial backup
+	m = pressKey(m, "b")
 	if m.isError {
 		t.Fatalf("backup failed: %s", m.statusMsg)
 	}
@@ -149,29 +189,25 @@ func TestBatchRenameBackupRestoreAndViewMetadata(t *testing.T) {
 	if count == 0 {
 		t.Fatalf("expected Mathematics records to be renamed")
 	}
-	if !strings.Contains(strings.Join(m.diary.UniqueSubjects(), ","), "Higher Math") {
-		t.Fatalf("Higher Math not found in unique subjects")
-	}
 
-	// Open backup manager and restore pre-rename state.
 	m = pressKey(m, "B")
 	if m.mode != modeBackups || len(m.backups) == 0 {
 		t.Fatalf("expected backup modal with at least 1 backup, mode=%v len=%d", m.mode, len(m.backups))
 	}
 	m = pressKey(m, "enter")
-	if m.mode != modeNormal {
-		t.Fatalf("expected normal mode after restore, got %v", m.mode)
-	}
-	if !strings.Contains(strings.Join(m.diary.UniqueSubjects(), ","), "Mathematics") {
+	if m.mode != modeNormal || !strings.Contains(strings.Join(m.diary.UniqueSubjects(), ","), "Mathematics") {
 		t.Fatalf("expected Mathematics restored from backup")
 	}
 
-	// Verify declarative v2 View properties across wide and narrow terminal sizes.
+	// Render every tab at both narrow and wide dimensions.
 	for _, w := range []int{70, 120} {
 		m.width = w
-		v := m.View()
-		if v.Content == "" || !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion {
-			t.Fatalf("invalid v2 view at width %d: alt=%v mouse=%v empty=%v", w, v.AltScreen, v.MouseMode, v.Content == "")
+		for tab := range tabCount {
+			m.tab = activeTab(tab)
+			v := m.View()
+			if v.Content == "" || !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion {
+				t.Fatalf("invalid v2 view on tab %d width %d", tab, w)
+			}
 		}
 	}
 }

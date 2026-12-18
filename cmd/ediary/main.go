@@ -43,12 +43,33 @@ func parseQuickGrade(spec string) (subject string, value, weight int, comment st
 	return subject, value, weight, comment, nil
 }
 
+// parseLogStudy parses "Subject:Minutes[:Notes]" for CLI focus logging.
+func parseLogStudy(spec string) (subject string, minutes int, notes string, err error) {
+	parts := strings.SplitN(spec, ":", 3)
+	if len(parts) < 2 {
+		return "", 0, "", fmt.Errorf("expected format \"Subject:Minutes[:Notes]\"")
+	}
+	subject = strings.TrimSpace(parts[0])
+	if subject == "" {
+		return "", 0, "", fmt.Errorf("subject name cannot be empty")
+	}
+	minutes, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || minutes < 1 || minutes > 600 {
+		return "", 0, "", fmt.Errorf("minutes must be an integer from 1 to 600")
+	}
+	if len(parts) == 3 {
+		notes = strings.TrimSpace(parts[2])
+	}
+	return subject, minutes, notes, nil
+}
+
 func main() {
 	dataPath := flag.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := flag.String("lang", "", "UI/report language override: en (default) or ru")
-	exportPath := flag.String("export", "", "export report without launching TUI (.json, .md, .csv)")
+	exportPath := flag.String("export", "", "export report/calendar without launching TUI (.json, .md, .csv, .ics)")
 	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade (0 = all / auto)")
 	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment]]\"")
+	logStudy := flag.String("log-study", "", "log a focus session from CLI without TUI: \"Subject:Minutes[:Notes]\"")
 	restorePath := flag.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
 	showSummary := flag.Bool("summary", false, "print a concise summary to stdout and exit")
 	runBackup := flag.Bool("backup", false, "create a timestamped backup of the storage file and exit")
@@ -85,7 +106,6 @@ func main() {
 	tr := i18n.Get(effectiveLang)
 
 	if strings.TrimSpace(*restorePath) != "" {
-		// Create a safety backup of the current state before restoring.
 		_, _ = store.Backup()
 		restored, err := storage.LoadBackup(*restorePath)
 		if err != nil {
@@ -119,6 +139,21 @@ func main() {
 		return
 	}
 
+	if strings.TrimSpace(*logStudy) != "" {
+		subj, mins, notes, err := parseLogStudy(*logStudy)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid -log-study: %v\n", err)
+			os.Exit(1)
+		}
+		diary.AddStudySession(subj, mins, notes, time.Now())
+		if err := store.Save(diary); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to save study session: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusFocusLogged, mins, subj))
+		return
+	}
+
 	if *runBackup {
 		backupPath, err := store.Backup()
 		if err != nil {
@@ -149,7 +184,6 @@ func main() {
 		_ = store.Save(diary)
 	}
 
-	// AltScreen, MouseMode, and WindowTitle are configured declaratively inside Model.View().
 	p := tea.NewProgram(tui.NewModel(diary, store))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI runtime error: %v\n", err)

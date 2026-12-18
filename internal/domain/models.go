@@ -1,8 +1,9 @@
 package domain
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -146,28 +147,40 @@ type Lesson struct {
 	Room      string `json:"room,omitempty"`
 }
 
-// SubjectNote stores teacher info and freeform notes attached to a subject.
+// SubjectNote stores teacher info, personal target grade (0 or 3..5), and notes for a subject.
 type SubjectNote struct {
-	Subject   string    `json:"subject"`
-	Teacher   string    `json:"teacher,omitempty"`
-	Notes     string    `json:"notes,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Subject     string    `json:"subject"`
+	Teacher     string    `json:"teacher,omitempty"`
+	Notes       string    `json:"notes,omitempty"`
+	TargetGrade int       `json:"target_grade,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// StudySession records a completed Pomodoro or manual study block.
+type StudySession struct {
+	ID          int       `json:"id"`
+	Subject     string    `json:"subject"`
+	Minutes     int       `json:"minutes"`
+	Notes       string    `json:"notes,omitempty"`
+	CompletedAt time.Time `json:"completed_at"`
 }
 
 // Diary is the root aggregate holding all user records and settings.
 type Diary struct {
-	Owner        string        `json:"owner"`
-	Settings     Settings      `json:"settings"`
-	UpdatedAt    time.Time     `json:"updated_at"`
-	NextGradeID  int           `json:"next_grade_id"`
-	NextHWID     int           `json:"next_hw_id"`
-	NextLessonID int           `json:"next_lesson_id"`
-	NextExamID   int           `json:"next_exam_id"`
-	Grades       []Grade       `json:"grades"`
-	Homeworks    []Homework    `json:"homeworks"`
-	Schedule     []Lesson      `json:"schedule"`
-	Exams        []Exam        `json:"exams"`
-	Notes        []SubjectNote `json:"subject_notes,omitempty"`
+	Owner         string         `json:"owner"`
+	Settings      Settings       `json:"settings"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	NextGradeID   int            `json:"next_grade_id"`
+	NextHWID      int            `json:"next_hw_id"`
+	NextLessonID  int            `json:"next_lesson_id"`
+	NextExamID    int            `json:"next_exam_id"`
+	NextSessionID int            `json:"next_session_id"`
+	Grades        []Grade        `json:"grades"`
+	Homeworks     []Homework     `json:"homeworks"`
+	Schedule      []Lesson       `json:"schedule"`
+	Exams         []Exam         `json:"exams"`
+	Notes         []SubjectNote  `json:"subject_notes,omitempty"`
+	StudySessions []StudySession `json:"study_sessions,omitempty"`
 }
 
 // NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru").
@@ -180,13 +193,14 @@ func NewDemoDiary(lang string) *Diary {
 
 	if cfg.Language == "ru" {
 		return &Diary{
-			Owner:        "Ученик",
-			Settings:     cfg,
-			UpdatedAt:    now,
-			NextGradeID:  11,
-			NextHWID:     4,
-			NextLessonID: 13,
-			NextExamID:   4,
+			Owner:         "Ученик",
+			Settings:      cfg,
+			UpdatedAt:     now,
+			NextGradeID:   11,
+			NextHWID:      4,
+			NextLessonID:  13,
+			NextExamID:    4,
+			NextSessionID: 4,
 			Grades: []Grade{
 				{ID: 1, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
 				{ID: 2, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
@@ -201,7 +215,7 @@ func NewDemoDiary(lang string) *Diary {
 			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.2", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.3", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -224,19 +238,26 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 3, Subject: "Информатика", Title: "Итоговая работа за четверть", Kind: "Экзамен", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Графы и ДП", Prepared: false, Created: now},
 			},
 			Notes: []SubjectNote{
-				{Subject: "Математика", Teacher: "Иванова Е.В.", Notes: "Контрольные имеют вес ×2, порог пятерки 4.50", UpdatedAt: now},
+				{Subject: "Математика", Teacher: "Иванова Е.В.", TargetGrade: 5, Notes: "Контрольные имеют вес ×2, порог пятерки 4.50", UpdatedAt: now},
+				{Subject: "Физика", Teacher: "Петров А.С.", TargetGrade: 5, Notes: "Добирать баллы на задачах и лабораторных", UpdatedAt: now},
+			},
+			StudySessions: []StudySession{
+				{ID: 1, Subject: "Математика", Minutes: 25, Notes: "Тригонометрия", CompletedAt: now.AddDate(0, 0, -1)},
+				{ID: 2, Subject: "Информатика", Minutes: 50, Notes: "Алгоритмы на графах", CompletedAt: now.Add(-2 * time.Hour)},
+				{ID: 3, Subject: "Физика", Minutes: 25, Notes: "Задачи на импульс", CompletedAt: now.Add(-30 * time.Minute)},
 			},
 		}
 	}
 
 	return &Diary{
-		Owner:        "Student",
-		Settings:     cfg,
-		UpdatedAt:    now,
-		NextGradeID:  11,
-		NextHWID:     4,
-		NextLessonID: 13,
-		NextExamID:   4,
+		Owner:         "Student",
+		Settings:      cfg,
+		UpdatedAt:     now,
+		NextGradeID:   11,
+		NextHWID:      4,
+		NextLessonID:  13,
+		NextExamID:    4,
+		NextSessionID: 4,
 		Grades: []Grade{
 			{ID: 1, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
 			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
@@ -251,7 +272,7 @@ func NewDemoDiary(lang string) *Diary {
 		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Finish ediary v2.2 migration", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.3 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
@@ -274,7 +295,13 @@ func NewDemoDiary(lang string) *Diary {
 			{ID: 3, Subject: "Computer Science", Title: "Quarter final exam", Kind: "Exam", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Graphs and dynamic programming", Prepared: false, Created: now},
 		},
 		Notes: []SubjectNote{
-			{Subject: "Mathematics", Teacher: "Dr. Smith", Notes: "Unit tests carry ×2 weight; keep weekly practice steady", UpdatedAt: now},
+			{Subject: "Mathematics", Teacher: "Dr. Smith", TargetGrade: 5, Notes: "Unit tests carry ×2 weight; keep weekly practice steady", UpdatedAt: now},
+			{Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on lab reports and problem sets", UpdatedAt: now},
+		},
+		StudySessions: []StudySession{
+			{ID: 1, Subject: "Mathematics", Minutes: 25, Notes: "Trigonometry identities", CompletedAt: now.AddDate(0, 0, -1)},
+			{ID: 2, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", CompletedAt: now.Add(-2 * time.Hour)},
+			{ID: 3, Subject: "Physics", Minutes: 25, Notes: "Momentum problems", CompletedAt: now.Add(-30 * time.Minute)},
 		},
 	}
 }
@@ -285,11 +312,12 @@ func (d *Diary) Clone() *Diary {
 		return nil
 	}
 	cp := *d
-	cp.Grades = append([]Grade(nil), d.Grades...)
-	cp.Homeworks = append([]Homework(nil), d.Homeworks...)
-	cp.Schedule = append([]Lesson(nil), d.Schedule...)
-	cp.Exams = append([]Exam(nil), d.Exams...)
-	cp.Notes = append([]SubjectNote(nil), d.Notes...)
+	cp.Grades = slices.Clone(d.Grades)
+	cp.Homeworks = slices.Clone(d.Homeworks)
+	cp.Schedule = slices.Clone(d.Schedule)
+	cp.Exams = slices.Clone(d.Exams)
+	cp.Notes = slices.Clone(d.Notes)
+	cp.StudySessions = slices.Clone(d.StudySessions)
 	return &cp
 }
 
@@ -362,6 +390,28 @@ func (d *Diary) Normalize() {
 		}
 	}
 
+	if d.NextSessionID <= 0 {
+		d.NextSessionID = 1
+	}
+	validSessions := make([]StudySession, 0, len(d.StudySessions))
+	for _, s := range d.StudySessions {
+		if s.Minutes <= 0 {
+			continue
+		}
+		s.Subject = strings.TrimSpace(s.Subject)
+		if s.CompletedAt.IsZero() {
+			s.CompletedAt = time.Now()
+		}
+		if s.ID <= 0 {
+			s.ID = d.NextSessionID
+			d.NextSessionID++
+		} else if s.ID >= d.NextSessionID {
+			d.NextSessionID = s.ID + 1
+		}
+		validSessions = append(validSessions, s)
+	}
+	d.StudySessions = validSessions
+
 	seenNotes := make(map[string]SubjectNote, len(d.Notes))
 	for _, n := range d.Notes {
 		subj := strings.TrimSpace(n.Subject)
@@ -369,6 +419,9 @@ func (d *Diary) Normalize() {
 			continue
 		}
 		n.Subject = subj
+		if n.TargetGrade < 3 || n.TargetGrade > 5 {
+			n.TargetGrade = 0
+		}
 		if n.UpdatedAt.IsZero() {
 			n.UpdatedAt = time.Now()
 		}
@@ -379,8 +432,8 @@ func (d *Diary) Normalize() {
 		for _, n := range seenNotes {
 			d.Notes = append(d.Notes, n)
 		}
-		sort.Slice(d.Notes, func(i, j int) bool {
-			return d.Notes[i].Subject < d.Notes[j].Subject
+		slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+			return cmp.Compare(a.Subject, b.Subject)
 		})
 	} else {
 		d.Notes = nil
@@ -411,15 +464,18 @@ func (d *Diary) UniqueSubjects() []string {
 	for _, n := range d.Notes {
 		add(n.Subject)
 	}
+	for _, s := range d.StudySessions {
+		add(s.Subject)
+	}
 	res := make([]string, 0, len(seen))
 	for s := range seen {
 		res = append(res, s)
 	}
-	sort.Strings(res)
+	slices.Sort(res)
 	return res
 }
 
-// RenameSubject renames a subject across grades, homework, exams, schedule, and subject notes.
+// RenameSubject renames a subject across grades, homework, exams, schedule, notes, and focus sessions.
 func (d *Diary) RenameSubject(oldName, newName string) int {
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
@@ -452,6 +508,12 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 			updated++
 		}
 	}
+	for i := range d.StudySessions {
+		if d.StudySessions[i].Subject == oldName {
+			d.StudySessions[i].Subject = newName
+			updated++
+		}
+	}
 
 	oldIdx, newIdx := -1, -1
 	for i := range d.Notes {
@@ -466,6 +528,9 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 			if d.Notes[newIdx].Teacher == "" {
 				d.Notes[newIdx].Teacher = d.Notes[oldIdx].Teacher
 			}
+			if d.Notes[newIdx].TargetGrade == 0 {
+				d.Notes[newIdx].TargetGrade = d.Notes[oldIdx].TargetGrade
+			}
 			if d.Notes[oldIdx].Notes != "" {
 				if d.Notes[newIdx].Notes == "" {
 					d.Notes[newIdx].Notes = d.Notes[oldIdx].Notes
@@ -474,12 +539,12 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 				}
 			}
 			d.Notes[newIdx].UpdatedAt = time.Now()
-			d.Notes = append(d.Notes[:oldIdx], d.Notes[oldIdx+1:]...)
+			d.Notes = slices.Delete(d.Notes, oldIdx, oldIdx+1)
 		} else {
 			d.Notes[oldIdx].Subject = newName
 			d.Notes[oldIdx].UpdatedAt = time.Now()
-			sort.Slice(d.Notes, func(i, j int) bool {
-				return d.Notes[i].Subject < d.Notes[j].Subject
+			slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+				return cmp.Compare(a.Subject, b.Subject)
 			})
 		}
 		updated++
@@ -491,7 +556,7 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 	return updated
 }
 
-// GetSubjectNote retrieves the note attached to a subject, if any.
+// GetSubjectNote retrieves the note and personal goal attached to a subject, if any.
 func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
 	subject = strings.TrimSpace(subject)
 	for _, n := range d.Notes {
@@ -502,15 +567,18 @@ func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
 	return SubjectNote{}, false
 }
 
-// UpsertSubjectNote creates or updates a subject note, or deletes it if both fields are empty.
-func (d *Diary) UpsertSubjectNote(subject, teacher, notes string) (deleted bool) {
+// UpsertSubjectNote creates or updates a subject note/goal, or deletes it if all fields are empty.
+func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int) (deleted bool) {
 	subject = strings.TrimSpace(subject)
 	teacher = strings.TrimSpace(teacher)
 	notes = strings.TrimSpace(notes)
+	if targetGrade < 3 || targetGrade > 5 {
+		targetGrade = 0
+	}
 	if subject == "" {
 		return false
 	}
-	if teacher == "" && notes == "" {
+	if teacher == "" && notes == "" && targetGrade == 0 {
 		return d.DeleteSubjectNote(subject)
 	}
 
@@ -519,19 +587,21 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string) (deleted bool)
 		if d.Notes[i].Subject == subject {
 			d.Notes[i].Teacher = teacher
 			d.Notes[i].Notes = notes
+			d.Notes[i].TargetGrade = targetGrade
 			d.Notes[i].UpdatedAt = now
 			d.UpdatedAt = now
 			return false
 		}
 	}
 	d.Notes = append(d.Notes, SubjectNote{
-		Subject:   subject,
-		Teacher:   teacher,
-		Notes:     notes,
-		UpdatedAt: now,
+		Subject:     subject,
+		Teacher:     teacher,
+		Notes:       notes,
+		TargetGrade: targetGrade,
+		UpdatedAt:   now,
 	})
-	sort.Slice(d.Notes, func(i, j int) bool {
-		return d.Notes[i].Subject < d.Notes[j].Subject
+	slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+		return cmp.Compare(a.Subject, b.Subject)
 	})
 	d.UpdatedAt = now
 	return false
@@ -542,12 +612,69 @@ func (d *Diary) DeleteSubjectNote(subject string) bool {
 	subject = strings.TrimSpace(subject)
 	for i := range d.Notes {
 		if d.Notes[i].Subject == subject {
-			d.Notes = append(d.Notes[:i], d.Notes[i+1:]...)
+			d.Notes = slices.Delete(d.Notes, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
 	}
 	return false
+}
+
+// AddStudySession logs a completed study/focus session.
+func (d *Diary) AddStudySession(subject string, minutes int, notes string, completedAt time.Time) int {
+	if d.NextSessionID <= 0 {
+		d.NextSessionID = 1
+	}
+	if completedAt.IsZero() {
+		completedAt = time.Now()
+	}
+	id := d.NextSessionID
+	d.StudySessions = append(d.StudySessions, StudySession{
+		ID:          id,
+		Subject:     strings.TrimSpace(subject),
+		Minutes:     minutes,
+		Notes:       strings.TrimSpace(notes),
+		CompletedAt: completedAt,
+	})
+	d.NextSessionID++
+	d.UpdatedAt = time.Now()
+	return id
+}
+
+// DeleteStudySessionByID deletes a recorded study session by ID.
+func (d *Diary) DeleteStudySessionByID(id int) bool {
+	for i := range d.StudySessions {
+		if d.StudySessions[i].ID == id {
+			d.StudySessions = slices.Delete(d.StudySessions, i, i+1)
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// RecentStudySessions returns study sessions ordered newest first (optional search filter).
+func (d *Diary) RecentStudySessions(query string) []StudySession {
+	q := strings.ToLower(strings.TrimSpace(query))
+	res := make([]StudySession, 0, len(d.StudySessions))
+	for _, s := range d.StudySessions {
+		if q != "" &&
+			!strings.Contains(strings.ToLower(s.Subject), q) &&
+			!strings.Contains(strings.ToLower(s.Notes), q) {
+			continue
+		}
+		res = append(res, s)
+	}
+	slices.SortStableFunc(res, func(a, b StudySession) int {
+		if !a.CompletedAt.Equal(b.CompletedAt) {
+			if a.CompletedAt.After(b.CompletedAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return res
 }
 
 func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment string, date time.Time) int {
@@ -593,7 +720,7 @@ func (d *Diary) UpdateGradeByID(id int, subject string, value, weight, quarter i
 func (d *Diary) DeleteGradeByID(id int) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
-			d.Grades = append(d.Grades[:i], d.Grades[i+1:]...)
+			d.Grades = slices.Delete(d.Grades, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -659,7 +786,7 @@ func (d *Diary) ToggleHomeworkPriorityByID(id int) bool {
 func (d *Diary) DeleteHomeworkByID(id int) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
-			d.Homeworks = append(d.Homeworks[:i], d.Homeworks[i+1:]...)
+			d.Homeworks = slices.Delete(d.Homeworks, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -668,17 +795,12 @@ func (d *Diary) DeleteHomeworkByID(id int) bool {
 }
 
 func (d *Diary) ClearDoneHomeworks() int {
-	kept := make([]Homework, 0, len(d.Homeworks))
-	removed := 0
-	for _, h := range d.Homeworks {
-		if h.Done {
-			removed++
-			continue
-		}
-		kept = append(kept, h)
-	}
+	origLen := len(d.Homeworks)
+	d.Homeworks = slices.DeleteFunc(d.Homeworks, func(h Homework) bool {
+		return h.Done
+	})
+	removed := origLen - len(d.Homeworks)
 	if removed > 0 {
-		d.Homeworks = kept
 		d.UpdatedAt = time.Now()
 	}
 	return removed
@@ -741,7 +863,7 @@ func (d *Diary) ToggleExamPreparedByID(id int) bool {
 func (d *Diary) DeleteExamByID(id int) bool {
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
-			d.Exams = append(d.Exams[:i], d.Exams[i+1:]...)
+			d.Exams = slices.Delete(d.Exams, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -768,21 +890,24 @@ func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
 		res = append(res, ex)
 	}
 
-	sort.SliceStable(res, func(i, j int) bool {
-		di, oki := DaysUntilDue(res[i].Date, now)
-		dj, okj := DaysUntilDue(res[j].Date, now)
-		pastI := oki && di < 0
-		pastJ := okj && dj < 0
-		if pastI != pastJ {
-			return !pastI
-		}
-		if res[i].Date != res[j].Date {
-			if pastI {
-				return res[i].Date > res[j].Date
+	slices.SortStableFunc(res, func(a, b Exam) int {
+		da, oka := DaysUntilDue(a.Date, now)
+		db, okb := DaysUntilDue(b.Date, now)
+		pastA := oka && da < 0
+		pastB := okb && db < 0
+		if pastA != pastB {
+			if !pastA {
+				return -1
 			}
-			return res[i].Date < res[j].Date
+			return 1
 		}
-		return res[i].ID < res[j].ID
+		if a.Date != b.Date {
+			if pastA {
+				return cmp.Compare(b.Date, a.Date)
+			}
+			return cmp.Compare(a.Date, b.Date)
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return res
 }
@@ -820,7 +945,7 @@ func (d *Diary) UpdateLessonByID(id int, startTime, subject, room string) bool {
 func (d *Diary) DeleteLessonByID(id int) bool {
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
-			d.Schedule = append(d.Schedule[:i], d.Schedule[i+1:]...)
+			d.Schedule = slices.Delete(d.Schedule, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -835,11 +960,11 @@ func (d *Diary) LessonsForDay(day int) []Lesson {
 			res = append(res, l)
 		}
 	}
-	sort.Slice(res, func(i, j int) bool {
-		if res[i].StartTime == res[j].StartTime {
-			return res[i].ID < res[j].ID
+	slices.SortFunc(res, func(a, b Lesson) int {
+		if c := cmp.Compare(a.StartTime, b.StartTime); c != 0 {
+			return c
 		}
-		return res[i].StartTime < res[j].StartTime
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return res
 }
@@ -859,28 +984,28 @@ func (d *Diary) FilterGrades(quarter int, query string, sortMode GradeSortMode) 
 		res = append(res, g)
 	}
 
-	sort.SliceStable(res, func(i, j int) bool {
+	slices.SortStableFunc(res, func(a, b Grade) int {
 		switch sortMode {
 		case SortBySubjectAsc:
-			if res[i].Subject != res[j].Subject {
-				return res[i].Subject < res[j].Subject
+			if c := cmp.Compare(a.Subject, b.Subject); c != 0 {
+				return c
 			}
-			return res[i].Date.After(res[j].Date)
+			return b.Date.Compare(a.Date)
 		case SortByValueDesc:
-			if res[i].Value != res[j].Value {
-				return res[i].Value > res[j].Value
+			if c := cmp.Compare(b.Value, a.Value); c != 0 {
+				return c
 			}
-			return res[i].Weight > res[j].Weight
+			return cmp.Compare(b.Weight, a.Weight)
 		case SortByWeightDesc:
-			if res[i].Weight != res[j].Weight {
-				return res[i].Weight > res[j].Weight
+			if c := cmp.Compare(b.Weight, a.Weight); c != 0 {
+				return c
 			}
-			return res[i].Value > res[j].Value
+			return cmp.Compare(b.Value, a.Value)
 		default:
-			if !res[i].Date.Equal(res[j].Date) {
-				return res[i].Date.After(res[j].Date)
+			if c := b.Date.Compare(a.Date); c != 0 {
+				return c
 			}
-			return res[i].ID > res[j].ID
+			return cmp.Compare(b.ID, a.ID)
 		}
 	})
 	return res
@@ -900,14 +1025,23 @@ func (d *Diary) FilterHomeworks(query string, hideDone bool) []Homework {
 		}
 		res = append(res, h)
 	}
-	sort.SliceStable(res, func(i, j int) bool {
-		if res[i].Done != res[j].Done {
-			return !res[i].Done
+	slices.SortStableFunc(res, func(a, b Homework) int {
+		if a.Done != b.Done {
+			if !a.Done {
+				return -1
+			}
+			return 1
 		}
-		if res[i].DueDate != res[j].DueDate {
-			return res[i].DueDate < res[j].DueDate
+		if c := cmp.Compare(a.DueDate, b.DueDate); c != 0 {
+			return c
 		}
-		return res[i].Priority && !res[j].Priority
+		if a.Priority != b.Priority {
+			if a.Priority {
+				return -1
+			}
+			return 1
+		}
+		return 0
 	})
 	return res
 }

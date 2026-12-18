@@ -1,7 +1,8 @@
 package domain
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,7 +23,7 @@ type TargetRequirement struct {
 	NeedBy3     int     `json:"need_by_3"`
 }
 
-// SubjectStat aggregates weighted grades, sparkline trend, and quarter targets for one subject.
+// SubjectStat aggregates weighted grades, sparkline trend, personal goal, and quarter targets.
 type SubjectStat struct {
 	Subject      string              `json:"subject"`
 	Count        int                 `json:"count"`
@@ -30,6 +31,7 @@ type SubjectStat struct {
 	TotalWeight  int                 `json:"total_weight"`
 	Average      float64             `json:"average"`
 	QuarterGrade int                 `json:"quarter_grade"`
+	PersonalGoal int                 `json:"personal_goal,omitempty"` // 0 = unset, or 3..5
 	Min          int                 `json:"min"`
 	Max          int                 `json:"max"`
 	Trend        []int               `json:"trend"`
@@ -49,6 +51,23 @@ type WeeklyPoint struct {
 	GradeCount    int     `json:"grade_count"`
 }
 
+// StudyStat aggregates focus time spent on a single subject.
+type StudyStat struct {
+	Subject  string `json:"subject"`
+	Sessions int    `json:"sessions"`
+	Minutes  int    `json:"minutes"`
+}
+
+// StudySummary aggregates daily/weekly/total focus time, streak, and per-subject breakdown.
+type StudySummary struct {
+	TodayMinutes int         `json:"today_minutes"`
+	WeekMinutes  int         `json:"week_minutes"`
+	TotalMinutes int         `json:"total_minutes"`
+	TotalCount   int         `json:"total_count"`
+	StreakDays   int         `json:"streak_days"`
+	BySubject    []StudyStat `json:"by_subject"`
+}
+
 // DashboardSummary aggregates data rendered on the daily overview tab and CLI summary.
 type DashboardSummary struct {
 	Now           time.Time
@@ -65,6 +84,7 @@ type DashboardSummary struct {
 	TotalGrades   int
 	Distribution  [6]int // counts indexed by grade value 1..5
 	RiskSubjects  []SubjectStat
+	Study         StudySummary
 }
 
 // ExportPayload is the envelope written when exporting a full JSON report.
@@ -73,6 +93,7 @@ type ExportPayload struct {
 	Period     string        `json:"period"`
 	OverallAvg float64       `json:"overall_average"`
 	Stats      []SubjectStat `json:"subject_stats"`
+	Study      StudySummary  `json:"study_summary"`
 	Diary      Diary         `json:"diary"`
 }
 
@@ -156,7 +177,7 @@ func buildTargets(wSum, wTotal int, cfg Settings) []TargetRequirement {
 // SimulateSubject applies hypothetical grades on top of an existing subject statistic without mutating base.
 func SimulateSubject(base SubjectStat, extra []SimulatedGrade, cfg Settings) SubjectStat {
 	res := base
-	res.Trend = append([]int(nil), base.Trend...)
+	res.Trend = slices.Clone(base.Trend)
 	for _, sg := range extra {
 		w := sg.Weight
 		if w <= 0 {
@@ -274,19 +295,21 @@ func (d *Diary) SubjectStats(quarter int, query string) []SubjectStat {
 
 	stats := make([]SubjectStat, 0, len(grouped))
 	for subj, a := range grouped {
-		sort.Slice(a.items, func(i, j int) bool {
-			if !a.items[i].date.Equal(a.items[j].date) {
-				return a.items[i].date.Before(a.items[j].date)
+		slices.SortFunc(a.items, func(x, y timedGrade) int {
+			if c := x.date.Compare(y.date); c != 0 {
+				return c
 			}
-			return a.items[i].id < a.items[j].id
+			return cmp.Compare(x.id, y.id)
 		})
-		start := 0
-		if len(a.items) > 8 {
-			start = len(a.items) - 8
-		}
+		start := max(0, len(a.items)-8)
 		trend := make([]int, 0, len(a.items)-start)
 		for _, it := range a.items[start:] {
 			trend = append(trend, it.value)
+		}
+
+		personalGoal := 0
+		if note, ok := d.GetSubjectNote(subj); ok {
+			personalGoal = note.TargetGrade
 		}
 
 		stats = append(stats, SubjectStat{
@@ -296,6 +319,7 @@ func (d *Diary) SubjectStats(quarter int, query string) []SubjectStat {
 			TotalWeight:  a.wTotal,
 			Average:      float64(a.wSum) / float64(a.wTotal),
 			QuarterGrade: QuarterGrade(a.wSum, a.wTotal, d.Settings),
+			PersonalGoal: personalGoal,
 			Min:          a.min,
 			Max:          a.max,
 			Trend:        trend,
@@ -303,8 +327,8 @@ func (d *Diary) SubjectStats(quarter int, query string) []SubjectStat {
 		})
 	}
 
-	sort.Slice(stats, func(i, j int) bool {
-		return stats[i].Subject < stats[j].Subject
+	slices.SortFunc(stats, func(a, b SubjectStat) int {
+		return cmp.Compare(a.Subject, b.Subject)
 	})
 	return stats
 }
@@ -357,7 +381,7 @@ func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int) []Week
 	for k := range buckets {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	points := make([]WeeklyPoint, 0, len(keys))
 	cumSum, cumWeight := 0, 0
@@ -384,6 +408,72 @@ func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int) []Week
 	return points
 }
 
+// StudyAnalytics computes today's and this week's focus minutes, consecutive-day streak, and per-subject breakdown.
+func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
+	localNow := now.In(time.Local)
+	todayKey := localNow.Format("2006-01-02")
+	weekStart := mondayOfWeek(localNow)
+
+	summary := StudySummary{}
+	bySubj := make(map[string]*StudyStat)
+	activeDays := make(map[string]struct{})
+
+	for _, s := range d.StudySessions {
+		if s.Minutes <= 0 {
+			continue
+		}
+		t := s.CompletedAt.In(time.Local)
+		dayKey := t.Format("2006-01-02")
+		activeDays[dayKey] = struct{}{}
+
+		summary.TotalMinutes += s.Minutes
+		summary.TotalCount++
+		if dayKey == todayKey {
+			summary.TodayMinutes += s.Minutes
+		}
+		if !t.Before(weekStart) {
+			summary.WeekMinutes += s.Minutes
+		}
+
+		subj := s.Subject
+		if subj == "" {
+			subj = "General"
+		}
+		st, ok := bySubj[subj]
+		if !ok {
+			bySubj[subj] = &StudyStat{Subject: subj, Sessions: 1, Minutes: s.Minutes}
+		} else {
+			st.Sessions++
+			st.Minutes += s.Minutes
+		}
+	}
+
+	// Calculate consecutive study days ending today (or yesterday if today hasn't been logged yet).
+	cursor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+	if _, ok := activeDays[cursor.Format("2006-01-02")]; !ok {
+		cursor = cursor.AddDate(0, 0, -1)
+	}
+	for {
+		if _, ok := activeDays[cursor.Format("2006-01-02")]; !ok {
+			break
+		}
+		summary.StreakDays++
+		cursor = cursor.AddDate(0, 0, -1)
+	}
+
+	summary.BySubject = make([]StudyStat, 0, len(bySubj))
+	for _, st := range bySubj {
+		summary.BySubject = append(summary.BySubject, *st)
+	}
+	slices.SortFunc(summary.BySubject, func(a, b StudyStat) int {
+		if c := cmp.Compare(b.Minutes, a.Minutes); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	return summary
+}
+
 // Dashboard builds the overview summary for the given quarter and timestamp.
 func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 	dayIdx := int(now.Weekday()) - 1
@@ -405,6 +495,7 @@ func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 		OverallAvg:    avg,
 		Distribution:  d.GradeDistribution(quarter),
 		UpcomingExams: d.FilterExams("", true, now),
+		Study:         d.StudyAnalytics(now),
 	}
 	if dayIdx >= 0 {
 		summary.TodayLessons = d.LessonsForDay(dayIdx)
@@ -433,6 +524,10 @@ func (d *Diary) Dashboard(quarter int, now time.Time) DashboardSummary {
 
 	for _, st := range d.SubjectStats(quarter, "") {
 		if st.QuarterGrade <= 3 {
+			summary.RiskSubjects = append(summary.RiskSubjects, st)
+			continue
+		}
+		if st.PersonalGoal >= 3 && st.QuarterGrade < st.PersonalGoal {
 			summary.RiskSubjects = append(summary.RiskSubjects, st)
 			continue
 		}

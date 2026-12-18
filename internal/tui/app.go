@@ -14,7 +14,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "2.2.0"
+const Version = "2.3.0"
 
 // Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
@@ -33,11 +33,12 @@ const (
 	tabHomework
 	tabExams
 	tabStats
+	tabFocus
 	tabSchedule
 	tabSettings
 )
 
-const tabCount = 7
+const tabCount = 8
 
 type uiMode int
 
@@ -53,6 +54,7 @@ const (
 	modeEditLesson
 	modeEditSubjectNote
 	modeRenameSubject
+	modeLogStudy
 	modeEditSettings
 	modeCalculator
 	modeBackups
@@ -61,6 +63,21 @@ const (
 	modeImport
 	modeHelp
 )
+
+type headerAction int
+
+const (
+	headerNone headerAction = iota
+	headerQuarter
+	headerLang
+	headerFilter
+	headerFocus
+)
+
+type headerSegment struct {
+	text   string
+	action headerAction
+}
 
 // Model is the root Bubble Tea v2 application state.
 type Model struct {
@@ -89,6 +106,8 @@ type Model struct {
 	dayCursor    int
 	lessonCursor int
 	backupCursor int
+
+	focus focusState
 
 	editID        int
 	noteSubject   string
@@ -126,6 +145,7 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 		hidePastExams:   true,
 		chartCumulative: true,
 		dayCursor:       todayDay,
+		focus:           newFocusState(),
 		calcWeight:      1,
 		statusMsg:       fmt.Sprintf(tr.StatusLoaded, Version, store.Path(), store.Kind()),
 		width:           112,
@@ -163,6 +183,7 @@ func (m Model) gradesMaxRows() int { return max(5, m.height-16) }
 func (m Model) hwMaxRows() int     { return max(5, m.height-16) }
 func (m Model) examsMaxRows() int  { return max(5, m.height-16) }
 func (m Model) statsMaxRows() int  { return max(4, min(7, m.height-32)) }
+func (m Model) focusMaxRows() int  { return max(5, min(8, m.height-24)) }
 
 func (m *Model) clampCursors() {
 	if n := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)); n == 0 {
@@ -187,6 +208,16 @@ func (m *Model) clampCursors() {
 		m.statCursor = 0
 	} else if m.statCursor >= n {
 		m.statCursor = n - 1
+	}
+
+	if n := len(m.diary.RecentStudySessions(m.searchQuery)); n == 0 {
+		m.focus.sessionCursor = 0
+	} else if m.focus.sessionCursor >= n {
+		m.focus.sessionCursor = n - 1
+	}
+
+	if n := len(m.focusSubjectOptions()); m.focus.subjectIdx >= n {
+		m.focus.subjectIdx = 0
 	}
 
 	if n := len(m.diary.LessonsForDay(m.dayCursor)); n == 0 {
@@ -287,18 +318,27 @@ func (m *Model) createBackup() {
 	m.setStatus(fmt.Sprintf(m.tr.StatusBackupOK, path), false)
 }
 
-func (m Model) renderedHeaderParts() []string {
-	parts := []string{
-		m.theme.AppTitle.Render(m.tr.AppTitle),
-		m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))),
-		m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)),
-		" ",
-		m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)),
+func (m Model) renderedHeaderSegments() []headerSegment {
+	segs := []headerSegment{
+		{text: m.theme.AppTitle.Render(m.tr.AppTitle), action: headerNone},
+		{text: m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))), action: headerNone},
+		{text: m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)), action: headerQuarter},
+		{text: " ", action: headerNone},
+		{text: m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)), action: headerLang},
+	}
+	if m.focus.running {
+		segs = append(segs,
+			headerSegment{text: " ", action: headerNone},
+			headerSegment{text: m.theme.FilterBadge.Render("⏱ " + m.focus.formatClock()), action: headerFocus},
+		)
 	}
 	if m.searchQuery != "" {
-		parts = append(parts, " ", m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)))
+		segs = append(segs,
+			headerSegment{text: " ", action: headerNone},
+			headerSegment{text: m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)), action: headerFilter},
+		)
 	}
-	return parts
+	return segs
 }
 
 func (m Model) renderedTabBar() []string {
@@ -348,6 +388,10 @@ func (m Model) currentSelectedSubject() string {
 		if m.examCursor >= 0 && m.examCursor < len(exams) {
 			return exams[m.examCursor].Subject
 		}
+	case tabFocus:
+		if m.focus.subjectIdx > 0 {
+			return m.currentFocusSubject()
+		}
 	case tabSchedule:
 		lessons := m.diary.LessonsForDay(m.dayCursor)
 		if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
@@ -368,6 +412,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.terminalDark = msg.IsDark()
 		m.syncPreferences()
 		return m, nil
+
+	case focusTickMsg:
+		cmd := m.handleFocusTick(msg)
+		return m, cmd
 
 	case tea.MouseWheelMsg:
 		return m.updateMouseWheel(msg)
@@ -458,23 +506,25 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Click on header badges (Quarter badge cycles quarter; EN/RU badge toggles language).
+	// Click on header badges (Quarter, EN/RU, live Focus timer, active search filter).
 	if msg.Button == tea.MouseLeft && msg.Y == headerBarY {
-		parts := m.renderedHeaderParts()
 		x := layoutLeftPad
-		for i, p := range parts {
-			w := lipgloss.Width(p)
+		for _, seg := range m.renderedHeaderSegments() {
+			w := lipgloss.Width(seg.text)
 			if msg.X >= x && msg.X < x+w {
-				switch i {
-				case 2: // Quarter badge
+				switch seg.action {
+				case headerQuarter:
 					m.quarterFilter = (m.quarterFilter + 1) % 5
 					m.clampCursors()
 					m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
 					return m, nil
-				case 4: // Language badge
+				case headerLang:
 					m.toggleLanguage()
 					return m, nil
-				case 6: // Active search filter badge -> click to clear
+				case headerFocus:
+					m.tab = tabFocus
+					return m, nil
+				case headerFilter:
 					m.searchQuery = ""
 					m.clampCursors()
 					m.setStatus(m.tr.StatusFilterCleared, false)
@@ -596,6 +646,11 @@ func (m *Model) moveCursor(delta int) {
 		if n > 0 {
 			m.statCursor = max(0, min(n-1, m.statCursor+delta))
 		}
+	case tabFocus:
+		n := len(m.diary.RecentStudySessions(m.searchQuery))
+		if n > 0 {
+			m.focus.sessionCursor = max(0, min(n-1, m.focus.sessionCursor+delta))
+		}
 	case tabSchedule:
 		n := len(m.diary.LessonsForDay(m.dayCursor))
 		if n > 0 {
@@ -635,23 +690,33 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "5":
 		m.tab = tabStats
 	case "6":
-		m.tab = tabSchedule
+		m.tab = tabFocus
 	case "7":
+		m.tab = tabSchedule
+	case "8":
 		m.tab = tabSettings
 
 	case "left", "h":
-		if m.tab == tabSchedule {
+		switch m.tab {
+		case tabSchedule:
 			m.dayCursor = (m.dayCursor + domain.WeekdayCount - 1) % domain.WeekdayCount
 			m.lessonCursor = 0
-		} else {
+		case tabFocus:
+			opts := m.focusSubjectOptions()
+			m.focus.subjectIdx = (m.focus.subjectIdx + len(opts) - 1) % len(opts)
+		default:
 			m.tab = (m.tab + tabCount - 1) % tabCount
 		}
 
 	case "right", "l":
-		if m.tab == tabSchedule {
+		switch m.tab {
+		case tabSchedule:
 			m.dayCursor = (m.dayCursor + 1) % domain.WeekdayCount
 			m.lessonCursor = 0
-		} else {
+		case tabFocus:
+			opts := m.focusSubjectOptions()
+			m.focus.subjectIdx = (m.focus.subjectIdx + 1) % len(opts)
+		default:
 			m.tab = (m.tab + 1) % tabCount
 		}
 
@@ -677,9 +742,18 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
 
 	case "s":
-		if m.tab == tabGrades {
+		switch m.tab {
+		case tabGrades:
 			m.sortMode = (m.sortMode + 1) % 4
 			m.setStatus(fmt.Sprintf(m.tr.StatusSortSet, m.tr.SortLabels[m.sortMode]), false)
+		case tabFocus:
+			m.skipFocusPhase()
+		}
+
+	case "x":
+		if m.tab == tabFocus {
+			m.focus.resetPhase()
+			m.setStatus(m.tr.StatusFocusReset, false)
 		}
 
 	case "g":
@@ -795,6 +869,8 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openHWModal(nil)
 		case tabExams:
 			return m.openExamModal(nil)
+		case tabFocus:
+			return m.openLogStudyModal()
 		case tabSchedule:
 			return m.openLessonModal(nil)
 		case tabSettings:
@@ -835,13 +911,16 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "p":
-		if m.tab == tabHomework {
+		switch m.tab {
+		case tabHomework:
 			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
 			if len(hws) > 0 {
 				id := hws[m.hwCursor].ID
 				m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id) }, m.tr.StatusHWPrioToggled)
 				m.selectHWByID(id)
 			}
+		case tabFocus:
+			m.cycleFocusPreset()
 		}
 
 	case "space", " ":
@@ -862,6 +941,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
 				m.selectExamByID(id)
 			}
+		case tabFocus:
+			cmd := m.toggleFocusTimer()
+			return m, cmd
 		}
 
 	case "enter":
@@ -884,6 +966,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabStats:
 			return m.openCalculator()
+		case tabFocus:
+			cmd := m.toggleFocusTimer()
+			return m, cmd
 		case tabSettings:
 			return m.openSettingsModal()
 		}
@@ -913,6 +998,12 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if len(exams) > 0 {
 				id := exams[m.examCursor].ID
 				m.commitMutation(func() { m.diary.DeleteExamByID(id) }, m.tr.StatusExamDeleted)
+			}
+		case tabFocus:
+			sessions := m.diary.RecentStudySessions(m.searchQuery)
+			if len(sessions) > 0 {
+				id := sessions[m.focus.sessionCursor].ID
+				m.commitMutation(func() { m.diary.DeleteStudySessionByID(id) }, m.tr.StatusFocusDeleted)
 			}
 		case tabSchedule:
 			lessons := m.diary.LessonsForDay(m.dayCursor)
@@ -1072,12 +1163,17 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// View returns the declarative Bubble Tea v2 view with alt-screen, mouse mode, and window title.
+// View returns the declarative Bubble Tea v2 view with alt-screen, mouse mode, and live window title.
 func (m Model) View() tea.View {
 	var b strings.Builder
 
 	// Row 1: Header badges.
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, m.renderedHeaderParts()...))
+	segs := m.renderedHeaderSegments()
+	headerTexts := make([]string, len(segs))
+	for i, s := range segs {
+		headerTexts[i] = s.text
+	}
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, headerTexts...))
 	b.WriteString("\n\n")
 
 	// Row 3: Tab bar.
@@ -1098,6 +1194,8 @@ func (m Model) View() tea.View {
 			b.WriteString(m.renderExams())
 		case tabStats:
 			b.WriteString(m.renderStats())
+		case tabFocus:
+			b.WriteString(m.renderFocus())
 		case tabSchedule:
 			b.WriteString(m.renderSchedule())
 		case tabSettings:
@@ -1137,6 +1235,8 @@ func (m Model) View() tea.View {
 			help = m.tr.FooterExams
 		case tabStats:
 			help = m.tr.FooterStats
+		case tabFocus:
+			help = m.tr.FooterFocus
 		case tabSchedule:
 			help = m.tr.FooterSchedule
 		case tabSettings:
@@ -1156,6 +1256,10 @@ func (m Model) View() tea.View {
 	v := tea.NewView(m.theme.ContainerPad.Render(b.String()))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
-	v.WindowTitle = fmt.Sprintf("ediary v%s — %s", Version, m.diary.Owner)
+	if m.focus.running {
+		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", m.focus.formatClock(), Version, m.diary.Owner)
+	} else {
+		v.WindowTitle = fmt.Sprintf("ediary v%s — %s", Version, m.diary.Owner)
+	}
 	return v
 }

@@ -95,14 +95,23 @@ func (s *SQLiteStore) initSchema() error {
 			created  TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS subject_notes (
-			subject    TEXT PRIMARY KEY,
-			teacher    TEXT NOT NULL DEFAULT '',
-			notes      TEXT NOT NULL DEFAULT '',
-			updated_at TEXT NOT NULL
+			subject      TEXT PRIMARY KEY,
+			teacher      TEXT NOT NULL DEFAULT '',
+			notes        TEXT NOT NULL DEFAULT '',
+			target_grade INTEGER NOT NULL DEFAULT 0,
+			updated_at   TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS study_sessions (
+			id           INTEGER PRIMARY KEY,
+			subject      TEXT NOT NULL,
+			minutes      INTEGER NOT NULL,
+			notes        TEXT NOT NULL DEFAULT '',
+			completed_at TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_grades_quarter_date ON grades(quarter, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_schedule_day_time ON schedule(day, start_time);`,
 		`CREATE INDEX IF NOT EXISTS idx_exams_date ON exams(date);`,
+		`CREATE INDEX IF NOT EXISTS idx_study_sessions_date ON study_sessions(completed_at);`,
 	}
 
 	for _, q := range stmts {
@@ -110,7 +119,40 @@ func (s *SQLiteStore) initSchema() error {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
-	return nil
+
+	// Non-destructive migration for pre-v2.3 databases missing subject_notes.target_grade.
+	return s.ensureColumn("subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0")
+}
+
+func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
+	return err
 }
 
 // Backup creates a consistent standalone SQLite snapshot using VACUUM INTO
@@ -196,6 +238,10 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		case "next_exam_id":
 			if n, err := strconv.Atoi(v); err == nil {
 				d.NextExamID = n
+			}
+		case "next_session_id":
+			if n, err := strconv.Atoi(v); err == nil {
+				d.NextSessionID = n
 			}
 		}
 	}
@@ -284,7 +330,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	nRows, err := s.db.Query(`SELECT subject, teacher, notes, updated_at FROM subject_notes ORDER BY subject ASC`)
+	nRows, err := s.db.Query(`SELECT subject, teacher, notes, target_grade, updated_at FROM subject_notes ORDER BY subject ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +338,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	for nRows.Next() {
 		var n domain.SubjectNote
 		var updStr string
-		if err := nRows.Scan(&n.Subject, &n.Teacher, &n.Notes, &updStr); err != nil {
+		if err := nRows.Scan(&n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &updStr); err != nil {
 			return nil, err
 		}
 		if t, err := parseStoredTime(updStr); err == nil {
@@ -301,6 +347,26 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Notes = append(d.Notes, n)
 	}
 	if err := nRows.Err(); err != nil {
+		return nil, err
+	}
+
+	sRows, err := s.db.Query(`SELECT id, subject, minutes, notes, completed_at FROM study_sessions ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var sess domain.StudySession
+		var compStr string
+		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &compStr); err != nil {
+			return nil, err
+		}
+		if t, err := parseStoredTime(compStr); err == nil {
+			sess.CompletedAt = t
+		}
+		d.StudySessions = append(d.StudySessions, sess)
+	}
+	if err := sRows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -318,18 +384,19 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 	defer func() { _ = tx.Rollback() }()
 
 	metaEntries := map[string]string{
-		"initialized":    "1",
-		"owner":          d.Owner,
-		"language":       d.Settings.Language,
-		"theme":          d.Settings.Theme,
-		"threshold_3":    strconv.FormatFloat(d.Settings.Threshold3, 'f', 2, 64),
-		"threshold_4":    strconv.FormatFloat(d.Settings.Threshold4, 'f', 2, 64),
-		"threshold_5":    strconv.FormatFloat(d.Settings.Threshold5, 'f', 2, 64),
-		"updated_at":     d.UpdatedAt.Format(time.RFC3339Nano),
-		"next_grade_id":  strconv.Itoa(d.NextGradeID),
-		"next_hw_id":     strconv.Itoa(d.NextHWID),
-		"next_lesson_id": strconv.Itoa(d.NextLessonID),
-		"next_exam_id":   strconv.Itoa(d.NextExamID),
+		"initialized":     "1",
+		"owner":           d.Owner,
+		"language":        d.Settings.Language,
+		"theme":           d.Settings.Theme,
+		"threshold_3":     strconv.FormatFloat(d.Settings.Threshold3, 'f', 2, 64),
+		"threshold_4":     strconv.FormatFloat(d.Settings.Threshold4, 'f', 2, 64),
+		"threshold_5":     strconv.FormatFloat(d.Settings.Threshold5, 'f', 2, 64),
+		"updated_at":      d.UpdatedAt.Format(time.RFC3339Nano),
+		"next_grade_id":   strconv.Itoa(d.NextGradeID),
+		"next_hw_id":      strconv.Itoa(d.NextHWID),
+		"next_lesson_id":  strconv.Itoa(d.NextLessonID),
+		"next_exam_id":    strconv.Itoa(d.NextExamID),
+		"next_session_id": strconv.Itoa(d.NextSessionID),
 	}
 
 	metaStmt, err := tx.Prepare(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
@@ -343,7 +410,7 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	for _, table := range []string{"grades", "homeworks", "schedule", "exams", "subject_notes"} {
+	for _, table := range []string{"grades", "homeworks", "schedule", "exams", "subject_notes", "study_sessions"} {
 		if _, err := tx.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
@@ -393,13 +460,24 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	nStmt, err := tx.Prepare(`INSERT INTO subject_notes(subject, teacher, notes, updated_at) VALUES(?, ?, ?, ?)`)
+	nStmt, err := tx.Prepare(`INSERT INTO subject_notes(subject, teacher, notes, target_grade, updated_at) VALUES(?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer nStmt.Close()
 	for _, n := range d.Notes {
-		if _, err := nStmt.Exec(n.Subject, n.Teacher, n.Notes, n.UpdatedAt.Format(time.RFC3339Nano)); err != nil {
+		if _, err := nStmt.Exec(n.Subject, n.Teacher, n.Notes, n.TargetGrade, n.UpdatedAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+
+	sStmt, err := tx.Prepare(`INSERT INTO study_sessions(id, subject, minutes, notes, completed_at) VALUES(?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer sStmt.Close()
+	for _, sess := range d.StudySessions {
+		if _, err := sStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}

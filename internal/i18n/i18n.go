@@ -46,7 +46,7 @@ type Catalog struct {
 	AllQuarters     string
 	QuarterFmt      string
 	QuarterShortFmt string
-	Tabs            [7]string
+	Tabs            [8]string
 	Weekdays        [6]string
 	ShortWeekdays   [6]string
 	Sunday          string
@@ -66,6 +66,8 @@ type Catalog struct {
 	DashGrades       string
 	DashActiveHW     string
 	DashOverdue      string
+	DashStudyMetric  string
+	DashStreakMetric string
 	DashSchedule     string
 	DashScheduleSun  string
 	DashNoLessons    string
@@ -80,6 +82,8 @@ type Catalog struct {
 	RoomShort        string
 	ToGrade4Fmt      string
 	ToGrade5Fmt      string
+	GoalMetTag       string
+	GoalMissFmt      string
 
 	// Table headers
 	ColDate       string
@@ -104,7 +108,9 @@ type Catalog struct {
 	ColTime       string
 	ColRoom       string
 	ColTeacher    string
+	ColTarget     string
 	ColNotes      string
+	ColMinutes    string
 
 	// Empty states & filter notes
 	NoGrades        string
@@ -146,6 +152,35 @@ type Catalog struct {
 	ChartEmpty    string
 	ChartHint     string
 
+	// Focus / Pomodoro tab
+	FocusTitle         string
+	FocusPhaseWork     string
+	FocusPhaseBreak    string
+	FocusStateRunning  string
+	FocusStatePaused   string
+	FocusStateIdle     string
+	FocusSubjectLabel  string
+	FocusGeneralSubj   string
+	FocusPresetLabel   string
+	FocusTodayLabel    string
+	FocusWeekLabel     string
+	FocusStreakLabel   string
+	FocusBySubjectSec  string
+	FocusRecentSec     string
+	FocusNoSessions    string
+	FocusControlsNote  string
+	FocusMinShort      string
+	FocusHourShort     string
+	StatusFocusStarted string
+	StatusFocusPaused  string
+	StatusFocusReset   string
+	StatusFocusSkipped string
+	StatusFocusPreset  string
+	StatusFocusLogged  string
+	StatusFocusDeleted string
+	StatusFocusDone    string
+	StatusBreakDone    string
+
 	// Settings
 	SettingsTitleFmt string
 	SetOwner         string
@@ -158,6 +193,7 @@ type Catalog struct {
 	SetUndoRedo      string
 	SetSubjects      string
 	SetNotes         string
+	SetStudyTotals   string
 	SettingsHint1    string
 	SettingsHint2    string
 
@@ -172,6 +208,7 @@ type Catalog struct {
 	ModalEditLesson  string
 	ModalSubjectNote string
 	ModalRenameSubj  string
+	ModalLogStudy    string
 	ModalSettings    string
 	ModalFilter      string
 	ModalExport      string
@@ -197,7 +234,9 @@ type Catalog struct {
 	LblExamNotes   string
 	LblStartTime   string
 	LblTeacher     string
+	LblTargetGrade string
 	LblNotes       string
+	LblStudyMin    string
 	LblOwner       string
 	LblThresh3     string
 	LblThresh4     string
@@ -207,25 +246,27 @@ type Catalog struct {
 	LblImportFile  string
 
 	// Placeholders
-	PhSubject   string
-	PhGrade     string
-	PhWeight    string
-	PhQuarter   string
-	PhDate      string
-	PhComment   string
-	PhTask      string
-	PhYesNo     string
-	PhExamTitle string
-	PhExamKind  string
-	PhRoom      string
-	PhExamNotes string
-	PhStartTime string
-	PhTeacher   string
-	PhNotes     string
-	PhOwner     string
-	PhFilter    string
-	PhExport    string
-	PhImport    string
+	PhSubject     string
+	PhGrade       string
+	PhWeight      string
+	PhQuarter     string
+	PhDate        string
+	PhComment     string
+	PhTask        string
+	PhYesNo       string
+	PhExamTitle   string
+	PhExamKind    string
+	PhRoom        string
+	PhExamNotes   string
+	PhStartTime   string
+	PhTeacher     string
+	PhTargetGrade string
+	PhNotes       string
+	PhStudyMin    string
+	PhOwner       string
+	PhFilter      string
+	PhExport      string
+	PhImport      string
 
 	// Status & error messages
 	StatusLoaded        string
@@ -287,8 +328,10 @@ type Catalog struct {
 	ErrSubjectEmpty  string
 	ErrSameSubject   string
 	ErrGradeRange    string
+	ErrTargetRange   string
 	ErrWeightRange   string
 	ErrQuarterRange  string
+	ErrMinutesRange  string
 	ErrDateFormat    string
 	ErrTimeFormat    string
 	ErrHWFields      string
@@ -303,6 +346,7 @@ type Catalog struct {
 	FooterHW       string
 	FooterExams    string
 	FooterStats    string
+	FooterFocus    string
 	FooterSchedule string
 	FooterSettings string
 	FooterCalc     string
@@ -318,13 +362,18 @@ type Catalog struct {
 	ReportGradesSec  string
 	ReportExamsSec   string
 	ReportNotesSec   string
+	ReportStudySec   string
 	ReportReached    string
 	SummaryHeaderFmt string
 	SummaryMetrics   string
+	SummaryStudyLine string
 	SummaryLessons   string
 	SummaryHW        string
 	SummaryExams     string
 	SummaryStats     string
+	ICSExamPrefix    string
+	ICSHWPrefix      string
+	ICSReminderDesc  string
 }
 
 // Get returns the translation catalog for the given language code (defaults to English).
@@ -341,6 +390,18 @@ func (c Catalog) QuarterLabel(q int) string {
 		return c.AllQuarters
 	}
 	return fmt.Sprintf(c.QuarterFmt, q)
+}
+
+// FormatDuration formats minutes as "45m" or "2h 15m" (localized).
+func (c Catalog) FormatDuration(minutes int) string {
+	if minutes < 60 {
+		return fmt.Sprintf("%d%s", minutes, c.FocusMinShort)
+	}
+	h, m := minutes/60, minutes%60
+	if m == 0 {
+		return fmt.Sprintf("%d%s", h, c.FocusHourShort)
+	}
+	return fmt.Sprintf("%d%s %d%s", h, c.FocusHourShort, m, c.FocusMinShort)
 }
 
 // FormatDeadline formats a homework due date relative to today.
@@ -433,7 +494,7 @@ var catalogEN = Catalog{
 	AllQuarters:     "All quarters",
 	QuarterFmt:      "Quarter %d",
 	QuarterShortFmt: "Q%d",
-	Tabs:            [7]string{"1. Overview", "2. Grades", "3. Homework", "4. Exams", "5. Stats", "6. Schedule", "7. Settings"},
+	Tabs:            [8]string{"1. Overview", "2. Grades", "3. HW", "4. Exams", "5. Stats", "6. Focus", "7. Schedule", "8. Settings"},
 	Weekdays:        [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
 	ShortWeekdays:   [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
 	Sunday:          "Sunday",
@@ -452,6 +513,8 @@ var catalogEN = Catalog{
 	DashGrades:       "Grades: %d",
 	DashActiveHW:     "Active HW: %d",
 	DashOverdue:      "Overdue: %d",
+	DashStudyMetric:  "Focus today: %s",
+	DashStreakMetric: "Streak: %dd",
 	DashSchedule:     "Today's schedule (%s)",
 	DashScheduleSun:  "Today's schedule (Sunday)",
 	DashNoLessons:    "  No lessons scheduled for today.",
@@ -459,13 +522,15 @@ var catalogEN = Catalog{
 	DashNoUrgentHW:   "  ✓ No urgent or overdue homework.",
 	DashExams:        "Upcoming tests & exams",
 	DashNoExams:      "  ✓ No upcoming tests or exams.",
-	DashFocus:        "Subjects to watch (at risk or close to next grade)",
-	DashAllSafe:      "  ✓ All subjects are comfortably above thresholds.",
+	DashFocus:        "Subjects to watch (at risk or below personal goal)",
+	DashAllSafe:      "  ✓ All subjects are comfortably above thresholds and goals.",
 	DashDistribution: "Grade distribution",
 	DashNoGradesYet:  "  No grades recorded for this period yet.",
 	RoomShort:        "rm.",
 	ToGrade4Fmt:      "to «4»: +%d×«5»",
 	ToGrade5Fmt:      "to «5»: +%d×«5»",
+	GoalMetTag:       "★ goal «%d»",
+	GoalMissFmt:      "goal «%d»: +%d×«5»",
 
 	ColDate:       "Date",
 	ColQuarter:    "Qtr",
@@ -489,7 +554,9 @@ var catalogEN = Catalog{
 	ColTime:       "Time",
 	ColRoom:       "Room",
 	ColTeacher:    "Teacher",
+	ColTarget:     "Goal",
 	ColNotes:      "Notes",
+	ColMinutes:    "Duration",
 
 	NoGrades:        "\n  No grades found. Press [a] to add one or [Esc] to clear the filter.\n",
 	NoHW:            "\n  No homework tasks. Press [a] to add one.\n",
@@ -503,7 +570,7 @@ var catalogEN = Catalog{
 	ExamsAllNote:    "  Showing all tests and exams (f — hide past)",
 	StatsSummaryFmt: "Period: %s • Grades: %d • HW: %d/%d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f",
 	SubjectNoteLine: "  Note (%s): %s",
-	NoSubjectNote:   "  No note for %s yet (press n to add teacher/notes).",
+	NoSubjectNote:   "  No note/goal for %s yet (press n to set teacher, goal, or notes).",
 
 	CalcTitleFmt:    "QUARTER CALCULATOR & SIMULATOR: %s (%d/%d)",
 	CalcActualFmt:   "Actual average: %s  (sum: %d, weight: %d, grades: %d)  trend: %s\n",
@@ -528,6 +595,34 @@ var catalogEN = Catalog{
 	ChartEmpty:    "  Not enough grades in this period to plot a weekly chart.",
 	ChartHint:     "  g: toggle scope (subject / all)  •  m: mode (cumulative / weekly)",
 
+	FocusTitle:         "FOCUS TIMER (POMODORO)",
+	FocusPhaseWork:     "FOCUS",
+	FocusPhaseBreak:    "BREAK",
+	FocusStateRunning:  "RUNNING",
+	FocusStatePaused:   "PAUSED",
+	FocusStateIdle:     "READY",
+	FocusSubjectLabel:  "Subject: ",
+	FocusGeneralSubj:   "General Study",
+	FocusPresetLabel:   "Preset: ",
+	FocusTodayLabel:    "Today: %s",
+	FocusWeekLabel:     "This week: %s",
+	FocusStreakLabel:   "Streak: %d d",
+	FocusBySubjectSec:  "Time by subject",
+	FocusRecentSec:     "Recent focus sessions",
+	FocusNoSessions:    "  No sessions recorded yet. Start the timer [Space] or log manually [a].",
+	FocusControlsNote:  "  Space: start/pause • ←/→: subject • p: preset • s: skip phase • x: reset • a: log manual",
+	FocusMinShort:      "m",
+	FocusHourShort:     "h",
+	StatusFocusStarted: "Focus timer started (%s)",
+	StatusFocusPaused:  "Focus timer paused",
+	StatusFocusReset:   "Focus timer reset",
+	StatusFocusSkipped: "Switched timer phase to %s",
+	StatusFocusPreset:  "Timer preset: %d/%d min",
+	StatusFocusLogged:  "Logged %d min focus session for «%s»",
+	StatusFocusDeleted: "Study session deleted (u to undo)",
+	StatusFocusDone:    "Focus block finished! Logged %d min for «%s» — break time",
+	StatusBreakDone:    "Break finished! Ready for the next focus block",
+
 	SettingsTitleFmt: "DIARY SETTINGS • v%s",
 	SetOwner:         "  Owner:                 %s\n",
 	SetStorage:       "  Storage:               %s (%s)\n",
@@ -538,9 +633,10 @@ var catalogEN = Catalog{
 	SetThresh5:       "  Threshold for «5»:     %.2f\n",
 	SetUndoRedo:      "  Undo / Redo stack:     undo: %d  •  redo: %d\n",
 	SetSubjects:      "  Unique subjects:       %d\n",
-	SetNotes:         "  Subject notes saved:   %d\n\n",
+	SetNotes:         "  Subject notes/goals:   %d\n",
+	SetStudyTotals:   "  Total focus logged:    %s (%d sessions)\n\n",
 	SettingsHint1:    "  Press [Enter] or [r] to edit owner/thresholds; [b] quick backup; [B] backup manager.",
-	SettingsHint2:    "  CLI tip: ediary -file diary_data.json (default SQLite: diary.db) • -lang en|ru.",
+	SettingsHint2:    "  Export [e] supports .json, .md, .csv, and .ics (Apple/Google Calendar).",
 
 	ModalAddGrade:    "New Grade",
 	ModalEditGrade:   "Edit Grade",
@@ -550,23 +646,25 @@ var catalogEN = Catalog{
 	ModalEditExam:    "Edit Test / Exam",
 	ModalAddLesson:   "New Lesson (%s)",
 	ModalEditLesson:  "Edit Lesson (%s)",
-	ModalSubjectNote: "Subject Note — %s",
+	ModalSubjectNote: "Subject Note & Goal — %s",
 	ModalRenameSubj:  "Rename Subject — %s",
+	ModalLogStudy:    "Log Focus Session",
 	ModalSettings:    "Diary Settings & Thresholds",
 	ModalFilter:      "Search & Filter",
-	ModalExport:      "Export Report (.json / .md / .csv)",
+	ModalExport:      "Export (.json / .md / .csv / .ics)",
 	ModalImport:      "Import Diary from JSON",
 	ModalBackups:     "BACKUPS — SELECT TO RESTORE",
 	HelpTitleFmt:     "KEYBOARD & MOUSE SHORTCUTS — ediary v%s",
 	HelpRows: []HelpRow{
-		{"1–7 / Tab / click tab", "Switch tabs"},
+		{"1–8 / Tab / click tab", "Switch tabs"},
 		{"↑/↓, j/k or mouse wheel", "Navigate and scroll lists"},
 		{"[  and  ]  (or click badge)", "Switch quarter filter (All, Q1–Q4)"},
 		{"/  and  Esc", "Search by subject/text and clear filter"},
 		{"a / r / d", "Add / edit / delete selected item"},
-		{"n  /  R", "Edit subject note / rename subject everywhere"},
+		{"n  /  R", "Edit subject note & goal / rename subject everywhere"},
 		{"c / Enter / RMB in Stats", "Quarter calculator & What-If simulator"},
 		{"g  and  m  (in Stats)", "Weekly chart: subject/all & cumulative/weekly"},
+		{"Space / p / s / x  (Focus)", "Start-pause / preset / skip phase / reset Pomodoro"},
 		{"s  (in Grades)", "Cycle sort order (date, subject, grade, weight)"},
 		{"Space / click [ ] / RMB (HW)", "Toggle done / priority (!); f hide, X clear done"},
 		{"Space / f  (in Exams)", "Toggle prepared / hide or show past exams"},
@@ -574,12 +672,12 @@ var catalogEN = Catalog{
 		{"u  and  Ctrl+R", "Undo and Redo changes"},
 		{"t  /  L  (or click EN/RU)", "Switch theme / switch language (EN↔RU)"},
 		{"b  /  B", "Create instant backup / open backup manager"},
-		{"e  and  i", "Export (.json, .md, .csv) and import from JSON"},
+		{"e  and  i", "Export (.json, .md, .csv, .ics) and import JSON"},
 		{"?  /  q", "Open help / quit application"},
 	},
 
 	LblSubject:     "Subject:",
-	LblNewSubject:  "New subject name (updates grades, HW, exams, schedule, notes):",
+	LblNewSubject:  "New subject name (updates grades, HW, exams, schedule, notes, focus):",
 	LblGradeVal:    "Grade (1–5):",
 	LblWeight:      "Weight (1–3):",
 	LblQuarter:     "Quarter (1–4):",
@@ -594,34 +692,38 @@ var catalogEN = Catalog{
 	LblExamNotes:   "Preparation notes:",
 	LblStartTime:   "Start time (HH:MM):",
 	LblTeacher:     "Teacher (optional):",
-	LblNotes:       "Subject notes (leave both empty to delete):",
+	LblTargetGrade: "Personal quarter goal (3, 4, 5, or empty):",
+	LblNotes:       "Subject notes (leave all empty to delete):",
+	LblStudyMin:    "Duration in minutes (1–600):",
 	LblOwner:       "Owner:",
 	LblThresh3:     "Threshold for «3» (e.g. 2.50):",
 	LblThresh4:     "Threshold for «4» (e.g. 3.50):",
 	LblThresh5:     "Threshold for «5» (e.g. 4.50):",
 	LblFilterQuery: "Search query (empty to reset):",
-	LblExportFile:  "Output filename:",
+	LblExportFile:  "Output filename (.json, .md, .csv, or .ics):",
 	LblImportFile:  "JSON file path:",
 
-	PhSubject:   "e.g. Mathematics",
-	PhGrade:     "1 to 5",
-	PhWeight:    "1 (regular), 2 (test), 3 (final)",
-	PhQuarter:   "1, 2, 3, or 4",
-	PhDate:      "YYYY-MM-DD",
-	PhComment:   "Optional comment",
-	PhTask:      "Assignment details",
-	PhYesNo:     "yes / no",
-	PhExamTitle: "Topic or exam name",
-	PhExamKind:  "Test / Exam / Quiz",
-	PhRoom:      "e.g. 304",
-	PhExamNotes: "Topics to review (optional)",
-	PhStartTime: "HH:MM (e.g. 08:30)",
-	PhTeacher:   "Teacher name",
-	PhNotes:     "Textbook, syllabus links, grading rules",
-	PhOwner:     "Diary owner name",
-	PhFilter:    "Subject or keyword (empty to clear)",
-	PhExport:    "Filename (.json, .md, or .csv)",
-	PhImport:    "Path to JSON file",
+	PhSubject:     "e.g. Mathematics",
+	PhGrade:       "1 to 5",
+	PhWeight:      "1 (regular), 2 (test), 3 (final)",
+	PhQuarter:     "1, 2, 3, or 4",
+	PhDate:        "YYYY-MM-DD",
+	PhComment:     "Optional comment",
+	PhTask:        "Assignment details",
+	PhYesNo:       "yes / no",
+	PhExamTitle:   "Topic or exam name",
+	PhExamKind:    "Test / Exam / Quiz",
+	PhRoom:        "e.g. 304",
+	PhExamNotes:   "Topics to review (optional)",
+	PhStartTime:   "HH:MM (e.g. 08:30)",
+	PhTeacher:     "Teacher name",
+	PhTargetGrade: "3, 4, 5, or blank",
+	PhNotes:       "Textbook, syllabus links, grading rules",
+	PhStudyMin:    "e.g. 25",
+	PhOwner:       "Diary owner name",
+	PhFilter:      "Subject or keyword (empty to clear)",
+	PhExport:      "diary_export.json / report.md / calendar.ics",
+	PhImport:      "Path to JSON file",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Canceled",
@@ -657,7 +759,7 @@ var catalogEN = Catalog{
 	StatusLessonAdded:   "Added «%s» on %s",
 	StatusLessonUpdated: "Lesson updated",
 	StatusLessonDeleted: "Lesson deleted (u to undo)",
-	StatusNoteSaved:     "Saved note for «%s»",
+	StatusNoteSaved:     "Saved note & goal for «%s»",
 	StatusNoteDeleted:   "Deleted note for «%s»",
 	StatusSubjRenamed:   "Renamed «%s» → «%s» (%d records updated)",
 	StatusSettingsSaved: "Settings saved",
@@ -681,8 +783,10 @@ var catalogEN = Catalog{
 	ErrSubjectEmpty:  "Enter a subject name",
 	ErrSameSubject:   "Enter a different non-empty subject name",
 	ErrGradeRange:    "Grade must be an integer from 1 to 5",
+	ErrTargetRange:   "Goal grade must be 3, 4, 5, or empty",
 	ErrWeightRange:   "Weight must be 1, 2, or 3",
 	ErrQuarterRange:  "Quarter must be 1, 2, 3, or 4",
+	ErrMinutesRange:  "Duration must be between 1 and 600 minutes",
 	ErrDateFormat:    "Invalid date format: use YYYY-MM-DD",
 	ErrTimeFormat:    "Invalid time format: use HH:MM (e.g. 08:30)",
 	ErrHWFields:      "Enter both subject and task description",
@@ -691,12 +795,13 @@ var catalogEN = Catalog{
 	ErrThreshOrder:   "Thresholds must satisfy: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Select a grade or subject first",
 
-	FooterDefault:  "1-7/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b/B: backup • ?: help • q: quit",
-	FooterGrades:   "a/r/d: add/edit/del • n: note • R: rename • s: sort • c: calc • u: undo • L: EN/RU • ?: help",
+	FooterDefault:  "1-8/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b/B: backup • ?: help • q: quit",
+	FooterGrades:   "a/r/d: add/edit/del • n: note/goal • R: rename • s: sort • c: calc • u: undo • L: EN/RU • ?: help",
 	FooterHW:       "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
 	FooterExams:    "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
-	FooterStats:    "Enter/2×Click/c: calc • n: note • R: rename • g: subject/all • m: cum/week • ?: help",
-	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • u: undo • ?: help",
+	FooterStats:    "Enter/2×Click/c: calc • n: note/goal • R: rename • g: subject/all • m: cum/week • ?: help",
+	FooterFocus:    "Space: start/pause • ←/→: subject • p: preset • s: skip • x: reset • a: manual log • d: delete • ?: help",
+	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • e: export .ics • u: undo • ?: help",
 	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
 	FooterCalc:     "←/→/Wheel: subject • 2-5: sim • w: weight • A: apply to diary • Backspace: pop • x: reset • Esc: close",
 	FooterBackups:  "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
@@ -709,14 +814,19 @@ var catalogEN = Catalog{
 	ReportStatsSec:   "## Statistics & Targets\n\n",
 	ReportGradesSec:  "\n## Grades\n\n",
 	ReportExamsSec:   "\n## Upcoming Tests & Exams\n\n",
-	ReportNotesSec:   "\n## Subject Notes\n\n",
+	ReportNotesSec:   "\n## Subject Notes & Goals\n\n",
+	ReportStudySec:   "\n## Focus Time Summary\n\n",
 	ReportReached:    "ok",
 	SummaryHeaderFmt: "Electronic Diary — %s (%s)\n",
-	SummaryMetrics:   "Overall avg: %.2f (grades: %d) | Active HW: %d (overdue: %d)\n\n",
+	SummaryMetrics:   "Overall avg: %.2f (grades: %d) | Active HW: %d (overdue: %d)\n",
+	SummaryStudyLine: "Focus today: %s | This week: %s | Streak: %d d\n\n",
 	SummaryLessons:   "Today's lessons (%s):\n",
 	SummaryHW:        "Upcoming / important homework:\n",
 	SummaryExams:     "Upcoming tests & exams:\n",
 	SummaryStats:     "Subject averages:\n",
+	ICSExamPrefix:    "Exam",
+	ICSHWPrefix:      "HW",
+	ICSReminderDesc:  "Reminder from ediary",
 }
 
 var catalogRU = Catalog{
@@ -729,7 +839,7 @@ var catalogRU = Catalog{
 	AllQuarters:     "Все четверти",
 	QuarterFmt:      "%d четверть",
 	QuarterShortFmt: "Ч%d",
-	Tabs:            [7]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Расписание", "7. Настройки"},
+	Tabs:            [8]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Фокус", "7. Расписание", "8. Настройки"},
 	Weekdays:        [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
 	ShortWeekdays:   [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
 	Sunday:          "Воскресенье",
@@ -748,6 +858,8 @@ var catalogRU = Catalog{
 	DashGrades:       "Оценок: %d",
 	DashActiveHW:     "ДЗ активно: %d",
 	DashOverdue:      "Просрочено: %d",
+	DashStudyMetric:  "Фокус сегодня: %s",
+	DashStreakMetric: "Серия: %dд",
 	DashSchedule:     "Расписание на сегодня (%s)",
 	DashScheduleSun:  "Расписание на сегодня (Воскресенье)",
 	DashNoLessons:    "  На сегодня уроков не запланировано.",
@@ -755,13 +867,15 @@ var catalogRU = Catalog{
 	DashNoUrgentHW:   "  ✓ Срочных и просроченных заданий нет.",
 	DashExams:        "Ближайшие контрольные и экзамены",
 	DashNoExams:      "  ✓ Предстоящих контрольных и экзаменов нет.",
-	DashFocus:        "Фокус по оценкам (риск или близко к росту)",
-	DashAllSafe:      "  ✓ Все предметы уверенно выше порогов.",
+	DashFocus:        "Фокус по оценкам (риск или ниже личной цели)",
+	DashAllSafe:      "  ✓ Все предметы уверенно выше порогов и целей.",
 	DashDistribution: "Распределение оценок",
 	DashNoGradesYet:  "  За выбранный период оценок пока нет.",
 	RoomShort:        "каб.",
 	ToGrade4Fmt:      "до «4»: +%d×«5»",
 	ToGrade5Fmt:      "до «5»: +%d×«5»",
+	GoalMetTag:       "★ цель «%d»",
+	GoalMissFmt:      "цель «%d»: +%d×«5»",
 
 	ColDate:       "Дата",
 	ColQuarter:    "Четв",
@@ -785,7 +899,9 @@ var catalogRU = Catalog{
 	ColTime:       "Время",
 	ColRoom:       "Кабинет",
 	ColTeacher:    "Преподаватель",
+	ColTarget:     "Цель",
 	ColNotes:      "Заметки",
+	ColMinutes:    "Время",
 
 	NoGrades:        "\n  Оценок не найдено. Нажмите [a] для добавления или [Esc] для сброса фильтра.\n",
 	NoHW:            "\n  Домашних заданий нет. Нажмите [a], чтобы добавить.\n",
@@ -799,7 +915,7 @@ var catalogRU = Catalog{
 	ExamsAllNote:    "  Показаны все контрольные и экзамены (f — скрыть прошедшие)",
 	StatsSummaryFmt: "Период: %s • Оценок: %d • ДЗ: %d/%d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f",
 	SubjectNoteLine: "  Заметка (%s): %s",
-	NoSubjectNote:   "  Для «%s» нет заметки (нажмите n, чтобы добавить преподавателя/темы).",
+	NoSubjectNote:   "  Для «%s» нет заметки/цели (нажмите n, чтобы задать цель или преподавателя).",
 
 	CalcTitleFmt:    "КАЛЬКУЛЯТОР И СИМУЛЯТОР: %s (%d/%d)",
 	CalcActualFmt:   "Фактический балл: %s  (сумма: %d, вес: %d, оценок: %d)  тренд: %s\n",
@@ -824,6 +940,34 @@ var catalogRU = Catalog{
 	ChartEmpty:    "  Недостаточно оценок за выбранный период для построения графика.",
 	ChartHint:     "  g: переключить (предмет / все)  •  m: режим (накопительный / за неделю)",
 
+	FocusTitle:         "ТАЙМЕР ФОКУСА (POMODORO)",
+	FocusPhaseWork:     "ФОКУС",
+	FocusPhaseBreak:    "ПЕРЕРЫВ",
+	FocusStateRunning:  "ИДЕТ",
+	FocusStatePaused:   "ПАУЗА",
+	FocusStateIdle:     "ГОТОВ",
+	FocusSubjectLabel:  "Предмет: ",
+	FocusGeneralSubj:   "Общая учеба",
+	FocusPresetLabel:   "Режим: ",
+	FocusTodayLabel:    "Сегодня: %s",
+	FocusWeekLabel:     "За неделю: %s",
+	FocusStreakLabel:   "Серия: %d дн.",
+	FocusBySubjectSec:  "Время по предметам",
+	FocusRecentSec:     "Последние сессии фокуса",
+	FocusNoSessions:    "  Сессий пока нет. Запустите таймер [Space] или добавьте вручную [a].",
+	FocusControlsNote:  "  Space: старт/пауза • ←/→: предмет • p: режим • s: след. фаза • x: сброс • a: запись вручную",
+	FocusMinShort:      "м",
+	FocusHourShort:     "ч",
+	StatusFocusStarted: "Таймер запущен (%s)",
+	StatusFocusPaused:  "Таймер на паузе",
+	StatusFocusReset:   "Таймер сброшен",
+	StatusFocusSkipped: "Фаза переключена: %s",
+	StatusFocusPreset:  "Режим таймера: %d/%d мин",
+	StatusFocusLogged:  "Записано %d мин фокуса по предмету «%s»",
+	StatusFocusDeleted: "Сессия фокуса удалена (u — отменить)",
+	StatusFocusDone:    "Фокус завершен! Записано %d мин по «%s» — время перерыва",
+	StatusBreakDone:    "Перерыв окончен! Готово к новому подходу",
+
 	SettingsTitleFmt: "ПАРАМЕТРЫ ДНЕВНИКА • v%s",
 	SetOwner:         "  Владелец:              %s\n",
 	SetStorage:       "  Хранилище:             %s (%s)\n",
@@ -834,9 +978,10 @@ var catalogRU = Catalog{
 	SetThresh5:       "  Порог четвертной «5»:  %.2f\n",
 	SetUndoRedo:      "  Стек Undo / Redo:      отмен: %d  •  повторов: %d\n",
 	SetSubjects:      "  Уникальных предметов:  %d\n",
-	SetNotes:         "  Заметок по предметам:  %d\n\n",
+	SetNotes:         "  Заметок и целей:       %d\n",
+	SetStudyTotals:   "  Всего времени фокуса:  %s (%d сессий)\n\n",
 	SettingsHint1:    "  Нажмите [Enter] или [r] для правки; [b] быстрый бэкап; [B] менеджер бэкапов.",
-	SettingsHint2:    "  CLI: ediary -file diary_data.json (по умолчанию SQLite: diary.db) • -lang en|ru.",
+	SettingsHint2:    "  Экспорт [e] поддерживает .json, .md, .csv и .ics (Apple/Google Calendar).",
 
 	ModalAddGrade:    "Новая оценка",
 	ModalEditGrade:   "Редактирование оценки",
@@ -846,23 +991,25 @@ var catalogRU = Catalog{
 	ModalEditExam:    "Редактирование контрольной / экзамена",
 	ModalAddLesson:   "Новый урок (%s)",
 	ModalEditLesson:  "Редактирование урока (%s)",
-	ModalSubjectNote: "Заметка по предмету — %s",
+	ModalSubjectNote: "Заметка и цель по предмету — %s",
 	ModalRenameSubj:  "Переименовать предмет — %s",
+	ModalLogStudy:    "Записать учебную сессию",
 	ModalSettings:    "Настройки дневника и порогов",
 	ModalFilter:      "Поиск и фильтрация",
-	ModalExport:      "Экспорт отчета (.json / .md / .csv)",
+	ModalExport:      "Экспорт (.json / .md / .csv / .ics)",
 	ModalImport:      "Импорт дневника из JSON",
 	ModalBackups:     "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
 	HelpTitleFmt:     "СПРАВКА ПО УПРАВЛЕНИЮ — ediary v%s",
 	HelpRows: []HelpRow{
-		{"1–7 / Tab / клик по вкладке", "Переключение вкладок"},
+		{"1–8 / Tab / клик по вкладке", "Переключение вкладок"},
 		{"↑/↓, j/k или колесо мыши", "Навигация и прокрутка списков"},
 		{"[  и  ]  (или клик по бейджу)", "Фильтр четверти (Все, 1–4 четв.)"},
 		{"/  и  Esc", "Поиск по предмету/тексту и сброс фильтра"},
 		{"a / r / d", "Добавить / редактировать / удалить запись"},
-		{"n  /  R", "Заметка по предмету / переименовать предмет везде"},
+		{"n  /  R", "Заметка и цель по предмету / переименовать везде"},
 		{"c / Enter / ПКМ в Статистике", "Калькулятор четверти и симулятор «Что если»"},
 		{"g  и  m  (в Статистике)", "График: предмет/общий и накопительный/за неделю"},
+		{"Space / p / s / x  (Фокус)", "Старт-пауза / режим / пропуск фазы / сброс Pomodoro"},
 		{"s  (во вкладке Оценки)", "Сортировка (дата, предмет, балл, вес)"},
 		{"Space / клик [ ] / ПКМ (в ДЗ)", "Выполнено / важно (!); f — скрыть, X — очистить"},
 		{"Space / f  (в Экзаменах)", "Отметить готовность / скрыть или показать прошедшие"},
@@ -870,12 +1017,12 @@ var catalogRU = Catalog{
 		{"u  и  Ctrl+R", "Отмена (Undo) и возврат (Redo) изменений"},
 		{"t  /  L  (или клик EN/RU)", "Сменить тему / сменить язык (EN↔RU)"},
 		{"b  /  B", "Быстрый бэкап / менеджер бэкапов (восстановление)"},
-		{"e  и  i", "Экспорт (.json, .md, .csv) и импорт из JSON"},
+		{"e  и  i", "Экспорт (.json, .md, .csv, .ics) и импорт JSON"},
 		{"?  /  q", "Открыть справку / выход из приложения"},
 	},
 
 	LblSubject:     "Предмет:",
-	LblNewSubject:  "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки):",
+	LblNewSubject:  "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки, фокус):",
 	LblGradeVal:    "Оценка (1–5):",
 	LblWeight:      "Вес (1–3):",
 	LblQuarter:     "Четверть (1–4):",
@@ -890,34 +1037,38 @@ var catalogRU = Catalog{
 	LblExamNotes:   "Заметки к подготовке:",
 	LblStartTime:   "Время начала (ЧЧ:ММ):",
 	LblTeacher:     "Преподаватель (необязательно):",
-	LblNotes:       "Заметки (оставьте оба поля пустыми для удаления):",
+	LblTargetGrade: "Личная цель в четверти (3, 4, 5 или пусто):",
+	LblNotes:       "Заметки (оставьте все поля пустыми для удаления):",
+	LblStudyMin:    "Длительность в минутах (1–600):",
 	LblOwner:       "Владелец:",
 	LblThresh3:     "Порог на «3» (например, 2.50):",
 	LblThresh4:     "Порог на «4» (например, 3.50):",
 	LblThresh5:     "Порог на «5» (например, 4.50):",
 	LblFilterQuery: "Запрос (пустая строка — сброс):",
-	LblExportFile:  "Имя файла:",
+	LblExportFile:  "Имя файла (.json, .md, .csv или .ics):",
 	LblImportFile:  "Путь к JSON-файлу:",
 
-	PhSubject:   "Например: Математика",
-	PhGrade:     "От 1 до 5",
-	PhWeight:    "1 (обычная), 2 (контрольная), 3 (итоговая)",
-	PhQuarter:   "1, 2, 3 или 4",
-	PhDate:      "ГГГГ-ММ-ДД",
-	PhComment:   "Комментарий (необязательно)",
-	PhTask:      "Описание задания",
-	PhYesNo:     "да / нет",
-	PhExamTitle: "Тема или название работы",
-	PhExamKind:  "Контрольная / Экзамен / Зачет",
-	PhRoom:      "Например: 304",
-	PhExamNotes: "Темы для повторения (необязательно)",
-	PhStartTime: "ЧЧ:ММ (например, 08:30)",
-	PhTeacher:   "Имя преподавателя",
-	PhNotes:     "Учебник, критерии оценок, полезные ссылки",
-	PhOwner:     "Имя владельца дневника",
-	PhFilter:    "Название предмета или слово (пусто — сброс)",
-	PhExport:    "Имя файла (.json, .md или .csv)",
-	PhImport:    "Путь к JSON-файлу",
+	PhSubject:     "Например: Математика",
+	PhGrade:       "От 1 до 5",
+	PhWeight:      "1 (обычная), 2 (контрольная), 3 (итоговая)",
+	PhQuarter:     "1, 2, 3 или 4",
+	PhDate:        "ГГГГ-ММ-ДД",
+	PhComment:     "Комментарий (необязательно)",
+	PhTask:        "Описание задания",
+	PhYesNo:       "да / нет",
+	PhExamTitle:   "Тема или название работы",
+	PhExamKind:    "Контрольная / Экзамен / Зачет",
+	PhRoom:        "Например: 304",
+	PhExamNotes:   "Темы для повторения (необязательно)",
+	PhStartTime:   "ЧЧ:ММ (например, 08:30)",
+	PhTeacher:     "Имя преподавателя",
+	PhTargetGrade: "3, 4, 5 или пусто",
+	PhNotes:       "Учебник, критерии оценок, полезные ссылки",
+	PhStudyMin:    "Например: 25",
+	PhOwner:       "Имя владельца дневника",
+	PhFilter:      "Название предмета или слово (пусто — сброс)",
+	PhExport:      "diary_export.json / report.md / calendar.ics",
+	PhImport:      "Путь к JSON-файлу",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Отменено",
@@ -953,7 +1104,7 @@ var catalogRU = Catalog{
 	StatusLessonAdded:   "Урок «%s» добавлен в %s",
 	StatusLessonUpdated: "Урок обновлен",
 	StatusLessonDeleted: "Урок удален (u — отменить)",
-	StatusNoteSaved:     "Заметка для «%s» сохранена",
+	StatusNoteSaved:     "Заметка и цель для «%s» сохранены",
 	StatusNoteDeleted:   "Заметка для «%s» удалена",
 	StatusSubjRenamed:   "Переименовано «%s» → «%s» (обновлено записей: %d)",
 	StatusSettingsSaved: "Настройки сохранены",
@@ -977,8 +1128,10 @@ var catalogRU = Catalog{
 	ErrSubjectEmpty:  "Введите название предмета",
 	ErrSameSubject:   "Введите новое непустое название предмета",
 	ErrGradeRange:    "Оценка должна быть от 1 до 5",
+	ErrTargetRange:   "Целевая оценка должна быть 3, 4, 5 или пустой",
 	ErrWeightRange:   "Вес должен быть 1, 2 или 3",
 	ErrQuarterRange:  "Четверть должна быть от 1 до 4",
+	ErrMinutesRange:  "Длительность должна быть от 1 до 600 минут",
 	ErrDateFormat:    "Формат даты: ГГГГ-ММ-ДД",
 	ErrTimeFormat:    "Формат времени: ЧЧ:ММ (например, 08:30)",
 	ErrHWFields:      "Заполните предмет и описание задания",
@@ -987,12 +1140,13 @@ var catalogRU = Catalog{
 	ErrThreshOrder:   "Пороги должны удовлетворять условию: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Сначала выберите оценку или предмет",
 
-	FooterDefault:  "1-7/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b/B: бэкап • ?: справка • q: выход",
-	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка • R: переим • s: сорт • c: калькулятор • u: undo • L: EN/RU • ?: справка",
+	FooterDefault:  "1-8/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b/B: бэкап • ?: справка • q: выход",
+	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка/цель • R: переим • s: сорт • c: калькулятор • u: undo • ?: справка",
 	FooterHW:       "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
 	FooterExams:    "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
-	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка • R: переим • g: предмет/все • m: накопительный/неделя • ?: справка",
-	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • u: undo • ?: справка",
+	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка/цель • R: переим • g: предмет/все • m: накопительный/неделя • ?: справка",
+	FooterFocus:    "Space: старт/пауза • ←/→: предмет • p: режим • s: пропуск • x: сброс • a: запись вручную • d: удалить • ?: справка",
+	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • e: экспорт .ics • u: undo • ?: справка",
 	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
 	FooterCalc:     "←/→/Колесо: предмет • 2-5: симуляция • w: вес • A: сохранить в дневник • Backspace: назад • x: сброс • Esc: закрыть",
 	FooterBackups:  "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
@@ -1005,12 +1159,17 @@ var catalogRU = Catalog{
 	ReportStatsSec:   "## Статистика и цели\n\n",
 	ReportGradesSec:  "\n## Оценки\n\n",
 	ReportExamsSec:   "\n## Предстоящие контрольные и экзамены\n\n",
-	ReportNotesSec:   "\n## Заметки по предметам\n\n",
+	ReportNotesSec:   "\n## Заметки и цели по предметам\n\n",
+	ReportStudySec:   "\n## Статистика фокуса\n\n",
 	ReportReached:    "есть",
 	SummaryHeaderFmt: "Электронный дневник — %s (%s)\n",
-	SummaryMetrics:   "Общий средний балл: %.2f (оценок: %d) | Активных ДЗ: %d (просрочено: %d)\n\n",
+	SummaryMetrics:   "Общий средний балл: %.2f (оценок: %d) | Активных ДЗ: %d (просрочено: %d)\n",
+	SummaryStudyLine: "Фокус сегодня: %s | За неделю: %s | Серия: %d дн.\n\n",
 	SummaryLessons:   "Уроки сегодня (%s):\n",
 	SummaryHW:        "Ближайшие / важные ДЗ:\n",
 	SummaryExams:     "Ближайшие контрольные и экзамены:\n",
 	SummaryStats:     "Средний балл по предметам:\n",
+	ICSExamPrefix:    "Экзамен",
+	ICSHWPrefix:      "ДЗ",
+	ICSReminderDesc:  "Напоминание из ediary",
 }

@@ -141,7 +141,7 @@ func ImportJSON(filename string) (*domain.Diary, error) {
 	}
 
 	recognized := false
-	for _, k := range []string{"grades", "homeworks", "schedule", "exams", "subject_notes", "owner"} {
+	for _, k := range []string{"grades", "homeworks", "schedule", "exams", "subject_notes", "study_sessions", "owner"} {
 		if _, ok := raw[k]; ok {
 			recognized = true
 			break
