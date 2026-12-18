@@ -1,20 +1,13 @@
-# Скомпилированный бинарник
 /ediary
-
-# Локальные базы данных, SQLite WAL и бэкапы
 *.db
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite3
 .ediary_backups/
-
-# Личные JSON-данные и экспорты
 diary_data.json
 diary_export_*.json
 *.csv
-
-# Системные файлы и IDE
 .DS_Store
 .idea/
 .vscode/
