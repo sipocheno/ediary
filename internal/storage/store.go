@@ -164,7 +164,6 @@ func makeBackupPath(sourcePath string) (dir, target, prefix, ext string, err err
 	ts := time.Now().Format("2006-01-02_15-04-05")
 	target = filepath.Join(dir, fmt.Sprintf("%s%s%s", prefix, ts, ext))
 
-	// Avoid colliding if Backup() is triggered multiple times within the same second.
 	for n := 1; ; n++ {
 		if _, statErr := os.Stat(target); os.IsNotExist(statErr) {
 			break

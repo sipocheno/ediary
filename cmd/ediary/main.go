@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
@@ -85,7 +85,7 @@ func main() {
 	tr := i18n.Get(effectiveLang)
 
 	if strings.TrimSpace(*restorePath) != "" {
-		// Create a safety backup of current state before restoring.
+		// Create a safety backup of the current state before restoring.
 		_, _ = store.Backup()
 		restored, err := storage.LoadBackup(*restorePath)
 		if err != nil {
@@ -149,11 +149,8 @@ func main() {
 		_ = store.Save(diary)
 	}
 
-	p := tea.NewProgram(
-		tui.NewModel(diary, store),
-		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
-	)
+	// AltScreen, MouseMode, and WindowTitle are configured declaratively inside Model.View().
+	p := tea.NewProgram(tui.NewModel(diary, store))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI runtime error: %v\n", err)
 		os.Exit(1)

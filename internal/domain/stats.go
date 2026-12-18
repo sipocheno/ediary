@@ -96,7 +96,6 @@ func QuarterGrade(weightedSum, totalWeight int, cfg Settings) int {
 
 // GradesNeededFor computes the minimum count of incomingGrade (with incomingWeight)
 // required to reach at least threshold100 (in hundredths, e.g. 450 for 4.50).
-// Returns 0 if already reached, or -1 if unreachable with that mark.
 func GradesNeededFor(weightedSum, totalWeight, threshold100, incomingGrade, incomingWeight int) int {
 	if incomingWeight <= 0 {
 		incomingWeight = 1
@@ -120,7 +119,6 @@ func GradesNeededFor(weightedSum, totalWeight, threshold100, incomingGrade, inco
 
 // SafetyMarginFor computes how many lower marks (badGrade with badWeight) can be received
 // while remaining at or above threshold100.
-// Returns 0 if below or on the boundary, or -1 if badGrade cannot lower the average below threshold100.
 func SafetyMarginFor(weightedSum, totalWeight, threshold100, badGrade, badWeight int) int {
 	if totalWeight <= 0 {
 		return 0
@@ -316,7 +314,7 @@ func mondayOfWeek(t time.Time) time.Time {
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
 	wd := int(midnight.Weekday())
 	if wd == 0 {
-		wd = 7 // Sunday -> 7
+		wd = 7
 	}
 	return midnight.AddDate(0, 0, -(wd - 1))
 }

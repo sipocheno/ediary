@@ -123,8 +123,6 @@ func (s *SQLiteStore) Backup() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Remove pre-existing target if invoked twice within the same second.
-	_ = os.Remove(target)
 	if _, err := s.db.Exec(`VACUUM INTO ?`, target); err != nil {
 		return "", err
 	}

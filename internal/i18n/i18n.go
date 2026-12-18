@@ -40,24 +40,25 @@ type Catalog struct {
 	LangName string
 
 	// Header & navigation
-	AppTitle       string
-	AvgBadge       string
-	FilterBadge    string
-	AllQuarters    string
-	QuarterFmt     string
-	Tabs           [7]string
-	Weekdays       [6]string
-	ShortWeekdays  [6]string
-	Sunday         string
-	SortLabels     [4]string
-	SortPrefix     string
-	DayPrefix      string
-	ShowingRange   string
-	DefaultKind    string
-	YesWord        string
-	NoWord         string
-	PeriodLabel    string
-	GeneratedLabel string
+	AppTitle        string
+	AvgBadge        string
+	FilterBadge     string
+	AllQuarters     string
+	QuarterFmt      string
+	QuarterShortFmt string
+	Tabs            [7]string
+	Weekdays        [6]string
+	ShortWeekdays   [6]string
+	Sunday          string
+	SortLabels      [4]string
+	SortPrefix      string
+	DayPrefix       string
+	ShowingRange    string
+	DefaultKind     string
+	YesWord         string
+	NoWord          string
+	PeriodLabel     string
+	GeneratedLabel  string
 
 	// Dashboard
 	DashTitle        string
@@ -85,6 +86,7 @@ type Catalog struct {
 	ColQuarter    string
 	ColSubject    string
 	ColGrade      string
+	ColWeight     string
 	ColComment    string
 	ColStatus     string
 	ColDue        string
@@ -110,12 +112,12 @@ type Catalog struct {
 	NoExams         string
 	NoStats         string
 	NoLessons       string
+	NoBackups       string
 	HWAllNote       string
 	HWHiddenNote    string
 	ExamsUpNote     string
 	ExamsAllNote    string
 	StatsSummaryFmt string
-	StatsHintNote   string
 	SubjectNoteLine string
 	NoSubjectNote   string
 
@@ -169,15 +171,18 @@ type Catalog struct {
 	ModalAddLesson   string
 	ModalEditLesson  string
 	ModalSubjectNote string
+	ModalRenameSubj  string
 	ModalSettings    string
 	ModalFilter      string
 	ModalExport      string
 	ModalImport      string
+	ModalBackups     string
 	HelpTitleFmt     string
 	HelpRows         []HelpRow
 
 	// Modal field labels
 	LblSubject     string
+	LblNewSubject  string
 	LblGradeVal    string
 	LblWeight      string
 	LblQuarter     string
@@ -259,6 +264,7 @@ type Catalog struct {
 	StatusLessonDeleted string
 	StatusNoteSaved     string
 	StatusNoteDeleted   string
+	StatusSubjRenamed   string
 	StatusSettingsSaved string
 	StatusExported      string
 	StatusExportErr     string
@@ -266,6 +272,10 @@ type Catalog struct {
 	StatusImportErr     string
 	StatusBackupOK      string
 	StatusBackupErr     string
+	StatusRestored      string
+	StatusRestoreErr    string
+	StatusSimApplied    string
+	StatusSimEmptyApply string
 	StatusNoCalcData    string
 	StatusTodayJump     string
 	StatusChartAll      string
@@ -275,6 +285,7 @@ type Catalog struct {
 
 	// Validation errors
 	ErrSubjectEmpty  string
+	ErrSameSubject   string
 	ErrGradeRange    string
 	ErrWeightRange   string
 	ErrQuarterRange  string
@@ -287,31 +298,17 @@ type Catalog struct {
 	ErrNoSubjectPick string
 
 	// Footer hints
-	FooterDefault   string
-	FooterGrades    string
-	FooterHW        string
-	FooterExams     string
-	FooterStats     string
-	FooterSchedule  string
-	FooterSettings  string
-	FooterCalc      string
-	FooterHelp      string
-	FooterModal     string
-	QuarterShortFmt string
-	ColWeight       string
-
-	// Subject rename & backup manager
-	ModalRenameSubj     string
-	LblNewSubject       string
-	StatusSubjRenamed   string
-	ErrSameSubject      string
-	ModalBackups        string
-	NoBackups           string
-	StatusRestored      string
-	StatusRestoreErr    string
-	StatusSimApplied    string
-	StatusSimEmptyApply string
-	FooterBackups       string
+	FooterDefault  string
+	FooterGrades   string
+	FooterHW       string
+	FooterExams    string
+	FooterStats    string
+	FooterSchedule string
+	FooterSettings string
+	FooterCalc     string
+	FooterBackups  string
+	FooterHelp     string
+	FooterModal    string
 
 	// Reports & CLI summary
 	ReportTitleFmt   string
@@ -427,40 +424,28 @@ func pluralDaysRU(n int) string {
 }
 
 var catalogEN = Catalog{
-	LangCode:            LangEN,
-	LangName:            "English (en)",
-	QuarterShortFmt:     "Q%d",
-	ColWeight:           "Weight",
-	ModalRenameSubj:     "Rename Subject — %s",
-	LblNewSubject:       "New subject name (updates grades, HW, exams, schedule, notes):",
-	StatusSubjRenamed:   "Renamed «%s» → «%s» (%d records updated)",
-	ErrSameSubject:      "Enter a different non-empty subject name",
-	ModalBackups:        "BACKUPS — SELECT TO RESTORE",
-	NoBackups:           "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
-	StatusRestored:      "Restored from backup: %s (u to undo)",
-	StatusRestoreErr:    "Restore error: %v",
-	StatusSimApplied:    "Added %d simulated grade(s) to «%s» (u to undo)",
-	StatusSimEmptyApply: "Add simulated grades (2–5) before applying",
-	FooterBackups:       "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
+	LangCode: LangEN,
+	LangName: "English (en)",
 
-	AppTitle:       "ELECTRONIC DIARY",
-	AvgBadge:       "Avg: %.2f",
-	FilterBadge:    "Filter: %s",
-	AllQuarters:    "All quarters",
-	QuarterFmt:     "Quarter %d",
-	Tabs:           [7]string{"1. Overview", "2. Grades", "3. Homework", "4. Exams", "5. Stats", "6. Schedule", "7. Settings"},
-	Weekdays:       [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
-	ShortWeekdays:  [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
-	Sunday:         "Sunday",
-	SortLabels:     [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (×3→×1)"},
-	SortPrefix:     "  Sort: %s (press s)",
-	DayPrefix:      "  Day: ",
-	ShowingRange:   "  Showing %d–%d of %d",
-	DefaultKind:    "Test",
-	YesWord:        "yes",
-	NoWord:         "no",
-	PeriodLabel:    "Period",
-	GeneratedLabel: "Generated",
+	AppTitle:        "ELECTRONIC DIARY",
+	AvgBadge:        "Avg: %.2f",
+	FilterBadge:     "Filter: %s",
+	AllQuarters:     "All quarters",
+	QuarterFmt:      "Quarter %d",
+	QuarterShortFmt: "Q%d",
+	Tabs:            [7]string{"1. Overview", "2. Grades", "3. Homework", "4. Exams", "5. Stats", "6. Schedule", "7. Settings"},
+	Weekdays:        [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
+	ShortWeekdays:   [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+	Sunday:          "Sunday",
+	SortLabels:      [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (×3→×1)"},
+	SortPrefix:      "  Sort: %s (press s)",
+	DayPrefix:       "  Day: ",
+	ShowingRange:    "  Showing %d–%d of %d",
+	DefaultKind:     "Test",
+	YesWord:         "yes",
+	NoWord:          "no",
+	PeriodLabel:     "Period",
+	GeneratedLabel:  "Generated",
 
 	DashTitle:        "DAILY OVERVIEW • %s • %s",
 	DashAvg:          "Average (%s): ",
@@ -486,6 +471,7 @@ var catalogEN = Catalog{
 	ColQuarter:    "Qtr",
 	ColSubject:    "Subject",
 	ColGrade:      "Grade",
+	ColWeight:     "Weight",
 	ColComment:    "Comment",
 	ColStatus:     "Status",
 	ColDue:        "Due",
@@ -510,12 +496,12 @@ var catalogEN = Catalog{
 	NoExams:         "\n  No tests or exams found. Press [a] to add one.\n",
 	NoStats:         "  Not enough data to calculate statistics for this period.\n",
 	NoLessons:       "\n  No lessons on this day. Press [a] to add one.\n",
+	NoBackups:       "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
 	HWAllNote:       "  Showing all homework (f — hide completed, X — clear completed)",
 	HWHiddenNote:    "  Completed homework hidden (f — show all)",
 	ExamsUpNote:     "  Showing upcoming exams (f — show past, Space — toggle ready)",
 	ExamsAllNote:    "  Showing all tests and exams (f — hide past)",
 	StatsSummaryFmt: "Period: %s • Grades: %d • HW: %d/%d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f",
-	StatsHintNote:   "  Enter/c: calculator • n: subject note • g: scope • m: mode",
 	SubjectNoteLine: "  Note (%s): %s",
 	NoSubjectNote:   "  No note for %s yet (press n to add teacher/notes).",
 
@@ -553,7 +539,7 @@ var catalogEN = Catalog{
 	SetUndoRedo:      "  Undo / Redo stack:     undo: %d  •  redo: %d\n",
 	SetSubjects:      "  Unique subjects:       %d\n",
 	SetNotes:         "  Subject notes saved:   %d\n\n",
-	SettingsHint1:    "  Press [Enter] or [r] to edit owner and rounding thresholds; [b] to create a backup.",
+	SettingsHint1:    "  Press [Enter] or [r] to edit owner/thresholds; [b] quick backup; [B] backup manager.",
 	SettingsHint2:    "  CLI tip: ediary -file diary_data.json (default SQLite: diary.db) • -lang en|ru.",
 
 	ModalAddGrade:    "New Grade",
@@ -565,18 +551,20 @@ var catalogEN = Catalog{
 	ModalAddLesson:   "New Lesson (%s)",
 	ModalEditLesson:  "Edit Lesson (%s)",
 	ModalSubjectNote: "Subject Note — %s",
+	ModalRenameSubj:  "Rename Subject — %s",
 	ModalSettings:    "Diary Settings & Thresholds",
 	ModalFilter:      "Search & Filter",
 	ModalExport:      "Export Report (.json / .md / .csv)",
 	ModalImport:      "Import Diary from JSON",
+	ModalBackups:     "BACKUPS — SELECT TO RESTORE",
 	HelpTitleFmt:     "KEYBOARD & MOUSE SHORTCUTS — ediary v%s",
 	HelpRows: []HelpRow{
 		{"1–7 / Tab / click tab", "Switch tabs"},
 		{"↑/↓, j/k or mouse wheel", "Navigate and scroll lists"},
-		{"[  and  ]", "Switch quarter filter (All, Q1–Q4)"},
+		{"[  and  ]  (or click badge)", "Switch quarter filter (All, Q1–Q4)"},
 		{"/  and  Esc", "Search by subject/text and clear filter"},
 		{"a / r / d", "Add / edit / delete selected item"},
-		{"n  (Grades / Stats)", "Add or edit subject note (teacher, topics)"},
+		{"n  /  R", "Edit subject note / rename subject everywhere"},
 		{"c / Enter / RMB in Stats", "Quarter calculator & What-If simulator"},
 		{"g  and  m  (in Stats)", "Weekly chart: subject/all & cumulative/weekly"},
 		{"s  (in Grades)", "Cycle sort order (date, subject, grade, weight)"},
@@ -584,13 +572,14 @@ var catalogEN = Catalog{
 		{"Space / f  (in Exams)", "Toggle prepared / hide or show past exams"},
 		{"←/→, click day, 0 (Schedule)", "Switch weekday and jump to today"},
 		{"u  and  Ctrl+R", "Undo and Redo changes"},
-		{"t  /  L  /  b", "Switch theme / switch language (EN↔RU) / backup DB"},
+		{"t  /  L  (or click EN/RU)", "Switch theme / switch language (EN↔RU)"},
+		{"b  /  B", "Create instant backup / open backup manager"},
 		{"e  and  i", "Export (.json, .md, .csv) and import from JSON"},
-		{"?  /  q", "Open help / quit application"}, {"R  (Grades / Stats / Exams)", "Rename subject across all sections"},
-		{"B  /  b", "Open backup manager (restore) / create instant backup"},
+		{"?  /  q", "Open help / quit application"},
 	},
 
 	LblSubject:     "Subject:",
+	LblNewSubject:  "New subject name (updates grades, HW, exams, schedule, notes):",
 	LblGradeVal:    "Grade (1–5):",
 	LblWeight:      "Weight (1–3):",
 	LblQuarter:     "Quarter (1–4):",
@@ -670,6 +659,7 @@ var catalogEN = Catalog{
 	StatusLessonDeleted: "Lesson deleted (u to undo)",
 	StatusNoteSaved:     "Saved note for «%s»",
 	StatusNoteDeleted:   "Deleted note for «%s»",
+	StatusSubjRenamed:   "Renamed «%s» → «%s» (%d records updated)",
 	StatusSettingsSaved: "Settings saved",
 	StatusExported:      "Exported to %s",
 	StatusExportErr:     "Export error: %v",
@@ -677,6 +667,10 @@ var catalogEN = Catalog{
 	StatusImportErr:     "Import error: %v",
 	StatusBackupOK:      "Backup created: %s",
 	StatusBackupErr:     "Backup error: %v",
+	StatusRestored:      "Restored from backup: %s (u to undo)",
+	StatusRestoreErr:    "Restore error: %v",
+	StatusSimApplied:    "Added %d simulated grade(s) to «%s» (u to undo)",
+	StatusSimEmptyApply: "Add simulated grades (2–5) before applying",
 	StatusNoCalcData:    "No grades available for calculator",
 	StatusTodayJump:     "Jumped to today: %s",
 	StatusChartAll:      "Chart: overall average across all subjects",
@@ -685,6 +679,7 @@ var catalogEN = Catalog{
 	StatusChartWeek:     "Chart mode: weekly average",
 
 	ErrSubjectEmpty:  "Enter a subject name",
+	ErrSameSubject:   "Enter a different non-empty subject name",
 	ErrGradeRange:    "Grade must be an integer from 1 to 5",
 	ErrWeightRange:   "Weight must be 1, 2, or 3",
 	ErrQuarterRange:  "Quarter must be 1, 2, 3, or 4",
@@ -694,19 +689,19 @@ var catalogEN = Catalog{
 	ErrExamFields:    "Enter both subject and exam title",
 	ErrOwnerEmpty:    "Owner name cannot be empty",
 	ErrThreshOrder:   "Thresholds must satisfy: 1.0 < T3 < T4 < T5 <= 5.0",
-	ErrNoSubjectPick: "Select a grade or subject first to edit its note",
+	ErrNoSubjectPick: "Select a grade or subject first",
 
-	FooterDefault:  "1-7/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b: backup • ?: help • q: quit",
-	FooterGrades:   "a/r/d: add/edit/del • n: subject note • s: sort • c: calc • u: undo • L: EN/RU • ?: help",
+	FooterDefault:  "1-7/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b/B: backup • ?: help • q: quit",
+	FooterGrades:   "a/r/d: add/edit/del • n: note • R: rename • s: sort • c: calc • u: undo • L: EN/RU • ?: help",
 	FooterHW:       "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
 	FooterExams:    "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
-	FooterStats:    "Enter/2×Click/c: calc • n: subject note • g: subject/all • m: cum/week • ?: help",
+	FooterStats:    "Enter/2×Click/c: calc • n: note • R: rename • g: subject/all • m: cum/week • ?: help",
 	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • u: undo • ?: help",
-	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b: backup • e/i: export/import • ?: help",
+	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
 	FooterCalc:     "←/→/Wheel: subject • 2-5: sim • w: weight • A: apply to diary • Backspace: pop • x: reset • Esc: close",
-
-	FooterHelp:  "Press Esc, Enter, ?, or click anywhere to close help",
-	FooterModal: "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
+	FooterBackups:  "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
+	FooterHelp:     "Press Esc, Enter, ?, or click anywhere to close help",
+	FooterModal:    "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
 
 	ReportTitleFmt:   "# Academic Report — %s\n\n",
 	ReportOverallAvg: "Overall average",
@@ -725,40 +720,28 @@ var catalogEN = Catalog{
 }
 
 var catalogRU = Catalog{
-	LangCode:            LangRU,
-	LangName:            "Русский (ru)",
-	QuarterShortFmt:     "Ч%d",
-	ColWeight:           "Вес",
-	ModalRenameSubj:     "Переименовать предмет — %s",
-	LblNewSubject:       "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки):",
-	StatusSubjRenamed:   "Переименовано «%s» → «%s» (обновлено записей: %d)",
-	ErrSameSubject:      "Введите новое непустое название предмета",
-	ModalBackups:        "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
-	NoBackups:           "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
-	StatusRestored:      "Восстановлено из бэкапа: %s (u — отменить)",
-	StatusRestoreErr:    "Ошибка восстановления: %v",
-	StatusSimApplied:    "Добавлено %d оценок из симуляции по «%s» (u — отменить)",
-	StatusSimEmptyApply: "Сначала добавьте оценки в симуляцию (2–5)",
-	FooterBackups:       "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
+	LangCode: LangRU,
+	LangName: "Русский (ru)",
 
-	AppTitle:       "ЭЛЕКТРОННЫЙ ДНЕВНИК",
-	AvgBadge:       "Ср. балл: %.2f",
-	FilterBadge:    "Фильтр: %s",
-	AllQuarters:    "Все четверти",
-	QuarterFmt:     "%d четверть",
-	Tabs:           [7]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Расписание", "7. Настройки"},
-	Weekdays:       [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
-	ShortWeekdays:  [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
-	Sunday:         "Воскресенье",
-	SortLabels:     [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (×3→×1)"},
-	SortPrefix:     "  Сортировка: %s (клавиша s)",
-	DayPrefix:      "  День: ",
-	ShowingRange:   "  Показаны %d–%d из %d",
-	DefaultKind:    "Контрольная",
-	YesWord:        "да",
-	NoWord:         "нет",
-	PeriodLabel:    "Период",
-	GeneratedLabel: "Сформировано",
+	AppTitle:        "ЭЛЕКТРОННЫЙ ДНЕВНИК",
+	AvgBadge:        "Ср. балл: %.2f",
+	FilterBadge:     "Фильтр: %s",
+	AllQuarters:     "Все четверти",
+	QuarterFmt:      "%d четверть",
+	QuarterShortFmt: "Ч%d",
+	Tabs:            [7]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Расписание", "7. Настройки"},
+	Weekdays:        [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
+	ShortWeekdays:   [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
+	Sunday:          "Воскресенье",
+	SortLabels:      [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (×3→×1)"},
+	SortPrefix:      "  Сортировка: %s (клавиша s)",
+	DayPrefix:       "  День: ",
+	ShowingRange:    "  Показаны %d–%d из %d",
+	DefaultKind:     "Контрольная",
+	YesWord:         "да",
+	NoWord:          "нет",
+	PeriodLabel:     "Период",
+	GeneratedLabel:  "Сформировано",
 
 	DashTitle:        "ОБЗОР ДНЯ • %s • %s",
 	DashAvg:          "Средний балл (%s): ",
@@ -784,6 +767,7 @@ var catalogRU = Catalog{
 	ColQuarter:    "Четв",
 	ColSubject:    "Предмет",
 	ColGrade:      "Оценка",
+	ColWeight:     "Вес",
 	ColComment:    "Комментарий",
 	ColStatus:     "Статус",
 	ColDue:        "Срок",
@@ -808,12 +792,12 @@ var catalogRU = Catalog{
 	NoExams:         "\n  Контрольных и экзаменов не найдено. Нажмите [a], чтобы добавить.\n",
 	NoStats:         "  Нет данных для расчета статистики за выбранный период.\n",
 	NoLessons:       "\n  На этот день уроков нет. Нажмите [a], чтобы добавить.\n",
+	NoBackups:       "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
 	HWAllNote:       "  Показаны все ДЗ (f — скрыть готовые, X — очистить готовые)",
 	HWHiddenNote:    "  Выполненные ДЗ скрыты (f — показать все)",
 	ExamsUpNote:     "  Показаны предстоящие работы (f — показать прошедшие, Space — готовность)",
 	ExamsAllNote:    "  Показаны все контрольные и экзамены (f — скрыть прошедшие)",
 	StatsSummaryFmt: "Период: %s • Оценок: %d • ДЗ: %d/%d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f",
-	StatsHintNote:   "  Enter/c: калькулятор • n: заметка по предмету • g: охват • m: режим",
 	SubjectNoteLine: "  Заметка (%s): %s",
 	NoSubjectNote:   "  Для «%s» нет заметки (нажмите n, чтобы добавить преподавателя/темы).",
 
@@ -851,7 +835,7 @@ var catalogRU = Catalog{
 	SetUndoRedo:      "  Стек Undo / Redo:      отмен: %d  •  повторов: %d\n",
 	SetSubjects:      "  Уникальных предметов:  %d\n",
 	SetNotes:         "  Заметок по предметам:  %d\n\n",
-	SettingsHint1:    "  Нажмите [Enter] или [r], чтобы изменить владельца и пороги; [b] — создать бэкап.",
+	SettingsHint1:    "  Нажмите [Enter] или [r] для правки; [b] быстрый бэкап; [B] менеджер бэкапов.",
 	SettingsHint2:    "  CLI: ediary -file diary_data.json (по умолчанию SQLite: diary.db) • -lang en|ru.",
 
 	ModalAddGrade:    "Новая оценка",
@@ -863,32 +847,35 @@ var catalogRU = Catalog{
 	ModalAddLesson:   "Новый урок (%s)",
 	ModalEditLesson:  "Редактирование урока (%s)",
 	ModalSubjectNote: "Заметка по предмету — %s",
+	ModalRenameSubj:  "Переименовать предмет — %s",
 	ModalSettings:    "Настройки дневника и порогов",
 	ModalFilter:      "Поиск и фильтрация",
 	ModalExport:      "Экспорт отчета (.json / .md / .csv)",
 	ModalImport:      "Импорт дневника из JSON",
+	ModalBackups:     "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
 	HelpTitleFmt:     "СПРАВКА ПО УПРАВЛЕНИЮ — ediary v%s",
 	HelpRows: []HelpRow{
 		{"1–7 / Tab / клик по вкладке", "Переключение вкладок"},
 		{"↑/↓, j/k или колесо мыши", "Навигация и прокрутка списков"},
-		{"[  и  ]", "Фильтр четверти (Все, 1–4 четв.)"},
+		{"[  и  ]  (или клик по бейджу)", "Фильтр четверти (Все, 1–4 четв.)"},
 		{"/  и  Esc", "Поиск по предмету/тексту и сброс фильтра"},
 		{"a / r / d", "Добавить / редактировать / удалить запись"},
-		{"n  (Оценки / Статистика)", "Добавить или изменить заметку по предмету"},
+		{"n  /  R", "Заметка по предмету / переименовать предмет везде"},
 		{"c / Enter / ПКМ в Статистике", "Калькулятор четверти и симулятор «Что если»"},
 		{"g  и  m  (в Статистике)", "График: предмет/общий и накопительный/за неделю"},
 		{"s  (во вкладке Оценки)", "Сортировка (дата, предмет, балл, вес)"},
-		{"Space / клик [ ] / ПКМ (в ДЗ)", "Выполнено / важно (!); f — скрыть, X — очистить готовые"},
+		{"Space / клик [ ] / ПКМ (в ДЗ)", "Выполнено / важно (!); f — скрыть, X — очистить"},
 		{"Space / f  (в Экзаменах)", "Отметить готовность / скрыть или показать прошедшие"},
 		{"←/→, клик по дню, 0", "Выбор дня недели и возврат на сегодня в Расписании"},
 		{"u  и  Ctrl+R", "Отмена (Undo) и возврат (Redo) изменений"},
-		{"t  /  L  /  b", "Сменить тему / сменить язык (EN↔RU) / создать бэкап"},
+		{"t  /  L  (или клик EN/RU)", "Сменить тему / сменить язык (EN↔RU)"},
+		{"b  /  B", "Быстрый бэкап / менеджер бэкапов (восстановление)"},
 		{"e  и  i", "Экспорт (.json, .md, .csv) и импорт из JSON"},
-		{"?  /  q", "Открыть справку / выход из приложения"}, {"R  (Оценки / Статистика)", "Переименовать предмет во всех разделах сразу"},
-		{"B  /  b", "Менеджер бэкапов (восстановление) / быстрый бэкап"},
+		{"?  /  q", "Открыть справку / выход из приложения"},
 	},
 
 	LblSubject:     "Предмет:",
+	LblNewSubject:  "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки):",
 	LblGradeVal:    "Оценка (1–5):",
 	LblWeight:      "Вес (1–3):",
 	LblQuarter:     "Четверть (1–4):",
@@ -968,6 +955,7 @@ var catalogRU = Catalog{
 	StatusLessonDeleted: "Урок удален (u — отменить)",
 	StatusNoteSaved:     "Заметка для «%s» сохранена",
 	StatusNoteDeleted:   "Заметка для «%s» удалена",
+	StatusSubjRenamed:   "Переименовано «%s» → «%s» (обновлено записей: %d)",
 	StatusSettingsSaved: "Настройки сохранены",
 	StatusExported:      "Экспортировано в %s",
 	StatusExportErr:     "Ошибка экспорта: %v",
@@ -975,6 +963,10 @@ var catalogRU = Catalog{
 	StatusImportErr:     "Ошибка импорта: %v",
 	StatusBackupOK:      "Бэкап создан: %s",
 	StatusBackupErr:     "Ошибка бэкапа: %v",
+	StatusRestored:      "Восстановлено из бэкапа: %s (u — отменить)",
+	StatusRestoreErr:    "Ошибка восстановления: %v",
+	StatusSimApplied:    "Добавлено %d оценок из симуляции по «%s» (u — отменить)",
+	StatusSimEmptyApply: "Сначала добавьте оценки в симуляцию (2–5)",
 	StatusNoCalcData:    "Нет оценок для расчета целей",
 	StatusTodayJump:     "Переход к текущему дню: %s",
 	StatusChartAll:      "График: общий средний балл по всем предметам",
@@ -983,6 +975,7 @@ var catalogRU = Catalog{
 	StatusChartWeek:     "Режим графика: средний за каждую неделю",
 
 	ErrSubjectEmpty:  "Введите название предмета",
+	ErrSameSubject:   "Введите новое непустое название предмета",
 	ErrGradeRange:    "Оценка должна быть от 1 до 5",
 	ErrWeightRange:   "Вес должен быть 1, 2 или 3",
 	ErrQuarterRange:  "Четверть должна быть от 1 до 4",
@@ -992,16 +985,17 @@ var catalogRU = Catalog{
 	ErrExamFields:    "Заполните предмет и название работы",
 	ErrOwnerEmpty:    "Имя владельца не может быть пустым",
 	ErrThreshOrder:   "Пороги должны удовлетворять условию: 1.0 < T3 < T4 < T5 <= 5.0",
-	ErrNoSubjectPick: "Выберите оценку или предмет для редактирования заметки",
+	ErrNoSubjectPick: "Сначала выберите оценку или предмет",
 
-	FooterDefault:  "1-7/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b: бэкап • ?: справка • q: выход",
-	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка • s: сорт • c: калькулятор • u: undo • L: EN/RU • ?: справка",
+	FooterDefault:  "1-7/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b/B: бэкап • ?: справка • q: выход",
+	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка • R: переим • s: сорт • c: калькулятор • u: undo • L: EN/RU • ?: справка",
 	FooterHW:       "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
 	FooterExams:    "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
-	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка • g: предмет/все • m: накопительный/неделя • ?: справка",
+	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка • R: переим • g: предмет/все • m: накопительный/неделя • ?: справка",
 	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • u: undo • ?: справка",
-	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b: бэкап • e/i: экспорт/импорт • ?: справка",
+	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
 	FooterCalc:     "←/→/Колесо: предмет • 2-5: симуляция • w: вес • A: сохранить в дневник • Backspace: назад • x: сброс • Esc: закрыть",
+	FooterBackups:  "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
 	FooterHelp:     "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
 	FooterModal:    "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
 

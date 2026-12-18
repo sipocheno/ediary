@@ -5,16 +5,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/storage"
 )
 
-const Version = "2.1.0"
+const Version = "2.2.0"
 
 // Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
@@ -62,13 +62,14 @@ const (
 	modeHelp
 )
 
-// Model is the root Bubble Tea application state.
+// Model is the root Bubble Tea v2 application state.
 type Model struct {
-	diary   *domain.Diary
-	history *domain.History
-	store   storage.Store
-	theme   Theme
-	tr      i18n.Catalog
+	diary        *domain.Diary
+	history      *domain.History
+	store        storage.Store
+	theme        Theme
+	tr           i18n.Catalog
+	terminalDark bool
 
 	tab  activeTab
 	mode uiMode
@@ -112,12 +113,14 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 		todayDay = 0
 	}
 	tr := i18n.Get(d.Settings.Language)
+	const defaultDark = true
 	return Model{
 		diary:           d,
 		history:         domain.NewHistory(50),
 		store:           store,
-		theme:           NewTheme(d.Settings.Theme),
+		theme:           NewTheme(d.Settings.Theme, defaultDark),
 		tr:              tr,
+		terminalDark:    defaultDark,
 		tab:             tabDashboard,
 		mode:            modeNormal,
 		hidePastExams:   true,
@@ -130,7 +133,10 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 	}
 }
 
-func (m Model) Init() tea.Cmd { return nil }
+// Init queries the terminal background color so "auto" theme adapts accurately.
+func (m Model) Init() tea.Cmd {
+	return tea.RequestBackgroundColor
+}
 
 func (m *Model) setStatus(msg string, isErr bool) {
 	m.statusMsg = msg
@@ -138,8 +144,11 @@ func (m *Model) setStatus(msg string, isErr bool) {
 }
 
 func (m *Model) syncPreferences() {
-	m.theme = NewTheme(m.diary.Settings.Theme)
+	m.theme = NewTheme(m.diary.Settings.Theme, m.terminalDark)
 	m.tr = i18n.Get(m.diary.Settings.Language)
+	for i := range m.inputs {
+		m.inputs[i].SetStyles(textinput.DefaultStyles(m.theme.IsDark))
+	}
 }
 
 func (m Model) boxWidth(preferred int) int {
@@ -355,10 +364,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
-	case tea.MouseMsg:
-		return m.updateMouse(msg)
+	case tea.BackgroundColorMsg:
+		m.terminalDark = msg.IsDark()
+		m.syncPreferences()
+		return m, nil
 
-	case tea.KeyMsg:
+	case tea.MouseWheelMsg:
+		return m.updateMouseWheel(msg)
+
+	case tea.MouseClickMsg:
+		return m.updateMouseClick(msg)
+
+	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -387,45 +404,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if msg.Action != tea.MouseActionPress {
-		return m, nil
-	}
-
-	if m.mode == modeHelp {
-		if msg.Button == tea.MouseButtonLeft {
-			m.mode = modeNormal
-		}
-		return m, nil
-	}
-
-	if m.mode == modeBackups {
+func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
+	switch m.mode {
+	case modeBackups:
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			if m.backupCursor > 0 {
 				m.backupCursor--
 			}
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			if m.backupCursor < len(m.backups)-1 {
 				m.backupCursor++
 			}
 		}
 		return m, nil
-	}
 
-	if m.mode == modeCalculator {
+	case modeCalculator:
 		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			if len(stats) > 0 {
 				m.statCursor = (m.statCursor + len(stats) - 1) % len(stats)
 				m.simGrades = nil
 			}
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			if len(stats) > 0 {
 				m.statCursor = (m.statCursor + 1) % len(stats)
 				m.simGrades = nil
 			}
+		}
+		return m, nil
+
+	case modeNormal:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			m.moveCursor(-1)
+		case tea.MouseWheelDown:
+			m.moveCursor(1)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+	if m.mode == modeHelp {
+		if msg.Button == tea.MouseLeft {
+			m.mode = modeNormal
 		}
 		return m, nil
 	}
@@ -434,17 +458,8 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		m.moveCursor(-1)
-		return m, nil
-	case tea.MouseButtonWheelDown:
-		m.moveCursor(1)
-		return m, nil
-	}
-
 	// Click on header badges (Quarter badge cycles quarter; EN/RU badge toggles language).
-	if msg.Button == tea.MouseButtonLeft && msg.Y == headerBarY {
+	if msg.Button == tea.MouseLeft && msg.Y == headerBarY {
 		parts := m.renderedHeaderParts()
 		x := layoutLeftPad
 		for i, p := range parts {
@@ -471,7 +486,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on the top tab bar.
-	if msg.Button == tea.MouseButtonLeft && msg.Y == tabBarY {
+	if msg.Button == tea.MouseLeft && msg.Y == tabBarY {
 		x := layoutLeftPad
 		for i, rendered := range m.renderedTabBar() {
 			w := lipgloss.Width(rendered)
@@ -484,7 +499,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on weekday chips in the Schedule tab using exact rendered widths.
-	if m.tab == tabSchedule && msg.Button == tea.MouseButtonLeft && msg.Y == scheduleDayY {
+	if m.tab == tabSchedule && msg.Button == tea.MouseLeft && msg.Y == scheduleDayY {
 		x := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix)
 		for i, chip := range m.renderedScheduleDays() {
 			w := lipgloss.Width(chip)
@@ -498,7 +513,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on table rows.
-	if msg.Y >= tableFirstRowY && (msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight) {
+	if msg.Y >= tableFirstRowY && (msg.Button == tea.MouseLeft || msg.Button == tea.MouseRight) {
 		relRow := msg.Y - tableFirstRowY
 		switch m.tab {
 		case tabGrades:
@@ -514,7 +529,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if idx := start + relRow; idx >= start && idx < end {
 				m.hwCursor = idx
 				id := hws[idx].ID
-				if msg.Button == tea.MouseButtonRight {
+				if msg.Button == tea.MouseRight {
 					m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id) }, m.tr.StatusHWPrioToggled)
 					m.selectHWByID(id)
 				} else if msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+10 {
@@ -530,7 +545,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			start, end := visibleWindow(len(exams), m.examCursor, m.examsMaxRows())
 			if idx := start + relRow; idx >= start && idx < end {
 				m.examCursor = idx
-				if msg.Button == tea.MouseButtonRight || (msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+8) {
+				if msg.Button == tea.MouseRight || (msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+8) {
 					id := exams[idx].ID
 					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
 					m.selectExamByID(id)
@@ -543,7 +558,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if idx := start + relRow; idx >= start && idx < end {
 				alreadySelected := m.statCursor == idx
 				m.statCursor = idx
-				if msg.Button == tea.MouseButtonRight || alreadySelected {
+				if msg.Button == tea.MouseRight || alreadySelected {
 					return m.openCalculator()
 				}
 			}
@@ -589,7 +604,7 @@ func (m *Model) moveCursor(delta int) {
 	}
 }
 
-func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
@@ -829,7 +844,7 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-	case " ":
+	case "space", " ":
 		switch m.tab {
 		case tabHomework:
 			hws := m.diary.FilterHomeworks(m.searchQuery, m.hideDoneHW)
@@ -929,7 +944,7 @@ func (m Model) openBackupsModal() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) updateBackups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updateBackups(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "q", "B":
 		m.mode = modeNormal
@@ -993,7 +1008,7 @@ func (m Model) openCalculator() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) updateCalculator(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
 	switch msg.String() {
 	case "esc", "q", "c":
@@ -1033,7 +1048,6 @@ func (m Model) updateCalculator(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.simGrades = nil
 
 	case "A":
-		// Commit all simulated grades into the diary as real grades.
 		if len(m.simGrades) == 0 {
 			m.setStatus(m.tr.StatusSimEmptyApply, true)
 			return m, nil
@@ -1058,7 +1072,8 @@ func (m Model) updateCalculator(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) View() string {
+// View returns the declarative Bubble Tea v2 view with alt-screen, mouse mode, and window title.
+func (m Model) View() tea.View {
 	var b strings.Builder
 
 	// Row 1: Header badges.
@@ -1138,5 +1153,9 @@ func (m Model) View() string {
 		b.WriteString(m.theme.Help.Render(m.tr.FooterModal))
 	}
 
-	return m.theme.ContainerPad.Render(b.String())
+	v := tea.NewView(m.theme.ContainerPad.Render(b.String()))
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = fmt.Sprintf("ediary v%s — %s", Version, m.diary.Owner)
+	return v
 }

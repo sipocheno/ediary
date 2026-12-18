@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 )
@@ -500,7 +500,6 @@ func (m Model) renderStats() string {
 		selectedSubj = stats[m.statCursor].Subject
 	}
 
-	// Display attached subject note (teacher / comments) for the selected subject.
 	if selectedSubj != "" {
 		b.WriteByte('\n')
 		if note, ok := m.diary.GetSubjectNote(selectedSubj); ok {

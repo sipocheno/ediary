@@ -1,10 +1,11 @@
 package tui
 
 import (
+	"image/color"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
@@ -13,12 +14,13 @@ import (
 // ThemeOrder defines the cycling sequence for the theme toggle hotkey.
 var ThemeOrder = []string{"auto", "light", "dark"}
 
-// Theme bundles all Lip Gloss styles for a single color scheme.
+// Theme bundles all Lip Gloss v2 styles for a single color scheme.
 type Theme struct {
 	Name   string
-	SelBg  lipgloss.TerminalColor
-	SelFg  lipgloss.TerminalColor
-	Border lipgloss.TerminalColor
+	IsDark bool
+	SelBg  color.Color
+	SelFg  color.Color
+	Border color.Color
 
 	AppTitle     lipgloss.Style
 	Badge        lipgloss.Style
@@ -46,27 +48,29 @@ type Theme struct {
 	ContainerPad lipgloss.Style
 }
 
-// NewTheme builds a Theme for "auto", "light", or "dark".
-func NewTheme(name string) Theme {
+// NewTheme builds a Theme for "auto", "light", or "dark" using the detected terminal background.
+func NewTheme(name string, terminalDark bool) Theme {
 	var (
-		cAccentBg, cAccentFg lipgloss.TerminalColor
-		cTabActiveBg         lipgloss.TerminalColor
-		cTabInactBg          lipgloss.TerminalColor
-		cTabInactFg          lipgloss.TerminalColor
-		cHeaderFg, cBorder   lipgloss.TerminalColor
-		cSelBg, cSelFg       lipgloss.TerminalColor
-		cText, cMuted        lipgloss.TerminalColor
-		cBadgeFg             lipgloss.TerminalColor
-		cQBg, cQFg           lipgloss.TerminalColor
-		cFBg, cFFg           lipgloss.TerminalColor
-		cGreen, cBlue        lipgloss.TerminalColor
-		cAmber, cRed         lipgloss.TerminalColor
-		cSimBg, cSimFg       lipgloss.TerminalColor
+		effectiveDark        bool
+		cAccentBg, cAccentFg color.Color
+		cTabActiveBg         color.Color
+		cTabInactBg          color.Color
+		cTabInactFg          color.Color
+		cHeaderFg, cBorder   color.Color
+		cSelBg, cSelFg       color.Color
+		cText, cMuted        color.Color
+		cBadgeFg             color.Color
+		cQBg, cQFg           color.Color
+		cFBg, cFFg           color.Color
+		cGreen, cBlue        color.Color
+		cAmber, cRed         color.Color
+		cSimBg, cSimFg       color.Color
 	)
 
 	switch name {
 	case "light":
 		// Warm high-contrast light palette inspired by Gruvbox Light.
+		effectiveDark = false
 		cAccentBg, cAccentFg = lipgloss.Color("#AF3A03"), lipgloss.Color("#FBF1C7")
 		cTabActiveBg = lipgloss.Color("#427B58")
 		cTabInactBg, cTabInactFg = lipgloss.Color("#EBDBB2"), lipgloss.Color("#504945")
@@ -81,6 +85,7 @@ func NewTheme(name string) Theme {
 		cSimBg, cSimFg = lipgloss.Color("#F2E5BC"), lipgloss.Color("#8F3F71")
 
 	case "dark":
+		effectiveDark = true
 		cAccentBg, cAccentFg = lipgloss.Color("#6D28D9"), lipgloss.Color("#FFFFFF")
 		cTabActiveBg = lipgloss.Color("#4F46E5")
 		cTabInactBg, cTabInactFg = lipgloss.Color("#27272A"), lipgloss.Color("#A1A1AA")
@@ -96,32 +101,35 @@ func NewTheme(name string) Theme {
 
 	default:
 		name = "auto"
-		cAccentBg = lipgloss.AdaptiveColor{Light: "#5B21B6", Dark: "#6D28D9"}
+		effectiveDark = terminalDark
+		ld := lipgloss.LightDark(terminalDark)
+		cAccentBg = ld(lipgloss.Color("#5B21B6"), lipgloss.Color("#6D28D9"))
 		cAccentFg = lipgloss.Color("#FFFFFF")
-		cTabActiveBg = lipgloss.AdaptiveColor{Light: "#4338CA", Dark: "#4F46E5"}
-		cTabInactBg = lipgloss.AdaptiveColor{Light: "#E5E7EB", Dark: "#27272A"}
-		cTabInactFg = lipgloss.AdaptiveColor{Light: "#4B5563", Dark: "#A1A1AA"}
-		cHeaderFg = lipgloss.AdaptiveColor{Light: "#4338CA", Dark: "#C4B5FD"}
-		cBorder = lipgloss.AdaptiveColor{Light: "#D1D5DB", Dark: "#3F3F46"}
-		cSelBg = lipgloss.AdaptiveColor{Light: "#E0E7FF", Dark: "#312E81"}
-		cSelFg = lipgloss.AdaptiveColor{Light: "#111827", Dark: "#FFFFFF"}
-		cText = lipgloss.AdaptiveColor{Light: "#1F2937", Dark: "#E4E4E7"}
-		cMuted = lipgloss.AdaptiveColor{Light: "#6B7280", Dark: "#71717A"}
-		cBadgeFg = lipgloss.AdaptiveColor{Light: "#92400E", Dark: "#FDE68A"}
-		cQBg = lipgloss.AdaptiveColor{Light: "#DBEAFE", Dark: "#1E3A8A"}
-		cQFg = lipgloss.AdaptiveColor{Light: "#1E40AF", Dark: "#93C5FD"}
-		cFBg = lipgloss.AdaptiveColor{Light: "#D1FAE5", Dark: "#064E3B"}
-		cFFg = lipgloss.AdaptiveColor{Light: "#065F46", Dark: "#6EE7B7"}
-		cGreen = lipgloss.AdaptiveColor{Light: "#059669", Dark: "#34D399"}
-		cBlue = lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
-		cAmber = lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#FBBF24"}
-		cRed = lipgloss.AdaptiveColor{Light: "#DC2626", Dark: "#F87171"}
-		cSimBg = lipgloss.AdaptiveColor{Light: "#EDE9FE", Dark: "#4C1D95"}
-		cSimFg = lipgloss.AdaptiveColor{Light: "#5B21B6", Dark: "#DDD6FE"}
+		cTabActiveBg = ld(lipgloss.Color("#4338CA"), lipgloss.Color("#4F46E5"))
+		cTabInactBg = ld(lipgloss.Color("#E5E7EB"), lipgloss.Color("#27272A"))
+		cTabInactFg = ld(lipgloss.Color("#4B5563"), lipgloss.Color("#A1A1AA"))
+		cHeaderFg = ld(lipgloss.Color("#4338CA"), lipgloss.Color("#C4B5FD"))
+		cBorder = ld(lipgloss.Color("#D1D5DB"), lipgloss.Color("#3F3F46"))
+		cSelBg = ld(lipgloss.Color("#E0E7FF"), lipgloss.Color("#312E81"))
+		cSelFg = ld(lipgloss.Color("#111827"), lipgloss.Color("#FFFFFF"))
+		cText = ld(lipgloss.Color("#1F2937"), lipgloss.Color("#E4E4E7"))
+		cMuted = ld(lipgloss.Color("#6B7280"), lipgloss.Color("#71717A"))
+		cBadgeFg = ld(lipgloss.Color("#92400E"), lipgloss.Color("#FDE68A"))
+		cQBg = ld(lipgloss.Color("#DBEAFE"), lipgloss.Color("#1E3A8A"))
+		cQFg = ld(lipgloss.Color("#1E40AF"), lipgloss.Color("#93C5FD"))
+		cFBg = ld(lipgloss.Color("#D1FAE5"), lipgloss.Color("#064E3B"))
+		cFFg = ld(lipgloss.Color("#065F46"), lipgloss.Color("#6EE7B7"))
+		cGreen = ld(lipgloss.Color("#059669"), lipgloss.Color("#34D399"))
+		cBlue = ld(lipgloss.Color("#0284C7"), lipgloss.Color("#38BDF8"))
+		cAmber = ld(lipgloss.Color("#D97706"), lipgloss.Color("#FBBF24"))
+		cRed = ld(lipgloss.Color("#DC2626"), lipgloss.Color("#F87171"))
+		cSimBg = ld(lipgloss.Color("#EDE9FE"), lipgloss.Color("#4C1D95"))
+		cSimFg = ld(lipgloss.Color("#5B21B6"), lipgloss.Color("#DDD6FE"))
 	}
 
 	return Theme{
 		Name:         name,
+		IsDark:       effectiveDark,
 		SelBg:        cSelBg,
 		SelFg:        cSelFg,
 		Border:       cBorder,

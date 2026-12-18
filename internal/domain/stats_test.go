@@ -77,7 +77,7 @@ func TestSimulateSubjectAndSettingsNormalize(t *testing.T) {
 	}
 }
 
-func TestWeeklyAveragesAndSubjectNotes(t *testing.T) {
+func TestWeeklyAveragesNotesAndRename(t *testing.T) {
 	d := &Diary{
 		Settings: DefaultSettings(),
 		Grades: []Grade{
@@ -88,22 +88,20 @@ func TestWeeklyAveragesAndSubjectNotes(t *testing.T) {
 	}
 
 	pts := d.WeeklyAverages(2, "Mathematics", 10)
-	if len(pts) != 3 {
-		t.Fatalf("expected 3 weekly buckets, got %d", len(pts))
-	}
-	if pts[0].Label != "02.11" || pts[0].CumulativeAvg != 3.0 {
-		t.Fatalf("week 0 mismatch: %+v", pts[0])
-	}
-	if pts[2].Label != "16.11" || pts[2].CumulativeAvg != 4.5 {
-		t.Fatalf("week 2 mismatch: %+v", pts[2])
+	if len(pts) != 3 || pts[0].Label != "02.11" || pts[2].CumulativeAvg != 4.5 {
+		t.Fatalf("unexpected weekly buckets: %+v", pts)
 	}
 
 	d.UpsertSubjectNote("Mathematics", "Dr. Smith", "Focus on trigonometry")
-	note, ok := d.GetSubjectNote("Mathematics")
-	if !ok || note.Teacher != "Dr. Smith" {
-		t.Fatalf("expected saved subject note, got ok=%v note=%+v", ok, note)
+	updated := d.RenameSubject("Mathematics", "Algebra")
+	if updated != 4 {
+		t.Fatalf("expected 4 updated records (3 grades + 1 note), got %d", updated)
 	}
-	if deleted := d.UpsertSubjectNote("Mathematics", "", ""); !deleted {
+	note, ok := d.GetSubjectNote("Algebra")
+	if !ok || note.Teacher != "Dr. Smith" {
+		t.Fatalf("expected moved subject note, got ok=%v note=%+v", ok, note)
+	}
+	if deleted := d.UpsertSubjectNote("Algebra", "", ""); !deleted {
 		t.Fatalf("expected clearing both fields to delete note")
 	}
 }

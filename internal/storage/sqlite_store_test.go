@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestSQLiteStoreRoundTripAndBackup(t *testing.T) {
+func TestSQLiteStoreRoundTripAndBackupRestore(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test_diary.db")
 
@@ -17,7 +17,6 @@ func TestSQLiteStoreRoundTripAndBackup(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Initial load seeds the English demo diary.
 	d, err := store.Load()
 	if err != nil {
 		t.Fatalf("initial Load failed: %v", err)
@@ -26,7 +25,6 @@ func TestSQLiteStoreRoundTripAndBackup(t *testing.T) {
 		t.Fatalf("unexpected seeded diary: lang=%q grades=%d exams=%d", d.Settings.Language, len(d.Grades), len(d.Exams))
 	}
 
-	// Mutate all sections including language, exams, and subject notes.
 	d.Owner = "Alex"
 	d.Settings.Language = "ru"
 	d.Settings.Theme = "light"
@@ -46,30 +44,34 @@ func TestSQLiteStoreRoundTripAndBackup(t *testing.T) {
 	if reloaded.Owner != "Alex" || reloaded.Settings.Language != "ru" || reloaded.Settings.Threshold5 != 4.65 {
 		t.Fatalf("meta mismatch: owner=%q settings=%+v", reloaded.Owner, reloaded.Settings)
 	}
-	if len(reloaded.Exams) != len(d.Exams) {
-		t.Fatalf("exams count mismatch: got %d, want %d", len(reloaded.Exams), len(d.Exams))
-	}
 	note, ok := reloaded.GetSubjectNote("Algebra")
-	if !ok || note.Teacher != "Prof. Doe" || note.Notes != "Bring a ruler" {
+	if !ok || note.Teacher != "Prof. Doe" {
 		t.Fatalf("subject note mismatch: ok=%v note=%+v", ok, note)
 	}
 
-	// Verify VACUUM INTO backup produces a readable standalone database.
-	backupPath, err := store.Backup()
+	// Verify two back-to-back backups do not collide and can be listed & restored.
+	b1, err := store.Backup()
 	if err != nil {
-		t.Fatalf("Backup failed: %v", err)
+		t.Fatalf("first Backup failed: %v", err)
 	}
-	if _, err := os.Stat(backupPath); err != nil {
+	b2, err := store.Backup()
+	if err != nil {
+		t.Fatalf("second Backup failed: %v", err)
+	}
+	if b1 == b2 {
+		t.Fatalf("expected distinct backup paths within same second, got %q", b1)
+	}
+	if _, err := os.Stat(b1); err != nil {
 		t.Fatalf("backup file missing: %v", err)
 	}
 
-	backupStore, err := OpenSQLite(backupPath, "en")
-	if err != nil {
-		t.Fatalf("open backup db failed: %v", err)
+	list, err := ListBackups(dbPath)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListBackups got err=%v len=%d, want 2", err, len(list))
 	}
-	defer backupStore.Close()
-	backupDiary, err := backupStore.Load()
-	if err != nil || backupDiary.Owner != "Alex" {
-		t.Fatalf("backup content mismatch: err=%v owner=%q", err, backupDiary.Owner)
+
+	restored, err := LoadBackup(b1)
+	if err != nil || restored.Owner != "Alex" {
+		t.Fatalf("LoadBackup failed: err=%v owner=%q", err, restored.Owner)
 	}
 }

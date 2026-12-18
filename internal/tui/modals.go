@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 	"ediary/internal/storage"
@@ -18,11 +18,12 @@ func (m Model) inputWidth() int {
 	return max(30, m.boxWidth(74)-10)
 }
 
-func newTextInput(placeholder string, charLimit, width int) textinput.Model {
+func newTextInput(placeholder string, charLimit, width int, isDark bool) textinput.Model {
 	ti := textinput.New()
 	ti.Placeholder = placeholder
 	ti.CharLimit = charLimit
-	ti.Width = width
+	ti.SetWidth(width)
+	ti.SetStyles(textinput.DefaultStyles(isDark))
 	return ti
 }
 
@@ -70,13 +71,13 @@ func (m Model) subjectSuggestion() string {
 
 func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
-	w := m.inputWidth()
-	subj := newTextInput(m.tr.PhSubject, 40, w)
-	val := newTextInput(m.tr.PhGrade, 1, w)
-	weight := newTextInput(m.tr.PhWeight, 1, w)
-	quarter := newTextInput(m.tr.PhQuarter, 1, w)
-	dateIn := newTextInput(m.tr.PhDate, 10, w)
-	comm := newTextInput(m.tr.PhComment, 80, w)
+	w, dark := m.inputWidth(), m.theme.IsDark
+	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
+	val := newTextInput(m.tr.PhGrade, 1, w, dark)
+	weight := newTextInput(m.tr.PhWeight, 1, w, dark)
+	quarter := newTextInput(m.tr.PhQuarter, 1, w, dark)
+	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
+	comm := newTextInput(m.tr.PhComment, 80, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditGrade
@@ -106,11 +107,11 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 
 func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
-	w := m.inputWidth()
-	subj := newTextInput(m.tr.PhSubject, 40, w)
-	task := newTextInput(m.tr.PhTask, 100, w)
-	due := newTextInput(m.tr.PhDate, 10, w)
-	prio := newTextInput(m.tr.PhYesNo, 5, w)
+	w, dark := m.inputWidth(), m.theme.IsDark
+	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
+	task := newTextInput(m.tr.PhTask, 100, w, dark)
+	due := newTextInput(m.tr.PhDate, 10, w, dark)
+	prio := newTextInput(m.tr.PhYesNo, 5, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditHW
@@ -137,13 +138,13 @@ func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
 
 func (m Model) openExamModal(existing *domain.Exam) (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
-	w := m.inputWidth()
-	subj := newTextInput(m.tr.PhSubject, 40, w)
-	title := newTextInput(m.tr.PhExamTitle, 80, w)
-	kind := newTextInput(m.tr.PhExamKind, 24, w)
-	dateIn := newTextInput(m.tr.PhDate, 10, w)
-	room := newTextInput(m.tr.PhRoom, 15, w)
-	notes := newTextInput(m.tr.PhExamNotes, 100, w)
+	w, dark := m.inputWidth(), m.theme.IsDark
+	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
+	title := newTextInput(m.tr.PhExamTitle, 80, w, dark)
+	kind := newTextInput(m.tr.PhExamKind, 24, w, dark)
+	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
+	room := newTextInput(m.tr.PhRoom, 15, w, dark)
+	notes := newTextInput(m.tr.PhExamNotes, 100, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditExam
@@ -168,10 +169,10 @@ func (m Model) openExamModal(existing *domain.Exam) (tea.Model, tea.Cmd) {
 
 func (m Model) openLessonModal(existing *domain.Lesson) (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
-	w := m.inputWidth()
-	start := newTextInput(m.tr.PhStartTime, 5, w)
-	subj := newTextInput(m.tr.PhSubject, 40, w)
-	room := newTextInput(m.tr.PhRoom, 15, w)
+	w, dark := m.inputWidth(), m.theme.IsDark
+	start := newTextInput(m.tr.PhStartTime, 5, w, dark)
+	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
+	room := newTextInput(m.tr.PhRoom, 15, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditLesson
@@ -194,10 +195,10 @@ func (m Model) openSubjectNoteModal(subject string) (tea.Model, tea.Cmd) {
 	m.mode = modeEditSubjectNote
 	m.noteSubject = subject
 	m.focusIndex = 0
-	w := m.inputWidth()
+	w, dark := m.inputWidth(), m.theme.IsDark
 
-	teacher := newTextInput(m.tr.PhTeacher, 60, w)
-	notes := newTextInput(m.tr.PhNotes, 160, w)
+	teacher := newTextInput(m.tr.PhTeacher, 60, w, dark)
+	notes := newTextInput(m.tr.PhNotes, 160, w, dark)
 	if existing, ok := m.diary.GetSubjectNote(subject); ok {
 		teacher.SetValue(existing.Teacher)
 		notes.SetValue(existing.Notes)
@@ -213,7 +214,7 @@ func (m Model) openRenameSubjectModal(subject string) (tea.Model, tea.Cmd) {
 	m.renameSubject = subject
 	m.focusIndex = 0
 
-	in := newTextInput(m.tr.PhSubject, 40, m.inputWidth())
+	in := newTextInput(m.tr.PhSubject, 40, m.inputWidth(), m.theme.IsDark)
 	in.SetValue(subject)
 	in.CursorEnd()
 	cmd := in.Focus()
@@ -224,18 +225,18 @@ func (m Model) openRenameSubjectModal(subject string) (tea.Model, tea.Cmd) {
 func (m Model) openSettingsModal() (tea.Model, tea.Cmd) {
 	m.mode = modeEditSettings
 	m.focusIndex = 0
-	w := m.inputWidth()
+	w, dark := m.inputWidth(), m.theme.IsDark
 
-	owner := newTextInput(m.tr.PhOwner, 40, w)
+	owner := newTextInput(m.tr.PhOwner, 40, w, dark)
 	owner.SetValue(m.diary.Owner)
 
-	t3 := newTextInput("2.50", 5, w)
+	t3 := newTextInput("2.50", 5, w, dark)
 	t3.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold3))
 
-	t4 := newTextInput("3.50", 5, w)
+	t4 := newTextInput("3.50", 5, w, dark)
 	t4.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold4))
 
-	t5 := newTextInput("4.50", 5, w)
+	t5 := newTextInput("4.50", 5, w, dark)
 	t5.SetValue(fmt.Sprintf("%.2f", m.diary.Settings.Threshold5))
 
 	cmd := owner.Focus()
@@ -247,7 +248,7 @@ func (m Model) openFilterModal() (tea.Model, tea.Cmd) {
 	m.mode = modeFilter
 	m.focusIndex = 0
 
-	q := newTextInput(m.tr.PhFilter, 50, m.inputWidth())
+	q := newTextInput(m.tr.PhFilter, 50, m.inputWidth(), m.theme.IsDark)
 	q.SetValue(m.searchQuery)
 	cmd := q.Focus()
 	m.inputs = []textinput.Model{q}
@@ -258,7 +259,7 @@ func (m Model) openExportModal() (tea.Model, tea.Cmd) {
 	m.mode = modeExport
 	m.focusIndex = 0
 
-	f := newTextInput(m.tr.PhExport, 90, m.inputWidth())
+	f := newTextInput(m.tr.PhExport, 90, m.inputWidth(), m.theme.IsDark)
 	f.SetValue(fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05")))
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
@@ -269,13 +270,13 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 	m.mode = modeImport
 	m.focusIndex = 0
 
-	f := newTextInput(m.tr.PhImport, 100, m.inputWidth())
+	f := newTextInput(m.tr.PhImport, 100, m.inputWidth(), m.theme.IsDark)
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
 	return m, cmd
 }
 
-func (m Model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.mode = modeNormal

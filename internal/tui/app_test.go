@@ -1,14 +1,14 @@
 package tui
 
 import (
+	"image/color"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
-	"ediary/internal/domain"
 	"ediary/internal/storage"
 )
 
@@ -23,27 +23,37 @@ func newTestModel(t *testing.T) Model {
 }
 
 func pressKey(m Model, key string) Model {
-	var msg tea.KeyMsg
+	var msg tea.KeyPressMsg
 	switch key {
 	case "enter":
-		msg = tea.KeyMsg{Type: tea.KeyEnter}
+		msg = tea.KeyPressMsg{Code: tea.KeyEnter}
 	case "esc":
-		msg = tea.KeyMsg{Type: tea.KeyEsc}
+		msg = tea.KeyPressMsg{Code: tea.KeyEscape}
 	case "tab":
-		msg = tea.KeyMsg{Type: tea.KeyTab}
+		msg = tea.KeyPressMsg{Code: tea.KeyTab}
 	case "backspace":
-		msg = tea.KeyMsg{Type: tea.KeyBackspace}
+		msg = tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "space":
+		msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	default:
-		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+		r := []rune(key)[0]
+		msg = tea.KeyPressMsg{Code: r, Text: key}
 	}
 	updated, _ := m.Update(msg)
 	return updated.(Model)
 }
 
-func TestLanguageAndThemeToggle(t *testing.T) {
+func TestLanguageThemeAndBackgroundDetection(t *testing.T) {
 	m := newTestModel(t)
 	if m.tr.LangCode != "en" {
 		t.Fatalf("expected default language en, got %q", m.tr.LangCode)
+	}
+
+	// Simulate terminal reporting a light background in "auto" theme mode.
+	updated, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
+	m = updated.(Model)
+	if m.theme.IsDark {
+		t.Fatalf("expected light theme adaptation for white terminal background")
 	}
 
 	m = pressKey(m, "L")
@@ -57,20 +67,19 @@ func TestLanguageAndThemeToggle(t *testing.T) {
 	}
 }
 
-func TestMouseHeaderAndScheduleClicks(t *testing.T) {
+func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	m := newTestModel(t)
 
-	// Compute exact X coordinate of the EN/RU badge in the header row.
+	// Click EN/RU badge in the header row.
 	parts := m.renderedHeaderParts()
 	langX := layoutLeftPad
 	for i := 0; i < 4; i++ {
 		langX += lipgloss.Width(parts[i])
 	}
-	updated, _ := m.Update(tea.MouseMsg{
+	updated, _ := m.Update(tea.MouseClickMsg{
 		X:      langX + 1,
 		Y:      headerBarY,
-		Action: tea.MouseActionPress,
-		Button: tea.MouseButtonLeft,
+		Button: tea.MouseLeft,
 	})
 	m = updated.(Model)
 	if m.tr.LangCode != "ru" {
@@ -82,15 +91,22 @@ func TestMouseHeaderAndScheduleClicks(t *testing.T) {
 	m.dayCursor = 0
 	chips := m.renderedScheduleDays()
 	wedX := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix) + lipgloss.Width(chips[0]) + lipgloss.Width(chips[1])
-	updated, _ = m.Update(tea.MouseMsg{
+	updated, _ = m.Update(tea.MouseClickMsg{
 		X:      wedX + 1,
 		Y:      scheduleDayY,
-		Action: tea.MouseActionPress,
-		Button: tea.MouseButtonLeft,
+		Button: tea.MouseLeft,
 	})
 	m = updated.(Model)
 	if m.dayCursor != 2 {
 		t.Fatalf("expected dayCursor=2 after clicking Wed chip, got %d", m.dayCursor)
+	}
+
+	// Switch to Grades tab and scroll down with mouse wheel.
+	m = pressKey(m, "2")
+	updated, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m = updated.(Model)
+	if m.gradeCursor != 1 {
+		t.Fatalf("expected gradeCursor=1 after wheel down, got %d", m.gradeCursor)
 	}
 }
 
@@ -122,7 +138,7 @@ func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
 	}
 }
 
-func TestBatchRenameSubjectAndBackupRestore(t *testing.T) {
+func TestBatchRenameBackupRestoreAndViewMetadata(t *testing.T) {
 	m := newTestModel(t)
 	m = pressKey(m, "b") // Create initial backup
 	if m.isError {
@@ -150,14 +166,12 @@ func TestBatchRenameSubjectAndBackupRestore(t *testing.T) {
 		t.Fatalf("expected Mathematics restored from backup")
 	}
 
-	// Verify View renders cleanly without panicking in both wide and narrow sizes.
+	// Verify declarative v2 View properties across wide and narrow terminal sizes.
 	for _, w := range []int{70, 120} {
 		m.width = w
-		if out := m.View(); out == "" {
-			t.Fatalf("empty View output at width %d", w)
+		v := m.View()
+		if v.Content == "" || !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion {
+			t.Fatalf("invalid v2 view at width %d: alt=%v mouse=%v empty=%v", w, v.AltScreen, v.MouseMode, v.Content == "")
 		}
 	}
 }
-
-// Compile-time check that domain types remain compatible.
-var _ = domain.DefaultSettings

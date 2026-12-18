@@ -83,8 +83,8 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catal
 	grades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
 	if len(grades) > 0 {
 		b.WriteString(tr.ReportGradesSec)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | × | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColComment)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
+			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment)
 		b.WriteString("|---|---:|---|---:|---:|---|\n")
 		for _, g := range grades {
 			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%d | %s |\n",
@@ -139,7 +139,6 @@ func exportCSV(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) e
 	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment}); err != nil {
 		return err
 	}
-
 	for _, g := range d.FilterGrades(quarter, "", domain.SortByDateDesc) {
 		row := []string{
 			g.Date.Format("2006-01-02"),

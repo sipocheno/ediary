@@ -201,7 +201,7 @@ func NewDemoDiary(lang string) *Diary {
 			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.2", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -251,7 +251,7 @@ func NewDemoDiary(lang string) *Diary {
 		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Finish ediary v2.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Finish ediary v2.2 migration", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
@@ -362,7 +362,6 @@ func (d *Diary) Normalize() {
 		}
 	}
 
-	// Deduplicate and sort subject notes.
 	seenNotes := make(map[string]SubjectNote, len(d.Notes))
 	for _, n := range d.Notes {
 		subj := strings.TrimSpace(n.Subject)
@@ -421,7 +420,6 @@ func (d *Diary) UniqueSubjects() []string {
 }
 
 // RenameSubject renames a subject across grades, homework, exams, schedule, and subject notes.
-// Returns the total number of updated records.
 func (d *Diary) RenameSubject(oldName, newName string) int {
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
@@ -455,7 +453,6 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 		}
 	}
 
-	// Merge or move subject note if one exists under oldName.
 	oldIdx, newIdx := -1, -1
 	for i := range d.Notes {
 		if d.Notes[i].Subject == oldName {
