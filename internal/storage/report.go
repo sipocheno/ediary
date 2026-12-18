@@ -136,9 +136,10 @@ func exportCSV(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) e
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, "Weight", tr.ColComment}); err != nil {
+	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment}); err != nil {
 		return err
 	}
+
 	for _, g := range d.FilterGrades(quarter, "", domain.SortByDateDesc) {
 		row := []string{
 			g.Date.Format("2006-01-02"),

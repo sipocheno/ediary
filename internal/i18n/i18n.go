@@ -287,16 +287,31 @@ type Catalog struct {
 	ErrNoSubjectPick string
 
 	// Footer hints
-	FooterDefault  string
-	FooterGrades   string
-	FooterHW       string
-	FooterExams    string
-	FooterStats    string
-	FooterSchedule string
-	FooterSettings string
-	FooterCalc     string
-	FooterHelp     string
-	FooterModal    string
+	FooterDefault   string
+	FooterGrades    string
+	FooterHW        string
+	FooterExams     string
+	FooterStats     string
+	FooterSchedule  string
+	FooterSettings  string
+	FooterCalc      string
+	FooterHelp      string
+	FooterModal     string
+	QuarterShortFmt string
+	ColWeight       string
+
+	// Subject rename & backup manager
+	ModalRenameSubj     string
+	LblNewSubject       string
+	StatusSubjRenamed   string
+	ErrSameSubject      string
+	ModalBackups        string
+	NoBackups           string
+	StatusRestored      string
+	StatusRestoreErr    string
+	StatusSimApplied    string
+	StatusSimEmptyApply string
+	FooterBackups       string
 
 	// Reports & CLI summary
 	ReportTitleFmt   string
@@ -412,8 +427,21 @@ func pluralDaysRU(n int) string {
 }
 
 var catalogEN = Catalog{
-	LangCode: LangEN,
-	LangName: "English (en)",
+	LangCode:            LangEN,
+	LangName:            "English (en)",
+	QuarterShortFmt:     "Q%d",
+	ColWeight:           "Weight",
+	ModalRenameSubj:     "Rename Subject — %s",
+	LblNewSubject:       "New subject name (updates grades, HW, exams, schedule, notes):",
+	StatusSubjRenamed:   "Renamed «%s» → «%s» (%d records updated)",
+	ErrSameSubject:      "Enter a different non-empty subject name",
+	ModalBackups:        "BACKUPS — SELECT TO RESTORE",
+	NoBackups:           "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
+	StatusRestored:      "Restored from backup: %s (u to undo)",
+	StatusRestoreErr:    "Restore error: %v",
+	StatusSimApplied:    "Added %d simulated grade(s) to «%s» (u to undo)",
+	StatusSimEmptyApply: "Add simulated grades (2–5) before applying",
+	FooterBackups:       "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
 
 	AppTitle:       "ELECTRONIC DIARY",
 	AvgBadge:       "Avg: %.2f",
@@ -558,7 +586,8 @@ var catalogEN = Catalog{
 		{"u  and  Ctrl+R", "Undo and Redo changes"},
 		{"t  /  L  /  b", "Switch theme / switch language (EN↔RU) / backup DB"},
 		{"e  and  i", "Export (.json, .md, .csv) and import from JSON"},
-		{"?  /  q", "Open help / quit application"},
+		{"?  /  q", "Open help / quit application"}, {"R  (Grades / Stats / Exams)", "Rename subject across all sections"},
+		{"B  /  b", "Open backup manager (restore) / create instant backup"},
 	},
 
 	LblSubject:     "Subject:",
@@ -674,9 +703,10 @@ var catalogEN = Catalog{
 	FooterStats:    "Enter/2×Click/c: calc • n: subject note • g: subject/all • m: cum/week • ?: help",
 	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • u: undo • ?: help",
 	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b: backup • e/i: export/import • ?: help",
-	FooterCalc:     "←/→/Wheel: subject • 2/3/4/5: add to sim • w: weight (×1..×3) • Backspace: pop • x: reset • Esc: close",
-	FooterHelp:     "Press Esc, Enter, ?, or click anywhere to close help",
-	FooterModal:    "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
+	FooterCalc:     "←/→/Wheel: subject • 2-5: sim • w: weight • A: apply to diary • Backspace: pop • x: reset • Esc: close",
+
+	FooterHelp:  "Press Esc, Enter, ?, or click anywhere to close help",
+	FooterModal: "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
 
 	ReportTitleFmt:   "# Academic Report — %s\n\n",
 	ReportOverallAvg: "Overall average",
@@ -695,8 +725,21 @@ var catalogEN = Catalog{
 }
 
 var catalogRU = Catalog{
-	LangCode: LangRU,
-	LangName: "Русский (ru)",
+	LangCode:            LangRU,
+	LangName:            "Русский (ru)",
+	QuarterShortFmt:     "Ч%d",
+	ColWeight:           "Вес",
+	ModalRenameSubj:     "Переименовать предмет — %s",
+	LblNewSubject:       "Новое название (обновит оценки, ДЗ, экзамены, расписание, заметки):",
+	StatusSubjRenamed:   "Переименовано «%s» → «%s» (обновлено записей: %d)",
+	ErrSameSubject:      "Введите новое непустое название предмета",
+	ModalBackups:        "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
+	NoBackups:           "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
+	StatusRestored:      "Восстановлено из бэкапа: %s (u — отменить)",
+	StatusRestoreErr:    "Ошибка восстановления: %v",
+	StatusSimApplied:    "Добавлено %d оценок из симуляции по «%s» (u — отменить)",
+	StatusSimEmptyApply: "Сначала добавьте оценки в симуляцию (2–5)",
+	FooterBackups:       "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
 
 	AppTitle:       "ЭЛЕКТРОННЫЙ ДНЕВНИК",
 	AvgBadge:       "Ср. балл: %.2f",
@@ -841,7 +884,8 @@ var catalogRU = Catalog{
 		{"u  и  Ctrl+R", "Отмена (Undo) и возврат (Redo) изменений"},
 		{"t  /  L  /  b", "Сменить тему / сменить язык (EN↔RU) / создать бэкап"},
 		{"e  и  i", "Экспорт (.json, .md, .csv) и импорт из JSON"},
-		{"?  /  q", "Открыть справку / выход из приложения"},
+		{"?  /  q", "Открыть справку / выход из приложения"}, {"R  (Оценки / Статистика)", "Переименовать предмет во всех разделах сразу"},
+		{"B  /  b", "Менеджер бэкапов (восстановление) / быстрый бэкап"},
 	},
 
 	LblSubject:     "Предмет:",
@@ -957,7 +1001,7 @@ var catalogRU = Catalog{
 	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка • g: предмет/все • m: накопительный/неделя • ?: справка",
 	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • u: undo • ?: справка",
 	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b: бэкап • e/i: экспорт/импорт • ?: справка",
-	FooterCalc:     "←/→/Колесо: предмет • 2/3/4/5: в симуляцию • w: вес (×1..×3) • Backspace: назад • x: сброс • Esc: закрыть",
+	FooterCalc:     "←/→/Колесо: предмет • 2-5: симуляция • w: вес • A: сохранить в дневник • Backspace: назад • x: сброс • Esc: закрыть",
 	FooterHelp:     "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
 	FooterModal:    "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
 

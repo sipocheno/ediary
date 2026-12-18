@@ -4,21 +4,52 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
 )
 
+// parseQuickGrade parses "Subject:Value[:Weight[:Comment]]" for one-line CLI logging.
+func parseQuickGrade(spec string) (subject string, value, weight int, comment string, err error) {
+	parts := strings.SplitN(spec, ":", 4)
+	if len(parts) < 2 {
+		return "", 0, 0, "", fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment]]\"")
+	}
+	subject = strings.TrimSpace(parts[0])
+	if subject == "" {
+		return "", 0, 0, "", fmt.Errorf("subject name cannot be empty")
+	}
+	value, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || value < 1 || value > 5 {
+		return "", 0, 0, "", fmt.Errorf("grade value must be an integer from 1 to 5")
+	}
+	weight = 1
+	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
+		weight, err = strconv.Atoi(strings.TrimSpace(parts[2]))
+		if err != nil || weight < 1 || weight > 3 {
+			return "", 0, 0, "", fmt.Errorf("weight must be 1, 2, or 3")
+		}
+	}
+	if len(parts) == 4 {
+		comment = strings.TrimSpace(parts[3])
+	}
+	return subject, value, weight, comment, nil
+}
+
 func main() {
 	dataPath := flag.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := flag.String("lang", "", "UI/report language override: en (default) or ru")
 	exportPath := flag.String("export", "", "export report without launching TUI (.json, .md, .csv)")
-	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary (0 = all)")
+	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade (0 = all / auto)")
+	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment]]\"")
+	restorePath := flag.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
 	showSummary := flag.Bool("summary", false, "print a concise summary to stdout and exit")
 	runBackup := flag.Bool("backup", false, "create a timestamped backup of the storage file and exit")
 	showVersion := flag.Bool("version", false, "print application version and exit")
@@ -29,7 +60,6 @@ func main() {
 		return
 	}
 
-	// Default new diaries to English unless -lang ru is explicitly supplied.
 	initialLang := i18n.LangEN
 	if strings.TrimSpace(*langFlag) != "" {
 		initialLang = i18n.NormalizeLang(*langFlag)
@@ -48,12 +78,46 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Determine effective language for this run.
 	effectiveLang := diary.Settings.Language
 	if strings.TrimSpace(*langFlag) != "" {
 		effectiveLang = i18n.NormalizeLang(*langFlag)
 	}
 	tr := i18n.Get(effectiveLang)
+
+	if strings.TrimSpace(*restorePath) != "" {
+		// Create a safety backup of current state before restoring.
+		_, _ = store.Backup()
+		restored, err := storage.LoadBackup(*restorePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Restore failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := store.Save(restored); err != nil {
+			fmt.Fprintf(os.Stderr, "Save after restore failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusRestored, *restorePath))
+		return
+	}
+
+	if strings.TrimSpace(*quickGrade) != "" {
+		subj, val, weight, comm, err := parseQuickGrade(*quickGrade)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid -quick-grade: %v\n", err)
+			os.Exit(1)
+		}
+		q := *quarter
+		if q < 1 || q > 4 {
+			q = domain.DefaultQuarter(time.Now())
+		}
+		diary.AddGrade(subj, val, weight, q, comm, time.Now())
+		if err := store.Save(diary); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to save grade: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, weight, subj))
+		return
+	}
 
 	if *runBackup {
 		backupPath, err := store.Backup()
@@ -80,7 +144,6 @@ func main() {
 		return
 	}
 
-	// Persist explicit CLI language override when launching the interactive TUI.
 	if strings.TrimSpace(*langFlag) != "" && diary.Settings.Language != effectiveLang {
 		diary.Settings.Language = effectiveLang
 		_ = store.Save(diary)

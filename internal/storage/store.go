@@ -18,6 +18,14 @@ const (
 	MaxBackups      = 5
 )
 
+// BackupInfo describes a single snapshot file stored in the backup directory.
+type BackupInfo struct {
+	Name    string
+	Path    string
+	Size    int64
+	ModTime time.Time
+}
+
 // Store defines a unified persistence interface backed by SQLite or JSON.
 type Store interface {
 	Load() (*domain.Diary, error)
@@ -66,6 +74,80 @@ func Open(path, defaultLang string) (Store, error) {
 	}
 }
 
+// ListBackups returns all backup snapshots located alongside sourcePath, newest first.
+func ListBackups(sourcePath string) ([]BackupInfo, error) {
+	if sourcePath == ":memory:" {
+		return nil, nil
+	}
+	baseDir := filepath.Dir(sourcePath)
+	if baseDir == "" {
+		baseDir = "."
+	}
+	dir := filepath.Join(baseDir, BackupDirName)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	backups := make([]BackupInfo, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext != ".db" && ext != ".sqlite" && ext != ".sqlite3" && ext != ".json" {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		backups = append(backups, BackupInfo{
+			Name:    e.Name(),
+			Path:    filepath.Join(dir, e.Name()),
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+		})
+	}
+
+	sort.Slice(backups, func(i, j int) bool {
+		if !backups[i].ModTime.Equal(backups[j].ModTime) {
+			return backups[i].ModTime.After(backups[j].ModTime)
+		}
+		return backups[i].Name > backups[j].Name
+	})
+	return backups, nil
+}
+
+// LoadBackup reads a standalone SQLite or JSON backup snapshot without modifying the active store.
+func LoadBackup(backupPath string) (*domain.Diary, error) {
+	backupPath = strings.TrimSpace(backupPath)
+	if backupPath == "" {
+		return nil, fmt.Errorf("backup file path is required")
+	}
+	if _, err := os.Stat(backupPath); err != nil {
+		return nil, err
+	}
+
+	ext := strings.ToLower(filepath.Ext(backupPath))
+	switch ext {
+	case ".json":
+		return ImportJSON(backupPath)
+	case ".db", ".sqlite", ".sqlite3":
+		tmpStore, err := OpenSQLite(backupPath, "en")
+		if err != nil {
+			return nil, err
+		}
+		defer tmpStore.Close()
+		return tmpStore.Load()
+	default:
+		return nil, fmt.Errorf("unsupported backup format %q", ext)
+	}
+}
+
 func makeBackupPath(sourcePath string) (dir, target, prefix, ext string, err error) {
 	baseDir := filepath.Dir(sourcePath)
 	if baseDir == "" {
@@ -81,6 +163,14 @@ func makeBackupPath(sourcePath string) (dir, target, prefix, ext string, err err
 	prefix = base + "_"
 	ts := time.Now().Format("2006-01-02_15-04-05")
 	target = filepath.Join(dir, fmt.Sprintf("%s%s%s", prefix, ts, ext))
+
+	// Avoid colliding if Backup() is triggered multiple times within the same second.
+	for n := 1; ; n++ {
+		if _, statErr := os.Stat(target); os.IsNotExist(statErr) {
+			break
+		}
+		target = filepath.Join(dir, fmt.Sprintf("%s%s_%d%s", prefix, ts, n, ext))
+	}
 	return dir, target, prefix, ext, nil
 }
 
@@ -102,7 +192,7 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 	if len(matched) <= keep {
 		return
 	}
-	sort.Strings(matched) // Timestamp suffix sorts chronologically.
+	sort.Strings(matched)
 	for _, old := range matched[:len(matched)-keep] {
 		_ = os.Remove(filepath.Join(dir, old))
 	}

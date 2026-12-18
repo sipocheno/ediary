@@ -14,11 +14,12 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "2.0.0"
+const Version = "2.1.0"
 
-// Layout row/column coordinates used to map terminal mouse clicks to UI regions.
+// Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
 	layoutLeftPad  = 2
+	headerBarY     = 1
 	tabBarY        = 3
 	scheduleDayY   = 5
 	tableFirstRowY = 9
@@ -51,8 +52,10 @@ const (
 	modeAddLesson
 	modeEditLesson
 	modeEditSubjectNote
+	modeRenameSubject
 	modeEditSettings
 	modeCalculator
+	modeBackups
 	modeFilter
 	modeExport
 	modeImport
@@ -84,11 +87,14 @@ type Model struct {
 	statCursor   int
 	dayCursor    int
 	lessonCursor int
+	backupCursor int
 
-	editID      int
-	noteSubject string
-	calcWeight  int
-	simGrades   []domain.SimulatedGrade
+	editID        int
+	noteSubject   string
+	renameSubject string
+	calcWeight    int
+	simGrades     []domain.SimulatedGrade
+	backups       []storage.BackupInfo
 
 	inputs     []textinput.Model
 	focusIndex int
@@ -131,7 +137,6 @@ func (m *Model) setStatus(msg string, isErr bool) {
 	m.isError = isErr
 }
 
-// syncPreferences refreshes the active theme and translation catalog from diary settings.
 func (m *Model) syncPreferences() {
 	m.theme = NewTheme(m.diary.Settings.Theme)
 	m.tr = i18n.Get(m.diary.Settings.Language)
@@ -179,6 +184,12 @@ func (m *Model) clampCursors() {
 		m.lessonCursor = 0
 	} else if m.lessonCursor >= n {
 		m.lessonCursor = n - 1
+	}
+
+	if len(m.backups) == 0 {
+		m.backupCursor = 0
+	} else if m.backupCursor >= len(m.backups) {
+		m.backupCursor = len(m.backups) - 1
 	}
 }
 
@@ -267,6 +278,20 @@ func (m *Model) createBackup() {
 	m.setStatus(fmt.Sprintf(m.tr.StatusBackupOK, path), false)
 }
 
+func (m Model) renderedHeaderParts() []string {
+	parts := []string{
+		m.theme.AppTitle.Render(m.tr.AppTitle),
+		m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))),
+		m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)),
+		" ",
+		m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)),
+	}
+	if m.searchQuery != "" {
+		parts = append(parts, " ", m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)))
+	}
+	return parts
+}
+
 func (m Model) renderedTabBar() []string {
 	out := make([]string, len(m.tr.Tabs))
 	for i, t := range m.tr.Tabs {
@@ -274,6 +299,19 @@ func (m Model) renderedTabBar() []string {
 			out[i] = m.theme.TabActive.Render(t)
 		} else {
 			out[i] = m.theme.TabInactive.Render(t)
+		}
+	}
+	return out
+}
+
+// renderedScheduleDays renders weekday chips used by both View() and mouse hit-testing.
+func (m Model) renderedScheduleDays() []string {
+	out := make([]string, len(m.tr.ShortWeekdays))
+	for i, d := range m.tr.ShortWeekdays {
+		if i == m.dayCursor {
+			out[i] = m.theme.QuarterBadge.Render(fmt.Sprintf(" %s ", d))
+		} else {
+			out[i] = m.theme.Muted.Render(fmt.Sprintf(" %s ", d))
 		}
 	}
 	return out
@@ -332,6 +370,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case modeCalculator:
 			return m.updateCalculator(msg)
+		case modeBackups:
+			return m.updateBackups(msg)
 		case modeNormal:
 			return m.updateNormal(msg)
 		default:
@@ -339,7 +379,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.mode != modeNormal && m.mode != modeCalculator && m.mode != modeHelp && len(m.inputs) > 0 {
+	if m.mode != modeNormal && m.mode != modeCalculator && m.mode != modeBackups && m.mode != modeHelp && len(m.inputs) > 0 {
 		var cmd tea.Cmd
 		m.inputs[m.focusIndex], cmd = m.inputs[m.focusIndex].Update(msg)
 		return m, cmd
@@ -355,6 +395,20 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.mode == modeHelp {
 		if msg.Button == tea.MouseButtonLeft {
 			m.mode = modeNormal
+		}
+		return m, nil
+	}
+
+	if m.mode == modeBackups {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			if m.backupCursor > 0 {
+				m.backupCursor--
+			}
+		case tea.MouseButtonWheelDown:
+			if m.backupCursor < len(m.backups)-1 {
+				m.backupCursor++
+			}
 		}
 		return m, nil
 	}
@@ -389,6 +443,33 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Click on header badges (Quarter badge cycles quarter; EN/RU badge toggles language).
+	if msg.Button == tea.MouseButtonLeft && msg.Y == headerBarY {
+		parts := m.renderedHeaderParts()
+		x := layoutLeftPad
+		for i, p := range parts {
+			w := lipgloss.Width(p)
+			if msg.X >= x && msg.X < x+w {
+				switch i {
+				case 2: // Quarter badge
+					m.quarterFilter = (m.quarterFilter + 1) % 5
+					m.clampCursors()
+					m.setStatus(fmt.Sprintf(m.tr.StatusPeriodSet, m.tr.QuarterLabel(m.quarterFilter)), false)
+					return m, nil
+				case 4: // Language badge
+					m.toggleLanguage()
+					return m, nil
+				case 6: // Active search filter badge -> click to clear
+					m.searchQuery = ""
+					m.clampCursors()
+					m.setStatus(m.tr.StatusFilterCleared, false)
+					return m, nil
+				}
+			}
+			x += w
+		}
+	}
+
 	// Click on the top tab bar.
 	if msg.Button == tea.MouseButtonLeft && msg.Y == tabBarY {
 		x := layoutLeftPad
@@ -402,11 +483,11 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Click on the weekday selector in the Schedule tab.
+	// Click on weekday chips in the Schedule tab using exact rendered widths.
 	if m.tab == tabSchedule && msg.Button == tea.MouseButtonLeft && msg.Y == scheduleDayY {
 		x := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix)
-		for i, d := range m.tr.ShortWeekdays {
-			w := lipgloss.Width(m.theme.Muted.Render(fmt.Sprintf(" %s ", d)))
+		for i, chip := range m.renderedScheduleDays() {
+			w := lipgloss.Width(chip)
 			if msg.X >= x && msg.X < x+w {
 				m.dayCursor = i
 				m.lessonCursor = 0
@@ -648,6 +729,9 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "b":
 		m.createBackup()
 
+	case "B":
+		return m.openBackupsModal()
+
 	case "n":
 		subj := m.currentSelectedSubject()
 		if subj == "" {
@@ -655,6 +739,14 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.openSubjectNoteModal(subj)
+
+	case "R":
+		subj := m.currentSelectedSubject()
+		if subj == "" {
+			m.setStatus(m.tr.ErrNoSubjectPick, true)
+			return m, nil
+		}
+		return m.openRenameSubjectModal(subj)
 
 	case "u":
 		if prev, ok := m.history.Undo(m.diary); ok {
@@ -825,6 +917,56 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) openBackupsModal() (tea.Model, tea.Cmd) {
+	list, err := storage.ListBackups(m.store.Path())
+	if err != nil {
+		m.setStatus(fmt.Sprintf(m.tr.StatusBackupErr, err), true)
+		return m, nil
+	}
+	m.backups = list
+	m.backupCursor = 0
+	m.mode = modeBackups
+	return m, nil
+}
+
+func (m Model) updateBackups(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q", "B":
+		m.mode = modeNormal
+	case "up", "k":
+		if m.backupCursor > 0 {
+			m.backupCursor--
+		}
+	case "down", "j":
+		if m.backupCursor < len(m.backups)-1 {
+			m.backupCursor++
+		}
+	case "b":
+		m.createBackup()
+		if list, err := storage.ListBackups(m.store.Path()); err == nil {
+			m.backups = list
+			m.backupCursor = 0
+		}
+	case "enter":
+		if len(m.backups) == 0 || m.backupCursor >= len(m.backups) {
+			return m, nil
+		}
+		target := m.backups[m.backupCursor]
+		restored, err := storage.LoadBackup(target.Path)
+		if err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.StatusRestoreErr, err), true)
+			return m, nil
+		}
+		m.history.Push(m.diary)
+		m.diary = restored
+		m.syncPreferences()
+		m.clampCursors()
+		m.saveAndNotify(fmt.Sprintf(m.tr.StatusRestored, target.Name))
+		m.mode = modeNormal
+	}
+	return m, nil
+}
+
 func (m Model) openCalculator() (tea.Model, tea.Cmd) {
 	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
 	if len(stats) == 0 {
@@ -889,6 +1031,29 @@ func (m Model) updateCalculator(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "x":
 		m.simGrades = nil
+
+	case "A":
+		// Commit all simulated grades into the diary as real grades.
+		if len(m.simGrades) == 0 {
+			m.setStatus(m.tr.StatusSimEmptyApply, true)
+			return m, nil
+		}
+		if m.statCursor >= 0 && m.statCursor < len(stats) {
+			subj := stats[m.statCursor].Subject
+			q := m.quarterFilter
+			if q == 0 {
+				q = domain.DefaultQuarter(time.Now())
+			}
+			count := len(m.simGrades)
+			simCopy := append([]domain.SimulatedGrade(nil), m.simGrades...)
+			m.commitMutation(func() {
+				now := time.Now()
+				for _, sg := range simCopy {
+					m.diary.AddGrade(subj, sg.Value, sg.Weight, q, "", now)
+				}
+			}, fmt.Sprintf(m.tr.StatusSimApplied, count, subj))
+			m.simGrades = nil
+		}
 	}
 	return m, nil
 }
@@ -897,17 +1062,7 @@ func (m Model) View() string {
 	var b strings.Builder
 
 	// Row 1: Header badges.
-	headerParts := []string{
-		m.theme.AppTitle.Render(m.tr.AppTitle),
-		m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter))),
-		m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)),
-		" ",
-		m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)),
-	}
-	if m.searchQuery != "" {
-		headerParts = append(headerParts, " ", m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)))
-	}
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, headerParts...))
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, m.renderedHeaderParts()...))
 	b.WriteString("\n\n")
 
 	// Row 3: Tab bar.
@@ -935,6 +1090,8 @@ func (m Model) View() string {
 		}
 	case modeCalculator:
 		b.WriteString(m.renderCalculator())
+	case modeBackups:
+		b.WriteString(m.renderBackups())
 	case modeHelp:
 		b.WriteString(m.renderHelp())
 	default:
@@ -973,6 +1130,8 @@ func (m Model) View() string {
 		b.WriteString(m.theme.Help.Render(help))
 	case modeCalculator:
 		b.WriteString(m.theme.Help.Render(m.tr.FooterCalc))
+	case modeBackups:
+		b.WriteString(m.theme.Help.Render(m.tr.FooterBackups))
 	case modeHelp:
 		b.WriteString(m.theme.Help.Render(m.tr.FooterHelp))
 	default:

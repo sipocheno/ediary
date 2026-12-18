@@ -26,10 +26,20 @@ func newTextInput(placeholder string, charLimit, width int) textinput.Model {
 	return ti
 }
 
+// focusField moves keyboard focus to a specific modal input field (e.g. on validation error).
+func (m *Model) focusField(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(m.inputs) {
+		return nil
+	}
+	m.inputs[m.focusIndex].Blur()
+	m.focusIndex = idx
+	return m.inputs[m.focusIndex].Focus()
+}
+
 // subjectFieldIndex returns the text input index that represents a subject name, or -1.
 func (m Model) subjectFieldIndex() int {
 	switch m.mode {
-	case modeAddGrade, modeEditGrade, modeAddHW, modeEditHW, modeAddExam, modeEditExam:
+	case modeAddGrade, modeEditGrade, modeAddHW, modeEditHW, modeAddExam, modeEditExam, modeRenameSubject:
 		return 0
 	case modeAddLesson, modeEditLesson:
 		return 1
@@ -198,6 +208,19 @@ func (m Model) openSubjectNoteModal(subject string) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) openRenameSubjectModal(subject string) (tea.Model, tea.Cmd) {
+	m.mode = modeRenameSubject
+	m.renameSubject = subject
+	m.focusIndex = 0
+
+	in := newTextInput(m.tr.PhSubject, 40, m.inputWidth())
+	in.SetValue(subject)
+	in.CursorEnd()
+	cmd := in.Focus()
+	m.inputs = []textinput.Model{in}
+	return m, cmd
+}
+
 func (m Model) openSettingsModal() (tea.Model, tea.Cmd) {
 	m.mode = modeEditSettings
 	m.focusIndex = 0
@@ -332,19 +355,19 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 		if subject == "" {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
-			return m, nil
+			return m, m.focusField(0)
 		}
 		if errVal != nil || val < 1 || val > 5 {
 			m.setStatus(m.tr.ErrGradeRange, true)
-			return m, nil
+			return m, m.focusField(1)
 		}
 		if errW != nil || weight < 1 || weight > 3 {
 			m.setStatus(m.tr.ErrWeightRange, true)
-			return m, nil
+			return m, m.focusField(2)
 		}
 		if errQ != nil || quarter < 1 || quarter > 4 {
 			m.setStatus(m.tr.ErrQuarterRange, true)
-			return m, nil
+			return m, m.focusField(3)
 		}
 
 		gradeDate := time.Now()
@@ -352,7 +375,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			parsed, err := time.ParseInLocation("2006-01-02", dateStr, time.Local)
 			if err != nil {
 				m.setStatus(m.tr.ErrDateFormat, true)
-				return m, nil
+				return m, m.focusField(4)
 			}
 			gradeDate = parsed
 		}
@@ -377,15 +400,19 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		due := strings.TrimSpace(m.inputs[2].Value())
 		priority := parseYesNo(m.inputs[3].Value())
 
-		if subject == "" || task == "" {
+		if subject == "" {
 			m.setStatus(m.tr.ErrHWFields, true)
-			return m, nil
+			return m, m.focusField(0)
+		}
+		if task == "" {
+			m.setStatus(m.tr.ErrHWFields, true)
+			return m, m.focusField(1)
 		}
 		if due == "" {
 			due = time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 		} else if _, err := time.Parse("2006-01-02", due); err != nil {
 			m.setStatus(m.tr.ErrDateFormat, true)
-			return m, nil
+			return m, m.focusField(2)
 		}
 
 		var targetID int
@@ -410,13 +437,17 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		room := strings.TrimSpace(m.inputs[4].Value())
 		notes := strings.TrimSpace(m.inputs[5].Value())
 
-		if subject == "" || title == "" {
+		if subject == "" {
 			m.setStatus(m.tr.ErrExamFields, true)
-			return m, nil
+			return m, m.focusField(0)
+		}
+		if title == "" {
+			m.setStatus(m.tr.ErrExamFields, true)
+			return m, m.focusField(1)
 		}
 		if _, err := time.Parse("2006-01-02", dateStr); err != nil {
 			m.setStatus(m.tr.ErrDateFormat, true)
-			return m, nil
+			return m, m.focusField(3)
 		}
 
 		var targetID int
@@ -440,11 +471,11 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 		if _, err := time.Parse("15:04", start); err != nil {
 			m.setStatus(m.tr.ErrTimeFormat, true)
-			return m, nil
+			return m, m.focusField(0)
 		}
 		if subject == "" {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
-			return m, nil
+			return m, m.focusField(1)
 		}
 
 		var targetID int
@@ -475,6 +506,19 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		}
 		m.mode = modeNormal
 
+	case modeRenameSubject:
+		newName := strings.TrimSpace(m.inputs[0].Value())
+		if newName == "" || newName == m.renameSubject {
+			m.setStatus(m.tr.ErrSameSubject, true)
+			return m, m.focusField(0)
+		}
+		oldName := m.renameSubject
+		var count int
+		m.commitMutation(func() {
+			count = m.diary.RenameSubject(oldName, newName)
+		}, fmt.Sprintf(m.tr.StatusSubjRenamed, oldName, newName, count))
+		m.mode = modeNormal
+
 	case modeEditSettings:
 		owner := strings.TrimSpace(m.inputs[0].Value())
 		t3, err3 := parseThreshold(m.inputs[1].Value())
@@ -483,11 +527,19 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 		if owner == "" {
 			m.setStatus(m.tr.ErrOwnerEmpty, true)
-			return m, nil
+			return m, m.focusField(0)
 		}
-		if err3 != nil || err4 != nil || err5 != nil || !(t3 > 1.0 && t3 < t4 && t4 < t5 && t5 <= 5.0) {
+		if err3 != nil {
 			m.setStatus(m.tr.ErrThreshOrder, true)
-			return m, nil
+			return m, m.focusField(1)
+		}
+		if err4 != nil {
+			m.setStatus(m.tr.ErrThreshOrder, true)
+			return m, m.focusField(2)
+		}
+		if err5 != nil || !(t3 > 1.0 && t3 < t4 && t4 < t5 && t5 <= 5.0) {
+			m.setStatus(m.tr.ErrThreshOrder, true)
+			return m, m.focusField(3)
 		}
 		m.commitMutation(func() {
 			m.diary.Owner = owner
@@ -511,7 +563,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		outFile, err := storage.Export(m.diary, m.quarterFilter, m.inputs[0].Value(), m.tr)
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusExportErr, err), true)
-			return m, nil
+			return m, m.focusField(0)
 		}
 		m.mode = modeNormal
 		m.setStatus(fmt.Sprintf(m.tr.StatusExported, outFile), false)
@@ -520,7 +572,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		imported, err := storage.ImportJSON(m.inputs[0].Value())
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
-			return m, nil
+			return m, m.focusField(0)
 		}
 		m.history.Push(m.diary)
 		m.diary = imported
@@ -565,6 +617,9 @@ func (m Model) renderModal() string {
 	case modeEditSubjectNote:
 		title = fmt.Sprintf(m.tr.ModalSubjectNote, m.noteSubject)
 		labels = []string{m.tr.LblTeacher, m.tr.LblNotes}
+	case modeRenameSubject:
+		title = fmt.Sprintf(m.tr.ModalRenameSubj, m.renameSubject)
+		labels = []string{m.tr.LblNewSubject}
 	case modeEditSettings:
 		title = m.tr.ModalSettings
 		labels = []string{m.tr.LblOwner, m.tr.LblThresh3, m.tr.LblThresh4, m.tr.LblThresh5}
@@ -598,6 +653,36 @@ func (m Model) renderModal() string {
 	}
 
 	return m.theme.Modal.Width(m.boxWidth(74)).Render(strings.TrimRight(b.String(), "\n"))
+}
+
+func (m Model) renderBackups() string {
+	var b strings.Builder
+	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalBackups))
+	b.WriteString("\n\n")
+
+	if len(m.backups) == 0 {
+		b.WriteString(m.theme.Muted.Render(m.tr.NoBackups))
+		return m.theme.Modal.Width(m.boxWidth(78)).Render(b.String())
+	}
+
+	for i, bk := range m.backups {
+		sel := i == m.backupCursor
+		prefix := "  "
+		if sel {
+			prefix = "▸ "
+		}
+		sizeKB := float64(bk.Size) / 1024.0
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			m.theme.Cell(2, sel, nil).Render(prefix),
+			m.theme.Cell(36, sel, nil).Render(truncate(bk.Name, 34)),
+			m.theme.Cell(18, sel, nil).Render(bk.ModTime.Format("2006-01-02 15:04")),
+			m.theme.Cell(12, sel, nil).Render(fmt.Sprintf("%.1f KB", sizeKB)),
+		)
+		b.WriteString(row)
+		b.WriteByte('\n')
+	}
+
+	return m.theme.Modal.Width(m.boxWidth(78)).Render(strings.TrimRight(b.String(), "\n"))
 }
 
 func (m Model) renderHelp() string {

@@ -170,7 +170,7 @@ type Diary struct {
 	Notes        []SubjectNote `json:"subject_notes,omitempty"`
 }
 
-// NewDemoDiary creates a realistic starter dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string) *Diary {
 	now := time.Now()
 	q := DefaultQuarter(now)
@@ -185,7 +185,7 @@ func NewDemoDiary(lang string) *Diary {
 			UpdatedAt:    now,
 			NextGradeID:  11,
 			NextHWID:     4,
-			NextLessonID: 7,
+			NextLessonID: 13,
 			NextExamID:   4,
 			Grades: []Grade{
 				{ID: 1, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
@@ -201,16 +201,22 @@ func NewDemoDiary(lang string) *Diary {
 			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
 				{ID: 1, Day: 0, StartTime: "08:30", Subject: "Математика", Room: "304"},
 				{ID: 2, Day: 0, StartTime: "09:25", Subject: "Физика", Room: "212"},
 				{ID: 3, Day: 0, StartTime: "10:25", Subject: "Информатика", Room: "401"},
-				{ID: 4, Day: 4, StartTime: "08:30", Subject: "Русский язык", Room: "108"},
-				{ID: 5, Day: 4, StartTime: "09:25", Subject: "Математика", Room: "304"},
-				{ID: 6, Day: 4, StartTime: "10:25", Subject: "Информатика", Room: "401"},
+				{ID: 4, Day: 1, StartTime: "08:30", Subject: "Русский язык", Room: "108"},
+				{ID: 5, Day: 1, StartTime: "09:25", Subject: "Математика", Room: "304"},
+				{ID: 6, Day: 2, StartTime: "08:30", Subject: "Физика", Room: "212"},
+				{ID: 7, Day: 2, StartTime: "09:25", Subject: "История", Room: "205"},
+				{ID: 8, Day: 3, StartTime: "08:30", Subject: "Математика", Room: "304"},
+				{ID: 9, Day: 3, StartTime: "09:25", Subject: "Информатика", Room: "401"},
+				{ID: 10, Day: 4, StartTime: "08:30", Subject: "Русский язык", Room: "108"},
+				{ID: 11, Day: 4, StartTime: "09:25", Subject: "Математика", Room: "304"},
+				{ID: 12, Day: 4, StartTime: "10:25", Subject: "Информатика", Room: "401"},
 			},
 			Exams: []Exam{
 				{ID: 1, Subject: "Математика", Title: "Тригонометрические уравнения", Kind: "Контрольная", Date: now.AddDate(0, 0, 2).Format("2006-01-02"), Room: "304", Notes: "Формулы двойного угла", Prepared: false, Created: now},
@@ -229,7 +235,7 @@ func NewDemoDiary(lang string) *Diary {
 		UpdatedAt:    now,
 		NextGradeID:  11,
 		NextHWID:     4,
-		NextLessonID: 7,
+		NextLessonID: 13,
 		NextExamID:   4,
 		Grades: []Grade{
 			{ID: 1, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
@@ -245,16 +251,22 @@ func NewDemoDiary(lang string) *Diary {
 		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Finish ediary v2.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Finish ediary v2.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
 			{ID: 1, Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304"},
 			{ID: 2, Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212"},
 			{ID: 3, Day: 0, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
-			{ID: 4, Day: 4, StartTime: "08:30", Subject: "Literature", Room: "108"},
-			{ID: 5, Day: 4, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
-			{ID: 6, Day: 4, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
+			{ID: 4, Day: 1, StartTime: "08:30", Subject: "Literature", Room: "108"},
+			{ID: 5, Day: 1, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
+			{ID: 6, Day: 2, StartTime: "08:30", Subject: "Physics", Room: "212"},
+			{ID: 7, Day: 2, StartTime: "09:25", Subject: "History", Room: "205"},
+			{ID: 8, Day: 3, StartTime: "08:30", Subject: "Mathematics", Room: "304"},
+			{ID: 9, Day: 3, StartTime: "09:25", Subject: "Computer Science", Room: "401"},
+			{ID: 10, Day: 4, StartTime: "08:30", Subject: "Literature", Room: "108"},
+			{ID: 11, Day: 4, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
+			{ID: 12, Day: 4, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
 		},
 		Exams: []Exam{
 			{ID: 1, Subject: "Mathematics", Title: "Trigonometric equations", Kind: "Test", Date: now.AddDate(0, 0, 2).Format("2006-01-02"), Room: "304", Notes: "Double-angle identities", Prepared: false, Created: now},
@@ -281,7 +293,7 @@ func (d *Diary) Clone() *Diary {
 	return &cp
 }
 
-// Normalize repairs missing defaults, bounds, and ID counters after loading external data.
+// Normalize repairs missing defaults, trims subject names, and fixes ID counters after loading data.
 func (d *Diary) Normalize() {
 	d.Settings.Normalize()
 	if strings.TrimSpace(d.Owner) == "" {
@@ -296,6 +308,7 @@ func (d *Diary) Normalize() {
 		d.NextGradeID = 1
 	}
 	for i := range d.Grades {
+		d.Grades[i].Subject = strings.TrimSpace(d.Grades[i].Subject)
 		if d.Grades[i].Weight < 1 || d.Grades[i].Weight > 3 {
 			d.Grades[i].Weight = 1
 		}
@@ -314,6 +327,7 @@ func (d *Diary) Normalize() {
 		d.NextHWID = 1
 	}
 	for i := range d.Homeworks {
+		d.Homeworks[i].Subject = strings.TrimSpace(d.Homeworks[i].Subject)
 		if d.Homeworks[i].ID >= d.NextHWID {
 			d.NextHWID = d.Homeworks[i].ID + 1
 		}
@@ -323,6 +337,7 @@ func (d *Diary) Normalize() {
 		d.NextLessonID = 1
 	}
 	for i := range d.Schedule {
+		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
 		if d.Schedule[i].Day < 0 || d.Schedule[i].Day >= WeekdayCount {
 			d.Schedule[i].Day = 0
 		}
@@ -335,6 +350,7 @@ func (d *Diary) Normalize() {
 		d.NextExamID = 1
 	}
 	for i := range d.Exams {
+		d.Exams[i].Subject = strings.TrimSpace(d.Exams[i].Subject)
 		if strings.TrimSpace(d.Exams[i].Kind) == "" {
 			d.Exams[i].Kind = "Test"
 		}
@@ -402,6 +418,80 @@ func (d *Diary) UniqueSubjects() []string {
 	}
 	sort.Strings(res)
 	return res
+}
+
+// RenameSubject renames a subject across grades, homework, exams, schedule, and subject notes.
+// Returns the total number of updated records.
+func (d *Diary) RenameSubject(oldName, newName string) int {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" || newName == "" || oldName == newName {
+		return 0
+	}
+
+	updated := 0
+	for i := range d.Grades {
+		if d.Grades[i].Subject == oldName {
+			d.Grades[i].Subject = newName
+			updated++
+		}
+	}
+	for i := range d.Homeworks {
+		if d.Homeworks[i].Subject == oldName {
+			d.Homeworks[i].Subject = newName
+			updated++
+		}
+	}
+	for i := range d.Exams {
+		if d.Exams[i].Subject == oldName {
+			d.Exams[i].Subject = newName
+			updated++
+		}
+	}
+	for i := range d.Schedule {
+		if d.Schedule[i].Subject == oldName {
+			d.Schedule[i].Subject = newName
+			updated++
+		}
+	}
+
+	// Merge or move subject note if one exists under oldName.
+	oldIdx, newIdx := -1, -1
+	for i := range d.Notes {
+		if d.Notes[i].Subject == oldName {
+			oldIdx = i
+		} else if d.Notes[i].Subject == newName {
+			newIdx = i
+		}
+	}
+	if oldIdx >= 0 {
+		if newIdx >= 0 {
+			if d.Notes[newIdx].Teacher == "" {
+				d.Notes[newIdx].Teacher = d.Notes[oldIdx].Teacher
+			}
+			if d.Notes[oldIdx].Notes != "" {
+				if d.Notes[newIdx].Notes == "" {
+					d.Notes[newIdx].Notes = d.Notes[oldIdx].Notes
+				} else if !strings.Contains(d.Notes[newIdx].Notes, d.Notes[oldIdx].Notes) {
+					d.Notes[newIdx].Notes += "; " + d.Notes[oldIdx].Notes
+				}
+			}
+			d.Notes[newIdx].UpdatedAt = time.Now()
+			d.Notes = append(d.Notes[:oldIdx], d.Notes[oldIdx+1:]...)
+		} else {
+			d.Notes[oldIdx].Subject = newName
+			d.Notes[oldIdx].UpdatedAt = time.Now()
+			sort.Slice(d.Notes, func(i, j int) bool {
+				return d.Notes[i].Subject < d.Notes[j].Subject
+			})
+		}
+		updated++
+	}
+
+	if updated > 0 {
+		d.UpdatedAt = time.Now()
+	}
+	return updated
 }
 
 // GetSubjectNote retrieves the note attached to a subject, if any.
@@ -473,7 +563,7 @@ func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment str
 	id := d.NextGradeID
 	d.Grades = append(d.Grades, Grade{
 		ID:      id,
-		Subject: subject,
+		Subject: strings.TrimSpace(subject),
 		Value:   value,
 		Weight:  weight,
 		Quarter: quarter,
@@ -488,7 +578,7 @@ func (d *Diary) AddGrade(subject string, value, weight, quarter int, comment str
 func (d *Diary) UpdateGradeByID(id int, subject string, value, weight, quarter int, comment string, date time.Time) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
-			d.Grades[i].Subject = subject
+			d.Grades[i].Subject = strings.TrimSpace(subject)
 			d.Grades[i].Value = value
 			d.Grades[i].Weight = weight
 			d.Grades[i].Quarter = quarter
@@ -521,7 +611,7 @@ func (d *Diary) AddHomework(subject, task, dueDate string, priority bool) int {
 	id := d.NextHWID
 	d.Homeworks = append(d.Homeworks, Homework{
 		ID:       id,
-		Subject:  subject,
+		Subject:  strings.TrimSpace(subject),
 		Task:     task,
 		DueDate:  dueDate,
 		Priority: priority,
@@ -536,7 +626,7 @@ func (d *Diary) AddHomework(subject, task, dueDate string, priority bool) int {
 func (d *Diary) UpdateHomeworkByID(id int, subject, task, dueDate string, priority bool) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
-			d.Homeworks[i].Subject = subject
+			d.Homeworks[i].Subject = strings.TrimSpace(subject)
 			d.Homeworks[i].Task = task
 			d.Homeworks[i].DueDate = dueDate
 			d.Homeworks[i].Priority = priority
@@ -607,7 +697,7 @@ func (d *Diary) AddExam(subject, title, kind, date, room, notes string) int {
 	id := d.NextExamID
 	d.Exams = append(d.Exams, Exam{
 		ID:       id,
-		Subject:  subject,
+		Subject:  strings.TrimSpace(subject),
 		Title:    title,
 		Kind:     kind,
 		Date:     date,
@@ -627,7 +717,7 @@ func (d *Diary) UpdateExamByID(id int, subject, title, kind, date, room, notes s
 	}
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
-			d.Exams[i].Subject = subject
+			d.Exams[i].Subject = strings.TrimSpace(subject)
 			d.Exams[i].Title = title
 			d.Exams[i].Kind = kind
 			d.Exams[i].Date = date
@@ -709,7 +799,7 @@ func (d *Diary) AddLesson(day int, startTime, subject, room string) int {
 		ID:        id,
 		Day:       day,
 		StartTime: startTime,
-		Subject:   subject,
+		Subject:   strings.TrimSpace(subject),
 		Room:      room,
 	})
 	d.NextLessonID++
@@ -721,7 +811,7 @@ func (d *Diary) UpdateLessonByID(id int, startTime, subject, room string) bool {
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
 			d.Schedule[i].StartTime = startTime
-			d.Schedule[i].Subject = subject
+			d.Schedule[i].Subject = strings.TrimSpace(subject)
 			d.Schedule[i].Room = room
 			d.UpdatedAt = time.Now()
 			return true
