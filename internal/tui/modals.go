@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -294,7 +295,7 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 	m.mode = modeImport
 	m.focusIndex = 0
 
-	f := newTextInput(m.tr.PhImport, 100, m.inputWidth(), m.theme.IsDark)
+	f := newTextInput(m.tr.PhImport, 120, m.inputWidth(), m.theme.IsDark)
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
 	return m, cmd
@@ -626,7 +627,27 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		m.setStatus(fmt.Sprintf(m.tr.StatusExported, outFile), false)
 
 	case modeImport:
-		imported, err := storage.ImportJSON(m.inputs[0].Value())
+		path := strings.TrimSpace(m.inputs[0].Value())
+		if strings.EqualFold(filepath.Ext(path), ".csv") {
+			grades, skipped, err := storage.ImportGradesCSV(path)
+			if err != nil {
+				m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
+				return m, m.focusField(0)
+			}
+			msg := fmt.Sprintf(m.tr.StatusCSVImported, len(grades))
+			if skipped > 0 {
+				msg = fmt.Sprintf(m.tr.StatusCSVImportSkip, len(grades), skipped)
+			}
+			m.commitMutation(func() {
+				for _, g := range grades {
+					m.diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date)
+				}
+			}, msg)
+			m.mode = modeNormal
+			return m, nil
+		}
+
+		imported, err := storage.ImportJSON(path)
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
 			return m, m.focusField(0)

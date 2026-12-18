@@ -14,7 +14,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "2.4.0"
+const Version = "2.5.0"
 
 // Layout coordinates used to map terminal mouse clicks accurately to UI regions.
 const (
@@ -96,6 +96,7 @@ type Model struct {
 	searchQuery     string
 	hideDoneHW      bool
 	hidePastExams   bool
+	statsMatrix     bool // true = Q1–Q4 & Annual matrix, false = targets + weekly chart
 	chartOverall    bool
 	chartCumulative bool
 
@@ -182,8 +183,21 @@ func (m Model) boxWidth(preferred int) int {
 func (m Model) gradesMaxRows() int { return max(5, m.height-16) }
 func (m Model) hwMaxRows() int     { return max(5, m.height-16) }
 func (m Model) examsMaxRows() int  { return max(5, m.height-16) }
-func (m Model) statsMaxRows() int  { return max(4, min(7, m.height-32)) }
 func (m Model) focusMaxRows() int  { return max(4, min(6, m.height-28)) }
+
+func (m Model) statsMaxRows() int {
+	if m.statsMatrix {
+		return max(5, m.height-18)
+	}
+	return max(4, min(7, m.height-32))
+}
+
+func (m Model) statsItemCount() int {
+	if m.statsMatrix {
+		return len(m.diary.AnnualMatrix(m.searchQuery))
+	}
+	return len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery))
+}
 
 func (m *Model) clampCursors() {
 	if n := len(m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)); n == 0 {
@@ -204,7 +218,7 @@ func (m *Model) clampCursors() {
 		m.examCursor = n - 1
 	}
 
-	if n := len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery)); n == 0 {
+	if n := m.statsItemCount(); n == 0 {
 		m.statCursor = 0
 	} else if m.statCursor >= n {
 		m.statCursor = n - 1
@@ -369,6 +383,13 @@ func (m Model) renderedScheduleDays() []string {
 func (m Model) currentSelectedSubject() string {
 	switch m.tab {
 	case tabStats:
+		if m.statsMatrix {
+			rows := m.diary.AnnualMatrix(m.searchQuery)
+			if m.statCursor >= 0 && m.statCursor < len(rows) {
+				return rows[m.statCursor].Subject
+			}
+			return ""
+		}
 		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
 		if m.statCursor >= 0 && m.statCursor < len(stats) {
 			return stats[m.statCursor].Subject
@@ -603,8 +624,8 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			}
 
 		case tabStats:
-			stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery)
-			start, end := visibleWindow(len(stats), m.statCursor, m.statsMaxRows())
+			total := m.statsItemCount()
+			start, end := visibleWindow(total, m.statCursor, m.statsMaxRows())
 			if idx := start + relRow; idx >= start && idx < end {
 				alreadySelected := m.statCursor == idx
 				m.statCursor = idx
@@ -642,7 +663,7 @@ func (m *Model) moveCursor(delta int) {
 			m.examCursor = max(0, min(n-1, m.examCursor+delta))
 		}
 	case tabStats:
-		n := len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery))
+		n := m.statsItemCount()
 		if n > 0 {
 			m.statCursor = max(0, min(n-1, m.statCursor+delta))
 		}
@@ -748,6 +769,17 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(m.tr.StatusSortSet, m.tr.SortLabels[m.sortMode]), false)
 		case tabFocus:
 			m.skipFocusPhase()
+		}
+
+	case "v":
+		if m.tab == tabStats {
+			m.statsMatrix = !m.statsMatrix
+			m.clampCursors()
+			if m.statsMatrix {
+				m.setStatus(m.tr.StatusStatsMatrix, false)
+			} else {
+				m.setStatus(m.tr.StatusStatsTargets, false)
+			}
 		}
 
 	case "x":
@@ -1082,15 +1114,12 @@ func (m Model) openCalculator() (tea.Model, tea.Cmd) {
 		m.setStatus(m.tr.StatusNoCalcData, true)
 		return m, nil
 	}
-	if m.tab == tabGrades {
-		grades := m.diary.FilterGrades(m.quarterFilter, m.searchQuery, m.sortMode)
-		if len(grades) > 0 {
-			subj := grades[m.gradeCursor].Subject
-			for i, s := range stats {
-				if s.Subject == subj {
-					m.statCursor = i
-					break
-				}
+	// Align calculator subject with the currently highlighted subject in Grades or Matrix view.
+	if subj := m.currentSelectedSubject(); subj != "" {
+		for i, s := range stats {
+			if s.Subject == subj {
+				m.statCursor = i
+				break
 			}
 		}
 	}

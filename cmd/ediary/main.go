@@ -67,6 +67,7 @@ func main() {
 	dataPath := flag.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := flag.String("lang", "", "UI/report language override: en (default) or ru")
 	exportPath := flag.String("export", "", "export report/calendar without launching TUI (.json, .md, .csv, .ics)")
+	importCSV := flag.String("import-csv", "", "append grades from a CSV file without launching TUI")
 	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade (0 = all / auto)")
 	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment]]\"")
 	logStudy := flag.String("log-study", "", "log a focus session from CLI without TUI: \"Subject:Minutes[:Notes]\"")
@@ -117,6 +118,27 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusRestored, *restorePath))
+		return
+	}
+
+	if strings.TrimSpace(*importCSV) != "" {
+		grades, skipped, err := storage.ImportGradesCSV(*importCSV)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "CSV import failed: %v\n", err)
+			os.Exit(1)
+		}
+		for _, g := range grades {
+			diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date)
+		}
+		if err := store.Save(diary); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to save imported grades: %v\n", err)
+			os.Exit(1)
+		}
+		if skipped > 0 {
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportSkip, len(grades), skipped))
+		} else {
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImported, len(grades)))
+		}
 		return
 	}
 

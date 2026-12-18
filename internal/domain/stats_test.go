@@ -77,6 +77,47 @@ func TestSimulateSubjectAndSettingsNormalize(t *testing.T) {
 	}
 }
 
+func TestAnnualMatrix(t *testing.T) {
+	d := &Diary{
+		Settings: DefaultSettings(),
+		Grades: []Grade{
+			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: 1, Date: time.Now()},
+			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: 1, Date: time.Now()}, // Q1: 4.50 -> 5
+			{ID: 3, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: 2, Date: time.Now()}, // Q2: 4.00 -> 4
+			{ID: 4, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: 3, Date: time.Now()}, // Q3: 5.00 -> 5
+			{ID: 5, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: 4, Date: time.Now()}, // Q4: 5.00 -> 5
+			{ID: 6, Subject: "Physics", Value: 3, Weight: 1, Quarter: 1, Date: time.Now()},     // Q1: 3.00 -> 3
+			{ID: 7, Subject: "Physics", Value: 4, Weight: 1, Quarter: 2, Date: time.Now()},     // Q2: 4.00 -> 4
+		},
+	}
+	d.UpsertSubjectNote("Mathematics", "Dr. Smith", "", 5)
+
+	rows := d.AnnualMatrix("")
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 subjects in annual matrix, got %d", len(rows))
+	}
+
+	mathRow := rows[0]
+	if mathRow.Subject != "Mathematics" || mathRow.QuartersCount != 4 || mathRow.AnnualGrade != 5 || mathRow.PersonalGoal != 5 {
+		t.Fatalf("unexpected Math annual row: %+v", mathRow)
+	}
+	if mathRow.Quarters[0].QuarterGrade != 5 || mathRow.Quarters[1].QuarterGrade != 4 ||
+		mathRow.Quarters[2].QuarterGrade != 5 || mathRow.Quarters[3].QuarterGrade != 5 {
+		t.Fatalf("unexpected Math quarter grades: %+v", mathRow.Quarters)
+	}
+
+	physRow := rows[1]
+	// Physics has Q1=3, Q2=4 -> avg 3.50 -> AnnualGrade 4; Q3 & Q4 empty.
+	if physRow.QuartersCount != 2 || physRow.AnnualAvg != 3.5 || physRow.AnnualGrade != 4 || physRow.Quarters[2].Count != 0 {
+		t.Fatalf("unexpected Physics annual row: %+v", physRow)
+	}
+
+	filtered := d.AnnualMatrix("phys")
+	if len(filtered) != 1 || filtered[0].Subject != "Physics" {
+		t.Fatalf("unexpected filtered matrix: %+v", filtered)
+	}
+}
+
 func TestWeeklyAveragesNotesGoalsAndRename(t *testing.T) {
 	d := &Diary{
 		Settings: DefaultSettings(),
@@ -129,17 +170,15 @@ func TestStudyAnalyticsAndStreak(t *testing.T) {
 }
 
 func TestStudyHeatmap(t *testing.T) {
-	// Friday, December 18, 2026 (Monday of this week is Dec 14; Sat Dec 19 & Sun Dec 20 are future).
 	now := time.Date(2026, 12, 18, 16, 0, 0, 0, time.Local)
 	d := &Diary{Settings: DefaultSettings()}
 
-	// Add sessions hitting every intensity level (1..4) plus one outside the 12-week window.
-	d.AddStudySession("Mathematics", 15, "", time.Date(2026, 12, 14, 10, 0, 0, 0, time.Local)) // Mon: level 1
-	d.AddStudySession("Mathematics", 30, "", time.Date(2026, 12, 15, 10, 0, 0, 0, time.Local)) // Tue: level 2
-	d.AddStudySession("Physics", 75, "", time.Date(2026, 12, 16, 10, 0, 0, 0, time.Local))     // Wed: level 3
-	d.AddStudySession("Mathematics", 60, "", time.Date(2026, 12, 18, 9, 0, 0, 0, time.Local))  // Fri: 60 + 70 = 130 -> level 4
+	d.AddStudySession("Mathematics", 15, "", time.Date(2026, 12, 14, 10, 0, 0, 0, time.Local))
+	d.AddStudySession("Mathematics", 30, "", time.Date(2026, 12, 15, 10, 0, 0, 0, time.Local))
+	d.AddStudySession("Physics", 75, "", time.Date(2026, 12, 16, 10, 0, 0, 0, time.Local))
+	d.AddStudySession("Mathematics", 60, "", time.Date(2026, 12, 18, 9, 0, 0, 0, time.Local))
 	d.AddStudySession("Physics", 70, "", time.Date(2026, 12, 18, 14, 0, 0, 0, time.Local))
-	d.AddStudySession("History", 50, "", now.AddDate(0, 0, -100)) // Outside 12-week window
+	d.AddStudySession("History", 50, "", now.AddDate(0, 0, -100))
 
 	hm := d.StudyHeatmap(now, 12, "")
 	if hm.Weeks != 12 || len(hm.Columns) != 12 || len(hm.WeekStarts) != 12 {
@@ -157,7 +196,6 @@ func TestStudyHeatmap(t *testing.T) {
 		t.Fatalf("expected Saturday and Sunday of current week to be marked Future")
 	}
 
-	// Verify subject-scoped filtering.
 	mathHM := d.StudyHeatmap(now, 12, "Mathematics")
 	if mathHM.ActiveDays != 3 || mathHM.TotalMinutes != 105 || mathHM.Columns[11][4].Level != 3 {
 		t.Fatalf("unexpected subject-filtered heatmap: active=%d total=%d friLevel=%d",

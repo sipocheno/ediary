@@ -38,6 +38,26 @@ type SubjectStat struct {
 	Targets      []TargetRequirement `json:"targets"`
 }
 
+// QuarterCell holds the aggregated weighted average and rounded grade for one subject in one quarter.
+type QuarterCell struct {
+	Count        int     `json:"count"`
+	WeightedSum  int     `json:"weighted_sum"`
+	TotalWeight  int     `json:"total_weight"`
+	Average      float64 `json:"average"`
+	QuarterGrade int     `json:"quarter_grade"` // 0 when no grades exist in this quarter
+}
+
+// AnnualSubjectRow summarizes all four quarters (Q1–Q4) and the computed annual grade for a subject.
+type AnnualSubjectRow struct {
+	Subject       string         `json:"subject"`
+	Quarters      [4]QuarterCell `json:"quarters"` // 0=Q1 .. 3=Q4
+	QuartersCount int            `json:"quarters_count"`
+	AnnualAvg     float64        `json:"annual_avg"`    // arithmetic mean of existing quarter final grades
+	AnnualGrade   int            `json:"annual_grade"`  // rounded annual mark using user thresholds
+	YearWeighted  float64        `json:"year_weighted"` // weighted mean of all raw grades across the year
+	PersonalGoal  int            `json:"personal_goal,omitempty"`
+}
+
 // WeeklyPoint holds weekly and cumulative weighted averages for a single calendar week.
 type WeeklyPoint struct {
 	WeekKey       string  `json:"week_key"` // YYYY-MM-DD (Monday)
@@ -107,12 +127,93 @@ type DashboardSummary struct {
 
 // ExportPayload is the envelope written when exporting a full JSON report.
 type ExportPayload struct {
-	ExportedAt time.Time     `json:"exported_at"`
-	Period     string        `json:"period"`
-	OverallAvg float64       `json:"overall_average"`
-	Stats      []SubjectStat `json:"subject_stats"`
-	Study      StudySummary  `json:"study_summary"`
-	Diary      Diary         `json:"diary"`
+	ExportedAt time.Time          `json:"exported_at"`
+	Period     string             `json:"period"`
+	OverallAvg float64            `json:"overall_average"`
+	Stats      []SubjectStat      `json:"subject_stats"`
+	Annual     []AnnualSubjectRow `json:"annual_matrix,omitempty"`
+	Study      StudySummary       `json:"study_summary"`
+	Diary      Diary              `json:"diary"`
+}
+
+// AnnualMatrix builds a Q1–Q4 and annual grade matrix for every subject matching query.
+func (d *Diary) AnnualMatrix(query string) []AnnualSubjectRow {
+	type qAcc struct {
+		count  int
+		wSum   int
+		wTotal int
+	}
+	type subjAcc struct {
+		q      [4]qAcc
+		ySum   int
+		yTotal int
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	grouped := make(map[string]*subjAcc)
+
+	for _, g := range d.Grades {
+		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
+			continue
+		}
+		qi := g.Quarter - 1
+		if qi < 0 || qi > 3 {
+			continue
+		}
+		w := g.Weight
+		if w <= 0 {
+			w = 1
+		}
+		acc, ok := grouped[g.Subject]
+		if !ok {
+			acc = &subjAcc{}
+			grouped[g.Subject] = acc
+		}
+		acc.q[qi].count++
+		acc.q[qi].wSum += g.Value * w
+		acc.q[qi].wTotal += w
+		acc.ySum += g.Value * w
+		acc.yTotal += w
+	}
+
+	rows := make([]AnnualSubjectRow, 0, len(grouped))
+	for subj, acc := range grouped {
+		row := AnnualSubjectRow{Subject: subj}
+		if acc.yTotal > 0 {
+			row.YearWeighted = float64(acc.ySum) / float64(acc.yTotal)
+		}
+		if note, ok := d.GetSubjectNote(subj); ok {
+			row.PersonalGoal = note.TargetGrade
+		}
+
+		qGradeSum := 0
+		for i := range 4 {
+			qa := acc.q[i]
+			if qa.wTotal <= 0 {
+				continue
+			}
+			qGrade := QuarterGrade(qa.wSum, qa.wTotal, d.Settings)
+			row.Quarters[i] = QuarterCell{
+				Count:        qa.count,
+				WeightedSum:  qa.wSum,
+				TotalWeight:  qa.wTotal,
+				Average:      float64(qa.wSum) / float64(qa.wTotal),
+				QuarterGrade: qGrade,
+			}
+			qGradeSum += qGrade
+			row.QuartersCount++
+		}
+		if row.QuartersCount > 0 {
+			row.AnnualAvg = float64(qGradeSum) / float64(row.QuartersCount)
+			row.AnnualGrade = QuarterGrade(qGradeSum, row.QuartersCount, d.Settings)
+		}
+		rows = append(rows, row)
+	}
+
+	slices.SortFunc(rows, func(a, b AnnualSubjectRow) int {
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	return rows
 }
 
 // StudyHeatmapLevel maps daily study minutes to a 5-step intensity bucket (0..4):
@@ -548,7 +649,6 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 		}
 	}
 
-	// Calculate consecutive study days ending today (or yesterday if today hasn't been logged yet).
 	cursor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
 	if _, ok := activeDays[cursor.Format("2006-01-02")]; !ok {
 		cursor = cursor.AddDate(0, 0, -1)

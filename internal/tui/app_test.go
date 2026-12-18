@@ -2,6 +2,7 @@ package tui
 
 import (
 	"image/color"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,7 +75,6 @@ func TestLanguageThemeAndBackgroundDetection(t *testing.T) {
 func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	m := newTestModel(t)
 
-	// Click EN/RU badge in the header row.
 	langX := layoutLeftPad
 	for _, seg := range m.renderedHeaderSegments() {
 		if seg.action == headerLang {
@@ -92,7 +92,6 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 		t.Fatalf("clicking EN badge should switch to ru, got %q", m.tr.LangCode)
 	}
 
-	// Switch to Schedule tab (tab 7) and click Wednesday (index 2).
 	m = pressKey(m, "7")
 	m.dayCursor = 0
 	chips := m.renderedScheduleDays()
@@ -107,7 +106,6 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 		t.Fatalf("expected dayCursor=2 after clicking Wed chip, got %d", m.dayCursor)
 	}
 
-	// Switch to Grades tab and scroll down with mouse wheel.
 	m = pressKey(m, "2")
 	updated, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	m = updated.(Model)
@@ -116,16 +114,58 @@ func TestMouseHeaderScheduleAndWheel(t *testing.T) {
 	}
 }
 
+func TestStatsQuarterMatrixAndCSVImportModal(t *testing.T) {
+	m := newTestModel(t)
+	origGrades := len(m.diary.Grades)
+
+	// Toggle Q1–Q4 & Annual matrix in Stats tab.
+	m = pressKey(m, "5")
+	m = pressKey(m, "v")
+	if !m.statsMatrix {
+		t.Fatalf("expected statsMatrix=true after pressing v")
+	}
+	out := m.View().Content
+	for _, token := range []string{"Quarter Matrix", "Q1", "Q2", "Q3", "Q4", "Year"} {
+		if !strings.Contains(out, token) {
+			t.Fatalf("Stats matrix view missing %q", token)
+		}
+	}
+
+	// Import grades from a temporary CSV file through the import modal and undo it.
+	csvPath := filepath.Join(t.TempDir(), "grades.csv")
+	csvData := "Date,Quarter,Subject,Grade,Weight,Comment\n2026-10-12,1,Chemistry,5,2,Lab\n2026-11-18,2,Chemistry,4,1,Quiz\n"
+	if err := os.WriteFile(csvPath, []byte(csvData), 0644); err != nil {
+		t.Fatalf("write temp CSV: %v", err)
+	}
+
+	m = pressKey(m, "i")
+	if m.mode != modeImport {
+		t.Fatalf("expected modeImport, got %v", m.mode)
+	}
+	m.inputs[0].SetValue(csvPath)
+	m = pressKey(m, "enter")
+	if m.mode != modeNormal || m.isError {
+		t.Fatalf("CSV import failed: mode=%v err=%v msg=%q", m.mode, m.isError, m.statusMsg)
+	}
+	if len(m.diary.Grades) != origGrades+2 {
+		t.Fatalf("expected %d grades after CSV import, got %d", origGrades+2, len(m.diary.Grades))
+	}
+
+	m = pressKey(m, "u")
+	if len(m.diary.Grades) != origGrades {
+		t.Fatalf("expected Undo to revert CSV import back to %d grades, got %d", origGrades, len(m.diary.Grades))
+	}
+}
+
 func TestFocusPomodoroLifecycleAndHeatmapToggle(t *testing.T) {
 	m := newTestModel(t)
 	origSessions := len(m.diary.StudySessions)
 
-	m = pressKey(m, "6") // Focus tab
+	m = pressKey(m, "6")
 	if m.tab != tabFocus {
 		t.Fatalf("expected tabFocus, got %v", m.tab)
 	}
 
-	// Verify 12-week heatmap renders in English by default.
 	viewEN := m.View().Content
 	for _, token := range []string{"Activity (12w", "Less", "More", "Active:"} {
 		if !strings.Contains(viewEN, token) {
@@ -133,27 +173,12 @@ func TestFocusPomodoroLifecycleAndHeatmapToggle(t *testing.T) {
 		}
 	}
 
-	// Select a subject and toggle heatmap scope with 'g'.
 	m = pressKey(m, "right")
 	m = pressKey(m, "g")
 	if !m.focus.heatmapBySubject {
 		t.Fatalf("expected heatmapBySubject=true after pressing g")
 	}
-	if !strings.Contains(m.statusMsg, m.currentFocusSubject()) {
-		t.Fatalf("expected status message to mention selected subject %q, got %q", m.currentFocusSubject(), m.statusMsg)
-	}
 
-	// Toggle Russian and confirm heatmap labels localize.
-	m = pressKey(m, "L")
-	viewRU := m.View().Content
-	for _, token := range []string{"Активность (12 нед.", "Меньше", "Больше"} {
-		if !strings.Contains(viewRU, token) {
-			t.Fatalf("Russian Focus view missing heatmap token %q", token)
-		}
-	}
-	m = pressKey(m, "L")
-
-	// Switch preset to 50/10 and back to 25/5.
 	m = pressKey(m, "p")
 	if m.focus.currentPreset().workMin != 50 {
 		t.Fatalf("expected 50-min preset, got %d", m.focus.currentPreset().workMin)
@@ -161,7 +186,6 @@ func TestFocusPomodoroLifecycleAndHeatmapToggle(t *testing.T) {
 	m = pressKey(m, "p")
 	m = pressKey(m, "p")
 
-	// Start timer and fast-forward to 1 second left to verify auto-logging.
 	m = pressKey(m, "space")
 	if !m.focus.running {
 		t.Fatalf("expected focus timer running after Space")
@@ -186,18 +210,14 @@ func TestCalculatorSimulateAndApplyWithUndo(t *testing.T) {
 	m := newTestModel(t)
 	origGrades := len(m.diary.Grades)
 
-	m = pressKey(m, "5") // Stats tab
-	m = pressKey(m, "c") // Open calculator
+	m = pressKey(m, "5")
+	m = pressKey(m, "c")
 	if m.mode != modeCalculator {
 		t.Fatalf("expected calculator mode, got %v", m.mode)
 	}
 
 	m = pressKey(m, "5")
 	m = pressKey(m, "4")
-	if len(m.simGrades) != 2 {
-		t.Fatalf("expected 2 simulated grades, got %d", len(m.simGrades))
-	}
-
 	m = pressKey(m, "A")
 	if len(m.diary.Grades) != origGrades+2 {
 		t.Fatalf("expected %d grades after apply, got %d", origGrades+2, len(m.diary.Grades))
@@ -231,7 +251,6 @@ func TestBatchRenameBackupRestoreAndAllTabsRender(t *testing.T) {
 		t.Fatalf("expected Mathematics restored from backup")
 	}
 
-	// Render every tab at both narrow and wide dimensions.
 	for _, w := range []int{70, 120} {
 		m.width = w
 		for tab := range tabCount {

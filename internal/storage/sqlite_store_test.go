@@ -57,7 +57,6 @@ func TestSQLiteStoreRoundTripBackupAndICSExport(t *testing.T) {
 		t.Fatalf("study sessions count mismatch: got %d, want %d", len(reloaded.StudySessions), len(d.StudySessions))
 	}
 
-	// Verify two back-to-back backups do not collide and can be listed & restored.
 	b1, err := store.Backup()
 	if err != nil {
 		t.Fatalf("first Backup failed: %v", err)
@@ -80,7 +79,6 @@ func TestSQLiteStoreRoundTripBackupAndICSExport(t *testing.T) {
 		t.Fatalf("LoadBackup failed: err=%v owner=%q", err, restored.Owner)
 	}
 
-	// Verify RFC 5545 iCalendar export produces valid recurring lessons & events.
 	icsPath := filepath.Join(tmpDir, "calendar.ics")
 	outPath, err := Export(reloaded, 0, icsPath, i18n.Get("en"))
 	if err != nil {
@@ -95,5 +93,48 @@ func TestSQLiteStoreRoundTripBackupAndICSExport(t *testing.T) {
 		if !strings.Contains(icsText, want) {
 			t.Fatalf("exported ICS missing %q", want)
 		}
+	}
+}
+
+func TestImportGradesCSV(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := NewJSONStore(filepath.Join(tmpDir, "diary.json"), "en")
+	d, err := store.Load()
+	if err != nil {
+		t.Fatalf("load store failed: %v", err)
+	}
+
+	// 1. Round-trip with ediary's own Russian UTF-8 BOM CSV export.
+	csvPath := filepath.Join(tmpDir, "exported_ru.csv")
+	if _, err := Export(d, 0, csvPath, i18n.Get("ru")); err != nil {
+		t.Fatalf("export CSV failed: %v", err)
+	}
+	imported, skipped, err := ImportGradesCSV(csvPath)
+	if err != nil {
+		t.Fatalf("ImportGradesCSV failed on exported CSV: %v", err)
+	}
+	if len(imported) != len(d.Grades) || skipped != 0 {
+		t.Fatalf("round-trip mismatch: got %d skipped %d, want %d skipped 0", len(imported), skipped, len(d.Grades))
+	}
+
+	// 2. Semicolon-delimited CSV with Russian dates, ×-prefixed weights, and one bad row.
+	semiPath := filepath.Join(tmpDir, "excel_ru.csv")
+	semiContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий\n" +
+		"15.10.2026;Ч1;Алгебра;5;×2;Контрольная\n" +
+		"20.11.2026;2;Физика;4;1;Лабораторная\n" +
+		"bad-date;1;История;9;1;Invalid grade\n"
+	if err := os.WriteFile(semiPath, []byte(semiContent), 0644); err != nil {
+		t.Fatalf("write semicolon CSV: %v", err)
+	}
+
+	parsed, skipped, err := ImportGradesCSV(semiPath)
+	if err != nil {
+		t.Fatalf("ImportGradesCSV semicolon failed: %v", err)
+	}
+	if len(parsed) != 2 || skipped != 1 {
+		t.Fatalf("expected 2 parsed + 1 skipped, got %d parsed + %d skipped", len(parsed), skipped)
+	}
+	if parsed[0].Subject != "Алгебра" || parsed[0].Value != 5 || parsed[0].Weight != 2 || parsed[0].Quarter != 1 {
+		t.Fatalf("unexpected first parsed grade: %+v", parsed[0])
 	}
 }

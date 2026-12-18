@@ -435,6 +435,10 @@ func (m Model) formatCompactTarget(req domain.TargetRequirement) (string, *lipgl
 }
 
 func (m Model) renderStats() string {
+	if m.statsMatrix {
+		return m.renderStatsMatrix()
+	}
+
 	var b strings.Builder
 
 	doneHW := 0
@@ -544,6 +548,108 @@ func (m Model) renderStats() string {
 	b.WriteString(m.renderWeeklyChart(selectedSubj))
 	b.WriteByte('\n')
 
+	return b.String()
+}
+
+func (m Model) renderStatsMatrix() string {
+	var b strings.Builder
+	rows := m.diary.AnnualMatrix(m.searchQuery)
+
+	annualSum, annualCnt := 0, 0
+	for _, r := range rows {
+		if r.AnnualGrade > 0 {
+			annualSum += r.AnnualGrade
+			annualCnt++
+		}
+	}
+	annualGPA := 0.0
+	if annualCnt > 0 {
+		annualGPA = float64(annualSum) / float64(annualCnt)
+	}
+
+	summary := fmt.Sprintf(
+		m.tr.MatrixHeaderFmt,
+		len(rows), annualGPA,
+		m.diary.Settings.Threshold3, m.diary.Settings.Threshold4, m.diary.Settings.Threshold5,
+	)
+	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, max(40, m.width-6))))
+	b.WriteString("\n\n")
+
+	if len(rows) == 0 {
+		b.WriteString(m.theme.Muted.Render(m.tr.NoStats))
+		return b.String()
+	}
+
+	header := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(20).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(11).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 1)),
+		lipgloss.NewStyle().Width(11).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 2)),
+		lipgloss.NewStyle().Width(11).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 3)),
+		lipgloss.NewStyle().Width(11).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 4)),
+		lipgloss.NewStyle().Width(9).Render(m.tr.ColYearAvg),
+		lipgloss.NewStyle().Width(7).Render(m.tr.ColAnnual),
+		lipgloss.NewStyle().Width(9).Render(m.tr.ColTarget),
+	)
+	b.WriteString(m.theme.TableHeader.Render(header))
+	b.WriteByte('\n')
+
+	start, end := visibleWindow(len(rows), m.statCursor, m.statsMaxRows())
+	for i := start; i < end; i++ {
+		r := rows[i]
+		sel := i == m.statCursor
+		prefix := "  "
+		if sel {
+			prefix = "▸ "
+		}
+
+		var qCells [4]string
+		for q := range 4 {
+			c := r.Quarters[q]
+			if c.Count == 0 {
+				st := m.theme.Muted
+				qCells[q] = m.theme.Cell(11, sel, &st).Render("—")
+			} else {
+				st := m.theme.GradeStyle(c.QuarterGrade)
+				qCells[q] = m.theme.Cell(11, sel, &st).Render(fmt.Sprintf("%d (%.2f)", c.QuarterGrade, c.Average))
+			}
+		}
+
+		annStyle := m.theme.GradeStyle(r.AnnualGrade)
+		goalText := "—"
+		goalAccent := m.theme.Muted
+		if r.PersonalGoal >= 3 {
+			if r.AnnualGrade >= r.PersonalGoal {
+				goalText = fmt.Sprintf("★ «%d»", r.PersonalGoal)
+				goalAccent = m.theme.StatusOK
+			} else {
+				goalText = fmt.Sprintf("→ «%d»", r.PersonalGoal)
+				goalAccent = m.theme.Soon
+			}
+		}
+
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			m.theme.Cell(2, sel, nil).Render(prefix),
+			m.theme.Cell(20, sel, nil).Render(truncate(r.Subject, 18)),
+			qCells[0],
+			qCells[1],
+			qCells[2],
+			qCells[3],
+			m.theme.Cell(9, sel, nil).Render(fmt.Sprintf("%.2f", r.YearWeighted)),
+			m.theme.Cell(7, sel, &annStyle).Render(fmt.Sprintf("«%d»", r.AnnualGrade)),
+			m.theme.Cell(9, sel, &goalAccent).Render(goalText),
+		)
+		b.WriteString(row)
+		b.WriteByte('\n')
+	}
+
+	if end < len(rows) || start > 0 {
+		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(rows))))
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	b.WriteString(m.theme.Muted.Render(m.tr.MatrixFooterFmt))
+	b.WriteByte('\n')
 	return b.String()
 }
 

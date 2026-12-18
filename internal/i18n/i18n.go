@@ -102,6 +102,8 @@ type Catalog struct {
 	ColTitleNotes string
 	ColAvg        string
 	ColFinal      string
+	ColYearAvg    string
+	ColAnnual     string
 	ColToFmt      string
 	ColTrend      string
 	ColProgress   string
@@ -113,20 +115,24 @@ type Catalog struct {
 	ColNotes      string
 	ColMinutes    string
 
-	// Empty states & filter notes
-	NoGrades        string
-	NoHW            string
-	NoExams         string
-	NoStats         string
-	NoLessons       string
-	NoBackups       string
-	HWAllNote       string
-	HWHiddenNote    string
-	ExamsUpNote     string
-	ExamsAllNote    string
-	StatsSummaryFmt string
-	SubjectNoteLine string
-	NoSubjectNote   string
+	// Empty states, filter notes & quarter matrix
+	NoGrades           string
+	NoHW               string
+	NoExams            string
+	NoStats            string
+	NoLessons          string
+	NoBackups          string
+	HWAllNote          string
+	HWHiddenNote       string
+	ExamsUpNote        string
+	ExamsAllNote       string
+	StatsSummaryFmt    string
+	MatrixHeaderFmt    string
+	MatrixFooterFmt    string
+	SubjectNoteLine    string
+	NoSubjectNote      string
+	StatusStatsMatrix  string
+	StatusStatsTargets string
 
 	// Calculator & What-If simulator
 	CalcTitleFmt    string
@@ -318,6 +324,8 @@ type Catalog struct {
 	StatusExported      string
 	StatusExportErr     string
 	StatusImported      string
+	StatusCSVImported   string
+	StatusCSVImportSkip string
 	StatusImportErr     string
 	StatusBackupOK      string
 	StatusBackupErr     string
@@ -367,6 +375,7 @@ type Catalog struct {
 	ReportOverallAvg string
 	ReportThresholds string
 	ReportStatsSec   string
+	ReportAnnualSec  string
 	ReportGradesSec  string
 	ReportExamsSec   string
 	ReportNotesSec   string
@@ -556,6 +565,8 @@ var catalogEN = Catalog{
 	ColTitleNotes: "Title / notes",
 	ColAvg:        "Avg",
 	ColFinal:      "Final",
+	ColYearAvg:    "Yr Avg",
+	ColAnnual:     "Year",
 	ColToFmt:      "To %.2f",
 	ColTrend:      "Trend",
 	ColProgress:   "Progress",
@@ -567,19 +578,23 @@ var catalogEN = Catalog{
 	ColNotes:      "Notes",
 	ColMinutes:    "Duration",
 
-	NoGrades:        "\n  No grades found. Press [a] to add one or [Esc] to clear the filter.\n",
-	NoHW:            "\n  No homework tasks. Press [a] to add one.\n",
-	NoExams:         "\n  No tests or exams found. Press [a] to add one.\n",
-	NoStats:         "  Not enough data to calculate statistics for this period.\n",
-	NoLessons:       "\n  No lessons on this day. Press [a] to add one.\n",
-	NoBackups:       "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
-	HWAllNote:       "  Showing all homework (f — hide completed, X — clear completed)",
-	HWHiddenNote:    "  Completed homework hidden (f — show all)",
-	ExamsUpNote:     "  Showing upcoming exams (f — show past, Space — toggle ready)",
-	ExamsAllNote:    "  Showing all tests and exams (f — hide past)",
-	StatsSummaryFmt: "Period: %s • Grades: %d • HW: %d/%d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f",
-	SubjectNoteLine: "  Note (%s): %s",
-	NoSubjectNote:   "  No note/goal for %s yet (press n to set teacher, goal, or notes).",
+	NoGrades:           "\n  No grades found. Press [a] to add one or [Esc] to clear the filter.\n",
+	NoHW:               "\n  No homework tasks. Press [a] to add one.\n",
+	NoExams:            "\n  No tests or exams found. Press [a] to add one.\n",
+	NoStats:            "  Not enough data to calculate statistics for this period.\n",
+	NoLessons:          "\n  No lessons on this day. Press [a] to add one.\n",
+	NoBackups:          "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
+	HWAllNote:          "  Showing all homework (f — hide completed, X — clear completed)",
+	HWHiddenNote:       "  Completed homework hidden (f — show all)",
+	ExamsUpNote:        "  Showing upcoming exams (f — show past, Space — toggle ready)",
+	ExamsAllNote:       "  Showing all tests and exams (f — hide past)",
+	StatsSummaryFmt:    "Period: %s • Grades: %d • HW: %d/%d • Avg: %.2f • Thresholds: %.2f/%.2f/%.2f • [v] Matrix",
+	MatrixHeaderFmt:    "Quarter Matrix (Q1–Q4 & Annual) • Subjects: %d • Annual GPA: %.2f • Thresholds: %.2f/%.2f/%.2f • [v] Chart",
+	MatrixFooterFmt:    "  Annual grade is calculated from existing quarter grades using your rounding thresholds • Enter/c: calculator",
+	SubjectNoteLine:    "  Note (%s): %s",
+	NoSubjectNote:      "  No note/goal for %s yet (press n to set teacher, goal, or notes).",
+	StatusStatsMatrix:  "Stats view: Quarter Matrix (Q1–Q4 & Annual)",
+	StatusStatsTargets: "Stats view: Targets & Weekly Chart",
 
 	CalcTitleFmt:    "QUARTER CALCULATOR & SIMULATOR: %s (%d/%d)",
 	CalcActualFmt:   "Actual average: %s  (sum: %d, weight: %d, grades: %d)  trend: %s\n",
@@ -652,7 +667,7 @@ var catalogEN = Catalog{
 	SetNotes:         "  Subject notes/goals:   %d\n",
 	SetStudyTotals:   "  Total focus logged:    %s (%d sessions)\n\n",
 	SettingsHint1:    "  Press [Enter] or [r] to edit owner/thresholds; [b] quick backup; [B] backup manager.",
-	SettingsHint2:    "  Export [e] supports .json, .md, .csv, and .ics (Apple/Google Calendar).",
+	SettingsHint2:    "  Export [e] supports .json/.md/.csv/.ics; Import [i] supports .json (diary) and .csv (grades).",
 
 	ModalAddGrade:    "New Grade",
 	ModalEditGrade:   "Edit Grade",
@@ -668,7 +683,7 @@ var catalogEN = Catalog{
 	ModalSettings:    "Diary Settings & Thresholds",
 	ModalFilter:      "Search & Filter",
 	ModalExport:      "Export (.json / .md / .csv / .ics)",
-	ModalImport:      "Import Diary from JSON",
+	ModalImport:      "Import Diary (.json) or Grades (.csv)",
 	ModalBackups:     "BACKUPS — SELECT TO RESTORE",
 	HelpTitleFmt:     "KEYBOARD & MOUSE SHORTCUTS — ediary v%s",
 	HelpRows: []HelpRow{
@@ -679,7 +694,7 @@ var catalogEN = Catalog{
 		{"a / r / d", "Add / edit / delete selected item"},
 		{"n  /  R", "Edit subject note & goal / rename subject everywhere"},
 		{"c / Enter / RMB in Stats", "Quarter calculator & What-If simulator"},
-		{"g  and  m  (in Stats)", "Weekly chart: subject/all & cumulative/weekly"},
+		{"v / g / m  (in Stats)", "Q1–Q4 Matrix toggle / chart scope / cumulative mode"},
 		{"Space / p / g / s / x (Focus)", "Start-pause / preset / heatmap scope / skip / reset"},
 		{"s  (in Grades)", "Cycle sort order (date, subject, grade, weight)"},
 		{"Space / click [ ] / RMB (HW)", "Toggle done / priority (!); f hide, X clear done"},
@@ -688,7 +703,7 @@ var catalogEN = Catalog{
 		{"u  and  Ctrl+R", "Undo and Redo changes"},
 		{"t  /  L  (or click EN/RU)", "Switch theme / switch language (EN↔RU)"},
 		{"b  /  B", "Create instant backup / open backup manager"},
-		{"e  and  i", "Export (.json, .md, .csv, .ics) and import JSON"},
+		{"e  and  i", "Export (.json/.md/.csv/.ics) and import (.json/.csv)"},
 		{"?  /  q", "Open help / quit application"},
 	},
 
@@ -717,7 +732,7 @@ var catalogEN = Catalog{
 	LblThresh5:     "Threshold for «5» (e.g. 4.50):",
 	LblFilterQuery: "Search query (empty to reset):",
 	LblExportFile:  "Output filename (.json, .md, .csv, or .ics):",
-	LblImportFile:  "JSON file path:",
+	LblImportFile:  "File path (.json replaces diary, .csv appends grades):",
 
 	PhSubject:     "e.g. Mathematics",
 	PhGrade:       "1 to 5",
@@ -739,7 +754,7 @@ var catalogEN = Catalog{
 	PhOwner:       "Diary owner name",
 	PhFilter:      "Subject or keyword (empty to clear)",
 	PhExport:      "diary_export.json / report.md / calendar.ics",
-	PhImport:      "Path to JSON file",
+	PhImport:      "Path to .json or .csv file",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Canceled",
@@ -781,7 +796,9 @@ var catalogEN = Catalog{
 	StatusSettingsSaved: "Settings saved",
 	StatusExported:      "Exported to %s",
 	StatusExportErr:     "Export error: %v",
-	StatusImported:      "Diary imported (u to undo)",
+	StatusImported:      "Diary imported from JSON (u to undo)",
+	StatusCSVImported:   "Imported %d grade(s) from CSV (u to undo)",
+	StatusCSVImportSkip: "Imported %d grade(s) from CSV, skipped %d row(s) (u to undo)",
 	StatusImportErr:     "Import error: %v",
 	StatusBackupOK:      "Backup created: %s",
 	StatusBackupErr:     "Backup error: %v",
@@ -812,10 +829,10 @@ var catalogEN = Catalog{
 	ErrNoSubjectPick: "Select a grade or subject first",
 
 	FooterDefault:  "1-8/Tab/Mouse: tabs • [/]: quarter • c: calc • /: search • L: EN/RU • t: theme • b/B: backup • ?: help • q: quit",
-	FooterGrades:   "a/r/d: add/edit/del • n: note/goal • R: rename • s: sort • c: calc • u: undo • L: EN/RU • ?: help",
+	FooterGrades:   "a/r/d: add/edit/del • n: note/goal • R: rename • s: sort • c: calc • i: import CSV/JSON • u: undo • ?: help",
 	FooterHW:       "Space/Click [ ]: done • p/RMB: priority (!) • f: hide done • X: clear done • a/r/d • ?: help",
 	FooterExams:    "a/r/d: add/edit/del • Space/Click [ ]: ready • f: toggle past • u: undo • ?: help",
-	FooterStats:    "Enter/2×Click/c: calc • n: note/goal • R: rename • g: subject/all • m: cum/week • ?: help",
+	FooterStats:    "v: Q1-Q4 matrix/chart • Enter/2×Click/c: calc • n: note/goal • R: rename • g: scope • m: mode • ?: help",
 	FooterFocus:    "Space: start/pause • ←/→: subject • p: preset • g: heatmap scope • s: skip • x: reset • a: log • d: del • ?: help",
 	FooterSchedule: "←/→/Click: day • 0: today • a/r/d: add/edit/del • e: export .ics • u: undo • ?: help",
 	FooterSettings: "Enter/r: edit • L: EN/RU • t: theme • b/B: backup/restore • e/i: export/import • ?: help",
@@ -828,6 +845,7 @@ var catalogEN = Catalog{
 	ReportOverallAvg: "Overall average",
 	ReportThresholds: "Rounding thresholds",
 	ReportStatsSec:   "## Statistics & Targets\n\n",
+	ReportAnnualSec:  "\n## Quarter Matrix (Q1–Q4 & Annual)\n\n",
 	ReportGradesSec:  "\n## Grades\n\n",
 	ReportExamsSec:   "\n## Upcoming Tests & Exams\n\n",
 	ReportNotesSec:   "\n## Subject Notes & Goals\n\n",
@@ -909,6 +927,8 @@ var catalogRU = Catalog{
 	ColTitleNotes: "Название / заметки",
 	ColAvg:        "Ср.балл",
 	ColFinal:      "Итог",
+	ColYearAvg:    "Ср. год",
+	ColAnnual:     "Год",
 	ColToFmt:      "До %.2f",
 	ColTrend:      "Динамика",
 	ColProgress:   "Прогресс",
@@ -920,19 +940,23 @@ var catalogRU = Catalog{
 	ColNotes:      "Заметки",
 	ColMinutes:    "Время",
 
-	NoGrades:        "\n  Оценок не найдено. Нажмите [a] для добавления или [Esc] для сброса фильтра.\n",
-	NoHW:            "\n  Домашних заданий нет. Нажмите [a], чтобы добавить.\n",
-	NoExams:         "\n  Контрольных и экзаменов не найдено. Нажмите [a], чтобы добавить.\n",
-	NoStats:         "  Нет данных для расчета статистики за выбранный период.\n",
-	NoLessons:       "\n  На этот день уроков нет. Нажмите [a], чтобы добавить.\n",
-	NoBackups:       "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
-	HWAllNote:       "  Показаны все ДЗ (f — скрыть готовые, X — очистить готовые)",
-	HWHiddenNote:    "  Выполненные ДЗ скрыты (f — показать все)",
-	ExamsUpNote:     "  Показаны предстоящие работы (f — показать прошедшие, Space — готовность)",
-	ExamsAllNote:    "  Показаны все контрольные и экзамены (f — скрыть прошедшие)",
-	StatsSummaryFmt: "Период: %s • Оценок: %d • ДЗ: %d/%d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f",
-	SubjectNoteLine: "  Заметка (%s): %s",
-	NoSubjectNote:   "  Для «%s» нет заметки/цели (нажмите n, чтобы задать цель или преподавателя).",
+	NoGrades:           "\n  Оценок не найдено. Нажмите [a] для добавления или [Esc] для сброса фильтра.\n",
+	NoHW:               "\n  Домашних заданий нет. Нажмите [a], чтобы добавить.\n",
+	NoExams:            "\n  Контрольных и экзаменов не найдено. Нажмите [a], чтобы добавить.\n",
+	NoStats:            "  Нет данных для расчета статистики за выбранный период.\n",
+	NoLessons:          "\n  На этот день уроков нет. Нажмите [a], чтобы добавить.\n",
+	NoBackups:          "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
+	HWAllNote:          "  Показаны все ДЗ (f — скрыть готовые, X — очистить готовые)",
+	HWHiddenNote:       "  Выполненные ДЗ скрыты (f — показать все)",
+	ExamsUpNote:        "  Показаны предстоящие работы (f — показать прошедшие, Space — готовность)",
+	ExamsAllNote:       "  Показаны все контрольные и экзамены (f — скрыть прошедшие)",
+	StatsSummaryFmt:    "Период: %s • Оценок: %d • ДЗ: %d/%d • Ср. балл: %.2f • Пороги: %.2f/%.2f/%.2f • [v] Матрица",
+	MatrixHeaderFmt:    "Матрица четвертей (Ч1–Ч4 и год) • Предметов: %d • Ср. годовая: %.2f • Пороги: %.2f/%.2f/%.2f • [v] График",
+	MatrixFooterFmt:    "  Годовая оценка рассчитывается по четвертным с учетом ваших порогов округления • Enter/c: калькулятор",
+	SubjectNoteLine:    "  Заметка (%s): %s",
+	NoSubjectNote:      "  Для «%s» нет заметки/цели (нажмите n, чтобы задать цель или преподавателя).",
+	StatusStatsMatrix:  "Статистика: матрица четвертей (Ч1–Ч4 и годовая)",
+	StatusStatsTargets: "Статистика: цели и график по неделям",
 
 	CalcTitleFmt:    "КАЛЬКУЛЯТОР И СИМУЛЯТОР: %s (%d/%d)",
 	CalcActualFmt:   "Фактический балл: %s  (сумма: %d, вес: %d, оценок: %d)  тренд: %s\n",
@@ -1005,7 +1029,7 @@ var catalogRU = Catalog{
 	SetNotes:         "  Заметок и целей:       %d\n",
 	SetStudyTotals:   "  Всего времени фокуса:  %s (%d сессий)\n\n",
 	SettingsHint1:    "  Нажмите [Enter] или [r] для правки; [b] быстрый бэкап; [B] менеджер бэкапов.",
-	SettingsHint2:    "  Экспорт [e] поддерживает .json, .md, .csv и .ics (Apple/Google Calendar).",
+	SettingsHint2:    "  Экспорт [e] — .json/.md/.csv/.ics; Импорт [i] — .json (дневник) и .csv (оценки).",
 
 	ModalAddGrade:    "Новая оценка",
 	ModalEditGrade:   "Редактирование оценки",
@@ -1021,7 +1045,7 @@ var catalogRU = Catalog{
 	ModalSettings:    "Настройки дневника и порогов",
 	ModalFilter:      "Поиск и фильтрация",
 	ModalExport:      "Экспорт (.json / .md / .csv / .ics)",
-	ModalImport:      "Импорт дневника из JSON",
+	ModalImport:      "Импорт дневника (.json) или оценок (.csv)",
 	ModalBackups:     "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
 	HelpTitleFmt:     "СПРАВКА ПО УПРАВЛЕНИЮ — ediary v%s",
 	HelpRows: []HelpRow{
@@ -1032,7 +1056,7 @@ var catalogRU = Catalog{
 		{"a / r / d", "Добавить / редактировать / удалить запись"},
 		{"n  /  R", "Заметка и цель по предмету / переименовать везде"},
 		{"c / Enter / ПКМ в Статистике", "Калькулятор четверти и симулятор «Что если»"},
-		{"g  и  m  (в Статистике)", "График: предмет/общий и накопительный/за неделю"},
+		{"v / g / m  (в Статистике)", "Матрица Ч1–Ч4 / охват графика / накопительный режим"},
 		{"Space / p / g / s / x (Фокус)", "Старт-пауза / режим / охват карты / пропуск / сброс"},
 		{"s  (во вкладке Оценки)", "Сортировка (дата, предмет, балл, вес)"},
 		{"Space / клик [ ] / ПКМ (в ДЗ)", "Выполнено / важно (!); f — скрыть, X — очистить"},
@@ -1041,7 +1065,7 @@ var catalogRU = Catalog{
 		{"u  и  Ctrl+R", "Отмена (Undo) и возврат (Redo) изменений"},
 		{"t  /  L  (или клик EN/RU)", "Сменить тему / сменить язык (EN↔RU)"},
 		{"b  /  B", "Быстрый бэкап / менеджер бэкапов (восстановление)"},
-		{"e  и  i", "Экспорт (.json, .md, .csv, .ics) и импорт JSON"},
+		{"e  и  i", "Экспорт (.json/.md/.csv/.ics) и импорт (.json/.csv)"},
 		{"?  /  q", "Открыть справку / выход из приложения"},
 	},
 
@@ -1070,7 +1094,7 @@ var catalogRU = Catalog{
 	LblThresh5:     "Порог на «5» (например, 4.50):",
 	LblFilterQuery: "Запрос (пустая строка — сброс):",
 	LblExportFile:  "Имя файла (.json, .md, .csv или .ics):",
-	LblImportFile:  "Путь к JSON-файлу:",
+	LblImportFile:  "Путь к файлу (.json заменяет дневник, .csv добавляет оценки):",
 
 	PhSubject:     "Например: Математика",
 	PhGrade:       "От 1 до 5",
@@ -1092,7 +1116,7 @@ var catalogRU = Catalog{
 	PhOwner:       "Имя владельца дневника",
 	PhFilter:      "Название предмета или слово (пусто — сброс)",
 	PhExport:      "diary_export.json / report.md / calendar.ics",
-	PhImport:      "Путь к JSON-файлу",
+	PhImport:      "Путь к .json или .csv файлу",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Отменено",
@@ -1134,7 +1158,9 @@ var catalogRU = Catalog{
 	StatusSettingsSaved: "Настройки сохранены",
 	StatusExported:      "Экспортировано в %s",
 	StatusExportErr:     "Ошибка экспорта: %v",
-	StatusImported:      "Дневник импортирован (u — отменить)",
+	StatusImported:      "Дневник импортирован из JSON (u — отменить)",
+	StatusCSVImported:   "Импортировано оценок из CSV: %d (u — отменить)",
+	StatusCSVImportSkip: "Импортировано из CSV: %d, пропущено строк: %d (u — отменить)",
 	StatusImportErr:     "Ошибка импорта: %v",
 	StatusBackupOK:      "Бэкап создан: %s",
 	StatusBackupErr:     "Ошибка бэкапа: %v",
@@ -1165,10 +1191,10 @@ var catalogRU = Catalog{
 	ErrNoSubjectPick: "Сначала выберите оценку или предмет",
 
 	FooterDefault:  "1-8/Tab/Мышь: вкладки • [/]: четверть • c: калькулятор • /: поиск • L: EN/RU • t: тема • b/B: бэкап • ?: справка • q: выход",
-	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка/цель • R: переим • s: сорт • c: калькулятор • u: undo • ?: справка",
+	FooterGrades:   "a/r/d: доб/прав/удал • n: заметка/цель • R: переим • s: сорт • c: калькулятор • i: импорт CSV/JSON • u: undo • ?: справка",
 	FooterHW:       "Space/Клик [ ]: выполнено • p/ПКМ: важно (!) • f: скрыть готовые • X: очистить • a/r/d • ?: справка",
 	FooterExams:    "a/r/d: доб/прав/удал • Space/Клик [ ]: готовность • f: скрыть/показать прошедшие • u: undo • ?: справка",
-	FooterStats:    "Enter/Клик×2/c: калькулятор • n: заметка/цель • R: переим • g: предмет/все • m: накопительный/неделя • ?: справка",
+	FooterStats:    "v: матрица Ч1-Ч4/график • Enter/Клик×2/c: калькулятор • n: цель • R: переим • g/m: график • ?: справка",
 	FooterFocus:    "Space: старт/пауза • ←/→: предмет • p: режим • g: охват карты • s: пропуск • x: сброс • a: запись • d: удал • ?: справка",
 	FooterSchedule: "←/→/Клик: день • 0: сегодня • a/r/d: доб/прав/удал • e: экспорт .ics • u: undo • ?: справка",
 	FooterSettings: "Enter/r: правка • L: EN/RU • t: тема • b/B: бэкап/восст • e/i: экспорт/импорт • ?: справка",
@@ -1181,6 +1207,7 @@ var catalogRU = Catalog{
 	ReportOverallAvg: "Общий средний балл",
 	ReportThresholds: "Пороги округления",
 	ReportStatsSec:   "## Статистика и цели\n\n",
+	ReportAnnualSec:  "\n## Сводная матрица четвертей (Ч1–Ч4 и год)\n\n",
 	ReportGradesSec:  "\n## Оценки\n\n",
 	ReportExamsSec:   "\n## Предстоящие контрольные и экзамены\n\n",
 	ReportNotesSec:   "\n## Заметки и цели по предметам\n\n",

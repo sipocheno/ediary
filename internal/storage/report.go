@@ -47,6 +47,7 @@ func exportJSON(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) 
 		Period:     tr.QuarterLabel(quarter),
 		OverallAvg: d.OverallAverage(quarter),
 		Stats:      d.SubjectStats(quarter, ""),
+		Annual:     d.AnnualMatrix(""),
 		Study:      d.StudyAnalytics(now),
 		Diary:      *d,
 	}
@@ -82,6 +83,34 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catal
 			s.Subject, s.Count, s.Average, s.QuarterGrade,
 			formatMDTarget(s.Targets[0], tr), formatMDTarget(s.Targets[1], tr), formatMDTarget(s.Targets[2], tr),
 		)
+	}
+
+	if quarter == 0 {
+		matrix := d.AnnualMatrix("")
+		if len(matrix) > 0 {
+			b.WriteString(tr.ReportAnnualSec)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+				tr.ColSubject,
+				fmt.Sprintf(tr.QuarterShortFmt, 1),
+				fmt.Sprintf(tr.QuarterShortFmt, 2),
+				fmt.Sprintf(tr.QuarterShortFmt, 3),
+				fmt.Sprintf(tr.QuarterShortFmt, 4),
+				tr.ColYearAvg,
+				tr.ColAnnual,
+			)
+			b.WriteString("|---|---|---|---|---|---:|---:|\n")
+			for _, r := range matrix {
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.2f | %d |\n",
+					r.Subject,
+					formatMDQuarterCell(r.Quarters[0]),
+					formatMDQuarterCell(r.Quarters[1]),
+					formatMDQuarterCell(r.Quarters[2]),
+					formatMDQuarterCell(r.Quarters[3]),
+					r.YearWeighted,
+					r.AnnualGrade,
+				)
+			}
+		}
 	}
 
 	grades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
@@ -141,6 +170,13 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, tr i18n.Catal
 	}
 
 	return writeFileAtomic(filename, []byte(b.String()))
+}
+
+func formatMDQuarterCell(c domain.QuarterCell) string {
+	if c.Count == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%d (%.2f)", c.QuarterGrade, c.Average)
 }
 
 func formatMDTarget(req domain.TargetRequirement, tr i18n.Catalog) string {
@@ -206,7 +242,6 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 	now := time.Now()
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
-	// Anchor recurring lessons to the Monday of the current week.
 	localNow := now.In(time.Local)
 	wd := int(localNow.Weekday())
 	if wd == 0 {
@@ -222,7 +257,6 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 	writeICSLine(&b, "METHOD:PUBLISH")
 	writeICSLine(&b, fmt.Sprintf("X-WR-CALNAME:ediary - %s", escapeICS(d.Owner)))
 
-	// 1. Recurring weekly schedule lessons (45-minute blocks).
 	for day := range domain.WeekdayCount {
 		dayDate := weekMonday.AddDate(0, 0, day)
 		for _, l := range d.LessonsForDay(day) {
@@ -247,7 +281,6 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 		}
 	}
 
-	// 2. Upcoming tests & exams (all-day events with 1-day alarm).
 	for _, ex := range d.FilterExams("", true, now) {
 		exDate, err := time.Parse("2006-01-02", ex.Date)
 		if err != nil {
@@ -274,7 +307,6 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 		writeICSLine(&b, "END:VEVENT")
 	}
 
-	// 3. Active homework deadlines (all-day events with 1-day alarm).
 	for _, h := range d.FilterHomeworks("", true) {
 		dueDate, err := time.Parse("2006-01-02", h.DueDate)
 		if err != nil {
