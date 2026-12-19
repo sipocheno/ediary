@@ -16,9 +16,34 @@ import (
 	"ediary/internal/tui"
 )
 
+// parseDraftFlag checks whether token is an explicit trailing draft flag.
+// Numeric "1"/"0" are only matched when commentPrefix is empty (e.g. "Math:5:1::1")
+// so comments containing colons like "Ratio 2:1" or "Time 12:30" remain intact.
+func parseDraftFlag(token string, emptyComment bool) (draft bool, matched bool) {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "draft", "true", "yes", "да", "черновик":
+		return true, true
+	case "false", "no", "нет":
+		return false, true
+	case "1":
+		if emptyComment {
+			return true, true
+		}
+		return false, false
+	case "0":
+		if emptyComment {
+			return false, true
+		}
+		return false, false
+	default:
+		return false, false
+	}
+}
+
 // parseQuickGrade parses "Subject:Value[:Weight[:Comment[:draft]]]" or "Subject:!:Remark text" for CLI logging.
+// Comments may safely contain colons (e.g. "Math:5:1:Time 12:30" or "Math:5:1:Time 12:30:draft").
 func parseQuickGrade(spec string) (string, int, float64, string, bool, bool, error) {
-	parts := strings.SplitN(spec, ":", 5)
+	parts := strings.SplitN(spec, ":", 4)
 	if len(parts) < 2 {
 		return "", 0, 0, "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
 	}
@@ -49,15 +74,25 @@ func parseQuickGrade(spec string) (string, int, float64, string, bool, bool, err
 		}
 		weight = domain.NormalizeWeight(w)
 	}
+
 	comment := ""
-	if len(parts) >= 4 {
-		comment = strings.TrimSpace(parts[3])
-	}
 	draft := false
-	if len(parts) == 5 {
-		flagStr := strings.ToLower(strings.TrimSpace(parts[4]))
-		draft = flagStr == "draft" || flagStr == "true" || flagStr == "yes" || flagStr == "1" || flagStr == "да" || flagStr == "черновик"
+	if len(parts) == 4 {
+		rest := parts[3]
+		if lastColon := strings.LastIndex(rest, ":"); lastColon >= 0 {
+			prefix := strings.TrimSpace(rest[:lastColon])
+			tail := rest[lastColon+1:]
+			if flagVal, ok := parseDraftFlag(tail, prefix == ""); ok {
+				comment = prefix
+				draft = flagVal
+			} else {
+				comment = strings.TrimSpace(rest)
+			}
+		} else {
+			comment = strings.TrimSpace(rest)
+		}
 	}
+
 	return subject, value, weight, comment, draft, false, nil
 }
 

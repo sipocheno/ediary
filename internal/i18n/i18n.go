@@ -401,57 +401,59 @@ type Catalog struct {
 	HelpRows         []HelpRow
 
 	// Modal field labels
-	LblSubject     string
-	LblNewSubject  string
-	LblGradeVal    string
-	LblWeight      string
-	LblQuarter     string
-	LblDate        string
-	LblComment     string
-	LblDraft       string
-	LblTask        string
-	LblDueDate     string
-	LblPriority    string
-	LblExamTitle   string
-	LblExamKind    string
-	LblRoom        string
-	LblExamNotes   string
-	LblStartTime   string
-	LblTeacher     string
-	LblTargetGrade string
-	LblNotes       string
-	LblStudyMin    string
-	LblOwner       string
-	LblThresh3     string
-	LblThresh4     string
-	LblThresh5     string
-	LblFilterQuery string
-	LblExportFile  string
-	LblImportFile  string
+	LblSubject        string
+	LblNewSubject     string
+	LblGradeVal       string
+	LblWeight         string
+	LblQuarter        string
+	LblDate           string
+	LblComment        string
+	LblDraft          string
+	LblRemarkResolved string
+	LblTask           string
+	LblDueDate        string
+	LblPriority       string
+	LblExamTitle      string
+	LblExamKind       string
+	LblRoom           string
+	LblExamNotes      string
+	LblStartTime      string
+	LblTeacher        string
+	LblTargetGrade    string
+	LblNotes          string
+	LblStudyMin       string
+	LblOwner          string
+	LblThresh3        string
+	LblThresh4        string
+	LblThresh5        string
+	LblFilterQuery    string
+	LblExportFile     string
+	LblImportFile     string
 
 	// Placeholders
-	PhSubject     string
-	PhGrade       string
-	PhWeight      string
-	PhQuarter     string
-	PhDate        string
-	PhComment     string
-	PhDraft       string
-	PhTask        string
-	PhYesNo       string
-	PhExamTitle   string
-	PhExamKind    string
-	PhRoom        string
-	PhExamNotes   string
-	PhStartTime   string
-	PhTeacher     string
-	PhTargetGrade string
-	PhNotes       string
-	PhStudyMin    string
-	PhOwner       string
-	PhFilter      string
-	PhExport      string
-	PhImport      string
+	PhSubject        string
+	PhGrade          string
+	PhWeight         string
+	PhQuarter        string
+	PhDate           string
+	PhComment        string
+	PhDraft          string
+	PhRemarkResolved string
+	PhTask           string
+	PhYesNo          string
+	PhExamTitle      string
+	PhExamKind       string
+	PhRoom           string
+	PhExamNotes      string
+	PhStartTime      string
+	PhTeacher        string
+	PhTargetGrade    string
+	PhNotes          string
+	PhStudyMin       string
+	PhOwner          string
+	PhFilter         string
+	PhExport         string
+	PhImport         string
 
 	// Status & error messages
 	StatusLoaded        string
@@ -1095,56 +1097,58 @@ var catalogEN = Catalog{
 		{"t / L / b / B / ? / q", "Theme / EN↔RU / backup / backups / help / quit"},
 	},
 
-	LblSubject:     "Subject:",
-	LblNewSubject:  "New subject name (updates grades, remarks, HW, exams, schedule, notes, focus):",
-	LblGradeVal:    "Grade (1–5, or ! for remark):",
-	LblWeight:      "Weight (0.1–10.0, ignored for !):",
-	LblQuarter:     "Quarter (1–4):",
-	LblDate:        "Date (YYYY-MM-DD):",
-	LblComment:     "Comment / Remark text:",
-	LblDraft:       "Draft / forecast only (yes/no):",
-	LblTask:        "Task description:",
-	LblDueDate:     "Due date (YYYY-MM-DD):",
-	LblPriority:    "Important (yes/no):",
-	LblExamTitle:   "Title / topic:",
-	LblExamKind:    "Type (Test / Exam / Quiz / Olympiad):",
-	LblRoom:        "Room:",
-	LblExamNotes:   "Preparation notes:",
-	LblStartTime:   "Start time (HH:MM):",
-	LblTeacher:     "Teacher (optional):",
-	LblTargetGrade: "Personal quarter goal (3, 4, 5, or empty):",
-	LblNotes:       "Subject notes (leave all empty to delete):",
-	LblStudyMin:    "Duration in minutes (1–600):",
-	LblOwner:       "Owner:",
-	LblThresh3:     "Threshold for «3» (e.g. 2.50):",
-	LblThresh4:     "Threshold for «4» (e.g. 3.50):",
-	LblThresh5:     "Threshold for «5» (e.g. 4.50):",
-	LblFilterQuery: "Search query (empty to reset):",
-	LblExportFile:  "Output filename (.json, .md, .csv, .ics, or .zip):",
-	LblImportFile:  "File path (.json or .csv — shows diff preview first):",
+	LblSubject:        "Subject:",
+	LblNewSubject:     "New subject name (updates grades, remarks, HW, exams, schedule, notes, focus):",
+	LblGradeVal:       "Grade (1–5, or ! for remark):",
+	LblWeight:         "Weight (0.1–10.0, ignored for !):",
+	LblQuarter:        "Quarter (1–4):",
+	LblDate:           "Date (YYYY-MM-DD):",
+	LblComment:        "Comment / Remark text:",
+	LblDraft:          "Draft / forecast only (yes/no):",
+	LblRemarkResolved: "Resolved (yes/no):",
+	LblTask:           "Task description:",
+	LblDueDate:        "Due date (YYYY-MM-DD):",
+	LblPriority:       "Important (yes/no):",
+	LblExamTitle:      "Title / topic:",
+	LblExamKind:       "Type (Test / Exam / Quiz / Olympiad):",
+	LblRoom:           "Room:",
+	LblExamNotes:      "Preparation notes:",
+	LblStartTime:      "Start time (HH:MM):",
+	LblTeacher:        "Teacher (optional):",
+	LblTargetGrade:    "Personal quarter goal (3, 4, 5, or empty):",
+	LblNotes:          "Subject notes (leave all empty to delete):",
+	LblStudyMin:       "Duration in minutes (1–600):",
+	LblOwner:          "Owner:",
+	LblThresh3:        "Threshold for «3» (e.g. 2.50):",
+	LblThresh4:        "Threshold for «4» (e.g. 3.50):",
+	LblThresh5:        "Threshold for «5» (e.g. 4.50):",
+	LblFilterQuery:    "Search query (empty to reset):",
+	LblExportFile:     "Output filename (.json, .md, .csv, .ics, or .zip):",
+	LblImportFile:     "File path (.json or .csv — shows diff preview first):",
 
-	PhSubject:     "e.g. Mathematics",
-	PhGrade:       "1–5 or !",
-	PhWeight:      "0.5, 1, 1.5, 2, or 3",
-	PhQuarter:     "1, 2, 3, or 4",
-	PhDate:        "YYYY-MM-DD",
-	PhComment:     "Comment or remark text",
-	PhDraft:       "no (official) / yes (draft)",
-	PhTask:        "Assignment details",
-	PhYesNo:       "yes / no",
-	PhExamTitle:   "Topic or exam name",
-	PhExamKind:    "Test / Exam / Quiz",
-	PhRoom:        "e.g. 304",
-	PhExamNotes:   "Topics to review (optional)",
-	PhStartTime:   "HH:MM (e.g. 08:30)",
-	PhTeacher:     "Teacher name",
-	PhTargetGrade: "3, 4, 5, or blank",
-	PhNotes:       "Textbook, syllabus links, grading rules",
-	PhStudyMin:    "e.g. 25",
-	PhOwner:       "Diary owner name",
-	PhFilter:      "Subject or keyword (empty to clear)",
-	PhExport:      "diary_export.json / report.md / bundle.zip",
-	PhImport:      "Path to .json or .csv file",
+	PhSubject:        "e.g. Mathematics",
+	PhGrade:          "1–5 or !",
+	PhWeight:         "0.5, 1, 1.5, 2, or 3",
+	PhQuarter:        "1, 2, 3, or 4",
+	PhDate:           "YYYY-MM-DD",
+	PhComment:        "Comment or remark text",
+	PhDraft:          "no (official) / yes (draft)",
+	PhRemarkResolved: "no (active) / yes (resolved)",
+	PhTask:           "Assignment details",
+	PhYesNo:          "yes / no",
+	PhExamTitle:      "Topic or exam name",
+	PhExamKind:       "Test / Exam / Quiz",
+	PhRoom:           "e.g. 304",
+	PhExamNotes:      "Topics to review (optional)",
+	PhStartTime:      "HH:MM (e.g. 08:30)",
+	PhTeacher:        "Teacher name",
+	PhTargetGrade:    "3, 4, 5, or blank",
+	PhNotes:          "Textbook, syllabus links, grading rules",
+	PhStudyMin:       "e.g. 25",
+	PhOwner:          "Diary owner name",
+	PhFilter:         "Subject or keyword (empty to clear)",
+	PhExport:         "diary_export.json / report.md / bundle.zip",
+	PhImport:         "Path to .json or .csv file",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Canceled",
@@ -1638,56 +1642,58 @@ var catalogRU = Catalog{
 		{"t / L / b / B / ? / q", "Тема / EN↔RU / бэкап / бэкапы / справка / выход"},
 	},
 
-	LblSubject:     "Предмет:",
-	LblNewSubject:  "Новое название (обновит оценки, замечания, ДЗ, экзамены, расписание, заметки, фокус):",
-	LblGradeVal:    "Оценка (1–5 или ! для замечания):",
-	LblWeight:      "Вес (0.1–10.0, для ! не учитывается):",
-	LblQuarter:     "Четверть (1–4):",
-	LblDate:        "Дата (ГГГГ-ММ-ДД):",
-	LblComment:     "Комментарий / текст замечания:",
-	LblDraft:       "Черновик / прогноз (да/нет):",
-	LblTask:        "Описание задания:",
-	LblDueDate:     "Дедлайн (ГГГГ-ММ-ДД):",
-	LblPriority:    "Важное (да/нет):",
-	LblExamTitle:   "Название / тема:",
-	LblExamKind:    "Тип (Контрольная / Экзамен / Зачет):",
-	LblRoom:        "Кабинет:",
-	LblExamNotes:   "Заметки к подготовке:",
-	LblStartTime:   "Время начала (ЧЧ:ММ):",
-	LblTeacher:     "Преподаватель (необязательно):",
-	LblTargetGrade: "Личная цель в четверти (3, 4, 5 или пусто):",
-	LblNotes:       "Заметки (оставьте все поля пустыми для удаления):",
-	LblStudyMin:    "Длительность в минутах (1–600):",
-	LblOwner:       "Владелец:",
-	LblThresh3:     "Порог на «3» (например, 2.50):",
-	LblThresh4:     "Порог на «4» (например, 3.50):",
-	LblThresh5:     "Порог на «5» (например, 4.50):",
-	LblFilterQuery: "Запрос (пустая строка — сброс):",
-	LblExportFile:  "Имя файла (.json, .md, .csv, .ics или .zip):",
-	LblImportFile:  "Путь к файлу (.json или .csv — сначала покажет diff):",
+	LblSubject:        "Предмет:",
+	LblNewSubject:     "Новое название (обновит оценки, замечания, ДЗ, экзамены, расписание, заметки, фокус):",
+	LblGradeVal:       "Оценка (1–5 или ! для замечания):",
+	LblWeight:         "Вес (0.1–10.0, для ! не учитывается):",
+	LblQuarter:        "Четверть (1–4):",
+	LblDate:           "Дата (ГГГГ-ММ-ДД):",
+	LblComment:        "Комментарий / текст замечания:",
+	LblDraft:          "Черновик / прогноз (да/нет):",
+	LblRemarkResolved: "Закрыто / исправлено (да/нет):",
+	LblTask:           "Описание задания:",
+	LblDueDate:        "Дедлайн (ГГГГ-ММ-ДД):",
+	LblPriority:       "Важное (да/нет):",
+	LblExamTitle:      "Название / тема:",
+	LblExamKind:       "Тип (Контрольная / Экзамен / Зачет):",
+	LblRoom:           "Кабинет:",
+	LblExamNotes:      "Заметки к подготовке:",
+	LblStartTime:      "Время начала (ЧЧ:ММ):",
+	LblTeacher:        "Преподаватель (необязательно):",
+	LblTargetGrade:    "Личная цель в четверти (3, 4, 5 или пусто):",
+	LblNotes:          "Заметки (оставьте все поля пустыми для удаления):",
+	LblStudyMin:       "Длительность в минутах (1–600):",
+	LblOwner:          "Владелец:",
+	LblThresh3:        "Порог на «3» (например, 2.50):",
+	LblThresh4:        "Порог на «4» (например, 3.50):",
+	LblThresh5:        "Порог на «5» (например, 4.50):",
+	LblFilterQuery:    "Запрос (пустая строка — сброс):",
+	LblExportFile:     "Имя файла (.json, .md, .csv, .ics или .zip):",
+	LblImportFile:     "Путь к файлу (.json или .csv — сначала покажет diff):",
 
-	PhSubject:     "Например: Математика",
-	PhGrade:       "1–5 или !",
-	PhWeight:      "0.5, 1, 1.5, 2 или 3",
-	PhQuarter:     "1, 2, 3 или 4",
-	PhDate:        "ГГГГ-ММ-ДД",
-	PhComment:     "Комментарий или текст замечания",
-	PhDraft:       "нет (в журнал) / да (черновик)",
-	PhTask:        "Описание задания",
-	PhYesNo:       "да / нет",
-	PhExamTitle:   "Тема или название работы",
-	PhExamKind:    "Контрольная / Экзамен / Зачет",
-	PhRoom:        "Например: 304",
-	PhExamNotes:   "Темы для повторения (необязательно)",
-	PhStartTime:   "ЧЧ:ММ (например, 08:30)",
-	PhTeacher:     "Имя преподавателя",
-	PhTargetGrade: "3, 4, 5 или пусто",
-	PhNotes:       "Учебник, критерии оценок, полезные ссылки",
-	PhStudyMin:    "Например: 25",
-	PhOwner:       "Имя владельца дневника",
-	PhFilter:      "Название предмета или слово (пусто — сброс)",
-	PhExport:      "diary_export.json / report.md / bundle.zip",
-	PhImport:      "Путь к .json или .csv файлу",
+	PhSubject:        "Например: Математика",
+	PhGrade:          "1–5 или !",
+	PhWeight:         "0.5, 1, 1.5, 2 или 3",
+	PhQuarter:        "1, 2, 3 или 4",
+	PhDate:           "ГГГГ-ММ-ДД",
+	PhComment:        "Комментарий или текст замечания",
+	PhDraft:          "нет (в журнал) / да (черновик)",
+	PhRemarkResolved: "нет (активно) / да (закрыто)",
+	PhTask:           "Описание задания",
+	PhYesNo:          "да / нет",
+	PhExamTitle:      "Тема или название работы",
+	PhExamKind:       "Контрольная / Экзамен / Зачет",
+	PhRoom:           "Например: 304",
+	PhExamNotes:      "Темы для повторения (необязательно)",
+	PhStartTime:      "ЧЧ:ММ (например, 08:30)",
+	PhTeacher:        "Имя преподавателя",
+	PhTargetGrade:    "3, 4, 5 или пусто",
+	PhNotes:          "Учебник, критерии оценок, полезные ссылки",
+	PhStudyMin:       "Например: 25",
+	PhOwner:          "Имя владельца дневника",
+	PhFilter:         "Название предмета или слово (пусто — сброс)",
+	PhExport:         "diary_export.json / report.md / bundle.zip",
+	PhImport:         "Путь к .json или .csv файлу",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Отменено",

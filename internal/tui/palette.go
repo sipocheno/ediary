@@ -39,7 +39,7 @@ func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
 	ti := textinput.New()
 	ti.Placeholder = m.tr.PhPalette
 	ti.CharLimit = 80
-	ti.SetWidth(max(26, m.boxWidth(82)-10))
+	ti.SetWidth(max(20, m.boxWidth(82)-10))
 	ti.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	cmd := ti.Focus()
 	m.paletteInput = ti
@@ -115,7 +115,7 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 	}
 
 	// 4. Subjects -> jump directly into calculator for that subject.
-	for _, st := range m.diary.SubjectStats(m.quarterFilter, "", m.includeDrafts, now) {
+	for _, st := range m.cachedSubjectStatsFor(m.quarterFilter, "", m.includeDrafts, now) {
 		items = append(items, paletteItem{
 			kind:     palKindSubject,
 			cat:      m.tr.PalCatSubject,
@@ -178,7 +178,7 @@ func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total
 }
 
 func (m Model) updatePalette(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	now := time.Now()
+	now := m.now()
 	items, _ := m.filteredPaletteItems(now)
 
 	switch msg.String() {
@@ -236,7 +236,7 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 		case "weight_profile":
 			m.cycleWeightProfile()
 		case "focus_top":
-			queue := m.diary.SmartQueue(m.quarterFilter, m.includeDrafts, now)
+			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
 				m.setStatus(m.tr.StatusFocusNoItem, true)
 			} else {
@@ -371,10 +371,10 @@ func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 }
 
 func (m Model) renderPalette() string {
-	now := time.Now()
+	now := m.now()
 	items, total := m.filteredPaletteItems(now)
 	boxW := m.boxWidth(84)
-	innerW := max(36, boxW-6)
+	innerW := max(20, boxW-6)
 
 	var b strings.Builder
 	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
@@ -397,8 +397,8 @@ func (m Model) renderPalette() string {
 	maxRows := max(5, min(10, m.height-18))
 	start, end := visibleWindow(len(items), m.paletteCursor, maxRows)
 
-	titleW := max(18, (innerW-12)*60/100)
-	subW := max(10, innerW-12-titleW)
+	titleW := max(14, (innerW-12)*60/100)
+	subW := max(8, innerW-12-titleW)
 
 	for i := start; i < end; i++ {
 		it := items[i]
@@ -412,8 +412,8 @@ func (m Model) renderPalette() string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(8, sel, &catStyle).Render(fmt.Sprintf("[%s]", it.cat)),
-			m.theme.Cell(titleW, sel, nil).Render(truncate(it.title, max(8, titleW-2))),
-			m.theme.Cell(subW, sel, &subStyle).Render(truncate(it.subtitle, max(6, subW-1))),
+			m.theme.Cell(titleW, sel, nil).Render(truncate(it.title, max(6, titleW-2))),
+			m.theme.Cell(subW, sel, &subStyle).Render(truncate(it.subtitle, max(4, subW-1))),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')

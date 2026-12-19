@@ -15,7 +15,7 @@ import (
 )
 
 func (m Model) inputWidth() int {
-	return max(30, m.boxWidth(74)-10)
+	return max(24, m.boxWidth(74)-10)
 }
 
 func newTextInput(placeholder string, charLimit, width int, isDark bool) textinput.Model {
@@ -70,6 +70,7 @@ func (m Model) subjectSuggestion() string {
 }
 
 func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
+	now := m.now()
 	m.focusIndex = 0
 	m.editIsRemark = false
 	m.editRemarkResolved = false
@@ -102,10 +103,10 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 		weight.SetValue("1")
 		defaultQ := m.quarterFilter
 		if defaultQ == 0 {
-			defaultQ = domain.DefaultQuarter(time.Now())
+			defaultQ = domain.DefaultQuarter(now)
 		}
 		quarter.SetValue(strconv.Itoa(defaultQ))
-		dateIn.SetValue(time.Now().Format("2006-01-02"))
+		dateIn.SetValue(now.Format("2006-01-02"))
 		draftIn.SetValue(m.tr.NoWord)
 	}
 
@@ -122,7 +123,8 @@ func (m Model) openRemarkModal() (tea.Model, tea.Cmd) {
 	return res, cmd
 }
 
-// openRemarkEditModal opens the grade modal bound to an existing Remark entity.
+// openRemarkEditModal opens the grade modal bound to an existing Remark entity,
+// exposing the Resolved toggle in field 6 alongside Subject, Quarter, Date, and Text.
 func (m Model) openRemarkEditModal(existing *domain.Remark) (tea.Model, tea.Cmd) {
 	updated, cmd := m.openGradeModal(nil)
 	res := updated.(Model)
@@ -135,10 +137,17 @@ func (m Model) openRemarkEditModal(existing *domain.Remark) (tea.Model, tea.Cmd)
 	res.inputs[3].SetValue(strconv.Itoa(existing.Quarter))
 	res.inputs[4].SetValue(existing.Date.Format("2006-01-02"))
 	res.inputs[5].SetValue(existing.Text)
+	res.inputs[6].Placeholder = res.tr.PhRemarkResolved
+	if existing.Resolved {
+		res.inputs[6].SetValue(res.tr.YesWord)
+	} else {
+		res.inputs[6].SetValue(res.tr.NoWord)
+	}
 	return res, cmd
 }
 
 func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
+	now := m.now()
 	m.focusIndex = 0
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
@@ -160,7 +169,7 @@ func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
 	} else {
 		m.mode = modeAddHW
 		m.editID = 0
-		due.SetValue(time.Now().AddDate(0, 0, 1).Format("2006-01-02"))
+		due.SetValue(now.AddDate(0, 0, 1).Format("2006-01-02"))
 		prio.SetValue(m.tr.NoWord)
 	}
 
@@ -170,6 +179,7 @@ func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) openExamModal(existing *domain.Exam) (tea.Model, tea.Cmd) {
+	now := m.now()
 	m.focusIndex = 0
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
@@ -192,7 +202,7 @@ func (m Model) openExamModal(existing *domain.Exam) (tea.Model, tea.Cmd) {
 		m.mode = modeAddExam
 		m.editID = 0
 		kind.SetValue(m.tr.DefaultKind)
-		dateIn.SetValue(time.Now().AddDate(0, 0, 7).Format("2006-01-02"))
+		dateIn.SetValue(now.AddDate(0, 0, 7).Format("2006-01-02"))
 	}
 
 	cmd := subj.Focus()
@@ -312,14 +322,15 @@ func (m Model) openFilterModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) openExportModal() (tea.Model, tea.Cmd) {
+	now := m.now()
 	m.mode = modeExport
 	m.focusIndex = 0
 
 	f := newTextInput(m.tr.PhExport, 1024, m.inputWidth(), m.theme.IsDark)
 	if m.tab == tabSchedule || m.tab == tabExams {
-		f.SetValue(fmt.Sprintf("ediary_calendar_%s.ics", time.Now().Format("2006-01-02")))
+		f.SetValue(fmt.Sprintf("ediary_calendar_%s.ics", now.Format("2006-01-02")))
 	} else {
-		f.SetValue(fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05")))
+		f.SetValue(fmt.Sprintf("diary_export_%s.json", now.Format("2006-01-02_15-04-05")))
 	}
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
@@ -337,7 +348,22 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) isGradeModalRemark() bool {
-	return (m.mode == modeAddGrade || m.mode == modeEditGrade) && len(m.inputs) >= 6 && isRemarkInput(m.inputs[1].Value())
+	return (m.mode == modeAddGrade || m.mode == modeEditGrade) && len(m.inputs) >= 7 && isRemarkInput(m.inputs[1].Value())
+}
+
+// isGradeModalFieldHidden reports whether a grade-modal field should be hidden and skipped.
+// Weight (2) is always hidden for remarks; field 6 is hidden on quick-add remark and shown as Resolved on edit.
+func (m Model) isGradeModalFieldHidden(idx int) bool {
+	if !m.isGradeModalRemark() {
+		return false
+	}
+	if idx == 2 {
+		return true
+	}
+	if idx == 6 && m.mode == modeAddGrade {
+		return true
+	}
+	return false
 }
 
 func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -368,7 +394,10 @@ func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "tab", "down":
 		if len(m.inputs) > 1 {
 			next := (m.focusIndex + 1) % len(m.inputs)
-			if m.isGradeModalRemark() && (next == 2 || next == 6) {
+			for range len(m.inputs) {
+				if !m.isGradeModalFieldHidden(next) {
+					break
+				}
 				next = (next + 1) % len(m.inputs)
 			}
 			return m, m.focusField(next)
@@ -378,7 +407,10 @@ func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab", "up":
 		if len(m.inputs) > 1 {
 			prev := (m.focusIndex + len(m.inputs) - 1) % len(m.inputs)
-			if m.isGradeModalRemark() && (prev == 2 || prev == 6) {
+			for range len(m.inputs) {
+				if !m.isGradeModalFieldHidden(prev) {
+					break
+				}
 				prev = (prev + len(m.inputs) - 1) % len(m.inputs)
 			}
 			return m, m.focusField(prev)
@@ -386,17 +418,12 @@ func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
-		// When entering a remark (!), auto-skip Weight (2) and submit immediately after Comment (5).
-		if m.isGradeModalRemark() {
-			if m.focusIndex == 1 {
-				return m, m.focusField(3)
-			}
-			if m.focusIndex >= 5 {
-				return m.submitModal()
-			}
+		next := m.focusIndex + 1
+		for next < len(m.inputs) && m.isGradeModalFieldHidden(next) {
+			next++
 		}
-		if m.focusIndex < len(m.inputs)-1 {
-			return m, m.focusField(m.focusIndex + 1)
+		if next < len(m.inputs) {
+			return m, m.focusField(next)
 		}
 		return m.submitModal()
 
@@ -442,6 +469,7 @@ func isRemarkInput(s string) bool {
 }
 
 func (m Model) submitModal() (tea.Model, tea.Cmd) {
+	now := m.now()
 	switch m.mode {
 	case modeAddGrade, modeEditGrade:
 		subject := strings.TrimSpace(m.inputs[0].Value())
@@ -479,7 +507,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			return m, m.focusField(3)
 		}
 
-		gradeDate := time.Now()
+		gradeDate := now
 		if dateStr != "" {
 			parsed, err := time.ParseInLocation("2006-01-02", dateStr, time.Local)
 			if err != nil {
@@ -499,6 +527,9 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		case m.mode == modeEditGrade && m.editIsRemark && isRemark:
 			targetID = m.editID
 			resolved := m.editRemarkResolved
+			if rawRes := strings.TrimSpace(m.inputs[6].Value()); rawRes != "" {
+				resolved = parseYesNo(rawRes)
+			}
 			m.commitMutation(func() {
 				m.diary.UpdateRemarkByID(targetID, subject, quarter, comment, gradeDate, resolved)
 			}, m.tr.StatusRemarkUpdated)
@@ -510,9 +541,13 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			}, m.tr.StatusGradeUpdated)
 		case m.mode == modeEditGrade && !m.editIsRemark && isRemark:
 			oldID := m.editID
+			resolved := parseYesNo(m.inputs[6].Value())
 			m.commitMutation(func() {
 				m.diary.DeleteGradeByID(oldID)
 				targetID = m.diary.AddRemark(subject, quarter, comment, gradeDate)
+				if resolved {
+					m.diary.ToggleRemarkResolvedByID(targetID)
+				}
 			}, fmt.Sprintf(m.tr.StatusRemarkAdded, subject))
 		case m.mode == modeEditGrade:
 			targetID = m.editID
@@ -546,7 +581,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			return m, m.focusField(1)
 		}
 		if due == "" {
-			due = time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+			due = now.AddDate(0, 0, 1).Format("2006-01-02")
 		} else if _, err := time.Parse("2006-01-02", due); err != nil {
 			m.setStatus(m.tr.ErrDateFormat, true)
 			return m, m.focusField(2)
@@ -652,6 +687,9 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 		snap := m.diary.Clone()
 		deleted := m.diary.UpsertSubjectNote(m.noteSubject, teacher, notes, targetGrade)
+		if m.cache != nil {
+			m.cache.Invalidate()
+		}
 		m.clampCursors()
 		var okMsg string
 		if deleted {
@@ -673,6 +711,9 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		var count int
 		m.commitMutation(func() {
 			count = m.diary.RenameSubject(oldName, newName)
+			if m.focus.subject == oldName {
+				m.focus.subject = newName
+			}
 		}, fmt.Sprintf(m.tr.StatusSubjRenamed, oldName, newName, count))
 		m.mode = modeNormal
 
@@ -691,7 +732,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		}
 
 		m.commitMutation(func() {
-			m.diary.AddStudySession(subject, mins, notes, time.Now())
+			m.diary.AddStudySession(subject, mins, notes, now)
 		}, fmt.Sprintf(m.tr.StatusFocusLogged, mins, subject))
 		m.focus.sessionCursor = 0
 		m.mode = modeNormal
@@ -768,7 +809,11 @@ func (m Model) renderModal() string {
 		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft}
 	case modeEditGrade:
 		title = m.tr.ModalEditGrade
-		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft}
+		lastLabel := m.tr.LblDraft
+		if m.isGradeModalRemark() {
+			lastLabel = m.tr.LblRemarkResolved
+		}
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, lastLabel}
 	case modeAddHW:
 		title = m.tr.ModalAddHW
 		labels = []string{m.tr.LblSubject, m.tr.LblTask, m.tr.LblDueDate, m.tr.LblPriority}
@@ -816,11 +861,10 @@ func (m Model) renderModal() string {
 
 	subjIdx := m.subjectFieldIndex()
 	sugg := m.subjectSuggestion()
-	remarkMode := m.isGradeModalRemark()
 
 	for i, lbl := range labels {
-		if remarkMode && (i == 2 || i == 6) {
-			continue // hide irrelevant Weight and Draft fields when entering a remark (!)
+		if m.isGradeModalFieldHidden(i) {
+			continue
 		}
 		b.WriteString(m.theme.Muted.Render(lbl))
 		b.WriteByte('\n')

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,12 +15,13 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a normalized SQLite database using WAL mode
-// and explicit PRAGMA user_version schema migrations.
+// SQLiteStore persists diary data in a normalized SQLite database using WAL mode,
+// explicit PRAGMA user_version schema migrations, and incremental per-table Save diffs.
 type SQLiteStore struct {
 	db          *sql.DB
 	path        string
 	defaultLang string
+	lastSaved   *domain.Diary
 }
 
 func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
@@ -578,7 +580,9 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 			snap.FrozenAt = t
 		}
 		if subjectsJSON != "" {
-			_ = json.Unmarshal([]byte(subjectsJSON), &snap.Subjects)
+			if err := json.Unmarshal([]byte(subjectsJSON), &snap.Subjects); err != nil {
+				return nil, fmt.Errorf("decode quarter snapshot Q%d subjects: %w", snap.Quarter, err)
+			}
 		}
 		d.QuarterSnapshots = append(d.QuarterSnapshots, snap)
 	}
@@ -586,21 +590,19 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
+	beforeNorm := d.Clone()
 	d.Normalize()
+	if domain.DiffDiaries(beforeNorm, d).IsEmpty() {
+		s.lastSaved = d.Clone()
+	} else {
+		// Normalization repaired out-of-range fields; force a full sync on the next Save.
+		s.lastSaved = nil
+	}
 	return d, nil
 }
 
-func (s *SQLiteStore) Save(d *domain.Diary) error {
-	d.SchemaVersion = domain.CurrentSchemaVersion
-	d.UpdatedAt = time.Now()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	metaEntries := map[string]string{
+func buildMetaMap(d *domain.Diary) map[string]string {
+	return map[string]string{
 		"initialized":     "1",
 		"schema_version":  strconv.Itoa(domain.CurrentSchemaVersion),
 		"owner":           d.Owner,
@@ -619,13 +621,42 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		"next_exam_id":    strconv.Itoa(d.NextExamID),
 		"next_session_id": strconv.Itoa(d.NextSessionID),
 	}
+}
 
+func (s *SQLiteStore) Save(d *domain.Diary) error {
+	d.SchemaVersion = domain.CurrentSchemaVersion
+	d.UpdatedAt = time.Now()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if s.lastSaved == nil {
+		if err := s.saveFullTx(tx, d); err != nil {
+			return err
+		}
+	} else {
+		if err := s.saveIncrementalTx(tx, s.lastSaved, d); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.lastSaved = d.Clone()
+	return nil
+}
+
+func (s *SQLiteStore) saveFullTx(tx *sql.Tx, d *domain.Diary) error {
 	metaStmt, err := tx.Prepare(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
 	if err != nil {
 		return err
 	}
 	defer metaStmt.Close()
-	for k, v := range metaEntries {
+	for k, v := range buildMetaMap(d) {
 		if _, err := metaStmt.Exec(k, v); err != nil {
 			return err
 		}
@@ -637,99 +668,682 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	gStmt, err := tx.Prepare(`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, date) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
+	if err := syncGradesTx(tx, nil, d.Grades); err != nil {
 		return err
 	}
-	defer gStmt.Close()
-	for _, g := range d.Grades {
-		if _, err := gStmt.Exec(g.ID, g.Subject, g.Value, domain.NormalizeWeight(g.Weight), g.Quarter, g.Comment, boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano)); err != nil {
+	if err := syncRemarksTx(tx, nil, d.Remarks); err != nil {
+		return err
+	}
+	if err := syncHomeworksTx(tx, nil, d.Homeworks); err != nil {
+		return err
+	}
+	if err := syncScheduleTx(tx, nil, d.Schedule); err != nil {
+		return err
+	}
+	if err := syncExamsTx(tx, nil, d.Exams); err != nil {
+		return err
+	}
+	if err := syncNotesTx(tx, nil, d.Notes); err != nil {
+		return err
+	}
+	if err := syncStudySessionsTx(tx, nil, d.StudySessions); err != nil {
+		return err
+	}
+	return syncSnapshotsTx(tx, nil, d.QuarterSnapshots)
+}
+
+func (s *SQLiteStore) saveIncrementalTx(tx *sql.Tx, prev, cur *domain.Diary) error {
+	prevMeta := buildMetaMap(prev)
+	curMeta := buildMetaMap(cur)
+
+	var metaStmt *sql.Stmt
+	for k, v := range curMeta {
+		if prevMeta[k] == v {
+			continue
+		}
+		if metaStmt == nil {
+			var err error
+			metaStmt, err = tx.Prepare(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+			if err != nil {
+				return err
+			}
+			defer metaStmt.Close()
+		}
+		if _, err := metaStmt.Exec(k, v); err != nil {
 			return err
 		}
 	}
 
-	rStmt, err := tx.Prepare(`INSERT INTO remarks(id, subject, quarter, text, resolved, date) VALUES(?, ?, ?, ?, ?, ?)`)
-	if err != nil {
+	if err := syncGradesTx(tx, prev.Grades, cur.Grades); err != nil {
 		return err
 	}
-	defer rStmt.Close()
-	for _, r := range d.Remarks {
-		if _, err := rStmt.Exec(r.ID, r.Subject, r.Quarter, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano)); err != nil {
-			return err
+	if err := syncRemarksTx(tx, prev.Remarks, cur.Remarks); err != nil {
+		return err
+	}
+	if err := syncHomeworksTx(tx, prev.Homeworks, cur.Homeworks); err != nil {
+		return err
+	}
+	if err := syncScheduleTx(tx, prev.Schedule, cur.Schedule); err != nil {
+		return err
+	}
+	if err := syncExamsTx(tx, prev.Exams, cur.Exams); err != nil {
+		return err
+	}
+	if err := syncNotesTx(tx, prev.Notes, cur.Notes); err != nil {
+		return err
+	}
+	if err := syncStudySessionsTx(tx, prev.StudySessions, cur.StudySessions); err != nil {
+		return err
+	}
+	return syncSnapshotsTx(tx, prev.QuarterSnapshots, cur.QuarterSnapshots)
+}
+
+func gradeRowEqual(a, b domain.Grade) bool {
+	return a.ID == b.ID && a.Subject == b.Subject && a.Value == b.Value &&
+		domain.NormalizeWeight(a.Weight) == domain.NormalizeWeight(b.Weight) &&
+		a.Quarter == b.Quarter && a.Comment == b.Comment && a.Draft == b.Draft &&
+		a.Date.Equal(b.Date)
+}
+
+func syncGradesTx(tx *sql.Tx, prev, cur []domain.Grade) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !gradeRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
 		}
 	}
 
-	hStmt, err := tx.Prepare(`INSERT INTO homeworks(id, subject, task, due_date, priority, done, created) VALUES(?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	prevByID := make(map[int]domain.Grade, len(prev))
+	for _, g := range prev {
+		prevByID[g.ID] = g
 	}
-	defer hStmt.Close()
-	for _, h := range d.Homeworks {
-		if _, err := hStmt.Exec(h.ID, h.Subject, h.Task, h.DueDate, boolToInt(h.Priority), boolToInt(h.Done), h.Created.Format(time.RFC3339Nano)); err != nil {
-			return err
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, g := range cur {
+		curIDs[g.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, g := range prev {
+		if _, exists := curIDs[g.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM grades WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(g.ID); err != nil {
+				return err
+			}
 		}
 	}
 
-	lStmt, err := tx.Prepare(`INSERT INTO schedule(id, day, start_time, subject, room, week_parity) VALUES(?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer lStmt.Close()
-	for _, l := range d.Schedule {
-		if _, err := lStmt.Exec(l.ID, l.Day, l.StartTime, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity)); err != nil {
+	var upsertStmt *sql.Stmt
+	for _, g := range cur {
+		if old, exists := prevByID[g.ID]; exists && gradeRowEqual(old, g) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, date)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject = excluded.subject,
+					value   = excluded.value,
+					weight  = excluded.weight,
+					quarter = excluded.quarter,
+					comment = excluded.comment,
+					draft   = excluded.draft,
+					date    = excluded.date
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(g.ID, g.Subject, g.Value, domain.NormalizeWeight(g.Weight), g.Quarter, g.Comment, boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	eStmt, err := tx.Prepare(`INSERT INTO exams(id, subject, title, kind, date, room, notes, prepared, created) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer eStmt.Close()
-	for _, ex := range d.Exams {
-		if _, err := eStmt.Exec(ex.ID, ex.Subject, ex.Title, ex.Kind, ex.Date, ex.Room, ex.Notes, boolToInt(ex.Prepared), ex.Created.Format(time.RFC3339Nano)); err != nil {
-			return err
+func remarkRowEqual(a, b domain.Remark) bool {
+	return a.ID == b.ID && a.Subject == b.Subject && a.Quarter == b.Quarter &&
+		a.Text == b.Text && a.Resolved == b.Resolved && a.Date.Equal(b.Date)
+}
+
+func syncRemarksTx(tx *sql.Tx, prev, cur []domain.Remark) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !remarkRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
 		}
 	}
 
-	nStmt, err := tx.Prepare(`INSERT INTO subject_notes(subject, teacher, notes, target_grade, updated_at) VALUES(?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
+	prevByID := make(map[int]domain.Remark, len(prev))
+	for _, r := range prev {
+		prevByID[r.ID] = r
 	}
-	defer nStmt.Close()
-	for _, n := range d.Notes {
-		if _, err := nStmt.Exec(n.Subject, n.Teacher, n.Notes, n.TargetGrade, n.UpdatedAt.Format(time.RFC3339Nano)); err != nil {
-			return err
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, r := range cur {
+		curIDs[r.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, r := range prev {
+		if _, exists := curIDs[r.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM remarks WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(r.ID); err != nil {
+				return err
+			}
 		}
 	}
 
-	sStmt, err := tx.Prepare(`INSERT INTO study_sessions(id, subject, minutes, notes, target_kind, target_id, target_title, completed_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer sStmt.Close()
-	for _, sess := range d.StudySessions {
-		if _, err := sStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.TargetKind, sess.TargetID, sess.TargetTitle, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
+	var upsertStmt *sql.Stmt
+	for _, r := range cur {
+		if old, exists := prevByID[r.ID]; exists && remarkRowEqual(old, r) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO remarks(id, subject, quarter, text, resolved, date)
+				VALUES(?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject  = excluded.subject,
+					quarter  = excluded.quarter,
+					text     = excluded.text,
+					resolved = excluded.resolved,
+					date     = excluded.date
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(r.ID, r.Subject, r.Quarter, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	qStmt, err := tx.Prepare(`INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects) VALUES(?, ?, ?, ?)`)
-	if err != nil {
-		return err
+func homeworkRowEqual(a, b domain.Homework) bool {
+	return a.ID == b.ID && a.Subject == b.Subject && a.Task == b.Task &&
+		a.DueDate == b.DueDate && a.Priority == b.Priority && a.Done == b.Done &&
+		a.Created.Equal(b.Created)
+}
+
+func syncHomeworksTx(tx *sql.Tx, prev, cur []domain.Homework) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !homeworkRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
 	}
-	defer qStmt.Close()
-	for _, snap := range d.QuarterSnapshots {
+
+	prevByID := make(map[int]domain.Homework, len(prev))
+	for _, h := range prev {
+		prevByID[h.ID] = h
+	}
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, h := range cur {
+		curIDs[h.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, h := range prev {
+		if _, exists := curIDs[h.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM homeworks WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(h.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, h := range cur {
+		if old, exists := prevByID[h.ID]; exists && homeworkRowEqual(old, h) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO homeworks(id, subject, task, due_date, priority, done, created)
+				VALUES(?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject  = excluded.subject,
+					task     = excluded.task,
+					due_date = excluded.due_date,
+					priority = excluded.priority,
+					done     = excluded.done,
+					created  = excluded.created
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(h.ID, h.Subject, h.Task, h.DueDate, boolToInt(h.Priority), boolToInt(h.Done), h.Created.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func lessonRowEqual(a, b domain.Lesson) bool {
+	return a.ID == b.ID && a.Day == b.Day && a.StartTime == b.StartTime &&
+		a.Subject == b.Subject && a.Room == b.Room &&
+		domain.NormalizeWeekParity(a.WeekParity) == domain.NormalizeWeekParity(b.WeekParity)
+}
+
+func syncScheduleTx(tx *sql.Tx, prev, cur []domain.Lesson) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !lessonRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevByID := make(map[int]domain.Lesson, len(prev))
+	for _, l := range prev {
+		prevByID[l.ID] = l
+	}
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, l := range cur {
+		curIDs[l.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, l := range prev {
+		if _, exists := curIDs[l.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM schedule WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(l.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, l := range cur {
+		if old, exists := prevByID[l.ID]; exists && lessonRowEqual(old, l) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO schedule(id, day, start_time, subject, room, week_parity)
+				VALUES(?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					day         = excluded.day,
+					start_time  = excluded.start_time,
+					subject     = excluded.subject,
+					room        = excluded.room,
+					week_parity = excluded.week_parity
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(l.ID, l.Day, l.StartTime, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func examRowEqual(a, b domain.Exam) bool {
+	return a.ID == b.ID && a.Subject == b.Subject && a.Title == b.Title &&
+		a.Kind == b.Kind && a.Date == b.Date && a.Room == b.Room &&
+		a.Notes == b.Notes && a.Prepared == b.Prepared && a.Created.Equal(b.Created)
+}
+
+func syncExamsTx(tx *sql.Tx, prev, cur []domain.Exam) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !examRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevByID := make(map[int]domain.Exam, len(prev))
+	for _, ex := range prev {
+		prevByID[ex.ID] = ex
+	}
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, ex := range cur {
+		curIDs[ex.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, ex := range prev {
+		if _, exists := curIDs[ex.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM exams WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(ex.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, ex := range cur {
+		if old, exists := prevByID[ex.ID]; exists && examRowEqual(old, ex) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO exams(id, subject, title, kind, date, room, notes, prepared, created)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject  = excluded.subject,
+					title    = excluded.title,
+					kind     = excluded.kind,
+					date     = excluded.date,
+					room     = excluded.room,
+					notes    = excluded.notes,
+					prepared = excluded.prepared,
+					created  = excluded.created
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(ex.ID, ex.Subject, ex.Title, ex.Kind, ex.Date, ex.Room, ex.Notes, boolToInt(ex.Prepared), ex.Created.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func noteRowEqual(a, b domain.SubjectNote) bool {
+	return a.Subject == b.Subject && a.Teacher == b.Teacher &&
+		a.Notes == b.Notes && a.TargetGrade == b.TargetGrade && a.UpdatedAt.Equal(b.UpdatedAt)
+}
+
+func syncNotesTx(tx *sql.Tx, prev, cur []domain.SubjectNote) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !noteRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevBySubj := make(map[string]domain.SubjectNote, len(prev))
+	for _, n := range prev {
+		prevBySubj[n.Subject] = n
+	}
+	curSubjs := make(map[string]struct{}, len(cur))
+	for _, n := range cur {
+		curSubjs[n.Subject] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, n := range prev {
+		if _, exists := curSubjs[n.Subject]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM subject_notes WHERE subject = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(n.Subject); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, n := range cur {
+		if old, exists := prevBySubj[n.Subject]; exists && noteRowEqual(old, n) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO subject_notes(subject, teacher, notes, target_grade, updated_at)
+				VALUES(?, ?, ?, ?, ?)
+				ON CONFLICT(subject) DO UPDATE SET
+					teacher      = excluded.teacher,
+					notes        = excluded.notes,
+					target_grade = excluded.target_grade,
+					updated_at   = excluded.updated_at
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(n.Subject, n.Teacher, n.Notes, n.TargetGrade, n.UpdatedAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sessionRowEqual(a, b domain.StudySession) bool {
+	return a.ID == b.ID && a.Subject == b.Subject && a.Minutes == b.Minutes &&
+		a.Notes == b.Notes && a.TargetKind == b.TargetKind &&
+		a.TargetID == b.TargetID && a.TargetTitle == b.TargetTitle &&
+		a.CompletedAt.Equal(b.CompletedAt)
+}
+
+func syncStudySessionsTx(tx *sql.Tx, prev, cur []domain.StudySession) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !sessionRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevByID := make(map[int]domain.StudySession, len(prev))
+	for _, sess := range prev {
+		prevByID[sess.ID] = sess
+	}
+	curIDs := make(map[int]struct{}, len(cur))
+	for _, sess := range cur {
+		curIDs[sess.ID] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, sess := range prev {
+		if _, exists := curIDs[sess.ID]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM study_sessions WHERE id = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(sess.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, sess := range cur {
+		if old, exists := prevByID[sess.ID]; exists && sessionRowEqual(old, sess) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO study_sessions(id, subject, minutes, notes, target_kind, target_id, target_title, completed_at)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject      = excluded.subject,
+					minutes      = excluded.minutes,
+					notes        = excluded.notes,
+					target_kind  = excluded.target_kind,
+					target_id    = excluded.target_id,
+					target_title = excluded.target_title,
+					completed_at = excluded.completed_at
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.TargetKind, sess.TargetID, sess.TargetTitle, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func snapshotRowEqual(a, b domain.QuarterSnapshot) bool {
+	return a.Quarter == b.Quarter && a.OverallAvg == b.OverallAvg &&
+		a.FrozenAt.Equal(b.FrozenAt) && slices.Equal(a.Subjects, b.Subjects)
+}
+
+func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.QuarterSnapshot) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !snapshotRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevByQ := make(map[int]domain.QuarterSnapshot, len(prev))
+	for _, snap := range prev {
+		prevByQ[snap.Quarter] = snap
+	}
+	curQs := make(map[int]struct{}, len(cur))
+	for _, snap := range cur {
+		curQs[snap.Quarter] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, snap := range prev {
+		if _, exists := curQs[snap.Quarter]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM quarter_snapshots WHERE quarter = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(snap.Quarter); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, snap := range cur {
+		if old, exists := prevByQ[snap.Quarter]; exists && snapshotRowEqual(old, snap) {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects)
+				VALUES(?, ?, ?, ?)
+				ON CONFLICT(quarter) DO UPDATE SET
+					frozen_at   = excluded.frozen_at,
+					overall_avg = excluded.overall_avg,
+					subjects    = excluded.subjects
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
 		rawSubs, err := json.Marshal(snap.Subjects)
 		if err != nil {
 			return err
 		}
-		if _, err := qStmt.Exec(snap.Quarter, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubs)); err != nil {
+		if _, err := upsertStmt.Exec(snap.Quarter, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubs)); err != nil {
 			return err
 		}
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 func boolToInt(v bool) int {

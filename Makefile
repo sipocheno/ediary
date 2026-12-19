@@ -73,10 +73,10 @@ smoke: build ## Run headless CLI smoke test (grades, !, archive, summary, .zip, 
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	./$(BIN_DIR)/$(APP) -version; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quick-grade "Mathematics:5:1.5:Make Quiz"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quick-grade "Physics:!:Make test remark"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:Make Quiz 12:30"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Physics:!:Make test remark"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -freeze-quarter 1 || true; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -freeze-quarter 1; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/bundle.zip"; \

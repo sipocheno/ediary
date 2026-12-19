@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/lipgloss/v2"
 
@@ -12,12 +11,15 @@ import (
 )
 
 func truncate(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) <= maxRunes {
 		return s
 	}
-	if maxRunes <= 1 {
-		return string(r[:maxRunes])
+	if maxRunes == 1 {
+		return string(r[:1])
 	}
 	return string(r[:maxRunes-1]) + "…"
 }
@@ -69,10 +71,10 @@ func formatScenarioMix(sc domain.QuarterScenario) string {
 }
 
 func (m Model) renderDashboard() string {
-	now := time.Now()
-	dash := m.diary.Dashboard(m.quarterFilter, now, m.includeDrafts)
+	now := m.now()
+	dash := m.cachedDashboard(now)
 	totalW := m.boxWidth(104)
-	innerW := max(34, totalW-6)
+	innerW := max(20, totalW-6)
 
 	var top strings.Builder
 	top.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.DashTitle, m.diary.Owner, now.Format("2006-01-02")), innerW)))
@@ -117,7 +119,7 @@ func (m Model) renderDashboard() string {
 		}
 		barLen := 16
 		if m.isCompact() {
-			barLen = 12
+			barLen = 10
 		}
 		for val := 5; val >= minVal; val-- {
 			cnt := dash.Distribution[val]
@@ -134,13 +136,13 @@ func (m Model) renderDashboard() string {
 	left.WriteByte('\n')
 
 	if dash.DayIndex >= 0 {
-		left.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(
+		left.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(
 			m.tr.DashSchedule,
 			m.tr.Weekdays[dash.DayIndex],
 			m.tr.WeekParityShort[dash.WeekParity],
-		)))
+		), innerW)))
 	} else {
-		left.WriteString(m.theme.SectionTitle.Render(m.tr.DashScheduleSun))
+		left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.DashScheduleSun, innerW)))
 	}
 	left.WriteByte('\n')
 	if len(dash.TodayLessons) == 0 {
@@ -168,7 +170,7 @@ func (m Model) renderDashboard() string {
 	}
 	left.WriteByte('\n')
 
-	left.WriteString(m.theme.SectionTitle.Render(m.tr.DashDriftSec))
+	left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.DashDriftSec, innerW)))
 	left.WriteByte('\n')
 	if len(dash.DriftAlerts) == 0 {
 		left.WriteString(m.theme.StatusOK.Render(truncate(m.tr.DashNoDrift, innerW)))
@@ -246,7 +248,7 @@ func (m Model) renderDashboard() string {
 	}
 	right.WriteByte('\n')
 
-	right.WriteString(m.theme.SectionTitle.Render(m.tr.DashExams))
+	right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.DashExams, innerW)))
 	right.WriteByte('\n')
 	if len(dash.UpcomingExams) == 0 {
 		right.WriteString(m.theme.StatusOK.Render(m.tr.DashNoExams))
@@ -348,69 +350,51 @@ func (m Model) formatGradeEntryStyle(e domain.GradeListEntry, sel bool) (valLabe
 	return valLabel, comment, valStyle, textAccent
 }
 
+func (m Model) gradesColWidths() (compact bool, dateW, qW, subjW, gradeW, commW int) {
+	if !m.isCompact() {
+		return false, 11, 5, 20, 12, 36
+	}
+	avail := m.availableContentWidth()
+	if avail >= 56 {
+		return true, 11, 0, 16, 12, max(10, min(22, avail-41))
+	}
+	return true, 11, 0, 12, 9, max(8, avail-34)
+}
+
+func (m Model) gradesTableHeader() string {
+	compact, dateW, qW, subjW, gradeW, commW := m.gradesColWidths()
+	if compact {
+		header := lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(2).Render(""),
+			lipgloss.NewStyle().Width(dateW).Render(truncate(m.tr.ColDate, dateW-1)),
+			lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+			lipgloss.NewStyle().Width(gradeW).Render(truncate(m.tr.ColGrade, gradeW-1)),
+			lipgloss.NewStyle().Width(commW).Render(truncate(m.tr.ColComment, commW-1)),
+		)
+		return m.theme.TableHeader.Render(header)
+	}
+	header := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(dateW).Render(m.tr.ColDate),
+		lipgloss.NewStyle().Width(qW).Render(m.tr.ColQuarter),
+		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(gradeW).Render(m.tr.ColGrade),
+		lipgloss.NewStyle().Width(commW).Render(m.tr.ColComment),
+	)
+	return m.theme.TableHeader.Render(header)
+}
+
 func (m Model) renderGrades() string {
 	var b strings.Builder
 	entries := m.visibleGrades()
-	compact := m.isCompact()
-	maxLine := max(36, m.width-6)
+	compact, dateW, qW, subjW, gradeW, commW := m.gradesColWidths()
+	maxLine := m.availableContentWidth()
 
 	note := fmt.Sprintf(m.tr.SortPrefix, m.tr.SortLabels[m.sortMode], m.draftsStateLabel())
 	b.WriteString(m.theme.Muted.Render(truncate(note, maxLine)))
 	b.WriteString("\n\n")
 
-	if compact {
-		commW := max(12, min(22, maxLine-41))
-		header := lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(2).Render(""),
-			lipgloss.NewStyle().Width(11).Render(m.tr.ColDate),
-			lipgloss.NewStyle().Width(16).Render(m.tr.ColSubject),
-			lipgloss.NewStyle().Width(12).Render(m.tr.ColGrade),
-			lipgloss.NewStyle().Width(commW).Render(m.tr.ColComment),
-		)
-		b.WriteString(m.theme.TableHeader.Render(header))
-		b.WriteByte('\n')
-
-		if len(entries) == 0 {
-			b.WriteString(m.theme.Muted.Render(m.tr.NoGrades))
-			return b.String()
-		}
-
-		start, end := visibleWindow(len(entries), m.gradeCursor, m.gradesMaxRows())
-		for i := start; i < end; i++ {
-			e := entries[i]
-			sel := i == m.gradeCursor
-			prefix := "  "
-			if sel {
-				prefix = "▸ "
-			}
-			valLabel, comment, gStyle, textAccent := m.formatGradeEntryStyle(e, sel)
-			row := lipgloss.JoinHorizontal(lipgloss.Top,
-				m.theme.Cell(2, sel, textAccent).Render(prefix),
-				m.theme.Cell(11, sel, textAccent).Render(e.Date().Format("2006-01-02")),
-				m.theme.Cell(16, sel, textAccent).Render(truncate(e.Subject(), 14)),
-				m.theme.Cell(12, sel, &gStyle).Render(valLabel),
-				m.theme.Cell(commW, sel, textAccent).Render(truncate(comment, max(6, commW-2))),
-			)
-			b.WriteString(row)
-			b.WriteByte('\n')
-		}
-
-		if end < len(entries) || start > 0 {
-			b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(entries))))
-			b.WriteByte('\n')
-		}
-		return b.String()
-	}
-
-	header := lipgloss.JoinHorizontal(lipgloss.Top,
-		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(11).Render(m.tr.ColDate),
-		lipgloss.NewStyle().Width(5).Render(m.tr.ColQuarter),
-		lipgloss.NewStyle().Width(20).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(12).Render(m.tr.ColGrade),
-		lipgloss.NewStyle().Width(36).Render(m.tr.ColComment),
-	)
-	b.WriteString(m.theme.TableHeader.Render(header))
+	b.WriteString(m.gradesTableHeader())
 	b.WriteByte('\n')
 
 	if len(entries) == 0 {
@@ -427,13 +411,26 @@ func (m Model) renderGrades() string {
 			prefix = "▸ "
 		}
 		valLabel, comment, gStyle, textAccent := m.formatGradeEntryStyle(e, sel)
+		if compact {
+			row := lipgloss.JoinHorizontal(lipgloss.Top,
+				m.theme.Cell(2, sel, textAccent).Render(prefix),
+				m.theme.Cell(dateW, sel, textAccent).Render(e.Date().Format("2006-01-02")),
+				m.theme.Cell(subjW, sel, textAccent).Render(truncate(e.Subject(), max(4, subjW-2))),
+				m.theme.Cell(gradeW, sel, &gStyle).Render(truncate(valLabel, max(3, gradeW-1))),
+				m.theme.Cell(commW, sel, textAccent).Render(truncate(comment, max(4, commW-2))),
+			)
+			b.WriteString(row)
+			b.WriteByte('\n')
+			continue
+		}
+
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, textAccent).Render(prefix),
-			m.theme.Cell(11, sel, textAccent).Render(e.Date().Format("2006-01-02")),
-			m.theme.Cell(5, sel, textAccent).Render(fmt.Sprintf(m.tr.QuarterShortFmt, e.Quarter())),
-			m.theme.Cell(20, sel, textAccent).Render(truncate(e.Subject(), 18)),
-			m.theme.Cell(12, sel, &gStyle).Render(valLabel),
-			m.theme.Cell(36, sel, textAccent).Render(truncate(comment, 34)),
+			m.theme.Cell(dateW, sel, textAccent).Render(e.Date().Format("2006-01-02")),
+			m.theme.Cell(qW, sel, textAccent).Render(fmt.Sprintf(m.tr.QuarterShortFmt, e.Quarter())),
+			m.theme.Cell(subjW, sel, textAccent).Render(truncate(e.Subject(), subjW-2)),
+			m.theme.Cell(gradeW, sel, &gStyle).Render(valLabel),
+			m.theme.Cell(commW, sel, textAccent).Render(truncate(comment, commW-2)),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -446,12 +443,35 @@ func (m Model) renderGrades() string {
 	return b.String()
 }
 
+func (m Model) homeworkColWidths() (statusW, dueW, subjW, taskW int) {
+	if !m.isCompact() {
+		return 9, 15, 19, 44
+	}
+	avail := m.availableContentWidth()
+	if avail >= 56 {
+		return 7, 12, 14, max(12, min(32, avail-35))
+	}
+	return 6, 11, 11, max(10, avail-30)
+}
+
+func (m Model) homeworkTableHeader() string {
+	statusW, dueW, subjW, taskW := m.homeworkColWidths()
+	header := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(statusW).Render(truncate(m.tr.ColStatus, statusW-1)),
+		lipgloss.NewStyle().Width(dueW).Render(truncate(m.tr.ColDue, dueW-1)),
+		lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+		lipgloss.NewStyle().Width(taskW).Render(truncate(m.tr.ColTask, taskW-1)),
+	)
+	return m.theme.TableHeader.Render(header)
+}
+
 func (m Model) renderHomework() string {
 	var b strings.Builder
-	now := time.Now()
+	now := m.now()
 	hws := m.visibleHomeworks(now)
-	compact := m.isCompact()
-	maxLine := max(36, m.width-6)
+	statusW, dueW, subjW, taskW := m.homeworkColWidths()
+	maxLine := m.availableContentWidth()
 
 	filterNote := m.tr.HWAllNote
 	if m.hideDoneHW {
@@ -460,20 +480,7 @@ func (m Model) renderHomework() string {
 	b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	b.WriteString("\n\n")
 
-	statusW, dueW, subjW, taskW := 9, 15, 19, 44
-	if compact {
-		statusW, dueW, subjW = 7, 12, 14
-		taskW = max(16, min(32, maxLine-2-statusW-dueW-subjW))
-	}
-
-	header := lipgloss.JoinHorizontal(lipgloss.Top,
-		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(statusW).Render(m.tr.ColStatus),
-		lipgloss.NewStyle().Width(dueW).Render(m.tr.ColDue),
-		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(taskW).Render(m.tr.ColTask),
-	)
-	b.WriteString(m.theme.TableHeader.Render(header))
+	b.WriteString(m.homeworkTableHeader())
 	b.WriteByte('\n')
 
 	if len(hws) == 0 {
@@ -517,10 +524,10 @@ func (m Model) renderHomework() string {
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, textAccent).Render(prefix),
-			m.theme.Cell(statusW, sel, statusStyle).Render(statusMark),
-			m.theme.Cell(dueW, sel, &dueStyle).Render(truncate(dueText, dueW-1)),
-			m.theme.Cell(subjW, sel, textAccent).Render(truncate(h.Subject, subjW-2)),
-			m.theme.Cell(taskW, sel, textAccent).Render(truncate(taskDesc, taskW-2)),
+			m.theme.Cell(statusW, sel, statusStyle).Render(truncate(statusMark, max(3, statusW-1))),
+			m.theme.Cell(dueW, sel, &dueStyle).Render(truncate(dueText, max(4, dueW-1))),
+			m.theme.Cell(subjW, sel, textAccent).Render(truncate(h.Subject, max(4, subjW-2))),
+			m.theme.Cell(taskW, sel, textAccent).Render(truncate(taskDesc, max(4, taskW-2))),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -528,12 +535,47 @@ func (m Model) renderHomework() string {
 	return b.String()
 }
 
+func (m Model) examsColWidths() (compact bool, readyW, leftW, dateW, kindW, subjW, descW int) {
+	if !m.isCompact() {
+		return false, 6, 15, 11, 13, 17, 32
+	}
+	avail := m.availableContentWidth()
+	if avail >= 56 {
+		return true, 5, 12, 0, 0, 14, max(12, min(28, avail-33))
+	}
+	return true, 5, 10, 0, 0, 11, max(10, avail-28)
+}
+
+func (m Model) examsTableHeader() string {
+	compact, readyW, leftW, dateW, kindW, subjW, descW := m.examsColWidths()
+	if compact {
+		header := lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(2).Render(""),
+			lipgloss.NewStyle().Width(readyW).Render(truncate(m.tr.ColReady, readyW-1)),
+			lipgloss.NewStyle().Width(leftW).Render(truncate(m.tr.ColLeft, leftW-1)),
+			lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+			lipgloss.NewStyle().Width(descW).Render(truncate(m.tr.ColTitleNotes, descW-1)),
+		)
+		return m.theme.TableHeader.Render(header)
+	}
+	header := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(readyW).Render(m.tr.ColReady),
+		lipgloss.NewStyle().Width(leftW).Render(m.tr.ColLeft),
+		lipgloss.NewStyle().Width(dateW).Render(m.tr.ColDate),
+		lipgloss.NewStyle().Width(kindW).Render(m.tr.ColType),
+		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(descW).Render(m.tr.ColTitleNotes),
+	)
+	return m.theme.TableHeader.Render(header)
+}
+
 func (m Model) renderExams() string {
 	var b strings.Builder
-	now := time.Now()
+	now := m.now()
 	exams := m.visibleExams(now)
-	compact := m.isCompact()
-	maxLine := max(36, m.width-6)
+	compact, readyW, leftW, dateW, kindW, subjW, descW := m.examsColWidths()
+	maxLine := m.availableContentWidth()
 
 	filterNote := m.tr.ExamsUpNote
 	if !m.hidePastExams {
@@ -542,83 +584,7 @@ func (m Model) renderExams() string {
 	b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	b.WriteString("\n\n")
 
-	if compact {
-		descW := max(16, min(28, maxLine-33))
-		header := lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(2).Render(""),
-			lipgloss.NewStyle().Width(5).Render(m.tr.ColReady),
-			lipgloss.NewStyle().Width(12).Render(m.tr.ColLeft),
-			lipgloss.NewStyle().Width(14).Render(m.tr.ColSubject),
-			lipgloss.NewStyle().Width(descW).Render(m.tr.ColTitleNotes),
-		)
-		b.WriteString(m.theme.TableHeader.Render(header))
-		b.WriteByte('\n')
-
-		if len(exams) == 0 {
-			b.WriteString(m.theme.Muted.Render(m.tr.NoExams))
-			return b.String()
-		}
-
-		start, end := visibleWindow(len(exams), m.examCursor, m.examsMaxRows())
-		for i := start; i < end; i++ {
-			ex := exams[i]
-			sel := i == m.examCursor
-			prefix := "  "
-			if sel {
-				prefix = "▸ "
-			}
-
-			days, ok := domain.DaysUntilDue(ex.Date, now)
-			isPast := ok && days < 0
-
-			prepMark := "[ ]"
-			var prepStyle *lipgloss.Style
-			if ex.Prepared {
-				prepMark = "[✓]"
-				st := m.theme.StatusOK
-				prepStyle = &st
-			}
-
-			cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
-			var textAccent *lipgloss.Style
-			if isPast && !sel {
-				st := m.theme.Muted
-				textAccent = &st
-			}
-
-			desc := ex.Title
-			if mins := m.diary.StudyMinutesForTarget(domain.TargetKindExam, ex.ID); mins > 0 {
-				desc = fmt.Sprintf("%s [⏱ %s]", desc, m.tr.FormatDuration(mins))
-			}
-
-			row := lipgloss.JoinHorizontal(lipgloss.Top,
-				m.theme.Cell(2, sel, textAccent).Render(prefix),
-				m.theme.Cell(5, sel, prepStyle).Render(prepMark),
-				m.theme.Cell(12, sel, &cdStyle).Render(truncate(cdText, 11)),
-				m.theme.Cell(14, sel, textAccent).Render(truncate(ex.Subject, 12)),
-				m.theme.Cell(descW, sel, textAccent).Render(truncate(desc, max(8, descW-2))),
-			)
-			b.WriteString(row)
-			b.WriteByte('\n')
-		}
-
-		if end < len(exams) || start > 0 {
-			b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(exams))))
-			b.WriteByte('\n')
-		}
-		return b.String()
-	}
-
-	header := lipgloss.JoinHorizontal(lipgloss.Top,
-		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(6).Render(m.tr.ColReady),
-		lipgloss.NewStyle().Width(15).Render(m.tr.ColLeft),
-		lipgloss.NewStyle().Width(11).Render(m.tr.ColDate),
-		lipgloss.NewStyle().Width(13).Render(m.tr.ColType),
-		lipgloss.NewStyle().Width(17).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(32).Render(m.tr.ColTitleNotes),
-	)
-	b.WriteString(m.theme.TableHeader.Render(header))
+	b.WriteString(m.examsTableHeader())
 	b.WriteByte('\n')
 
 	if len(exams) == 0 {
@@ -654,21 +620,34 @@ func (m Model) renderExams() string {
 		}
 
 		desc := ex.Title
-		if ex.Notes != "" {
+		if !compact && ex.Notes != "" {
 			desc = fmt.Sprintf("%s (%s)", ex.Title, ex.Notes)
 		}
 		if mins := m.diary.StudyMinutesForTarget(domain.TargetKindExam, ex.ID); mins > 0 {
 			desc = fmt.Sprintf("%s [⏱ %s]", desc, m.tr.FormatDuration(mins))
 		}
 
+		if compact {
+			row := lipgloss.JoinHorizontal(lipgloss.Top,
+				m.theme.Cell(2, sel, textAccent).Render(prefix),
+				m.theme.Cell(readyW, sel, prepStyle).Render(prepMark),
+				m.theme.Cell(leftW, sel, &cdStyle).Render(truncate(cdText, max(4, leftW-1))),
+				m.theme.Cell(subjW, sel, textAccent).Render(truncate(ex.Subject, max(4, subjW-2))),
+				m.theme.Cell(descW, sel, textAccent).Render(truncate(desc, max(4, descW-2))),
+			)
+			b.WriteString(row)
+			b.WriteByte('\n')
+			continue
+		}
+
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, textAccent).Render(prefix),
-			m.theme.Cell(6, sel, prepStyle).Render(prepMark),
-			m.theme.Cell(15, sel, &cdStyle).Render(cdText),
-			m.theme.Cell(11, sel, textAccent).Render(ex.Date),
-			m.theme.Cell(13, sel, textAccent).Render(truncate(ex.Kind, 11)),
-			m.theme.Cell(17, sel, textAccent).Render(truncate(ex.Subject, 15)),
-			m.theme.Cell(32, sel, textAccent).Render(truncate(desc, 30)),
+			m.theme.Cell(readyW, sel, prepStyle).Render(prepMark),
+			m.theme.Cell(leftW, sel, &cdStyle).Render(cdText),
+			m.theme.Cell(dateW, sel, textAccent).Render(ex.Date),
+			m.theme.Cell(kindW, sel, textAccent).Render(truncate(ex.Kind, kindW-2)),
+			m.theme.Cell(subjW, sel, textAccent).Render(truncate(ex.Subject, subjW-2)),
+			m.theme.Cell(descW, sel, textAccent).Render(truncate(desc, descW-2)),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -693,16 +672,55 @@ func (m Model) formatCompactTarget(req domain.TargetRequirement) (string, *lipgl
 	return "—", &st
 }
 
+func (m Model) statsColWidths() (compact bool, subjW, avgW, finalW, driftW, to5W, trendW int) {
+	if !m.isCompact() {
+		return false, 17, 7, 6, 7, 9, 10
+	}
+	if m.availableContentWidth() >= 59 {
+		return true, 17, 7, 6, 7, 10, 10
+	}
+	return true, 12, 6, 5, 6, 8, 7
+}
+
+func (m Model) statsTableHeader() string {
+	compact, subjW, avgW, finalW, driftW, to5W, trendW := m.statsColWidths()
+	if compact {
+		header := lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(2).Render(""),
+			lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+			lipgloss.NewStyle().Width(avgW).Render(truncate(m.tr.ColAvg, avgW-1)),
+			lipgloss.NewStyle().Width(finalW).Render(truncate(m.tr.ColFinal, finalW-1)),
+			lipgloss.NewStyle().Width(driftW).Render(truncate(m.tr.ColDrift, driftW-1)),
+			lipgloss.NewStyle().Width(to5W).Render(truncate(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5), to5W-1)),
+			lipgloss.NewStyle().Width(trendW).Render(truncate(m.tr.ColTrend, trendW-1)),
+		)
+		return m.theme.TableHeader.Render(header)
+	}
+	header := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(avgW).Render(m.tr.ColAvg),
+		lipgloss.NewStyle().Width(finalW).Render(m.tr.ColFinal),
+		lipgloss.NewStyle().Width(driftW).Render(m.tr.ColDrift),
+		lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold3)),
+		lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold4)),
+		lipgloss.NewStyle().Width(to5W).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5)),
+		lipgloss.NewStyle().Width(trendW).Render(m.tr.ColTrend),
+		lipgloss.NewStyle().Width(14).Render(m.tr.ColProgress),
+	)
+	return m.theme.TableHeader.Render(header)
+}
+
 func (m Model) renderStats() string {
 	if m.statsMatrix {
 		return m.renderStatsMatrix()
 	}
 
 	var b strings.Builder
-	now := time.Now()
+	now := m.now()
 	stats := m.visibleSubjectStats(now)
-	compact := m.isCompact()
-	maxLine := max(36, m.width-6)
+	compact, subjW, avgW, finalW, driftW, to5W, trendW := m.statsColWidths()
+	maxLine := m.availableContentWidth()
 
 	totalGrades := 0
 	for _, s := range stats {
@@ -712,7 +730,7 @@ func (m Model) renderStats() string {
 	summary := fmt.Sprintf(
 		m.tr.StatsSummaryFmt,
 		m.tr.QuarterLabel(m.quarterFilter), totalGrades,
-		m.diary.OverallAverage(m.quarterFilter, m.includeDrafts),
+		m.cachedOverallAverage(),
 		m.draftsStateLabel(),
 	)
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, maxLine)))
@@ -723,32 +741,7 @@ func (m Model) renderStats() string {
 		return b.String()
 	}
 
-	if compact {
-		header := lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(2).Render(""),
-			lipgloss.NewStyle().Width(17).Render(m.tr.ColSubject),
-			lipgloss.NewStyle().Width(7).Render(m.tr.ColAvg),
-			lipgloss.NewStyle().Width(6).Render(m.tr.ColFinal),
-			lipgloss.NewStyle().Width(7).Render(m.tr.ColDrift),
-			lipgloss.NewStyle().Width(10).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5)),
-			lipgloss.NewStyle().Width(10).Render(m.tr.ColTrend),
-		)
-		b.WriteString(m.theme.TableHeader.Render(header))
-	} else {
-		header := lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(2).Render(""),
-			lipgloss.NewStyle().Width(17).Render(m.tr.ColSubject),
-			lipgloss.NewStyle().Width(7).Render(m.tr.ColAvg),
-			lipgloss.NewStyle().Width(6).Render(m.tr.ColFinal),
-			lipgloss.NewStyle().Width(7).Render(m.tr.ColDrift),
-			lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold3)),
-			lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold4)),
-			lipgloss.NewStyle().Width(9).Render(fmt.Sprintf(m.tr.ColToFmt, m.diary.Settings.Threshold5)),
-			lipgloss.NewStyle().Width(10).Render(m.tr.ColTrend),
-			lipgloss.NewStyle().Width(14).Render(m.tr.ColProgress),
-		)
-		b.WriteString(m.theme.TableHeader.Render(header))
-	}
+	b.WriteString(m.statsTableHeader())
 	b.WriteByte('\n')
 
 	start, end := visibleWindow(len(stats), m.statCursor, m.statsMaxRows())
@@ -781,12 +774,12 @@ func (m Model) renderStats() string {
 		if compact {
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
-				m.theme.Cell(17, sel, nil).Render(truncate(s.Subject, 15)),
-				m.theme.Cell(7, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
-				m.theme.Cell(6, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
-				m.theme.Cell(7, sel, &driftStyle).Render(driftText),
-				m.theme.Cell(10, sel, t5Style).Render(t5Text),
-				m.theme.Cell(10, sel, &qStyle).Render(Sparkline(s.Trend)),
+				m.theme.Cell(subjW, sel, nil).Render(truncate(s.Subject, max(4, subjW-2))),
+				m.theme.Cell(avgW, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
+				m.theme.Cell(finalW, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
+				m.theme.Cell(driftW, sel, &driftStyle).Render(truncate(driftText, max(3, driftW-1))),
+				m.theme.Cell(to5W, sel, t5Style).Render(truncate(t5Text, max(4, to5W-1))),
+				m.theme.Cell(trendW, sel, &qStyle).Render(truncate(Sparkline(s.Trend), max(4, trendW-1))),
 			)
 			b.WriteString(row)
 			b.WriteByte('\n')
@@ -801,14 +794,14 @@ func (m Model) renderStats() string {
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(17, sel, nil).Render(truncate(s.Subject, 15)),
-			m.theme.Cell(7, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
-			m.theme.Cell(6, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
-			m.theme.Cell(7, sel, &driftStyle).Render(driftText),
+			m.theme.Cell(subjW, sel, nil).Render(truncate(s.Subject, subjW-2)),
+			m.theme.Cell(avgW, sel, nil).Render(fmt.Sprintf("%.2f", s.Average)),
+			m.theme.Cell(finalW, sel, &qStyle).Render(fmt.Sprintf("«%d»", s.QuarterGrade)),
+			m.theme.Cell(driftW, sel, &driftStyle).Render(driftText),
 			m.theme.Cell(9, sel, t3Style).Render(t3Text),
 			m.theme.Cell(9, sel, t4Style).Render(t4Text),
-			m.theme.Cell(9, sel, t5Style).Render(t5Text),
-			m.theme.Cell(10, sel, &qStyle).Render(Sparkline(s.Trend)),
+			m.theme.Cell(to5W, sel, t5Style).Render(t5Text),
+			m.theme.Cell(trendW, sel, &qStyle).Render(Sparkline(s.Trend)),
 			m.theme.Cell(14, sel, &qStyle).Render(bar),
 		)
 		b.WriteString(row)
@@ -872,11 +865,39 @@ func (m Model) renderStats() string {
 	return b.String()
 }
 
+func (m Model) statsMatrixColWidths() (compact bool, subjW, qW, yrW, annW, goalW int) {
+	if !m.isCompact() {
+		return false, 20, 12, 9, 7, 9
+	}
+	if m.availableContentWidth() >= 61 {
+		return true, 15, 6, 7, 6, 7
+	}
+	return true, 11, 5, 6, 5, 0
+}
+
+func (m Model) statsMatrixTableHeader() string {
+	_, subjW, qW, yrW, annW, goalW := m.statsMatrixColWidths()
+	cols := []string{
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 1)),
+		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 2)),
+		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 3)),
+		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 4)),
+		lipgloss.NewStyle().Width(yrW).Render(truncate(m.tr.ColYearAvg, yrW-1)),
+		lipgloss.NewStyle().Width(annW).Render(truncate(m.tr.ColAnnual, annW-1)),
+	}
+	if goalW > 0 {
+		cols = append(cols, lipgloss.NewStyle().Width(goalW).Render(truncate(m.tr.ColTarget, goalW-1)))
+	}
+	return m.theme.TableHeader.Render(lipgloss.JoinHorizontal(lipgloss.Top, cols...))
+}
+
 func (m Model) renderStatsMatrix() string {
 	var b strings.Builder
 	rows := m.visibleAnnualMatrix()
-	compact := m.isCompact()
-	maxLine := max(36, m.width-6)
+	compact, subjW, qW, yrW, annW, goalW := m.statsMatrixColWidths()
+	maxLine := m.availableContentWidth()
 
 	annualSum, annualCnt := 0, 0
 	for _, r := range rows {
@@ -899,23 +920,7 @@ func (m Model) renderStatsMatrix() string {
 		return b.String()
 	}
 
-	subjW, qW, yrW, annW, goalW := 20, 12, 9, 7, 9
-	if compact {
-		subjW, qW, yrW, annW, goalW = 15, 6, 7, 6, 7
-	}
-
-	header := lipgloss.JoinHorizontal(lipgloss.Top,
-		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 1)),
-		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 2)),
-		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 3)),
-		lipgloss.NewStyle().Width(qW).Render(fmt.Sprintf(m.tr.QuarterShortFmt, 4)),
-		lipgloss.NewStyle().Width(yrW).Render(m.tr.ColYearAvg),
-		lipgloss.NewStyle().Width(annW).Render(m.tr.ColAnnual),
-		lipgloss.NewStyle().Width(goalW).Render(m.tr.ColTarget),
-	)
-	b.WriteString(m.theme.TableHeader.Render(header))
+	b.WriteString(m.statsMatrixTableHeader())
 	b.WriteByte('\n')
 
 	start, end := visibleWindow(len(rows), m.statCursor, m.statsMaxRows())
@@ -948,30 +953,32 @@ func (m Model) renderStatsMatrix() string {
 		}
 
 		annStyle := m.theme.GradeStyle(r.AnnualGrade)
-		goalText := "—"
-		goalAccent := m.theme.Muted
-		if r.PersonalGoal >= 3 {
-			if r.AnnualGrade >= r.PersonalGoal {
-				goalText = fmt.Sprintf("★«%d»", r.PersonalGoal)
-				goalAccent = m.theme.StatusOK
-			} else {
-				goalText = fmt.Sprintf("→«%d»", r.PersonalGoal)
-				goalAccent = m.theme.Soon
-			}
-		}
-
-		row := lipgloss.JoinHorizontal(lipgloss.Top,
+		cols := []string{
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(subjW, sel, nil).Render(truncate(r.Subject, subjW-2)),
+			m.theme.Cell(subjW, sel, nil).Render(truncate(r.Subject, max(4, subjW-2))),
 			qCells[0],
 			qCells[1],
 			qCells[2],
 			qCells[3],
 			m.theme.Cell(yrW, sel, nil).Render(fmt.Sprintf("%.2f", r.YearWeighted)),
 			m.theme.Cell(annW, sel, &annStyle).Render(fmt.Sprintf("«%d»", r.AnnualGrade)),
-			m.theme.Cell(goalW, sel, &goalAccent).Render(goalText),
-		)
-		b.WriteString(row)
+		}
+		if goalW > 0 {
+			goalText := "—"
+			goalAccent := m.theme.Muted
+			if r.PersonalGoal >= 3 {
+				if r.AnnualGrade >= r.PersonalGoal {
+					goalText = fmt.Sprintf("★«%d»", r.PersonalGoal)
+					goalAccent = m.theme.StatusOK
+				} else {
+					goalText = fmt.Sprintf("→«%d»", r.PersonalGoal)
+					goalAccent = m.theme.Soon
+				}
+			}
+			cols = append(cols, m.theme.Cell(goalW, sel, &goalAccent).Render(goalText))
+		}
+
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, cols...))
 		b.WriteByte('\n')
 	}
 
@@ -986,7 +993,8 @@ func (m Model) renderStatsMatrix() string {
 }
 
 func (m Model) renderCalculator() string {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
+	now := m.now()
+	stats := m.calcSubjectStats(now)
 	if len(stats) == 0 {
 		return ""
 	}
@@ -1011,7 +1019,7 @@ func (m Model) renderCalculator() string {
 	}
 
 	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
-		m.theme.SectionTitle.Render(truncate(title, max(24, m.boxWidth(92)-30))),
+		m.theme.SectionTitle.Render(truncate(title, max(18, m.boxWidth(92)-30))),
 		"  ",
 		modeWhatIf,
 		" ",
@@ -1141,74 +1149,56 @@ func (m Model) renderCalculator() string {
 	return m.theme.Modal.Width(m.boxWidth(92)).Render(strings.TrimRight(b.String(), "\n"))
 }
 
-func (m Model) renderSchedule() string {
-	var b strings.Builder
-
-	b.WriteString(m.tr.DayPrefix)
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, m.renderedScheduleDays()...))
-	b.WriteString("  ")
-	weekLabel := m.tr.WeekParityLabels[m.scheduleWeek]
-	if m.isCompact() {
-		weekLabel = m.tr.WeekParityShort[m.scheduleWeek]
+func (m Model) scheduleColWidths() (compact bool, numW, timeW, weekW, subjW, roomW int) {
+	if !m.isCompact() {
+		return false, 5, 10, 8, 28, 12
 	}
-	b.WriteString(m.theme.SimBadge.Render(fmt.Sprintf(m.tr.WeekFilterFmt, weekLabel)))
-	b.WriteString("\n\n")
+	avail := m.availableContentWidth()
+	return true, 4, 7, 0, max(14, min(24, avail-21)), 8
+}
 
-	lessons := m.visibleLessons()
-
-	if m.isCompact() {
-		numW, timeW, subjW, roomW := 4, 8, 22, 10
+func (m Model) scheduleTableHeader() string {
+	compact, numW, timeW, weekW, subjW, roomW := m.scheduleColWidths()
+	if compact {
 		header := lipgloss.JoinHorizontal(lipgloss.Top,
 			lipgloss.NewStyle().Width(2).Render(""),
 			lipgloss.NewStyle().Width(numW).Render(m.tr.ColNum),
-			lipgloss.NewStyle().Width(timeW).Render(m.tr.ColTime),
-			lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
-			lipgloss.NewStyle().Width(roomW).Render(m.tr.ColRoom),
+			lipgloss.NewStyle().Width(timeW).Render(truncate(m.tr.ColTime, timeW-1)),
+			lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.ColSubject, subjW-1)),
+			lipgloss.NewStyle().Width(roomW).Render(truncate(m.tr.ColRoom, roomW-1)),
 		)
-		b.WriteString(m.theme.TableHeader.Render(header))
-		b.WriteByte('\n')
-
-		if len(lessons) == 0 {
-			b.WriteString(m.theme.Muted.Render(m.tr.NoLessons))
-			return b.String()
-		}
-
-		for i, l := range lessons {
-			sel := i == m.lessonCursor
-			prefix := "  "
-			if sel {
-				prefix = "▸ "
-			}
-			room := l.Room
-			if room == "" {
-				room = "—"
-			}
-			subjText := l.Subject
-			if l.WeekParity != domain.WeekAll {
-				subjText = fmt.Sprintf("%s [%s]", l.Subject, m.tr.WeekParityShort[l.WeekParity])
-			}
-			row := lipgloss.JoinHorizontal(lipgloss.Top,
-				m.theme.Cell(2, sel, nil).Render(prefix),
-				m.theme.Cell(numW, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
-				m.theme.Cell(timeW, sel, nil).Render(l.StartTime),
-				m.theme.Cell(subjW, sel, nil).Render(truncate(subjText, subjW-2)),
-				m.theme.Cell(roomW, sel, nil).Render(truncate(room, roomW-2)),
-			)
-			b.WriteString(row)
-			b.WriteByte('\n')
-		}
-		return b.String()
+		return m.theme.TableHeader.Render(header)
 	}
-
 	header := lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(5).Render(m.tr.ColNum),
-		lipgloss.NewStyle().Width(10).Render(m.tr.ColTime),
-		lipgloss.NewStyle().Width(8).Render(m.tr.ColWeek),
-		lipgloss.NewStyle().Width(28).Render(m.tr.ColSubject),
-		lipgloss.NewStyle().Width(12).Render(m.tr.ColRoom),
+		lipgloss.NewStyle().Width(numW).Render(m.tr.ColNum),
+		lipgloss.NewStyle().Width(timeW).Render(m.tr.ColTime),
+		lipgloss.NewStyle().Width(weekW).Render(m.tr.ColWeek),
+		lipgloss.NewStyle().Width(subjW).Render(m.tr.ColSubject),
+		lipgloss.NewStyle().Width(roomW).Render(m.tr.ColRoom),
 	)
-	b.WriteString(m.theme.TableHeader.Render(header))
+	return m.theme.TableHeader.Render(header)
+}
+
+func (m Model) renderSchedule() string {
+	var b strings.Builder
+
+	for i, row := range m.renderedScheduleBarRows() {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		texts := make([]string, len(row))
+		for j, seg := range row {
+			texts[j] = seg.text
+		}
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, texts...))
+	}
+	b.WriteString("\n\n")
+
+	lessons := m.visibleLessons()
+	compact, numW, timeW, weekW, subjW, roomW := m.scheduleColWidths()
+
+	b.WriteString(m.scheduleTableHeader())
 	b.WriteByte('\n')
 
 	if len(lessons) == 0 {
@@ -1226,6 +1216,23 @@ func (m Model) renderSchedule() string {
 		if room == "" {
 			room = "—"
 		}
+		if compact {
+			subjText := l.Subject
+			if l.WeekParity != domain.WeekAll {
+				subjText = fmt.Sprintf("%s [%s]", l.Subject, m.tr.WeekParityShort[l.WeekParity])
+			}
+			row := lipgloss.JoinHorizontal(lipgloss.Top,
+				m.theme.Cell(2, sel, nil).Render(prefix),
+				m.theme.Cell(numW, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
+				m.theme.Cell(timeW, sel, nil).Render(l.StartTime),
+				m.theme.Cell(subjW, sel, nil).Render(truncate(subjText, max(4, subjW-2))),
+				m.theme.Cell(roomW, sel, nil).Render(truncate(room, max(3, roomW-2))),
+			)
+			b.WriteString(row)
+			b.WriteByte('\n')
+			continue
+		}
+
 		weekText := "—"
 		weekStyle := m.theme.Muted
 		if l.WeekParity != domain.WeekAll {
@@ -1234,11 +1241,11 @@ func (m Model) renderSchedule() string {
 		}
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(5, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
-			m.theme.Cell(10, sel, nil).Render(l.StartTime),
-			m.theme.Cell(8, sel, &weekStyle).Render(weekText),
-			m.theme.Cell(28, sel, nil).Render(truncate(l.Subject, 26)),
-			m.theme.Cell(12, sel, nil).Render(truncate(room, 10)),
+			m.theme.Cell(numW, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
+			m.theme.Cell(timeW, sel, nil).Render(l.StartTime),
+			m.theme.Cell(weekW, sel, &weekStyle).Render(weekText),
+			m.theme.Cell(subjW, sel, nil).Render(truncate(l.Subject, subjW-2)),
+			m.theme.Cell(roomW, sel, nil).Render(truncate(room, roomW-2)),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')
@@ -1248,7 +1255,7 @@ func (m Model) renderSchedule() string {
 
 func (m Model) renderSettings() string {
 	var b strings.Builder
-	study := m.diary.StudyAnalytics(time.Now())
+	study := m.cachedStudyAnalytics(m.now())
 
 	notifyLabel := m.tr.NoWord
 	if m.diary.Settings.NotificationsEnabled() && m.notifyFn != nil {

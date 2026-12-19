@@ -48,8 +48,9 @@ type focusState struct {
 	running          bool
 	remaining        time.Duration
 	total            time.Duration
+	deadline         time.Time
 	tickID           int
-	subjectIdx       int
+	subject          string // "" = General Study (name-based so RenameSubject never shifts selection)
 	sessionCursor    int
 	heatmapBySubject bool
 	targetKind       string
@@ -78,6 +79,7 @@ func (f focusState) formatClock() string {
 
 func (f *focusState) resetPhase() {
 	f.running = false
+	f.deadline = time.Time{}
 	f.tickID++
 	p := f.currentPreset()
 	if f.onBreak {
@@ -103,27 +105,55 @@ func (m Model) focusSubjectOptions() []string {
 }
 
 func (m Model) currentFocusSubject() string {
-	opts := m.focusSubjectOptions()
-	if m.focus.subjectIdx < 0 || m.focus.subjectIdx >= len(opts) {
-		return opts[0]
+	if m.focus.subject == "" {
+		return m.tr.FocusGeneralSubj
 	}
-	return opts[m.focus.subjectIdx]
+	return m.focus.subject
 }
 
 func (m *Model) setFocusSubjectByName(subject string) {
-	opts := m.focusSubjectOptions()
-	for i, s := range opts {
+	subject = strings.TrimSpace(subject)
+	if subject == "" || subject == m.tr.FocusGeneralSubj {
+		m.focus.subject = ""
+		return
+	}
+	for _, s := range m.diary.UniqueSubjects() {
 		if s == subject {
-			m.focus.subjectIdx = i
+			m.focus.subject = s
 			return
 		}
 	}
-	m.focus.subjectIdx = 0
+	m.focus.subject = ""
+}
+
+func (m *Model) cycleFocusSubject(delta int) {
+	opts := m.focusSubjectOptions()
+	if len(opts) == 0 {
+		m.focus.subject = ""
+		return
+	}
+	curIdx := 0
+	if m.focus.subject != "" {
+		for i := 1; i < len(opts); i++ {
+			if opts[i] == m.focus.subject {
+				curIdx = i
+				break
+			}
+		}
+	}
+	nextIdx := (curIdx + delta%len(opts) + len(opts)) % len(opts)
+	if nextIdx == 0 {
+		m.focus.subject = ""
+	} else {
+		m.focus.subject = opts[nextIdx]
+	}
+	m.focus.clearTarget()
+	m.focus.selectedDate = ""
 }
 
 // focusTargetOptions returns active HW and unprepared upcoming exams ordered by SmartQueue priority.
 func (m Model) focusTargetOptions(now time.Time) []focusTarget {
-	queue := m.diary.SmartQueue(m.quarterFilter, m.includeDrafts, now)
+	queue := m.cachedSmartQueue(now)
 	opts := make([]focusTarget, 0, len(queue)+1)
 	opts = append(opts, focusTarget{}) // index 0 = unlinked
 	for _, it := range queue {
@@ -146,7 +176,7 @@ func (m Model) formatTargetBadge(kind, title string) string {
 }
 
 func (m *Model) cycleFocusTarget() {
-	opts := m.focusTargetOptions(time.Now())
+	opts := m.focusTargetOptions(m.now())
 	if len(opts) <= 1 {
 		m.focus.clearTarget()
 		m.setStatus(m.tr.StatusFocusNoItem, true)
@@ -189,8 +219,13 @@ func (m *Model) focusOnTarget(kind string, id int, subject, title string) {
 }
 
 func (m *Model) toggleFocusTimer() tea.Cmd {
+	now := m.now()
 	if m.focus.running {
+		if !m.focus.deadline.IsZero() {
+			m.focus.remaining = max(0, m.focus.deadline.Sub(now))
+		}
 		m.focus.running = false
+		m.focus.deadline = time.Time{}
 		m.focus.tickID++
 		m.setStatus(m.tr.StatusFocusPaused, false)
 		return nil
@@ -199,6 +234,7 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 		m.focus.resetPhase()
 	}
 	m.focus.running = true
+	m.focus.deadline = now.Add(m.focus.remaining)
 	m.focus.tickID++
 	phase := m.tr.FocusPhaseWork
 	if m.focus.onBreak {
@@ -223,12 +259,24 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	if !m.focus.running || msg.id != m.focus.tickID {
 		return nil
 	}
-	m.focus.remaining -= time.Second
+	now := msg.at
+	if now.IsZero() {
+		now = m.now()
+	}
+
+	// Compute remaining time from absolute deadline so laptop sleep/suspend never causes drift.
+	if !m.focus.deadline.IsZero() {
+		m.focus.remaining = m.focus.deadline.Sub(now)
+	} else {
+		m.focus.remaining -= time.Second
+	}
 	if m.focus.remaining > 0 {
 		return scheduleFocusTick(m.focus.tickID)
 	}
 
 	m.focus.running = false
+	m.focus.deadline = time.Time{}
+	m.focus.remaining = 0
 	m.focus.tickID++
 	p := m.focus.currentPreset()
 
@@ -237,7 +285,7 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		mins := p.workMin
 		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
 		m.commitMutation(func() {
-			m.diary.AddLinkedStudySession(subj, mins, "Pomodoro", msg.at, tKind, tID, tTitle)
+			m.diary.AddLinkedStudySession(subj, mins, "Pomodoro", now, tKind, tID, tTitle)
 		}, fmt.Sprintf(m.tr.StatusFocusDone, mins, subj))
 		m.focus.onBreak = true
 		m.focus.total = time.Duration(p.breakMin) * time.Minute
@@ -319,7 +367,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 		notifyBadge = m.theme.StatusOK.Render(m.tr.FocusNotifyOn)
 	}
 
-	barW := min(26, max(10, innerW-36))
+	barW := min(26, max(8, innerW-36))
 	progress := 0.0
 	if m.focus.total > 0 {
 		progress = 1.0 - (float64(m.focus.remaining) / float64(m.focus.total))
@@ -339,15 +387,17 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	if m.isCompact() {
 		titleText = "POMODORO"
 	}
-	top.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
+	headerParts := []string{
 		m.theme.SectionTitle.Render(titleText),
 		"  ",
 		phaseBadge,
 		"  ",
 		stateStyle.Render(stateText),
-		"  ",
-		notifyBadge,
-	))
+	}
+	if innerW >= 48 {
+		headerParts = append(headerParts, "  ", notifyBadge)
+	}
+	top.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, headerParts...))
 	top.WriteString("\n\n")
 
 	top.WriteString("  ")
@@ -358,15 +408,19 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%d/%d%s", p.workMin, p.breakMin, m.tr.FocusMinShort)))
 	top.WriteString("\n\n")
 
-	subjLimit := max(10, min(20, innerW-48))
+	subjLimit := max(8, min(20, innerW-48))
 	if m.isCompact() {
-		subjLimit = max(10, min(16, innerW-30))
+		subjLimit = max(8, min(14, innerW-26))
 	}
 	subjLabel := truncate(m.currentFocusSubject(), subjLimit)
 	top.WriteString("  ")
 	top.WriteString(m.theme.Muted.Render(m.tr.FocusSubjectLabel))
 	top.WriteString(m.theme.QuarterBadge.Render(fmt.Sprintf("◀ %s ▶", subjLabel)))
-	top.WriteString(" ")
+	if innerW < 46 {
+		top.WriteString("\n  ")
+	} else {
+		top.WriteByte(' ')
+	}
 	top.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(m.tr.FocusTodayLabel, m.tr.FormatDuration(study.TodayMinutes))))
 	if !m.isCompact() {
 		top.WriteString(" • ")
@@ -384,24 +438,27 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 		if mins > 0 {
 			badge = fmt.Sprintf("%s (⏱ %s)", badge, m.tr.FormatDuration(mins))
 		}
-		top.WriteString(m.theme.SimBadge.Render(truncate(badge, max(16, innerW-16))))
+		top.WriteString(m.theme.SimBadge.Render(truncate(badge, max(12, innerW-16))))
 	} else {
-		top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusTargetNone, max(16, innerW-16))))
+		top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusTargetNone, max(12, innerW-16))))
 	}
 	top.WriteByte('\n')
 
-	top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusControlsNote, max(24, innerW-2))))
-	return top.String()
+	top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusControlsNote, max(18, innerW-2))))
+	return lipgloss.NewStyle().Width(innerW).Render(top.String())
 }
 
-// focusHeatmapOrigin returns the terminal (X, Y) coordinates of cell (week=0, day=0 Mon) on the Focus tab.
+// focusHeatmapOrigin returns the exact terminal (X, Y) coordinates of cell (week=0, day=0 Mon) on the Focus tab.
 func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 	totalW := m.boxWidth(104)
-	innerW := max(36, totalW-6)
-	topStr := m.renderFocusTop(m.diary.StudyAnalytics(now), innerW)
-	topLines := strings.Count(topStr, "\n") + 1
+	innerW := max(20, totalW-6)
+	topBlock := m.renderFocusTop(m.cachedStudyAnalytics(now), innerW)
+	topLines := lipgloss.Height(topBlock)
 
+	// ContainerPad top + header + tabs -> contentStartY; Box border (1) + padding (1) = +2;
+	// blank separator = +1; heatmap title (1) + month header (1) = +2.
 	gridY = m.contentStartY() + 2 + topLines + 1 + 2
+	// ContainerPad left (2) + Box border (1) + Box padding (2) + weekday label ("Mon " = 4).
 	gridX = layoutLeftPad + 3 + 4
 	return gridX, gridY
 }
@@ -424,7 +481,7 @@ func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
 	}
 
 	scopeSubj := m.focusHeatmapScopeSubject()
-	hm := m.diary.StudyHeatmap(now, weeks, scopeSubj)
+	hm := m.cachedStudyHeatmap(now, weeks, scopeSubj)
 	cell := hm.Columns[week][day]
 	if cell.Future {
 		return false
@@ -460,7 +517,7 @@ func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
 	return true
 }
 
-func (m Model) renderStudyHeatmap(now time.Time) string {
+func (m Model) renderStudyHeatmap(now time.Time, maxW int) string {
 	scopeSubj := m.focusHeatmapScopeSubject()
 	scopeLabel := m.tr.ChartAllSubj
 	if scopeSubj != "" {
@@ -468,10 +525,10 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 	}
 
 	const weeks = 12
-	hm := m.diary.StudyHeatmap(now, weeks, scopeSubj)
+	hm := m.cachedStudyHeatmap(now, weeks, scopeSubj)
 
 	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.HeatmapTitleFmt, scopeLabel)))
+	b.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.HeatmapTitleFmt, scopeLabel), max(20, maxW))))
 	b.WriteByte('\n')
 
 	b.WriteString("    ")
@@ -484,13 +541,17 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 		}
 		targetPos := w * 2
 		if mo != prevMonth && targetPos >= colPos {
+			lbl := m.tr.ShortMonths[mo-1]
+			lblW := lipgloss.Width(lbl)
+			if 4+targetPos+lblW > max(28, maxW) {
+				break
+			}
 			if targetPos > colPos {
 				b.WriteString(strings.Repeat(" ", targetPos-colPos))
 				colPos = targetPos
 			}
-			lbl := m.tr.ShortMonths[mo-1]
 			b.WriteString(m.theme.Muted.Render(lbl))
-			colPos += lipgloss.Width(lbl)
+			colPos += lblW
 			prevMonth = mo
 		}
 	}
@@ -533,45 +594,49 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 	b.WriteByte('\n')
 
 	b.WriteString("  ")
-	b.WriteString(m.theme.Muted.Render(m.tr.HeatmapScaleHint))
+	b.WriteString(m.theme.Muted.Render(truncate(m.tr.HeatmapScaleHint, max(18, maxW-2))))
 	b.WriteByte('\n')
 
 	b.WriteString("  ")
-	b.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(
+	b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(
 		m.tr.HeatmapSummaryFmt,
 		hm.ActiveDays,
 		m.tr.FormatDuration(hm.TotalMinutes),
 		m.tr.FormatDuration(hm.MaxMinutes),
-	)))
+	), max(18, maxW-2))))
 	b.WriteByte('\n')
 	b.WriteString("  ")
-	b.WriteString(m.theme.Muted.Render(m.tr.HeatmapClickHint))
+	b.WriteString(m.theme.Muted.Render(truncate(m.tr.HeatmapClickHint, max(18, maxW-2))))
 
 	return b.String()
 }
 
 func (m Model) renderFocus() string {
-	now := time.Now()
-	study := m.diary.StudyAnalytics(now)
+	now := m.now()
+	study := m.cachedStudyAnalytics(now)
 	sessions := m.diary.RecentStudySessions(m.searchQuery)
 	totalW := m.boxWidth(104)
-	innerW := max(36, totalW-6)
+	innerW := max(20, totalW-6)
 
 	topStr := m.renderFocusTop(study, innerW)
-	leftText := m.renderStudyHeatmap(now)
+	leftMaxW := innerW
+	if totalW >= 96 {
+		leftMaxW = 40
+	}
+	leftText := m.renderStudyHeatmap(now, leftMaxW)
 
 	var right strings.Builder
 	right.WriteString(m.theme.SectionTitle.Render(m.tr.FocusBySubjectSec))
 	right.WriteByte('\n')
 	if len(study.BySubject) == 0 {
-		right.WriteString(m.theme.Muted.Render(m.tr.FocusNoSessions))
+		right.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusNoSessions, innerW)))
 		right.WriteByte('\n')
 	} else {
 		maxMin := study.BySubject[0].Minutes
 		limit := min(4, len(study.BySubject))
 		barW := 14
 		if m.isCompact() {
-			barW = 10
+			barW = 8
 		}
 		for i := range limit {
 			st := study.BySubject[i]
@@ -592,12 +657,12 @@ func (m Model) renderFocus() string {
 	right.WriteString(m.theme.SectionTitle.Render(m.tr.FocusRecentSec))
 	right.WriteByte('\n')
 	if len(sessions) == 0 {
-		right.WriteString(m.theme.Muted.Render(m.tr.FocusNoSessions))
+		right.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusNoSessions, innerW)))
 		right.WriteByte('\n')
 	} else {
 		descW := 31
 		if totalW < 96 {
-			descW = max(14, min(31, innerW-23))
+			descW = max(10, min(31, innerW-21))
 		}
 		start, end := visibleWindow(len(sessions), m.focus.sessionCursor, m.focusMaxRows())
 		for i := start; i < end; i++ {
@@ -619,7 +684,7 @@ func (m Model) renderFocus() string {
 				m.theme.Cell(2, sel, nil).Render(prefix),
 				m.theme.Cell(12, sel, nil).Render(sess.CompletedAt.Format("01-02 15:04")),
 				m.theme.Cell(7, sel, &gStyle).Render(m.tr.FormatDuration(sess.Minutes)),
-				m.theme.Cell(descW, sel, nil).Render(truncate(desc, max(8, descW-2))),
+				m.theme.Cell(descW, sel, nil).Render(truncate(desc, max(6, descW-2))),
 			)
 			right.WriteString(row)
 			right.WriteByte('\n')

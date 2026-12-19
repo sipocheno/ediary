@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -76,12 +75,12 @@ func (m Model) renderRemarks() string {
 	}
 
 	boxW := m.boxWidth(86)
-	innerW := max(36, boxW-6)
+	innerW := max(20, boxW-6)
 
 	var b strings.Builder
 	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalRemarks))
 	b.WriteByte('\n')
-	b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.RemarksHeaderFmt, m.tr.QuarterLabel(m.quarterFilter), activeCnt, len(remarks))))
+	b.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.RemarksHeaderFmt, m.tr.QuarterLabel(m.quarterFilter), activeCnt, len(remarks)), innerW)))
 	b.WriteString("\n\n")
 
 	if len(remarks) == 0 {
@@ -97,7 +96,7 @@ func (m Model) renderRemarks() string {
 	start, end := visibleWindow(len(remarks), m.remarksCursor, maxRows)
 
 	subjW := 16
-	textW := max(14, innerW-2-11-5-4-subjW)
+	textW := max(10, innerW-2-11-5-4-subjW)
 
 	for i := start; i < end; i++ {
 		r := remarks[i]
@@ -198,7 +197,8 @@ func (m Model) updateImportPreview(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// JSON full diary replacement.
+		// JSON full diary replacement: write an automatic on-disk safety backup before overwriting.
+		_, _ = m.store.Backup()
 		m.history.PushLabeled(m.diary, m.tr.StatusImported)
 		m.diary = p.ImportedDiary
 		m.syncPreferences()
@@ -216,7 +216,7 @@ func (m Model) renderImportPreview() string {
 		return ""
 	}
 	boxW := m.boxWidth(84)
-	innerW := max(36, boxW-6)
+	innerW := max(20, boxW-6)
 
 	kindLabel := m.tr.ImportPreviewKindJSON
 	if p.Kind == storage.ImportKindCSV {
@@ -263,7 +263,7 @@ func (m Model) renderImportPreview() string {
 		newSubjText = strings.Join(p.NewSubjects, ", ")
 	}
 	b.WriteString("  • ")
-	b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.ImportPreviewNewSubj, newSubjText), innerW-4)))
+	b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.ImportPreviewNewSubj, newSubjText), max(12, innerW-4))))
 	b.WriteString("\n\n")
 	b.WriteString(m.theme.Muted.Render(truncate(m.tr.ImportPreviewConfirm, innerW)))
 
@@ -276,14 +276,14 @@ func (m Model) openSnapshotsModal() (tea.Model, tea.Cmd) {
 	if m.quarterFilter >= 1 && m.quarterFilter <= 4 {
 		m.snapshotCursor = m.quarterFilter - 1
 	} else {
-		m.snapshotCursor = max(0, min(3, domain.DefaultQuarter(time.Now())-1))
+		m.snapshotCursor = max(0, min(3, domain.DefaultQuarter(m.now())-1))
 	}
 	m.mode = modeSnapshots
 	return m, nil
 }
 
 func (m Model) updateSnapshots(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	now := time.Now()
+	now := m.now()
 	switch msg.String() {
 	case "esc", "q", "Z":
 		m.mode = modeNormal
@@ -300,7 +300,7 @@ func (m Model) updateSnapshots(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		q := m.snapshotCursor + 1
-		if len(m.diary.SubjectStats(q, "", false, now)) == 0 {
+		if len(m.cachedSubjectStatsFor(q, "", false, now)) == 0 {
 			m.setStatus(fmt.Sprintf(m.tr.StatusQuarterNoData, q), true)
 			return m, nil
 		}
@@ -320,9 +320,9 @@ func (m Model) updateSnapshots(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) renderSnapshots() string {
-	now := time.Now()
+	now := m.now()
 	boxW := m.boxWidth(86)
-	innerW := max(36, boxW-6)
+	innerW := max(20, boxW-6)
 
 	var b strings.Builder
 	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalSnapshots))
@@ -343,8 +343,9 @@ func (m Model) renderSnapshots() string {
 		if snap, ok := m.diary.GetQuarterSnapshot(q); ok {
 			info = fmt.Sprintf(m.tr.SnapshotFrozenFmt, snap.OverallAvg, len(snap.Subjects), snap.FrozenAt.Format("2006-01-02 15:04"))
 			accent = m.theme.StatusOK
-		} else if stats := m.diary.SubjectStats(q, "", false, now); len(stats) > 0 {
-			info = fmt.Sprintf(m.tr.SnapshotLiveFmt, m.diary.OverallAverage(q, false), len(stats))
+		} else if stats := m.cachedSubjectStatsFor(q, "", false, now); len(stats) > 0 {
+			avg := m.cache.OverallAverage(m.diary, q, false)
+			info = fmt.Sprintf(m.tr.SnapshotLiveFmt, avg, len(stats))
 			accent = m.theme.RowNormal
 		} else {
 			info = m.tr.SnapshotEmptyQuarter
@@ -355,7 +356,7 @@ func (m Model) renderSnapshots() string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(14, sel, nil).Render(qLabel),
-			m.theme.Cell(max(20, innerW-16), sel, &accent).Render(truncate(info, max(18, innerW-18))),
+			m.theme.Cell(max(16, innerW-16), sel, &accent).Render(truncate(info, max(14, innerW-18))),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')

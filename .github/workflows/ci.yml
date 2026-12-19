@@ -143,10 +143,10 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
 
           "$bin" -version
-          "$bin" -file "$tmp/diary.db" -quick-grade "Mathematics:5:1.5:CI Quiz"
-          "$bin" -file "$tmp/diary.db" -quick-grade "Physics:!:CI test remark"
+          "$bin" -file "$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:CI Quiz 12:30"
+          "$bin" -file "$tmp/diary.db" -quarter 1 -quick-grade "Physics:!:CI test remark"
           "$bin" -file "$tmp/diary.db" -log-study "Mathematics:30:CI focus"
-          "$bin" -file "$tmp/diary.db" -freeze-quarter 1 || true
+          "$bin" -file "$tmp/diary.db" -freeze-quarter 1
           "$bin" -file "$tmp/diary.db" -summary > "$tmp/summary.txt"
           grep -q "active remarks:" "$tmp/summary.txt"
 

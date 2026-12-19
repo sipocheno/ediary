@@ -133,6 +133,97 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 	}
 }
 
+func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "incremental.db")
+	store, err := OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	defer store.Close()
+
+	d, err := store.Load()
+	if err != nil {
+		t.Fatalf("initial Load failed: %v", err)
+	}
+
+	var beforeChanges int
+	if err := store.db.QueryRow(`SELECT total_changes()`).Scan(&beforeChanges); err != nil {
+		t.Fatalf("total_changes query failed: %v", err)
+	}
+
+	// Add a single grade: incremental Save should touch only meta (updated_at, next_grade_id) + 1 grade row.
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
+	newID := d.AddGrade("Astronomy", 5, 1.5, 2, "Star chart", now, false)
+	if err := store.Save(d); err != nil {
+		t.Fatalf("incremental Save (add) failed: %v", err)
+	}
+
+	var afterAddChanges int
+	if err := store.db.QueryRow(`SELECT total_changes()`).Scan(&afterAddChanges); err != nil {
+		t.Fatalf("total_changes query failed: %v", err)
+	}
+	delta := afterAddChanges - beforeChanges
+	if delta > 5 {
+		t.Fatalf("expected incremental Save to touch <=5 rows, touched %d rows", delta)
+	}
+
+	// Update and delete across tables, including clearing all notes and unfreezing a quarter.
+	d.UpdateGradeByID(newID, "Astronomy", 4, 2.0, 2, "Updated chart", now, true)
+	d.DeleteRemarkByID(d.Remarks[0].ID)
+	d.DeleteSubjectNote("Physics")
+	if _, ok := d.FreezeQuarter(2, now); !ok {
+		t.Fatalf("FreezeQuarter(2) failed")
+	}
+	if err := store.Save(d); err != nil {
+		t.Fatalf("incremental Save (update/delete/freeze) failed: %v", err)
+	}
+
+	d.UnfreezeQuarter(2)
+	if err := store.Save(d); err != nil {
+		t.Fatalf("incremental Save (unfreeze) failed: %v", err)
+	}
+
+	// Re-open with a fresh store to verify disk state matches exactly.
+	fresh, err := OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("re-open SQLite failed: %v", err)
+	}
+	defer fresh.Close()
+
+	loaded, err := fresh.Load()
+	if err != nil {
+		t.Fatalf("fresh Load failed: %v", err)
+	}
+	if len(loaded.Remarks) != 0 {
+		t.Fatalf("expected deleted remark to stay removed, got %+v", loaded.Remarks)
+	}
+	if _, hasPhysNote := loaded.GetSubjectNote("Physics"); hasPhysNote {
+		t.Fatalf("expected deleted Physics note to stay removed")
+	}
+	if _, hasSnap := loaded.GetQuarterSnapshot(2); hasSnap {
+		t.Fatalf("expected unfrozen Q2 snapshot to stay removed")
+	}
+	foundUpdated := false
+	for _, g := range loaded.Grades {
+		if g.ID == newID && g.Value == 4 && g.Weight == 2.0 && g.Draft && g.Comment == "Updated chart" {
+			foundUpdated = true
+		}
+	}
+	if !foundUpdated {
+		t.Fatalf("expected updated grade ID=%d to persist via incremental UPSERT", newID)
+	}
+
+	// Corrupt quarter_snapshots JSON and verify Load surfaces an explicit error instead of swallowing it.
+	if _, err := fresh.db.Exec(
+		`INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects) VALUES(1, '2026-10-30T10:00:00Z', 4.5, '{broken json')`,
+	); err != nil {
+		t.Fatalf("inject corrupt snapshot failed: %v", err)
+	}
+	if _, err := fresh.Load(); err == nil || !strings.Contains(err.Error(), "quarter snapshot") {
+		t.Fatalf("expected explicit error on corrupt quarter snapshot JSON, got %v", err)
+	}
+}
+
 func TestSQLiteMigrationFromV29LegacyRemarksToV3(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy_v29.db")
 

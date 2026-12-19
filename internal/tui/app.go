@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,14 +18,11 @@ import (
 
 const Version = "3.0.0"
 
-// Base layout coordinates when header fits on a single row (shifted dynamically when header wraps).
+// Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
-	layoutLeftPad  = 2
-	headerBarY     = 1
-	tabBarY        = 3
-	scheduleDayY   = 5
-	tableFirstRowY = 9
-	compactWidth   = 80
+	layoutLeftPad = 2
+	headerBarY    = 1
+	compactWidth  = 80
 )
 
 type activeTab int
@@ -89,15 +87,36 @@ type headerSegment struct {
 	action headerAction
 }
 
+type tabSegment struct {
+	text string
+	tab  activeTab
+}
+
+type scheduleAction int
+
+const (
+	schedActionNone scheduleAction = iota
+	schedActionDay
+	schedActionWeek
+)
+
+type scheduleSegment struct {
+	text   string
+	action scheduleAction
+	dayIdx int
+}
+
 // Model is the root Bubble Tea v2 application state.
 type Model struct {
 	diary        *domain.Diary
 	history      *domain.History
 	store        storage.Store
+	cache        *viewCache
 	theme        Theme
 	tr           i18n.Catalog
 	terminalDark bool
 	notifyFn     func(title, body string) error
+	nowFn        func() time.Time
 
 	tab  activeTab
 	mode uiMode
@@ -125,7 +144,8 @@ type Model struct {
 	hwCursor       int
 	examCursor     int
 	statCursor     int
-	calcCursor     int // isolated from statCursor so onlyRiskStats never corrupts calculator selection
+	calcCursor     int  // isolated from statCursor so onlyRiskStats never corrupts calculator selection
+	calcFiltered   bool // true when calculator was opened under active onlyRiskStats filter
 	dayCursor      int
 	lessonCursor   int
 	backupCursor   int
@@ -170,10 +190,12 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 		diary:           d,
 		history:         domain.NewHistory(50),
 		store:           store,
+		cache:           newViewCache(),
 		theme:           NewTheme(d.Settings.Theme, defaultDark),
 		tr:              tr,
 		terminalDark:    defaultDark,
 		notifyFn:        notify.Send,
+		nowFn:           time.Now,
 		tab:             tabDashboard,
 		mode:            modeNormal,
 		scheduleWeek:    domain.WeekAll,
@@ -188,6 +210,25 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 	}
 	m.resetCalcWeightIdx()
 	return m
+}
+
+func (m Model) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+// SetNowFunc overrides the wall-clock source (useful for deterministic tests and golden snapshots).
+func (m *Model) SetNowFunc(fn func() time.Time) {
+	if fn == nil {
+		m.nowFn = time.Now
+	} else {
+		m.nowFn = fn
+	}
+	if m.cache != nil {
+		m.cache.Invalidate()
+	}
 }
 
 // SetIncludeDrafts sets initial draft-forecast preview mode (e.g. from CLI -include-drafts).
@@ -206,19 +247,96 @@ func (m Model) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
 }
 
+// Cached domain aggregation accessors (avoid recomputing stats on every 1s Pomodoro tick).
+
+func (m Model) cachedDashboard(now time.Time) domain.DashboardSummary {
+	return m.cache.Dashboard(m.diary, m.quarterFilter, now, m.includeDrafts)
+}
+
+func (m Model) cachedSubjectStats(now time.Time) []domain.SubjectStat {
+	return m.cache.SubjectStats(m.diary, m.quarterFilter, m.searchQuery, m.includeDrafts, now)
+}
+
+func (m Model) cachedSubjectStatsFor(quarter int, query string, includeDrafts bool, now time.Time) []domain.SubjectStat {
+	return m.cache.SubjectStats(m.diary, quarter, query, includeDrafts, now)
+}
+
+func (m Model) cachedAnnualMatrix() []domain.AnnualSubjectRow {
+	return m.cache.AnnualMatrix(m.diary, m.searchQuery, m.includeDrafts)
+}
+
+func (m Model) cachedSmartQueue(now time.Time) []domain.ActionItem {
+	return m.cache.SmartQueue(m.diary, m.quarterFilter, m.includeDrafts, now)
+}
+
+func (m Model) cachedStudyAnalytics(now time.Time) domain.StudySummary {
+	return m.cache.StudyAnalytics(m.diary, now)
+}
+
+func (m Model) cachedOverallAverage() float64 {
+	return m.cache.OverallAverage(m.diary, m.quarterFilter, m.includeDrafts)
+}
+
+func (m Model) cachedWeeklyAverages(subject string, maxWeeks int) []domain.WeeklyPoint {
+	return m.cache.WeeklyAverages(m.diary, m.quarterFilter, subject, maxWeeks, m.includeDrafts)
+}
+
+func (m Model) cachedStudyHeatmap(now time.Time, weeks int, subject string) domain.StudyHeatmap {
+	return m.cache.StudyHeatmap(m.diary, now, weeks, subject)
+}
+
 // isCompact activates narrow-window layout (<80 columns) for tmux splits and small terminals.
 func (m Model) isCompact() bool {
 	return m.width < compactWidth
+}
+
+func (m Model) availableContentWidth() int {
+	return max(24, m.width-layoutLeftPad*2)
 }
 
 func (m Model) headerExtraLines() int {
 	return max(0, len(m.renderedHeaderRows())-1)
 }
 
-func (m Model) tabBarRowY() int        { return tabBarY + m.headerExtraLines() }
-func (m Model) contentStartY() int     { return 5 + m.headerExtraLines() }
-func (m Model) scheduleDayRowY() int   { return scheduleDayY + m.headerExtraLines() }
-func (m Model) tableFirstRowRowY() int { return tableFirstRowY + m.headerExtraLines() }
+func (m Model) tabBarRowY() int {
+	return headerBarY + len(m.renderedHeaderRows()) + 1
+}
+
+func (m Model) contentStartY() int {
+	return m.tabBarRowY() + len(m.renderedTabRows()) + 1
+}
+
+func (m Model) scheduleDayRowY() int {
+	return m.contentStartY()
+}
+
+func (m Model) tableFirstRowYForTab(tab activeTab) int {
+	switch tab {
+	case tabSchedule:
+		return m.contentStartY() + len(m.renderedScheduleBarRows()) + 1 + lipgloss.Height(m.scheduleTableHeader())
+	case tabGrades:
+		return m.contentStartY() + 2 + lipgloss.Height(m.gradesTableHeader())
+	case tabHomework:
+		return m.contentStartY() + 2 + lipgloss.Height(m.homeworkTableHeader())
+	case tabExams:
+		return m.contentStartY() + 2 + lipgloss.Height(m.examsTableHeader())
+	case tabStats:
+		if m.statsMatrix {
+			return m.contentStartY() + 2 + lipgloss.Height(m.statsMatrixTableHeader())
+		}
+		return m.contentStartY() + 2 + lipgloss.Height(m.statsTableHeader())
+	default:
+		return m.contentStartY() + 4
+	}
+}
+
+func (m Model) tableFirstRowRowY() int {
+	return m.tableFirstRowYForTab(m.tab)
+}
+
+func (m Model) chromeExtraLines() int {
+	return max(0, m.contentStartY()-5)
+}
 
 func (m *Model) resetCalcWeightIdx() {
 	presets := m.diary.Settings.WeightPresets()
@@ -277,6 +395,7 @@ func (m *Model) clearAllFilters() {
 	m.onlyPriorityHW = false
 	m.onlyExams7d = false
 	m.onlyRiskStats = false
+	m.calcFiltered = false
 	m.clampCursors()
 }
 
@@ -321,26 +440,30 @@ func (m *Model) syncPreferences() {
 		m.inputs[i].SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	}
 	m.paletteInput.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
+	if m.cache != nil {
+		m.cache.Invalidate()
+	}
 }
 
 func (m Model) boxWidth(preferred int) int {
-	avail := m.width - 6
-	if avail < 40 {
-		avail = 40
+	pad := 6
+	if m.width < 56 {
+		pad = 4
 	}
+	avail := max(24, m.width-pad)
 	return min(preferred, avail)
 }
 
-func (m Model) gradesMaxRows() int { return max(5, m.height-16-m.headerExtraLines()) }
-func (m Model) hwMaxRows() int     { return max(5, m.height-16-m.headerExtraLines()) }
-func (m Model) examsMaxRows() int  { return max(5, m.height-16-m.headerExtraLines()) }
-func (m Model) focusMaxRows() int  { return max(4, min(6, m.height-28-m.headerExtraLines())) }
+func (m Model) gradesMaxRows() int { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) hwMaxRows() int     { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) examsMaxRows() int  { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) focusMaxRows() int  { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
 
 func (m Model) statsMaxRows() int {
 	if m.statsMatrix {
-		return max(5, m.height-18-m.headerExtraLines())
+		return max(5, m.height-18-m.chromeExtraLines())
 	}
-	return max(4, min(6, m.height-34-m.headerExtraLines()))
+	return max(4, min(6, m.height-34-m.chromeExtraLines()))
 }
 
 // visibleGrades returns unified grades + remarks filtered by quarter, search, sort, drafts, and remarks.
@@ -408,7 +531,7 @@ func (m Model) visibleExams(now time.Time) []domain.Exam {
 
 // visibleSubjectStats applies quarter, search, drafts, and the risk/below-goal/drift hot filter.
 func (m Model) visibleSubjectStats(now time.Time) []domain.SubjectStat {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, now)
+	stats := m.cachedSubjectStats(now)
 	if !m.onlyRiskStats {
 		return stats
 	}
@@ -423,9 +546,20 @@ func (m Model) visibleSubjectStats(now time.Time) []domain.SubjectStat {
 	return out
 }
 
+// calcSubjectStats returns the subject slice currently browsed inside the Calculator.
+// When opened under an active onlyRiskStats filter, navigation stays within the filtered subjects.
+func (m Model) calcSubjectStats(now time.Time) []domain.SubjectStat {
+	if m.calcFiltered && m.onlyRiskStats {
+		if filtered := m.visibleSubjectStats(now); len(filtered) > 0 {
+			return filtered
+		}
+	}
+	return m.cachedSubjectStats(now)
+}
+
 // visibleAnnualMatrix applies search, drafts, and the risk/below-goal hot filter to Q1–Q4 rows.
 func (m Model) visibleAnnualMatrix() []domain.AnnualSubjectRow {
-	rows := m.diary.AnnualMatrix(m.searchQuery, m.includeDrafts)
+	rows := m.cachedAnnualMatrix()
 	if !m.onlyRiskStats {
 		return rows
 	}
@@ -443,11 +577,11 @@ func (m Model) statsItemCount() int {
 	if m.statsMatrix {
 		return len(m.visibleAnnualMatrix())
 	}
-	return len(m.visibleSubjectStats(time.Now()))
+	return len(m.visibleSubjectStats(m.now()))
 }
 
 func (m *Model) clampCursors() {
-	now := time.Now()
+	now := m.now()
 	if n := len(m.visibleGrades()); n == 0 {
 		m.gradeCursor = 0
 	} else if m.gradeCursor >= n {
@@ -472,7 +606,7 @@ func (m *Model) clampCursors() {
 		m.statCursor = n - 1
 	}
 
-	if n := len(m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, now)); n == 0 {
+	if n := len(m.calcSubjectStats(now)); n == 0 {
 		m.calcCursor = 0
 	} else if m.calcCursor >= n {
 		m.calcCursor = n - 1
@@ -484,8 +618,8 @@ func (m *Model) clampCursors() {
 		m.focus.sessionCursor = n - 1
 	}
 
-	if n := len(m.focusSubjectOptions()); m.focus.subjectIdx >= n {
-		m.focus.subjectIdx = 0
+	if m.focus.subject != "" && !slices.Contains(m.diary.UniqueSubjects(), m.focus.subject) {
+		m.focus.subject = ""
 	}
 
 	if n := len(m.visibleLessons()); n == 0 {
@@ -524,7 +658,7 @@ func (m *Model) selectEntryByID(isRemark bool, id int) {
 }
 
 func (m *Model) selectHWByID(id int) {
-	for i, h := range m.visibleHomeworks(time.Now()) {
+	for i, h := range m.visibleHomeworks(m.now()) {
 		if h.ID == id {
 			m.hwCursor = i
 			return
@@ -534,7 +668,7 @@ func (m *Model) selectHWByID(id int) {
 }
 
 func (m *Model) selectExamByID(id int) {
-	for i, ex := range m.visibleExams(time.Now()) {
+	for i, ex := range m.visibleExams(m.now()) {
 		if ex.ID == id {
 			m.examCursor = i
 			return
@@ -566,6 +700,9 @@ func (m *Model) selectRemarkByID(id int) {
 func (m *Model) commitMutation(mutate func(), okMsg string) {
 	m.history.PushLabeled(m.diary, okMsg)
 	mutate()
+	if m.cache != nil {
+		m.cache.Invalidate()
+	}
 	m.clampCursors()
 	m.saveAndNotify(okMsg)
 }
@@ -628,82 +765,128 @@ func (m *Model) createBackup() {
 	m.setStatus(fmt.Sprintf(m.tr.StatusBackupOK, path), false)
 }
 
-// renderedHeaderRows builds one or two header badge rows depending on terminal width.
+func wrapHeaderSegments(segs []headerSegment, maxW int, spaceBetween bool) [][]headerSegment {
+	if len(segs) == 0 {
+		return nil
+	}
+	rows := make([][]headerSegment, 0, 2)
+	var cur []headerSegment
+	curW := 0
+
+	for _, s := range segs {
+		sw := lipgloss.Width(s.text)
+		sepW := 0
+		if len(cur) > 0 && spaceBetween {
+			sepW = 1
+		}
+		if len(cur) > 0 && curW+sepW+sw > maxW {
+			rows = append(rows, cur)
+			cur = nil
+			curW = 0
+			sepW = 0
+		}
+		if sepW > 0 {
+			cur = append(cur, headerSegment{text: " ", action: headerNone})
+			curW++
+		}
+		cur = append(cur, s)
+		curW += sw
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return rows
+}
+
+// renderedHeaderRows builds wrapped header badge rows that never overflow narrow terminals.
 func (m Model) renderedHeaderRows() [][]headerSegment {
+	availW := m.availableContentWidth()
 	titleText := m.tr.AppTitle
 	if m.isCompact() {
 		titleText = "EDIARY"
 	}
 
-	primary := []headerSegment{
+	primaryItems := []headerSegment{
 		{text: m.theme.AppTitle.Render(titleText), action: headerNone},
-		{text: m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.diary.OverallAverage(m.quarterFilter, m.includeDrafts))), action: headerNone},
+		{text: m.theme.Badge.Render(fmt.Sprintf(m.tr.AvgBadge, m.cachedOverallAverage())), action: headerNone},
 		{text: m.theme.QuarterBadge.Render(m.tr.QuarterLabel(m.quarterFilter)), action: headerQuarter},
-		{text: " ", action: headerNone},
 		{text: m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)), action: headerLang},
 	}
 
-	secondary := make([]headerSegment, 0, 10)
-	appendBadge := func(seg headerSegment) {
-		if len(secondary) > 0 {
-			secondary = append(secondary, headerSegment{text: " ", action: headerNone})
-		}
-		secondary = append(secondary, seg)
+	// Preserve tight spacing between title/avg/quarter with a single space before lang on wide screens.
+	primaryInline := []headerSegment{
+		primaryItems[0],
+		primaryItems[1],
+		primaryItems[2],
+		{text: " ", action: headerNone},
+		primaryItems[3],
+	}
+	primInlineW := 0
+	for _, s := range primaryInline {
+		primInlineW += lipgloss.Width(s.text)
 	}
 
-	// Only active (unresolved) remarks show in the red ! badge.
+	secondaryItems := make([]headerSegment, 0, 5)
 	if remCount := m.diary.ActiveRemarkCount(m.quarterFilter); remCount > 0 {
-		appendBadge(headerSegment{
+		secondaryItems = append(secondaryItems, headerSegment{
 			text:   m.theme.Urgent.Padding(0, 1).Render(fmt.Sprintf(m.tr.RemarksBadgeFmt, remCount)),
 			action: headerRemarks,
 		})
 	}
 	if m.includeDrafts {
-		appendBadge(headerSegment{
+		secondaryItems = append(secondaryItems, headerSegment{
 			text:   m.theme.SimBadge.Render(fmt.Sprintf(m.tr.DraftsBadgeFmt, m.diary.DraftGradeCount(m.quarterFilter))),
 			action: headerDrafts,
 		})
 	}
 	if m.focus.running {
-		appendBadge(headerSegment{
+		secondaryItems = append(secondaryItems, headerSegment{
 			text:   m.theme.FilterBadge.Render("⏱ " + m.focus.formatClock()),
 			action: headerFocus,
 		})
 	}
 	if qf := m.activeQuickFilterSummary(); qf != "" {
-		appendBadge(headerSegment{
-			text:   m.theme.QuarterBadge.Render(truncate(qf, 26)),
+		secondaryItems = append(secondaryItems, headerSegment{
+			text:   m.theme.QuarterBadge.Render(truncate(qf, min(26, max(12, availW-4)))),
 			action: headerQuickFilter,
 		})
 	}
 	if m.searchQuery != "" {
-		appendBadge(headerSegment{
-			text:   m.theme.FilterBadge.Render(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery)),
+		secondaryItems = append(secondaryItems, headerSegment{
+			text:   m.theme.FilterBadge.Render(truncate(fmt.Sprintf(m.tr.FilterBadge, m.searchQuery), max(12, availW-4))),
 			action: headerFilter,
 		})
 	}
 
-	if len(secondary) == 0 {
-		return [][]headerSegment{primary}
+	var rows [][]headerSegment
+	if primInlineW <= availW {
+		if len(secondaryItems) == 0 {
+			return [][]headerSegment{primaryInline}
+		}
+		secRows := wrapHeaderSegments(secondaryItems, availW, true)
+		if !m.isCompact() && len(secRows) == 1 {
+			secW := 0
+			for _, s := range secRows[0] {
+				secW += lipgloss.Width(s.text)
+			}
+			if primInlineW+1+secW <= availW {
+				combined := make([]headerSegment, 0, len(primaryInline)+1+len(secRows[0]))
+				combined = append(combined, primaryInline...)
+				combined = append(combined, headerSegment{text: " ", action: headerNone})
+				combined = append(combined, secRows[0]...)
+				return [][]headerSegment{combined}
+			}
+		}
+		rows = append(rows, primaryInline)
+		rows = append(rows, secRows...)
+		return rows
 	}
 
-	primW, secW := 0, 0
-	for _, s := range primary {
-		primW += lipgloss.Width(s.text)
+	rows = append(rows, wrapHeaderSegments(primaryItems, availW, true)...)
+	if len(secondaryItems) > 0 {
+		rows = append(rows, wrapHeaderSegments(secondaryItems, availW, true)...)
 	}
-	for _, s := range secondary {
-		secW += lipgloss.Width(s.text)
-	}
-
-	if !m.isCompact() && primW+1+secW <= max(40, m.width-4) {
-		combined := make([]headerSegment, 0, len(primary)+1+len(secondary))
-		combined = append(combined, primary...)
-		combined = append(combined, headerSegment{text: " ", action: headerNone})
-		combined = append(combined, secondary...)
-		return [][]headerSegment{combined}
-	}
-
-	return [][]headerSegment{primary, secondary}
+	return rows
 }
 
 func (m Model) renderedTabBar() []string {
@@ -722,6 +905,31 @@ func (m Model) renderedTabBar() []string {
 	return out
 }
 
+// renderedTabRows wraps tabs onto multiple rows in ultra-narrow terminals (<56 cols)
+// so rendered geometry and mouse hit-testing always stay synchronized.
+func (m Model) renderedTabRows() [][]tabSegment {
+	availW := m.availableContentWidth()
+	rendered := m.renderedTabBar()
+	rows := make([][]tabSegment, 0, 2)
+	var cur []tabSegment
+	curW := 0
+
+	for i, text := range rendered {
+		tw := lipgloss.Width(text)
+		if len(cur) > 0 && curW+tw > availW {
+			rows = append(rows, cur)
+			cur = nil
+			curW = 0
+		}
+		cur = append(cur, tabSegment{text: text, tab: activeTab(i)})
+		curW += tw
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return rows
+}
+
 // renderedScheduleDays renders weekday chips used by both View() and mouse hit-testing.
 func (m Model) renderedScheduleDays() []string {
 	out := make([]string, len(m.tr.ShortWeekdays))
@@ -735,8 +943,47 @@ func (m Model) renderedScheduleDays() []string {
 	return out
 }
 
+// renderedScheduleBarRows builds exact weekday + week-parity badge rows for Schedule view and mouse hit-testing.
+func (m Model) renderedScheduleBarRows() [][]scheduleSegment {
+	availW := m.availableContentWidth()
+	dayRow := make([]scheduleSegment, 0, domain.WeekdayCount+3)
+	dayRow = append(dayRow, scheduleSegment{text: m.tr.DayPrefix, action: schedActionNone})
+	for i, chip := range m.renderedScheduleDays() {
+		dayRow = append(dayRow, scheduleSegment{text: chip, action: schedActionDay, dayIdx: i})
+	}
+
+	weekLabel := m.tr.WeekParityLabels[m.scheduleWeek]
+	if m.isCompact() {
+		weekLabel = m.tr.WeekParityShort[m.scheduleWeek]
+	}
+	weekBadge := scheduleSegment{
+		text:   m.theme.SimBadge.Render(fmt.Sprintf(m.tr.WeekFilterFmt, weekLabel)),
+		action: schedActionWeek,
+	}
+
+	dayW := 0
+	for _, seg := range dayRow {
+		dayW += lipgloss.Width(seg.text)
+	}
+	weekW := lipgloss.Width(weekBadge.text)
+
+	if dayW+2+weekW <= availW {
+		dayRow = append(dayRow, scheduleSegment{text: "  ", action: schedActionNone}, weekBadge)
+		return [][]scheduleSegment{dayRow}
+	}
+
+	// Wrap week badge onto its own indented row when terminal is too narrow.
+	return [][]scheduleSegment{
+		dayRow,
+		{
+			{text: "  ", action: schedActionNone},
+			weekBadge,
+		},
+	}
+}
+
 func (m Model) currentSelectedSubject() string {
-	now := time.Now()
+	now := m.now()
 	switch m.tab {
 	case tabStats:
 		if m.statsMatrix {
@@ -766,8 +1013,8 @@ func (m Model) currentSelectedSubject() string {
 			return exams[m.examCursor].Subject
 		}
 	case tabFocus:
-		if m.focus.subjectIdx > 0 {
-			return m.currentFocusSubject()
+		if m.focus.subject != "" {
+			return m.focus.subject
 		}
 	case tabSchedule:
 		lessons := m.visibleLessons()
@@ -861,7 +1108,7 @@ func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modePalette:
-		items, _ := m.filteredPaletteItems(time.Now())
+		items, _ := m.filteredPaletteItems(m.now())
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			if m.paletteCursor > 0 {
@@ -916,7 +1163,7 @@ func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modeCalculator:
-		stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
+		stats := m.calcSubjectStats(m.now())
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			if len(stats) > 0 {
@@ -954,9 +1201,9 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	now := time.Now()
+	now := m.now()
 
-	// Click on header badges (supports both 1-row and compact 2-row headers).
+	// Click on header badges (supports arbitrary wrapped rows in narrow terminals).
 	headerRows := m.renderedHeaderRows()
 	if msg.Button == tea.MouseLeft && msg.Y >= headerBarY && msg.Y < headerBarY+len(headerRows) {
 		row := headerRows[msg.Y-headerBarY]
@@ -985,6 +1232,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					m.onlyPriorityHW = false
 					m.onlyExams7d = false
 					m.onlyRiskStats = false
+					m.calcFiltered = false
 					m.clampCursors()
 					m.setStatus(m.tr.StatusAllFiltersClr, false)
 					return m, nil
@@ -1002,13 +1250,16 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Click on the top tab bar.
-	if msg.Button == tea.MouseLeft && msg.Y == m.tabBarRowY() {
+	// Click on the top tab bar (supports wrapped rows in ultra-narrow terminals).
+	tabRows := m.renderedTabRows()
+	tabY := m.tabBarRowY()
+	if msg.Button == tea.MouseLeft && msg.Y >= tabY && msg.Y < tabY+len(tabRows) {
+		row := tabRows[msg.Y-tabY]
 		x := layoutLeftPad
-		for i, rendered := range m.renderedTabBar() {
-			w := lipgloss.Width(rendered)
+		for _, seg := range row {
+			w := lipgloss.Width(seg.text)
 			if msg.X >= x && msg.X < x+w {
-				m.tab = activeTab(i)
+				m.tab = seg.tab
 				return m, nil
 			}
 			x += w
@@ -1022,21 +1273,28 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Click on weekday chips or week-parity badge in the Schedule tab.
-	if m.tab == tabSchedule && msg.Button == tea.MouseLeft && msg.Y == m.scheduleDayRowY() {
-		x := layoutLeftPad + lipgloss.Width(m.tr.DayPrefix)
-		for i, chip := range m.renderedScheduleDays() {
-			w := lipgloss.Width(chip)
-			if msg.X >= x && msg.X < x+w {
-				m.dayCursor = i
-				m.lessonCursor = 0
-				return m, nil
+	// Click strictly within weekday chips or the Week-parity badge in the Schedule tab.
+	if m.tab == tabSchedule && msg.Button == tea.MouseLeft {
+		schedRows := m.renderedScheduleBarRows()
+		baseY := m.scheduleDayRowY()
+		if msg.Y >= baseY && msg.Y < baseY+len(schedRows) {
+			row := schedRows[msg.Y-baseY]
+			x := layoutLeftPad
+			for _, seg := range row {
+				w := lipgloss.Width(seg.text)
+				if msg.X >= x && msg.X < x+w {
+					switch seg.action {
+					case schedActionDay:
+						m.dayCursor = seg.dayIdx
+						m.lessonCursor = 0
+						return m, nil
+					case schedActionWeek:
+						m.cycleScheduleWeek()
+						return m, nil
+					}
+				}
+				x += w
 			}
-			x += w
-		}
-		if msg.X > x {
-			m.cycleScheduleWeek()
-			return m, nil
 		}
 	}
 
@@ -1120,7 +1378,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) moveCursor(delta int) {
-	now := time.Now()
+	now := m.now()
 	switch m.tab {
 	case tabGrades:
 		n := len(m.visibleGrades())
@@ -1156,7 +1414,7 @@ func (m *Model) moveCursor(delta int) {
 }
 
 func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	now := time.Now()
+	now := m.now()
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
@@ -1218,10 +1476,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.dayCursor = (m.dayCursor + domain.WeekdayCount - 1) % domain.WeekdayCount
 			m.lessonCursor = 0
 		case tabFocus:
-			opts := m.focusSubjectOptions()
-			m.focus.subjectIdx = (m.focus.subjectIdx + len(opts) - 1) % len(opts)
-			m.focus.clearTarget()
-			m.focus.selectedDate = ""
+			m.cycleFocusSubject(-1)
 		default:
 			m.tab = (m.tab + tabCount - 1) % tabCount
 		}
@@ -1232,10 +1487,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.dayCursor = (m.dayCursor + 1) % domain.WeekdayCount
 			m.lessonCursor = 0
 		case tabFocus:
-			opts := m.focusSubjectOptions()
-			m.focus.subjectIdx = (m.focus.subjectIdx + 1) % len(opts)
-			m.focus.clearTarget()
-			m.focus.selectedDate = ""
+			m.cycleFocusSubject(1)
 		default:
 			m.tab = (m.tab + 1) % tabCount
 		}
@@ -1314,7 +1566,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "F":
 		switch m.tab {
 		case tabDashboard:
-			queue := m.diary.SmartQueue(m.quarterFilter, m.includeDrafts, now)
+			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
 				m.setStatus(m.tr.StatusFocusNoItem, true)
 			} else {
@@ -1429,6 +1681,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			} else {
 				msg := fmt.Sprintf(m.tr.StatusHWCleared, removed)
 				m.history.PushLabeled(snap, msg)
+				if m.cache != nil {
+					m.cache.Invalidate()
+				}
 				m.clampCursors()
 				m.saveAndNotify(msg)
 			}
@@ -1727,7 +1982,30 @@ func (m Model) updateBackups(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) openCalculatorForSubject(subject string) (tea.Model, tea.Cmd) {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
+	now := m.now()
+	m.calcFiltered = false
+	var stats []domain.SubjectStat
+
+	if m.onlyRiskStats {
+		filtered := m.visibleSubjectStats(now)
+		if len(filtered) > 0 {
+			if subject == "" {
+				m.calcFiltered = true
+				stats = filtered
+			} else {
+				for _, s := range filtered {
+					if s.Subject == subject {
+						m.calcFiltered = true
+						stats = filtered
+						break
+					}
+				}
+			}
+		}
+	}
+	if !m.calcFiltered {
+		stats = m.cachedSubjectStats(now)
+	}
 	if len(stats) == 0 {
 		m.setStatus(m.tr.StatusNoCalcData, true)
 		return m, nil
@@ -1751,10 +2029,12 @@ func (m Model) openCalculator() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	stats := m.diary.SubjectStats(m.quarterFilter, m.searchQuery, m.includeDrafts, time.Now())
+	now := m.now()
+	stats := m.calcSubjectStats(now)
 	switch msg.String() {
 	case "esc", "q", "c":
 		m.simGrades = nil
+		m.calcFiltered = false
 		m.mode = modeNormal
 
 	case "tab":
@@ -1830,12 +2110,11 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			subj := stats[m.calcCursor].Subject
 			q := m.quarterFilter
 			if q == 0 {
-				q = domain.DefaultQuarter(time.Now())
+				q = domain.DefaultQuarter(now)
 			}
 			count := len(m.simGrades)
 			simCopy := append([]domain.SimulatedGrade(nil), m.simGrades...)
 			m.commitMutation(func() {
-				now := time.Now()
 				for _, sg := range simCopy {
 					m.diary.AddGrade(subj, sg.Value, sg.Weight, q, "", now, false)
 				}
@@ -1850,7 +2129,7 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m Model) View() tea.View {
 	var b strings.Builder
 
-	// Row 1 (and optionally Row 2 in compact mode): Header badges.
+	// Header badges (wraps automatically across rows on narrow screens).
 	for i, row := range m.renderedHeaderRows() {
 		if i > 0 {
 			b.WriteByte('\n')
@@ -1863,8 +2142,17 @@ func (m Model) View() tea.View {
 	}
 	b.WriteString("\n\n")
 
-	// Tab bar (switches automatically to compact labels below 80 columns).
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, m.renderedTabBar()...))
+	// Tab bar (compact labels below 80 columns, wrapped across rows below 56 columns).
+	for i, row := range m.renderedTabRows() {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		texts := make([]string, len(row))
+		for j, s := range row {
+			texts[j] = s.text
+		}
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, texts...))
+	}
 	b.WriteString("\n\n")
 
 	// Active screen or modal overlay.
@@ -1911,7 +2199,7 @@ func (m Model) View() tea.View {
 	// Status bar.
 	b.WriteByte('\n')
 	if m.statusMsg != "" {
-		msg := truncate(m.statusMsg, max(32, m.width-8))
+		msg := truncate(m.statusMsg, max(20, m.width-8))
 		if m.isError {
 			b.WriteString(m.theme.StatusErr.Render("✖", msg))
 		} else {
@@ -1964,7 +2252,7 @@ func (m Model) View() tea.View {
 	default:
 		help = m.tr.FooterModal
 	}
-	b.WriteString(m.theme.Help.Render(truncate(help, max(32, m.width-6))))
+	b.WriteString(m.theme.Help.Render(truncate(help, max(20, m.width-6))))
 
 	v := tea.NewView(m.theme.ContainerPad.Render(b.String()))
 	v.AltScreen = true
