@@ -34,6 +34,79 @@ type GradeAnomaly struct {
 	LeaveOutAvg float64 `json:"leave_out_avg"`
 }
 
+// CategoryStat aggregates weighted grades by work category (homework, classwork, quiz, test, exam).
+type CategoryStat struct {
+	Category       string  `json:"category"`
+	Count          int     `json:"count"`
+	WeightedSum    int     `json:"weighted_sum_100"`
+	TotalWeight    int     `json:"total_weight_100"`
+	Average        float64 `json:"average"`
+	WeightSharePct int     `json:"weight_share_pct"`
+}
+
+// SubjectAttendanceStat summarizes missed/late lessons for one subject.
+type SubjectAttendanceStat struct {
+	Subject        string `json:"subject"`
+	AbsentLessons  int    `json:"absent_lessons"`
+	ExcusedLessons int    `json:"excused_lessons"`
+	SickLessons    int    `json:"sick_lessons"`
+	LateCount      int    `json:"late_count"`
+	TotalLessons   int    `json:"total_lessons"`
+	Warning        bool   `json:"warning,omitempty"`
+}
+
+// AttendanceSummary aggregates attendance metrics across subjects.
+type AttendanceSummary struct {
+	TotalRecords    int                     `json:"total_records"`
+	TotalLessons    int                     `json:"total_lessons"`
+	AbsentLessons   int                     `json:"absent_lessons"`
+	ExcusedLessons  int                     `json:"excused_lessons"`
+	SickLessons     int                     `json:"sick_lessons"`
+	LateCount       int                     `json:"late_count"`
+	WarningSubjects int                     `json:"warning_subjects"`
+	BySubject       []SubjectAttendanceStat `json:"by_subject,omitempty"`
+}
+
+// ScheduleConflict flags two lessons scheduled on the same day, start time, and overlapping week parity.
+type ScheduleConflict struct {
+	Day       int    `json:"day"`
+	StartTime string `json:"start_time"`
+	LessonA   Lesson `json:"lesson_a"`
+	LessonB   Lesson `json:"lesson_b"`
+}
+
+// DayLoad flags an upcoming date with multiple exams or heavy combined deadline load.
+type DayLoad struct {
+	Date      string `json:"date"`
+	Exams     int    `json:"exams"`
+	Homeworks int    `json:"homeworks"`
+	Total     int    `json:"total"`
+}
+
+// CalendarDay holds all events occurring on a single calendar date.
+type CalendarDay struct {
+	Date         string
+	Day          int
+	InMonth      bool
+	IsToday      bool
+	Exams        []Exam
+	Homeworks    []Homework
+	Remarks      []Remark
+	Attendance   []Attendance
+	StudyMinutes int
+	Overloaded   bool
+}
+
+// MonthCalendarData holds a 6-row (or 5-row) Monday–Sunday monthly grid.
+type MonthCalendarData struct {
+	Year            int
+	Month           time.Month
+	Weeks           [][7]CalendarDay
+	TotalExams      int
+	TotalHW         int
+	OverloadedCount int
+}
+
 // QuarterScenario represents one realistic mix of marks over the remaining graded works of a quarter.
 type QuarterScenario struct {
 	Count5   int     `json:"count_5"`
@@ -194,6 +267,9 @@ type DashboardSummary struct {
 	Distribution  [6]int // counts indexed by grade value 1..5
 	RiskSubjects  []SubjectStat
 	DriftAlerts   []SubjectStat
+	Attendance    AttendanceSummary
+	Conflicts     []ScheduleConflict
+	Overloads     []DayLoad
 	Study         StudySummary
 }
 
@@ -204,9 +280,299 @@ type ExportPayload struct {
 	IncludeDrafts bool               `json:"include_drafts"`
 	OverallAvg    float64            `json:"overall_average"`
 	Stats         []SubjectStat      `json:"subject_stats"`
+	Categories    []CategoryStat     `json:"category_stats,omitempty"`
 	Annual        []AnnualSubjectRow `json:"annual_matrix,omitempty"`
+	Attendance    AttendanceSummary  `json:"attendance_summary"`
 	Study         StudySummary       `json:"study_summary"`
 	Diary         Diary              `json:"diary"`
+}
+
+// CategoryStats breaks down numeric grades by category to highlight where points are gained or lost.
+func (d *Diary) CategoryStats(quarter int, subject string, includeDrafts bool) []CategoryStat {
+	type acc struct {
+		count  int
+		wSum   int
+		wTotal int
+	}
+	filterSubj := strings.TrimSpace(subject)
+	grouped := make(map[string]*acc)
+	grandWeight := 0
+
+	for _, g := range d.Grades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
+		if quarter > 0 && g.Quarter != quarter {
+			continue
+		}
+		if filterSubj != "" && g.Subject != filterSubj {
+			continue
+		}
+		cat := NormalizeGradeCategory(g.Category)
+		if cat == GradeCatNone {
+			continue
+		}
+		w100 := WeightHundredths(g.Weight)
+		grandWeight += w100
+		a, ok := grouped[cat]
+		if !ok {
+			a = &acc{}
+			grouped[cat] = a
+		}
+		a.count++
+		a.wSum += g.Value * w100
+		a.wTotal += w100
+	}
+
+	if len(grouped) == 0 {
+		return nil
+	}
+
+	order := []string{GradeCatHW, GradeCatClasswork, GradeCatQuiz, GradeCatTest, GradeCatExam}
+	out := make([]CategoryStat, 0, len(grouped))
+	for _, cat := range order {
+		a, ok := grouped[cat]
+		if !ok || a.wTotal <= 0 {
+			continue
+		}
+		share := 0
+		if grandWeight > 0 {
+			share = (a.wTotal * 100) / grandWeight
+		}
+		out = append(out, CategoryStat{
+			Category:       cat,
+			Count:          a.count,
+			WeightedSum:    a.wSum,
+			TotalWeight:    a.wTotal,
+			Average:        float64(a.wSum) / float64(a.wTotal),
+			WeightSharePct: share,
+		})
+	}
+	return out
+}
+
+// AttendanceAnalytics summarizes absences and tardiness across subjects for quarter (0 = all).
+func (d *Diary) AttendanceAnalytics(quarter int) AttendanceSummary {
+	summary := AttendanceSummary{}
+	bySubj := make(map[string]*SubjectAttendanceStat)
+
+	for _, a := range d.Attendance {
+		if quarter > 0 && a.Quarter != quarter {
+			continue
+		}
+		lessons := max(1, a.Lessons)
+		summary.TotalRecords++
+		st, ok := bySubj[a.Subject]
+		if !ok {
+			st = &SubjectAttendanceStat{Subject: a.Subject}
+			bySubj[a.Subject] = st
+		}
+
+		switch NormalizeAttendanceKind(a.Kind) {
+		case AttendExcused:
+			summary.ExcusedLessons += lessons
+			summary.TotalLessons += lessons
+			st.ExcusedLessons += lessons
+			st.TotalLessons += lessons
+		case AttendSick:
+			summary.SickLessons += lessons
+			summary.TotalLessons += lessons
+			st.SickLessons += lessons
+			st.TotalLessons += lessons
+		case AttendLate:
+			summary.LateCount += lessons
+			st.LateCount += lessons
+		default:
+			summary.AbsentLessons += lessons
+			summary.TotalLessons += lessons
+			st.AbsentLessons += lessons
+			st.TotalLessons += lessons
+		}
+	}
+
+	if len(bySubj) > 0 {
+		summary.BySubject = make([]SubjectAttendanceStat, 0, len(bySubj))
+		for _, st := range bySubj {
+			if st.AbsentLessons >= AttendanceUnexcusedWarnThreshold {
+				st.Warning = true
+				summary.WarningSubjects++
+			}
+			summary.BySubject = append(summary.BySubject, *st)
+		}
+		slices.SortFunc(summary.BySubject, func(a, b SubjectAttendanceStat) int {
+			if c := cmp.Compare(b.AbsentLessons, a.AbsentLessons); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.TotalLessons, a.TotalLessons); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Subject, b.Subject)
+		})
+	}
+	return summary
+}
+
+// ScheduleConflicts detects overlapping lessons on the same weekday, start time, and week parity.
+func (d *Diary) ScheduleConflicts() []ScheduleConflict {
+	var conflicts []ScheduleConflict
+	for day := range WeekdayCount {
+		lessons := d.LessonsForDay(day)
+		for i := 0; i < len(lessons); i++ {
+			for j := i + 1; j < len(lessons); j++ {
+				a, b := lessons[i], lessons[j]
+				if a.StartTime != b.StartTime {
+					continue
+				}
+				pa := NormalizeWeekParity(a.WeekParity)
+				pb := NormalizeWeekParity(b.WeekParity)
+				if pa == WeekAll || pb == WeekAll || pa == pb {
+					conflicts = append(conflicts, ScheduleConflict{
+						Day:       day,
+						StartTime: a.StartTime,
+						LessonA:   a,
+						LessonB:   b,
+					})
+				}
+			}
+		}
+	}
+	return conflicts
+}
+
+// OverloadedDays identifies upcoming dates with >=2 exams or >=3 combined exams + active homeworks.
+func (d *Diary) OverloadedDays(now time.Time) []DayLoad {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	byDate := make(map[string]*DayLoad)
+	addDate := func(dateStr string) *DayLoad {
+		dl, ok := byDate[dateStr]
+		if !ok {
+			dl = &DayLoad{Date: dateStr}
+			byDate[dateStr] = dl
+		}
+		return dl
+	}
+
+	for _, ex := range d.Exams {
+		days, ok := DaysUntilDue(ex.Date, now)
+		if !ok || days < 0 {
+			continue
+		}
+		dl := addDate(ex.Date)
+		dl.Exams++
+		dl.Total++
+	}
+	for _, h := range d.Homeworks {
+		if h.Done {
+			continue
+		}
+		days, ok := DaysUntilDue(h.DueDate, now)
+		if !ok || days < 0 {
+			continue
+		}
+		dl := addDate(h.DueDate)
+		dl.Homeworks++
+		dl.Total++
+	}
+
+	out := make([]DayLoad, 0)
+	for _, dl := range byDate {
+		if dl.Exams >= 2 || dl.Total >= 3 {
+			out = append(out, *dl)
+		}
+	}
+	slices.SortFunc(out, func(a, b DayLoad) int {
+		return cmp.Compare(a.Date, b.Date)
+	})
+	return out
+}
+
+// MonthCalendar constructs a Monday–Sunday monthly grid populated with exams, homeworks,
+// remarks, attendance records, study minutes, and overload markers.
+func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCalendarData {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	todayKey := now.In(time.Local).Format("2006-01-02")
+
+	firstDay := time.Date(year, month, 1, 0, 0, 0, 0, time.Local)
+	lastDay := firstDay.AddDate(0, 1, -1)
+	gridStart := mondayOfWeek(firstDay)
+	gridEndMon := mondayOfWeek(lastDay)
+	totalWeeks := int(gridEndMon.Sub(gridStart).Hours()/(24*7)) + 1
+
+	examsByDate := make(map[string][]Exam)
+	for _, ex := range d.Exams {
+		examsByDate[ex.Date] = append(examsByDate[ex.Date], ex)
+	}
+	hwsByDate := make(map[string][]Homework)
+	for _, h := range d.Homeworks {
+		hwsByDate[h.DueDate] = append(hwsByDate[h.DueDate], h)
+	}
+	remarksByDate := make(map[string][]Remark)
+	for _, r := range d.Remarks {
+		key := r.Date.In(time.Local).Format("2006-01-02")
+		remarksByDate[key] = append(remarksByDate[key], r)
+	}
+	attByDate := make(map[string][]Attendance)
+	for _, a := range d.Attendance {
+		key := a.Date.In(time.Local).Format("2006-01-02")
+		attByDate[key] = append(attByDate[key], a)
+	}
+	studyByDate := make(map[string]int)
+	for _, s := range d.StudySessions {
+		if s.Minutes > 0 {
+			key := s.CompletedAt.In(time.Local).Format("2006-01-02")
+			studyByDate[key] += s.Minutes
+		}
+	}
+
+	cal := MonthCalendarData{
+		Year:  year,
+		Month: month,
+		Weeks: make([][7]CalendarDay, totalWeeks),
+	}
+
+	for w := range totalWeeks {
+		for dayIdx := range 7 {
+			cur := gridStart.AddDate(0, 0, w*7+dayIdx)
+			key := cur.Format("2006-01-02")
+			inMonth := cur.Month() == month && cur.Year() == year
+
+			exs := examsByDate[key]
+			hws := hwsByDate[key]
+			activeHW := 0
+			for _, h := range hws {
+				if !h.Done {
+					activeHW++
+				}
+			}
+			overloaded := len(exs) >= 2 || len(exs)+activeHW >= 3
+
+			if inMonth {
+				cal.TotalExams += len(exs)
+				cal.TotalHW += activeHW
+				if overloaded {
+					cal.OverloadedCount++
+				}
+			}
+
+			cal.Weeks[w][dayIdx] = CalendarDay{
+				Date:         key,
+				Day:          cur.Day(),
+				InMonth:      inMonth,
+				IsToday:      key == todayKey,
+				Exams:        exs,
+				Homeworks:    hws,
+				Remarks:      remarksByDate[key],
+				Attendance:   attByDate[key],
+				StudyMinutes: studyByDate[key],
+				Overloaded:   overloaded,
+			}
+		}
+	}
+	return cal
 }
 
 // FreezeQuarter captures an immutable end-of-quarter snapshot from official (non-draft)
@@ -1190,6 +1556,9 @@ func (d *Diary) Dashboard(quarter int, now time.Time, includeDrafts bool) Dashbo
 		Distribution:  d.GradeDistribution(quarter, includeDrafts),
 		SmartQueue:    d.SmartQueue(quarter, includeDrafts, now),
 		UpcomingExams: d.FilterExams("", true, now),
+		Attendance:    d.AttendanceAnalytics(quarter),
+		Conflicts:     d.ScheduleConflicts(),
+		Overloads:     d.OverloadedDays(now),
 		Study:         d.StudyAnalytics(now),
 	}
 	if dayIdx >= 0 {

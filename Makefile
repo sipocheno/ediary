@@ -68,20 +68,26 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (grades, !, archive, summary, .zip, backup)
+smoke: build ## Run headless CLI smoke test (grades, !, attendance, archive, summary, .html/.zip, completion, backup)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	./$(BIN_DIR)/$(APP) -version; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:Make Quiz 12:30"; \
+	./$(BIN_DIR)/$(APP) -completion zsh | grep -q "_ediary"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Physics:!:Make test remark"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -log-attendance "Physics:sick:2:Make smoke note"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -freeze-quarter 1; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
+	grep -q "Attendance:" "$$tmp/summary.txt"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/report.html"; \
+	grep -q "<svg" "$$tmp/report.html"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/bundle.zip"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "diary.json"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.md"; \
+	unzip -l "$$tmp/bundle.zip" | grep -q "report.html"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "grades.csv"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "schedule.ics"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -backup; \
@@ -145,7 +151,7 @@ context: ## Bundle source files into 2 parts for chat handoff without truncation
 			cat "$$f"; \
 			printf '\n\n'; \
 		done; \
-		for dir in .github cmd internal/domain internal/i18n internal/notify internal/storage; do \
+		for dir in .github cmd internal/clipboard internal/domain internal/i18n internal/notify internal/storage; do \
 			[ -d "$$dir" ] || continue; \
 			find "$$dir" -type f \( -name '*.go' -o -name '*.yml' -o -name '*.yaml' \); \
 		done | LC_ALL=C sort | while IFS= read -r f; do \

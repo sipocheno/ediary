@@ -10,13 +10,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/clipboard"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/notify"
 	"ediary/internal/storage"
 )
 
-const Version = "3.0.1"
+const Version = "3.1.0"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -52,6 +53,8 @@ const (
 	modeEditExam
 	modeAddLesson
 	modeEditLesson
+	modeAddAttendance
+	modeEditAttendance
 	modeEditSubjectNote
 	modeRenameSubject
 	modeLogStudy
@@ -61,6 +64,8 @@ const (
 	modePalette
 	modeHistory
 	modeRemarks
+	modeAttendance
+	modeCalendar
 	modeImportPreview
 	modeSnapshots
 	modeFilter
@@ -76,6 +81,7 @@ const (
 	headerQuarter
 	headerLang
 	headerRemarks
+	headerAttendance
 	headerDrafts
 	headerQuickFilter
 	headerFilter
@@ -116,6 +122,7 @@ type Model struct {
 	tr           i18n.Catalog
 	terminalDark bool
 	notifyFn     func(title, body string) error
+	copyFn       func(text string) error
 	nowFn        func() time.Time
 
 	tab  activeTab
@@ -140,19 +147,21 @@ type Model struct {
 	onlyExams7d     bool
 	onlyRiskStats   bool
 
-	gradeCursor    int
-	hwCursor       int
-	examCursor     int
-	statCursor     int
-	calcCursor     int  // isolated from statCursor so onlyRiskStats never corrupts calculator selection
-	calcFiltered   bool // true when calculator was opened under active onlyRiskStats filter
-	dayCursor      int
-	lessonCursor   int
-	backupCursor   int
-	paletteCursor  int
-	historyCursor  int
-	remarksCursor  int
-	snapshotCursor int
+	gradeCursor      int
+	hwCursor         int
+	examCursor       int
+	statCursor       int
+	calcCursor       int  // isolated from statCursor so onlyRiskStats never corrupts calculator selection
+	calcFiltered     bool // true when calculator was opened under active onlyRiskStats filter
+	dayCursor        int
+	lessonCursor     int
+	backupCursor     int
+	paletteCursor    int
+	historyCursor    int
+	remarksCursor    int
+	attendanceCursor int
+	snapshotCursor   int
+	calDate          time.Time
 
 	focus focusState
 
@@ -195,6 +204,7 @@ func NewModel(d *domain.Diary, store storage.Store) Model {
 		tr:              tr,
 		terminalDark:    defaultDark,
 		notifyFn:        notify.Send,
+		copyFn:          clipboard.Write,
 		nowFn:           time.Now,
 		tab:             tabDashboard,
 		mode:            modeNormal,
@@ -242,6 +252,15 @@ func (m *Model) SetNotifyFunc(fn func(title, body string) error) {
 	m.notifyFn = fn
 }
 
+// SetCopyFunc overrides the clipboard writer (useful for unit tests).
+func (m *Model) SetCopyFunc(fn func(text string) error) {
+	if fn == nil {
+		m.copyFn = clipboard.Write
+	} else {
+		m.copyFn = fn
+	}
+}
+
 // Init queries the terminal background color so "auto" theme adapts accurately.
 func (m Model) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
@@ -259,6 +278,10 @@ func (m Model) cachedSubjectStats(now time.Time) []domain.SubjectStat {
 
 func (m Model) cachedSubjectStatsFor(quarter int, query string, includeDrafts bool, now time.Time) []domain.SubjectStat {
 	return m.cache.SubjectStats(m.diary, quarter, query, includeDrafts, now)
+}
+
+func (m Model) cachedCategoryStats(subject string) []domain.CategoryStat {
+	return m.cache.CategoryStats(m.diary, m.quarterFilter, subject, m.includeDrafts)
 }
 
 func (m Model) cachedAnnualMatrix() []domain.AnnualSubjectRow {
@@ -283,6 +306,14 @@ func (m Model) cachedWeeklyAverages(subject string, maxWeeks int) []domain.Weekl
 
 func (m Model) cachedStudyHeatmap(now time.Time, weeks int, subject string) domain.StudyHeatmap {
 	return m.cache.StudyHeatmap(m.diary, now, weeks, subject)
+}
+
+func (m Model) cachedAttendanceAnalytics() domain.AttendanceSummary {
+	return m.cache.AttendanceAnalytics(m.diary, m.quarterFilter)
+}
+
+func (m Model) cachedScheduleConflicts() []domain.ScheduleConflict {
+	return m.cache.ScheduleConflicts(m.diary)
 }
 
 // isCompact activates narrow-window layout (<80 columns) for tmux splits and small terminals.
@@ -365,6 +396,131 @@ func (m *Model) cycleWeightProfile() {
 func (m *Model) setStatus(msg string, isErr bool) {
 	m.statusMsg = msg
 	m.isError = isErr
+}
+
+func (m *Model) yankText(label, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		m.setStatus(m.tr.StatusCopyEmpty, true)
+		return
+	}
+	if m.copyFn == nil {
+		m.setStatus(m.tr.StatusCopyEmpty, true)
+		return
+	}
+	if err := m.copyFn(text); err != nil {
+		m.setStatus(fmt.Sprintf(m.tr.StatusCopyErr, err), true)
+		return
+	}
+	m.setStatus(fmt.Sprintf(m.tr.StatusCopied, truncate(label, 42)), false)
+}
+
+func (m *Model) yankCurrentContext() {
+	now := m.now()
+	switch m.tab {
+	case tabDashboard:
+		dash := m.cachedDashboard(now)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s — %.2f (%s)", m.diary.Owner, dash.OverallAvg, m.tr.QuarterLabel(m.quarterFilter))
+		if len(dash.TodayLessons) > 0 {
+			b.WriteString("\n")
+			for i, l := range dash.TodayLessons {
+				fmt.Fprintf(&b, "%d. %s %s\n", i+1, l.StartTime, l.Subject)
+			}
+		}
+		m.yankText(m.diary.Owner, b.String())
+
+	case tabGrades:
+		entries := m.visibleGrades()
+		if len(entries) == 0 || m.gradeCursor >= len(entries) {
+			m.setStatus(m.tr.StatusCopyEmpty, true)
+			return
+		}
+		e := entries[m.gradeCursor]
+		if e.IsRemark {
+			r := e.Remark
+			text := fmt.Sprintf("[%s] [!] %s: %s", r.Date.Format("2006-01-02"), r.Subject, r.Text)
+			m.yankText(r.Subject, text)
+			return
+		}
+		g := e.Grade
+		text := fmt.Sprintf("[%s] %s: %d (×%s) %s", g.Date.Format("2006-01-02"), g.Subject, g.Value, domain.FormatWeight(g.Weight), g.Comment)
+		m.yankText(g.Subject, strings.TrimSpace(text))
+
+	case tabHomework:
+		hws := m.visibleHomeworks(now)
+		if len(hws) == 0 || m.hwCursor >= len(hws) {
+			m.setStatus(m.tr.StatusCopyEmpty, true)
+			return
+		}
+		h := hws[m.hwCursor]
+		text := fmt.Sprintf("%s (%s): %s", h.Subject, h.DueDate, h.Task)
+		m.yankText(h.Subject, text)
+
+	case tabExams:
+		exams := m.visibleExams(now)
+		if len(exams) == 0 || m.examCursor >= len(exams) {
+			m.setStatus(m.tr.StatusCopyEmpty, true)
+			return
+		}
+		ex := exams[m.examCursor]
+		text := fmt.Sprintf("[%s] %s (%s): %s", ex.Kind, ex.Subject, ex.Date, ex.Title)
+		if ex.Notes != "" {
+			text += " — " + ex.Notes
+		}
+		m.yankText(ex.Subject, text)
+
+	case tabStats:
+		if m.statsMatrix {
+			rows := m.visibleAnnualMatrix()
+			if len(rows) == 0 || m.statCursor >= len(rows) {
+				m.setStatus(m.tr.StatusCopyEmpty, true)
+				return
+			}
+			r := rows[m.statCursor]
+			text := fmt.Sprintf("%s: Year %.2f («%d»)", r.Subject, r.YearWeighted, r.AnnualGrade)
+			m.yankText(r.Subject, text)
+			return
+		}
+		stats := m.visibleSubjectStats(now)
+		if len(stats) == 0 || m.statCursor >= len(stats) {
+			m.setStatus(m.tr.StatusCopyEmpty, true)
+			return
+		}
+		s := stats[m.statCursor]
+		text := fmt.Sprintf("%s: %.2f («%d», %d grades)", s.Subject, s.Average, s.QuarterGrade, s.Count)
+		m.yankText(s.Subject, text)
+
+	case tabSchedule:
+		lessons := m.visibleLessons()
+		if len(lessons) == 0 {
+			m.setStatus(m.tr.StatusCopyEmpty, true)
+			return
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s (%s):\n", m.tr.Weekdays[m.dayCursor], m.tr.WeekParityLabels[m.scheduleWeek])
+		for i, l := range lessons {
+			room := ""
+			if l.Room != "" {
+				room = fmt.Sprintf(" (%s %s)", m.tr.RoomShort, l.Room)
+			}
+			fmt.Fprintf(&b, "%d. %s %s%s\n", i+1, l.StartTime, l.Subject, room)
+		}
+		m.yankText(m.tr.Weekdays[m.dayCursor], b.String())
+
+	case tabFocus:
+		study := m.cachedStudyAnalytics(now)
+		text := fmt.Sprintf("%s • %s • %s",
+			fmt.Sprintf(m.tr.FocusTodayLabel, m.tr.FormatDuration(study.TodayMinutes)),
+			fmt.Sprintf(m.tr.FocusWeekLabel, m.tr.FormatDuration(study.WeekMinutes)),
+			fmt.Sprintf(m.tr.FocusStreakLabel, study.StreakDays),
+		)
+		m.yankText(m.tr.FocusTitle, text)
+
+	default:
+		text := fmt.Sprintf("%s — %.2f", m.diary.Owner, m.cachedOverallAverage())
+		m.yankText(m.diary.Owner, text)
+	}
 }
 
 func (m *Model) notifyQuickFilter(label string, active bool) {
@@ -453,14 +609,14 @@ func (m Model) boxWidth(preferred int) int {
 func (m Model) gradesMaxRows() int   { return max(5, m.height-16-m.chromeExtraLines()) }
 func (m Model) hwMaxRows() int       { return max(5, m.height-16-m.chromeExtraLines()) }
 func (m Model) examsMaxRows() int    { return max(5, m.height-16-m.chromeExtraLines()) }
-func (m Model) focusMaxRows() int    { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
 func (m Model) scheduleMaxRows() int { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) focusMaxRows() int    { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
 
 func (m Model) statsMaxRows() int {
 	if m.statsMatrix {
 		return max(5, m.height-18-m.chromeExtraLines())
 	}
-	return max(4, min(6, m.height-34-m.chromeExtraLines()))
+	return max(4, min(6, m.height-35-m.chromeExtraLines()))
 }
 
 // visibleGrades returns unified grades + remarks filtered by quarter, search, sort, drafts, and remarks.
@@ -642,6 +798,12 @@ func (m *Model) clampCursors() {
 	} else if m.remarksCursor >= n {
 		m.remarksCursor = n - 1
 	}
+
+	if n := len(m.diary.FilterAttendance(m.quarterFilter, m.searchQuery)); n == 0 {
+		m.attendanceCursor = 0
+	} else if m.attendanceCursor >= n {
+		m.attendanceCursor = n - 1
+	}
 }
 
 func (m *Model) selectEntryByID(isRemark bool, id int) {
@@ -810,7 +972,6 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 		{text: m.theme.SimBadge.Render(strings.ToUpper(m.tr.LangCode)), action: headerLang},
 	}
 
-	// Preserve tight spacing between title/avg/quarter with a single space before lang on wide screens.
 	primaryInline := []headerSegment{
 		primaryItems[0],
 		primaryItems[1],
@@ -823,11 +984,21 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 		primInlineW += lipgloss.Width(s.text)
 	}
 
-	secondaryItems := make([]headerSegment, 0, 5)
+	secondaryItems := make([]headerSegment, 0, 6)
 	if remCount := m.diary.ActiveRemarkCount(m.quarterFilter); remCount > 0 {
 		secondaryItems = append(secondaryItems, headerSegment{
 			text:   m.theme.Urgent.Padding(0, 1).Render(fmt.Sprintf(m.tr.RemarksBadgeFmt, remCount)),
 			action: headerRemarks,
+		})
+	}
+	if unexcused := m.diary.UnexcusedAttendanceCount(m.quarterFilter); unexcused > 0 {
+		st := m.theme.Soon
+		if unexcused >= domain.AttendanceUnexcusedWarnThreshold {
+			st = m.theme.Urgent
+		}
+		secondaryItems = append(secondaryItems, headerSegment{
+			text:   st.Padding(0, 1).Render(fmt.Sprintf(m.tr.AttendanceBadgeFmt, unexcused)),
+			action: headerAttendance,
 		})
 	}
 	if m.includeDrafts {
@@ -969,7 +1140,6 @@ func (m Model) renderedScheduleBarRows() [][]scheduleSegment {
 		return [][]scheduleSegment{dayRow}
 	}
 
-	// Wrap week badge onto its own indented row when terminal is too narrow.
 	return [][]scheduleSegment{
 		dayRow,
 		{
@@ -1064,6 +1234,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateHistory(msg)
 		case modeRemarks:
 			return m.updateRemarks(msg)
+		case modeAttendance:
+			return m.updateAttendance(msg)
+		case modeCalendar:
+			return m.updateCalendar(msg)
 		case modeImportPreview:
 			return m.updateImportPreview(msg)
 		case modeSnapshots:
@@ -1081,7 +1255,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.mode != modeNormal && m.mode != modeCalculator && m.mode != modeBackups && m.mode != modeHistory &&
-		m.mode != modeRemarks && m.mode != modeImportPreview && m.mode != modeSnapshots && m.mode != modeHelp && len(m.inputs) > 0 {
+		m.mode != modeRemarks && m.mode != modeAttendance && m.mode != modeCalendar &&
+		m.mode != modeImportPreview && m.mode != modeSnapshots && m.mode != modeHelp && len(m.inputs) > 0 {
 		var cmd tea.Cmd
 		m.inputs[m.focusIndex], cmd = m.inputs[m.focusIndex].Update(msg)
 		return m, cmd
@@ -1142,6 +1317,31 @@ func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		case tea.MouseWheelDown:
 			if m.remarksCursor < len(remarks)-1 {
 				m.remarksCursor++
+			}
+		}
+		return m, nil
+
+	case modeAttendance:
+		items := m.diary.FilterAttendance(m.quarterFilter, m.searchQuery)
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			if m.attendanceCursor > 0 {
+				m.attendanceCursor--
+			}
+		case tea.MouseWheelDown:
+			if m.attendanceCursor < len(items)-1 {
+				m.attendanceCursor++
+			}
+		}
+		return m, nil
+
+	case modeCalendar:
+		if !m.calDate.IsZero() {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.calDate = m.calDate.AddDate(0, -1, 0)
+			case tea.MouseWheelDown:
+				m.calDate = m.calDate.AddDate(0, 1, 0)
 			}
 		}
 		return m, nil
@@ -1219,6 +1419,8 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case headerRemarks:
 					return m.openRemarksModal()
+				case headerAttendance:
+					return m.openAttendanceModal()
 				case headerDrafts:
 					m.toggleDraftPreview()
 					return m, nil
@@ -1431,6 +1633,15 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "M":
 		return m.openRemarksModal()
+
+	case "A":
+		return m.openAttendanceModal()
+
+	case "K":
+		return m.openCalendarModal()
+
+	case "y":
+		m.yankCurrentContext()
 
 	case "Z":
 		return m.openSnapshotsModal()
@@ -2186,6 +2397,10 @@ func (m Model) View() tea.View {
 		b.WriteString(m.renderHistory())
 	case modeRemarks:
 		b.WriteString(m.renderRemarks())
+	case modeAttendance:
+		b.WriteString(m.renderAttendance())
+	case modeCalendar:
+		b.WriteString(m.renderCalendar())
 	case modeImportPreview:
 		b.WriteString(m.renderImportPreview())
 	case modeSnapshots:
@@ -2243,6 +2458,10 @@ func (m Model) View() tea.View {
 		help = m.tr.FooterHistory
 	case modeRemarks:
 		help = m.tr.FooterRemarks
+	case modeAttendance:
+		help = m.tr.FooterAttendance
+	case modeCalendar:
+		help = m.tr.FooterCalendar
 	case modeImportPreview:
 		help = m.tr.FooterImportPreview
 	case modeSnapshots:

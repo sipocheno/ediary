@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the v3.0.0 data layout (dedicated Remarks entity + WeightProfile).
-	CurrentSchemaVersion = 3
+	// CurrentSchemaVersion identifies the v3.1.0 data layout (Attendance table + Grade.Category).
+	CurrentSchemaVersion = 4
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -28,6 +28,23 @@ const (
 	WeightProfileSchool     = "school"
 	WeightProfileUniversity = "university"
 	WeightProfileFlat       = "flat"
+
+	// Grade work categories with standard default weights.
+	GradeCatNone      = ""
+	GradeCatHW        = "hw"
+	GradeCatClasswork = "classwork"
+	GradeCatQuiz      = "quiz"
+	GradeCatTest      = "test"
+	GradeCatExam      = "exam"
+
+	// Attendance / absence kinds (isolated from grade averages).
+	AttendAbsent  = "absent"  // Unexcused absence (A / Н)
+	AttendExcused = "excused" // Excused absence (E / У)
+	AttendSick    = "sick"    // Medical / sick leave (S / Б)
+	AttendLate    = "late"    // Tardiness (L / О)
+
+	// AttendanceUnexcusedWarnThreshold triggers a warning when unexcused missed lessons reach this count.
+	AttendanceUnexcusedWarnThreshold = 3
 )
 
 // GradeSortMode determines the ordering of entries in the grades table.
@@ -75,6 +92,86 @@ func WeightHundredths(w float64) int {
 // FormatWeight renders a grade weight concisely (1.0 -> "1", 0.5 -> "0.5", 1.5 -> "1.5").
 func FormatWeight(w float64) string {
 	return strconv.FormatFloat(NormalizeWeight(w), 'f', -1, 64)
+}
+
+// NormalizeGradeCategory maps EN/RU aliases to canonical grade categories.
+func NormalizeGradeCategory(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "hw", "homework", "home", "дз", "дом", "домашняя", "домашка":
+		return GradeCatHW
+	case "cw", "class", "classwork", "oral", "board", "урок", "ур", "класс", "ответ", "доска":
+		return GradeCatClasswork
+	case "quiz", "lab", "check", "сам", "самостоятельная", "проверочная", "лаб", "лабораторная":
+		return GradeCatQuiz
+	case "test", "unit", "control", "контр", "контрольная", "кр", "к/р", "диктант":
+		return GradeCatTest
+	case "exam", "final", "midterm", "project", "экз", "экзамен", "зачет", "зачёт", "итоговая", "проект":
+		return GradeCatExam
+	default:
+		return GradeCatNone
+	}
+}
+
+// DefaultWeightForCategory returns the recommended weight for a canonical category, or 0 if unset.
+func DefaultWeightForCategory(cat string) float64 {
+	switch NormalizeGradeCategory(cat) {
+	case GradeCatHW:
+		return 0.5
+	case GradeCatClasswork:
+		return 1.0
+	case GradeCatQuiz:
+		return 1.5
+	case GradeCatTest:
+		return 2.0
+	case GradeCatExam:
+		return 3.0
+	default:
+		return 0
+	}
+}
+
+// NormalizeAttendanceKind maps EN/RU shortcuts to canonical attendance kinds (default: absent).
+func NormalizeAttendanceKind(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "e", "excused", "exc", "valid", "у", "ув", "уваж", "уважительная":
+		return AttendExcused
+	case "s", "sick", "ill", "med", "medical", "б", "бол", "болезнь", "справка":
+		return AttendSick
+	case "l", "late", "tardy", "о", "опозд", "опоздание":
+		return AttendLate
+	default:
+		return AttendAbsent
+	}
+}
+
+// ParseAttendanceKind parses an explicit attendance kind token and reports whether it was recognized.
+func ParseAttendanceKind(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "a", "absent", "unexcused", "skip", "н", "неув", "прогул":
+		return AttendAbsent, true
+	case "e", "excused", "exc", "valid", "у", "ув", "уваж", "уважительная":
+		return AttendExcused, true
+	case "s", "sick", "ill", "med", "medical", "б", "бол", "болезнь", "справка":
+		return AttendSick, true
+	case "l", "late", "tardy", "о", "опозд", "опоздание":
+		return AttendLate, true
+	default:
+		return "", false
+	}
+}
+
+// NextAttendanceKind cycles attendance status: absent -> excused -> sick -> late -> absent.
+func NextAttendanceKind(kind string) string {
+	switch NormalizeAttendanceKind(kind) {
+	case AttendAbsent:
+		return AttendExcused
+	case AttendExcused:
+		return AttendSick
+	case AttendSick:
+		return AttendLate
+	default:
+		return AttendAbsent
+	}
 }
 
 // NextWeightProfile cycles through School -> University -> Flat weight preset scales.
@@ -224,6 +321,7 @@ type Grade struct {
 	Value          int       `json:"value"`   // 1..5
 	Weight         float64   `json:"weight"`  // 0.1..10.0
 	Quarter        int       `json:"quarter"` // 1..4
+	Category       string    `json:"category,omitempty"`
 	Comment        string    `json:"comment,omitempty"`
 	Draft          bool      `json:"draft,omitempty"`     // true = forecast/draft excluded from official stats
 	LegacyIsRemark bool      `json:"is_remark,omitempty"` // v2.9 migration shim; cleared on Normalize
@@ -238,6 +336,17 @@ type Remark struct {
 	Text     string    `json:"text"`
 	Resolved bool      `json:"resolved,omitempty"`
 	Date     time.Time `json:"date"`
+}
+
+// Attendance represents an absence or tardiness record stored separately from grades.
+type Attendance struct {
+	ID      int       `json:"id"`
+	Subject string    `json:"subject"`
+	Quarter int       `json:"quarter"` // 1..4
+	Kind    string    `json:"kind"`    // "absent", "excused", "sick", "late"
+	Lessons int       `json:"lessons"` // class periods affected (1..10)
+	Reason  string    `json:"reason,omitempty"`
+	Date    time.Time `json:"date"`
 }
 
 // GradeListEntry is a unified display item for the Grades tab (either a numeric Grade or a Remark !).
@@ -355,7 +464,7 @@ type QuarterSnapshot struct {
 	Subjects   []QuarterSnapshotSubject `json:"subjects"`
 }
 
-// Diary is the root aggregate holding all user records, remarks, snapshots, and settings.
+// Diary is the root aggregate holding all user records, remarks, attendance, snapshots, and settings.
 type Diary struct {
 	SchemaVersion    int               `json:"schema_version"`
 	Owner            string            `json:"owner"`
@@ -363,12 +472,14 @@ type Diary struct {
 	UpdatedAt        time.Time         `json:"updated_at"`
 	NextGradeID      int               `json:"next_grade_id"`
 	NextRemarkID     int               `json:"next_remark_id"`
+	NextAttendanceID int               `json:"next_attendance_id,omitempty"`
 	NextHWID         int               `json:"next_hw_id"`
 	NextLessonID     int               `json:"next_lesson_id"`
 	NextExamID       int               `json:"next_exam_id"`
 	NextSessionID    int               `json:"next_session_id"`
 	Grades           []Grade           `json:"grades"`
 	Remarks          []Remark          `json:"remarks,omitempty"`
+	Attendance       []Attendance      `json:"attendance,omitempty"`
 	Homeworks        []Homework        `json:"homeworks"`
 	Schedule         []Lesson          `json:"schedule"`
 	Exams            []Exam            `json:"exams"`
@@ -378,7 +489,7 @@ type Diary struct {
 }
 
 // NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru"),
-// including fractional weights, a forecast draft grade, a remark (!), bi-weekly lessons, and linked sessions.
+// including grade categories, fractional weights, draft forecast, remark (!), attendance, bi-weekly lessons, and linked sessions.
 func NewDemoDiary(lang string) *Diary {
 	now := time.Now()
 	q := DefaultQuarter(now)
@@ -389,37 +500,42 @@ func NewDemoDiary(lang string) *Diary {
 
 	if cfg.Language == "ru" {
 		return &Diary{
-			SchemaVersion: CurrentSchemaVersion,
-			Owner:         "Ученик",
-			Settings:      cfg,
-			UpdatedAt:     now,
-			NextGradeID:   14,
-			NextRemarkID:  2,
-			NextHWID:      4,
-			NextLessonID:  14,
-			NextExamID:    4,
-			NextSessionID: 15,
+			SchemaVersion:    CurrentSchemaVersion,
+			Owner:            "Ученик",
+			Settings:         cfg,
+			UpdatedAt:        now,
+			NextGradeID:      14,
+			NextRemarkID:     2,
+			NextAttendanceID: 3,
+			NextHWID:         4,
+			NextLessonID:     14,
+			NextExamID:       4,
+			NextSessionID:    15,
 			Grades: []Grade{
-				{ID: 1, Subject: "Математика", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Входная работа", Date: now.AddDate(0, 0, -44)},
-				{ID: 2, Subject: "Математика", Value: 4, Weight: 0.5, Quarter: q, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
-				{ID: 3, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
-				{ID: 4, Subject: "Математика", Value: 5, Weight: 2, Quarter: q, Comment: "Контрольная работа", Date: now.AddDate(0, 0, -9)},
-				{ID: 5, Subject: "Математика", Value: 5, Weight: 1, Quarter: q, Comment: "Ответ у доски", Date: now.AddDate(0, 0, -1)},
-				{ID: 6, Subject: "Информатика", Value: 4, Weight: 1, Quarter: q, Comment: "Алгоритмы", Date: now.AddDate(0, 0, -19)},
-				{ID: 7, Subject: "Информатика", Value: 5, Weight: 2, Quarter: q, Comment: "Практика по Go", Date: now.AddDate(0, 0, -4)},
-				{ID: 8, Subject: "Физика", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Механика", Date: now.AddDate(0, 0, -41)},
-				{ID: 9, Subject: "Физика", Value: 3, Weight: 1.5, Quarter: q, Comment: "Проверочная", Date: now.AddDate(0, 0, -15)},
-				{ID: 10, Subject: "Физика", Value: 4, Weight: 1, Quarter: q, Comment: "Лабораторная", Date: now.AddDate(0, 0, -7)},
-				{ID: 11, Subject: "Физика", Value: 5, Weight: 2, Quarter: q, Comment: "Прогноз за зачет", Draft: true, Date: now},
-				{ID: 12, Subject: "Русский язык", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Изложение", Date: now.AddDate(0, 0, -38)},
-				{ID: 13, Subject: "Русский язык", Value: 3, Weight: 2, Quarter: q, Comment: "Диктант", Date: now.AddDate(0, 0, -10)},
+				{ID: 1, Subject: "Математика", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Входная работа", Date: now.AddDate(0, 0, -44)},
+				{ID: 2, Subject: "Математика", Value: 4, Weight: 0.5, Quarter: q, Category: GradeCatHW, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
+				{ID: 3, Subject: "Математика", Value: 4, Weight: 1, Quarter: q, Category: GradeCatQuiz, Comment: "Самостоятельная", Date: now.AddDate(0, 0, -17)},
+				{ID: 4, Subject: "Математика", Value: 5, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Контрольная работа", Date: now.AddDate(0, 0, -9)},
+				{ID: 5, Subject: "Математика", Value: 5, Weight: 1, Quarter: q, Category: GradeCatClasswork, Comment: "Ответ у доски", Date: now.AddDate(0, 0, -1)},
+				{ID: 6, Subject: "Информатика", Value: 4, Weight: 1, Quarter: q, Category: GradeCatQuiz, Comment: "Алгоритмы", Date: now.AddDate(0, 0, -19)},
+				{ID: 7, Subject: "Информатика", Value: 5, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Практика по Go", Date: now.AddDate(0, 0, -4)},
+				{ID: 8, Subject: "Физика", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Механика", Date: now.AddDate(0, 0, -41)},
+				{ID: 9, Subject: "Физика", Value: 3, Weight: 1.5, Quarter: q, Category: GradeCatQuiz, Comment: "Проверочная", Date: now.AddDate(0, 0, -15)},
+				{ID: 10, Subject: "Физика", Value: 4, Weight: 1, Quarter: q, Category: GradeCatClasswork, Comment: "Лабораторная", Date: now.AddDate(0, 0, -7)},
+				{ID: 11, Subject: "Физика", Value: 5, Weight: 2, Quarter: q, Category: GradeCatExam, Comment: "Прогноз за зачет", Draft: true, Date: now},
+				{ID: 12, Subject: "Русский язык", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Изложение", Date: now.AddDate(0, 0, -38)},
+				{ID: 13, Subject: "Русский язык", Value: 3, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Диктант", Date: now.AddDate(0, 0, -10)},
 			},
 			Remarks: []Remark{
 				{ID: 1, Subject: "Физика", Quarter: q, Text: "Забыл тетрадь для лабораторных работ, принести на следующий урок", Date: now.AddDate(0, 0, -2)},
 			},
+			Attendance: []Attendance{
+				{ID: 1, Subject: "Физика", Quarter: q, Kind: AttendSick, Lessons: 2, Reason: "ОРВИ (справка)", Date: now.AddDate(0, 0, -11)},
+				{ID: 2, Subject: "История", Quarter: q, Kind: AttendLate, Lessons: 1, Reason: "Опоздание на 10 мин", Date: now.AddDate(0, 0, -3)},
+			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v3.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v3.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -466,37 +582,42 @@ func NewDemoDiary(lang string) *Diary {
 	}
 
 	return &Diary{
-		SchemaVersion: CurrentSchemaVersion,
-		Owner:         "Student",
-		Settings:      cfg,
-		UpdatedAt:     now,
-		NextGradeID:   14,
-		NextRemarkID:  2,
-		NextHWID:      4,
-		NextLessonID:  14,
-		NextExamID:    4,
-		NextSessionID: 15,
+		SchemaVersion:    CurrentSchemaVersion,
+		Owner:            "Student",
+		Settings:         cfg,
+		UpdatedAt:        now,
+		NextGradeID:      14,
+		NextRemarkID:     2,
+		NextAttendanceID: 3,
+		NextHWID:         4,
+		NextLessonID:     14,
+		NextExamID:       4,
+		NextSessionID:    15,
 		Grades: []Grade{
-			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Baseline test", Date: now.AddDate(0, 0, -44)},
-			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 0.5, Quarter: q, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
-			{ID: 3, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
-			{ID: 4, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: q, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
-			{ID: 5, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: q, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
-			{ID: 6, Subject: "Computer Science", Value: 4, Weight: 1, Quarter: q, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
-			{ID: 7, Subject: "Computer Science", Value: 5, Weight: 2, Quarter: q, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
-			{ID: 8, Subject: "Physics", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Mechanics", Date: now.AddDate(0, 0, -41)},
-			{ID: 9, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: q, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
-			{ID: 10, Subject: "Physics", Value: 4, Weight: 1, Quarter: q, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
-			{ID: 11, Subject: "Physics", Value: 5, Weight: 2, Quarter: q, Comment: "Forecast exam", Draft: true, Date: now},
-			{ID: 12, Subject: "Literature", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
-			{ID: 13, Subject: "Literature", Value: 3, Weight: 2, Quarter: q, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
+			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Baseline test", Date: now.AddDate(0, 0, -44)},
+			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 0.5, Quarter: q, Category: GradeCatHW, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
+			{ID: 3, Subject: "Mathematics", Value: 4, Weight: 1, Quarter: q, Category: GradeCatQuiz, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
+			{ID: 4, Subject: "Mathematics", Value: 5, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
+			{ID: 5, Subject: "Mathematics", Value: 5, Weight: 1, Quarter: q, Category: GradeCatClasswork, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
+			{ID: 6, Subject: "Computer Science", Value: 4, Weight: 1, Quarter: q, Category: GradeCatQuiz, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
+			{ID: 7, Subject: "Computer Science", Value: 5, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
+			{ID: 8, Subject: "Physics", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Mechanics", Date: now.AddDate(0, 0, -41)},
+			{ID: 9, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: q, Category: GradeCatQuiz, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
+			{ID: 10, Subject: "Physics", Value: 4, Weight: 1, Quarter: q, Category: GradeCatClasswork, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
+			{ID: 11, Subject: "Physics", Value: 5, Weight: 2, Quarter: q, Category: GradeCatExam, Comment: "Forecast exam", Draft: true, Date: now},
+			{ID: 12, Subject: "Literature", Value: 5, Weight: 1, Quarter: prevQ, Category: GradeCatClasswork, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
+			{ID: 13, Subject: "Literature", Value: 3, Weight: 2, Quarter: q, Category: GradeCatTest, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
 		},
 		Remarks: []Remark{
 			{ID: 1, Subject: "Physics", Quarter: q, Text: "Forgot lab notebook — bring signed copy to the next class", Date: now.AddDate(0, 0, -2)},
 		},
+		Attendance: []Attendance{
+			{ID: 1, Subject: "Physics", Quarter: q, Kind: AttendSick, Lessons: 2, Reason: "Medical note", Date: now.AddDate(0, 0, -11)},
+			{ID: 2, Subject: "History", Quarter: q, Kind: AttendLate, Lessons: 1, Reason: "Late by 10 min", Date: now.AddDate(0, 0, -3)},
+		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v3.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v3.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
@@ -551,6 +672,7 @@ func (d *Diary) Clone() *Diary {
 	cp.Settings.Notifications = boolPtr(d.Settings.NotificationsEnabled())
 	cp.Grades = slices.Clone(d.Grades)
 	cp.Remarks = slices.Clone(d.Remarks)
+	cp.Attendance = slices.Clone(d.Attendance)
 	cp.Homeworks = slices.Clone(d.Homeworks)
 	cp.Schedule = slices.Clone(d.Schedule)
 	cp.Exams = slices.Clone(d.Exams)
@@ -566,7 +688,7 @@ func (d *Diary) Clone() *Diary {
 	return &cp
 }
 
-// Normalize upgrades pre-v3.0 legacy remarks, repairs defaults, trims names, and fixes ID counters.
+// Normalize upgrades legacy data, repairs defaults, trims names, and fixes ID counters.
 func (d *Diary) Normalize() {
 	d.SchemaVersion = CurrentSchemaVersion
 	d.Settings.Normalize()
@@ -594,6 +716,7 @@ func (d *Diary) Normalize() {
 	cleanGrades := make([]Grade, 0, len(d.Grades))
 	for _, g := range d.Grades {
 		g.Subject = strings.TrimSpace(g.Subject)
+		g.Category = NormalizeGradeCategory(g.Category)
 		g.Comment = strings.TrimSpace(g.Comment)
 		if g.Quarter < 1 || g.Quarter > 4 {
 			g.Quarter = 1
@@ -651,6 +774,41 @@ func (d *Diary) Normalize() {
 		cleanRemarks = append(cleanRemarks, r)
 	}
 	d.Remarks = cleanRemarks
+
+	if d.NextAttendanceID <= 0 {
+		d.NextAttendanceID = 1
+	}
+	for _, a := range d.Attendance {
+		if a.ID >= d.NextAttendanceID {
+			d.NextAttendanceID = a.ID + 1
+		}
+	}
+	cleanAtt := make([]Attendance, 0, len(d.Attendance))
+	for _, a := range d.Attendance {
+		a.Subject = strings.TrimSpace(a.Subject)
+		a.Reason = strings.TrimSpace(a.Reason)
+		if a.Subject == "" {
+			continue
+		}
+		a.Kind = NormalizeAttendanceKind(a.Kind)
+		if a.Lessons < 1 {
+			a.Lessons = 1
+		} else if a.Lessons > 10 {
+			a.Lessons = 10
+		}
+		if a.Date.IsZero() {
+			a.Date = time.Now()
+		}
+		if a.Quarter < 1 || a.Quarter > 4 {
+			a.Quarter = DefaultQuarter(a.Date)
+		}
+		if a.ID <= 0 {
+			a.ID = d.NextAttendanceID
+			d.NextAttendanceID++
+		}
+		cleanAtt = append(cleanAtt, a)
+	}
+	d.Attendance = cleanAtt
 
 	if d.NextHWID <= 0 {
 		d.NextHWID = 1
@@ -811,6 +969,9 @@ func (d *Diary) UniqueSubjects() []string {
 	for _, r := range d.Remarks {
 		add(r.Subject)
 	}
+	for _, a := range d.Attendance {
+		add(a.Subject)
+	}
 	for _, h := range d.Homeworks {
 		add(h.Subject)
 	}
@@ -881,6 +1042,21 @@ func (d *Diary) ActiveRemarkCount(quarter int) int {
 	return count
 }
 
+// UnexcusedAttendanceCount returns total unexcused missed lessons in quarter (0 = all).
+func (d *Diary) UnexcusedAttendanceCount(quarter int) int {
+	total := 0
+	for _, a := range d.Attendance {
+		if a.Kind != AttendAbsent {
+			continue
+		}
+		if quarter > 0 && a.Quarter != quarter {
+			continue
+		}
+		total += max(1, a.Lessons)
+	}
+	return total
+}
+
 // FilterRemarks returns remarks matching quarter and query: active (unresolved) first, then newest first.
 func (d *Diary) FilterRemarks(quarter int, query string) []Remark {
 	q := strings.ToLower(strings.TrimSpace(query))
@@ -911,6 +1087,101 @@ func (d *Diary) FilterRemarks(quarter int, query string) []Remark {
 	return res
 }
 
+// FilterAttendance returns attendance records matching quarter and query, newest first.
+func (d *Diary) FilterAttendance(quarter int, query string) []Attendance {
+	q := strings.ToLower(strings.TrimSpace(query))
+	res := make([]Attendance, 0, len(d.Attendance))
+	for _, a := range d.Attendance {
+		if quarter > 0 && a.Quarter != quarter {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(a.Subject), q) &&
+			!strings.Contains(strings.ToLower(a.Kind), q) &&
+			!strings.Contains(strings.ToLower(a.Reason), q) {
+			continue
+		}
+		res = append(res, a)
+	}
+	slices.SortStableFunc(res, func(a, b Attendance) int {
+		if c := b.Date.Compare(a.Date); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return res
+}
+
+// AddAttendance records an absence or tardiness entry isolated from grade math.
+func (d *Diary) AddAttendance(subject, kind string, lessons, quarter int, reason string, date time.Time) int {
+	if d.NextAttendanceID <= 0 {
+		d.NextAttendanceID = 1
+	}
+	if date.IsZero() {
+		date = time.Now()
+	}
+	if quarter < 1 || quarter > 4 {
+		quarter = DefaultQuarter(date)
+	}
+	lessons = max(1, min(10, lessons))
+	id := d.NextAttendanceID
+	d.Attendance = append(d.Attendance, Attendance{
+		ID:      id,
+		Subject: strings.TrimSpace(subject),
+		Quarter: quarter,
+		Kind:    NormalizeAttendanceKind(kind),
+		Lessons: lessons,
+		Reason:  strings.TrimSpace(reason),
+		Date:    date,
+	})
+	d.NextAttendanceID++
+	d.UpdatedAt = time.Now()
+	return id
+}
+
+func (d *Diary) UpdateAttendanceByID(id int, subject, kind string, lessons, quarter int, reason string, date time.Time) bool {
+	lessons = max(1, min(10, lessons))
+	for i := range d.Attendance {
+		if d.Attendance[i].ID == id {
+			d.Attendance[i].Subject = strings.TrimSpace(subject)
+			d.Attendance[i].Kind = NormalizeAttendanceKind(kind)
+			d.Attendance[i].Lessons = lessons
+			if quarter >= 1 && quarter <= 4 {
+				d.Attendance[i].Quarter = quarter
+			}
+			d.Attendance[i].Reason = strings.TrimSpace(reason)
+			if !date.IsZero() {
+				d.Attendance[i].Date = date
+			}
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Diary) CycleAttendanceKindByID(id int) bool {
+	for i := range d.Attendance {
+		if d.Attendance[i].ID == id {
+			d.Attendance[i].Kind = NextAttendanceKind(d.Attendance[i].Kind)
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Diary) DeleteAttendanceByID(id int) bool {
+	for i := range d.Attendance {
+		if d.Attendance[i].ID == id {
+			d.Attendance = slices.Delete(d.Attendance, i, i+1)
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
 // GetQuarterSnapshot retrieves the archived snapshot for quarter (1..4), if frozen.
 func (d *Diary) GetQuarterSnapshot(quarter int) (QuarterSnapshot, bool) {
 	for _, snap := range d.QuarterSnapshots {
@@ -933,7 +1204,7 @@ func (d *Diary) UnfreezeQuarter(quarter int) bool {
 	return false
 }
 
-// RenameSubject renames a subject across grades, remarks, homework, exams, schedule, notes, and focus sessions.
+// RenameSubject renames a subject across grades, remarks, attendance, homework, exams, schedule, notes, and focus sessions.
 // Archived QuarterSnapshots remain intentionally immutable.
 func (d *Diary) RenameSubject(oldName, newName string) int {
 	oldName = strings.TrimSpace(oldName)
@@ -952,6 +1223,12 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 	for i := range d.Remarks {
 		if d.Remarks[i].Subject == oldName {
 			d.Remarks[i].Subject = newName
+			updated++
+		}
+	}
+	for i := range d.Attendance {
+		if d.Attendance[i].Subject == oldName {
+			d.Attendance[i].Subject = newName
 			updated++
 		}
 	}
@@ -1196,6 +1473,10 @@ func (d *Diary) RecentStudySessions(query string) []StudySession {
 }
 
 func (d *Diary) AddGrade(subject string, value int, weight float64, quarter int, comment string, date time.Time, draft bool) int {
+	return d.AddGradeWithCategory(subject, value, weight, quarter, GradeCatNone, comment, date, draft)
+}
+
+func (d *Diary) AddGradeWithCategory(subject string, value int, weight float64, quarter int, category, comment string, date time.Time, draft bool) int {
 	if d.NextGradeID <= 0 {
 		d.NextGradeID = 1
 	}
@@ -1204,14 +1485,15 @@ func (d *Diary) AddGrade(subject string, value int, weight float64, quarter int,
 	}
 	id := d.NextGradeID
 	d.Grades = append(d.Grades, Grade{
-		ID:      id,
-		Subject: strings.TrimSpace(subject),
-		Value:   value,
-		Weight:  NormalizeWeight(weight),
-		Quarter: quarter,
-		Comment: strings.TrimSpace(comment),
-		Draft:   draft,
-		Date:    date,
+		ID:       id,
+		Subject:  strings.TrimSpace(subject),
+		Value:    value,
+		Weight:   NormalizeWeight(weight),
+		Quarter:  quarter,
+		Category: NormalizeGradeCategory(category),
+		Comment:  strings.TrimSpace(comment),
+		Draft:    draft,
+		Date:     date,
 	})
 	d.NextGradeID++
 	d.UpdatedAt = time.Now()
@@ -1221,10 +1503,20 @@ func (d *Diary) AddGrade(subject string, value int, weight float64, quarter int,
 func (d *Diary) UpdateGradeByID(id int, subject string, value int, weight float64, quarter int, comment string, date time.Time, draft bool) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
+			return d.UpdateGradeWithCategoryByID(id, subject, value, weight, quarter, d.Grades[i].Category, comment, date, draft)
+		}
+	}
+	return false
+}
+
+func (d *Diary) UpdateGradeWithCategoryByID(id int, subject string, value int, weight float64, quarter int, category, comment string, date time.Time, draft bool) bool {
+	for i := range d.Grades {
+		if d.Grades[i].ID == id {
 			d.Grades[i].Subject = strings.TrimSpace(subject)
 			d.Grades[i].Value = value
 			d.Grades[i].Weight = NormalizeWeight(weight)
 			d.Grades[i].Quarter = quarter
+			d.Grades[i].Category = NormalizeGradeCategory(category)
 			d.Grades[i].Comment = strings.TrimSpace(comment)
 			d.Grades[i].Draft = draft
 			if !date.IsZero() {
@@ -1592,6 +1884,7 @@ func (d *Diary) FilterGrades(quarter int, query string, sortMode GradeSortMode) 
 		}
 		if q != "" &&
 			!strings.Contains(strings.ToLower(g.Subject), q) &&
+			!strings.Contains(strings.ToLower(g.Category), q) &&
 			!strings.Contains(strings.ToLower(g.Comment), q) {
 			continue
 		}

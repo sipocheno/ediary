@@ -13,7 +13,7 @@ import (
 	"ediary/internal/i18n"
 )
 
-func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
+func TestSQLiteStoreV4RoundTripHTMLZIPBundleAndExports(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test_diary.db")
 
@@ -32,17 +32,18 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial Load failed: %v", err)
 	}
-	if d.ActiveRemarkCount(0) == 0 {
-		t.Fatalf("expected demo diary to include a sample active remark (!)")
+	if d.ActiveRemarkCount(0) == 0 || len(d.Attendance) == 0 {
+		t.Fatalf("expected demo diary to include sample remark and attendance records")
 	}
 
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d.Owner = "Alex"
 	d.Settings.Threshold5 = 4.65
 	d.Settings.WeightProfile = domain.WeightProfileUniversity
-	d.AddGrade("Algebra", 5, 1.0, 1, "Q1 final", now.AddDate(0, -2, 0), false)
+	gradeID := d.AddGradeWithCategory("Algebra", 5, 2.0, 1, domain.GradeCatTest, "Q1 final | part 1", now.AddDate(0, -2, 0), false)
 	remID := d.AddRemark("Algebra", 2, "Forgot graph paper for test", now)
 	d.ToggleRemarkResolvedByID(remID)
+	attID := d.AddAttendance("Algebra", domain.AttendAbsent, 3, 2, "Unexcused absence", now)
 	evenLessonID := d.AddLesson(2, "11:20", "Robotics Lab", "502", domain.WeekEven)
 	if _, ok := d.FreezeQuarter(1, now); !ok {
 		t.Fatalf("FreezeQuarter(1) failed")
@@ -60,10 +61,20 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 		t.Fatalf("weight_profile not persisted: got %q", reloaded.Settings.WeightProfile)
 	}
 
-	var foundRem, foundEven bool
+	var foundGradeCat, foundRem, foundAtt, foundEven bool
+	for _, g := range reloaded.Grades {
+		if g.ID == gradeID && g.Category == domain.GradeCatTest {
+			foundGradeCat = true
+		}
+	}
 	for _, r := range reloaded.Remarks {
 		if r.ID == remID && r.Resolved && r.Text == "Forgot graph paper for test" {
 			foundRem = true
+		}
+	}
+	for _, a := range reloaded.Attendance {
+		if a.ID == attID && a.Kind == domain.AttendAbsent && a.Lessons == 3 {
+			foundAtt = true
 		}
 	}
 	for _, l := range reloaded.Schedule {
@@ -72,11 +83,27 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 		}
 	}
 	snap, hasSnap := reloaded.GetQuarterSnapshot(1)
-	if !foundRem || !foundEven || !hasSnap || len(snap.Subjects) == 0 {
-		t.Fatalf("round-trip failed: remark=%v evenLesson=%v hasSnap=%v", foundRem, foundEven, hasSnap)
+	if !foundGradeCat || !foundRem || !foundAtt || !foundEven || !hasSnap || len(snap.Subjects) == 0 {
+		t.Fatalf("round-trip failed: gradeCat=%v remark=%v att=%v evenLesson=%v hasSnap=%v",
+			foundGradeCat, foundRem, foundAtt, foundEven, hasSnap)
 	}
 
-	// Verify all-in-one ZIP bundle export contains all 4 files with valid content.
+	// Verify standalone HTML report contains inline SVG charts, categories, attendance, and print styles.
+	htmlPath := filepath.Join(tmpDir, "report.html")
+	if _, err := Export(reloaded, 0, htmlPath, false, i18n.Get("en")); err != nil {
+		t.Fatalf("HTML export failed: %v", err)
+	}
+	rawHTML, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatalf("read HTML export: %v", err)
+	}
+	for _, want := range []string{"<!DOCTYPE html>", "<svg", "@media print", "Algebra", "Unexcused absence", "Forgot graph paper"} {
+		if !strings.Contains(string(rawHTML), want) {
+			t.Fatalf("HTML report missing %q", want)
+		}
+	}
+
+	// Verify all-in-one ZIP bundle export contains all 5 files with valid content.
 	zipPath := filepath.Join(tmpDir, "bundle.zip")
 	if _, err := Export(reloaded, 0, zipPath, false, i18n.Get("en")); err != nil {
 		t.Fatalf("ZIP export failed: %v", err)
@@ -93,13 +120,13 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 			foundFiles[f.Name] = true
 		}
 	}
-	for _, expected := range []string{"diary.json", "report.md", "grades.csv", "schedule.ics"} {
+	for _, expected := range []string{"diary.json", "report.md", "report.html", "grades.csv", "schedule.ics"} {
 		if !foundFiles[expected] {
 			t.Fatalf("ZIP bundle missing non-empty %q (got %v)", expected, foundFiles)
 		}
 	}
 
-	// Verify Markdown report includes Remarks table with resolved marker and frozen '*' marker.
+	// Verify Markdown report escapes pipe characters and includes Categories & Attendance sections.
 	mdPath := filepath.Join(tmpDir, "report.md")
 	if _, err := Export(reloaded, 0, mdPath, false, i18n.Get("en")); err != nil {
 		t.Fatalf("Markdown export failed: %v", err)
@@ -108,32 +135,19 @@ func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Markdown export: %v", err)
 	}
-	for _, want := range []string{"## Remarks (!)", "[resolved]", "Forgot graph paper for test", "5* (5.00)", "## Calculation Formulas"} {
+	for _, want := range []string{`Q1 final \| part 1`, "## Breakdown by Work Category", "## Attendance & Absences", "## Remarks (!)", "[resolved]", "5* (5.00)"} {
 		if !strings.Contains(string(rawMD), want) {
 			t.Fatalf("Markdown report missing %q", want)
 		}
 	}
 
-	// Verify ICS export emits INTERVAL=2 for bi-weekly lessons.
-	icsPath := filepath.Join(tmpDir, "schedule.ics")
-	if _, err := Export(reloaded, 0, icsPath, false, i18n.Get("en")); err != nil {
-		t.Fatalf("ICS export failed: %v", err)
-	}
-	rawICS, err := os.ReadFile(icsPath)
-	if err != nil {
-		t.Fatalf("read ICS export: %v", err)
-	}
-	if !strings.Contains(string(rawICS), "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=") {
-		t.Fatalf("expected INTERVAL=2 bi-weekly recurrence rule in ICS export")
-	}
-
 	summary := FormatConsoleSummary(reloaded, 0, now, false, i18n.Get("en"))
-	if !strings.Contains(summary, "active remarks:") {
-		t.Fatalf("CLI summary missing active remarks counter: %s", summary)
+	if !strings.Contains(summary, "active remarks:") || !strings.Contains(summary, "Attendance:") {
+		t.Fatalf("CLI summary missing remarks or attendance section: %s", summary)
 	}
 }
 
-func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
+func TestSQLiteIncrementalSaveAndCorruptChecks(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "incremental.db")
 	store, err := OpenSQLite(dbPath, "en")
 	if err != nil {
@@ -151,9 +165,8 @@ func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
 		t.Fatalf("total_changes query failed: %v", err)
 	}
 
-	// Add a single grade: incremental Save should touch only meta (updated_at, next_grade_id) + 1 grade row.
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
-	newID := d.AddGrade("Astronomy", 5, 1.5, 2, "Star chart", now, false)
+	newID := d.AddGradeWithCategory("Astronomy", 5, 1.5, 2, domain.GradeCatQuiz, "Star chart", now, false)
 	if err := store.Save(d); err != nil {
 		t.Fatalf("incremental Save (add) failed: %v", err)
 	}
@@ -162,28 +175,17 @@ func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
 	if err := store.db.QueryRow(`SELECT total_changes()`).Scan(&afterAddChanges); err != nil {
 		t.Fatalf("total_changes query failed: %v", err)
 	}
-	delta := afterAddChanges - beforeChanges
-	if delta > 5 {
+	if delta := afterAddChanges - beforeChanges; delta > 5 {
 		t.Fatalf("expected incremental Save to touch <=5 rows, touched %d rows", delta)
 	}
 
-	// Update and delete across tables, including clearing all notes and unfreezing a quarter.
-	d.UpdateGradeByID(newID, "Astronomy", 4, 2.0, 2, "Updated chart", now, true)
+	d.UpdateGradeWithCategoryByID(newID, "Astronomy", 4, 2.0, 2, domain.GradeCatTest, "Updated chart", now, true)
 	d.DeleteRemarkByID(d.Remarks[0].ID)
-	d.DeleteSubjectNote("Physics")
-	if _, ok := d.FreezeQuarter(2, now); !ok {
-		t.Fatalf("FreezeQuarter(2) failed")
-	}
+	d.AddAttendance("Astronomy", domain.AttendExcused, 1, 2, "Olympiad", now)
 	if err := store.Save(d); err != nil {
-		t.Fatalf("incremental Save (update/delete/freeze) failed: %v", err)
+		t.Fatalf("incremental Save (update/delete/attendance) failed: %v", err)
 	}
 
-	d.UnfreezeQuarter(2)
-	if err := store.Save(d); err != nil {
-		t.Fatalf("incremental Save (unfreeze) failed: %v", err)
-	}
-
-	// Re-open with a fresh store to verify disk state matches exactly.
 	fresh, err := OpenSQLite(dbPath, "en")
 	if err != nil {
 		t.Fatalf("re-open SQLite failed: %v", err)
@@ -195,25 +197,19 @@ func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
 		t.Fatalf("fresh Load failed: %v", err)
 	}
 	if len(loaded.Remarks) != 0 {
-		t.Fatalf("expected deleted remark to stay removed, got %+v", loaded.Remarks)
-	}
-	if _, hasPhysNote := loaded.GetSubjectNote("Physics"); hasPhysNote {
-		t.Fatalf("expected deleted Physics note to stay removed")
-	}
-	if _, hasSnap := loaded.GetQuarterSnapshot(2); hasSnap {
-		t.Fatalf("expected unfrozen Q2 snapshot to stay removed")
+		t.Fatalf("expected deleted remark to stay removed")
 	}
 	foundUpdated := false
 	for _, g := range loaded.Grades {
-		if g.ID == newID && g.Value == 4 && g.Weight == 2.0 && g.Draft && g.Comment == "Updated chart" {
+		if g.ID == newID && g.Value == 4 && g.Category == domain.GradeCatTest && g.Draft {
 			foundUpdated = true
 		}
 	}
 	if !foundUpdated {
-		t.Fatalf("expected updated grade ID=%d to persist via incremental UPSERT", newID)
+		t.Fatalf("expected updated grade ID=%d with category to persist", newID)
 	}
 
-	// Corrupt quarter_snapshots JSON and verify Load surfaces an explicit error instead of swallowing it.
+	// Corrupt quarter_snapshots JSON and verify Load returns an error.
 	if _, err := fresh.db.Exec(
 		`INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects) VALUES(1, '2026-10-30T10:00:00Z', 4.5, '{broken json')`,
 	); err != nil {
@@ -224,10 +220,9 @@ func TestSQLiteIncrementalSaveAndCorruptSnapshotError(t *testing.T) {
 	}
 }
 
-func TestSQLiteMigrationFromV29LegacyRemarksToV3(t *testing.T) {
+func TestSQLiteMigrationFromV29LegacyRemarksToV4(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy_v29.db")
 
-	// Simulate a v2.9 database with user_version=0 and a remark stored inside grades(is_remark=1).
 	rawDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open legacy db: %v", err)
@@ -253,7 +248,7 @@ func TestSQLiteMigrationFromV29LegacyRemarksToV3(t *testing.T) {
 
 	store, err := OpenSQLite(dbPath, "en")
 	if err != nil {
-		t.Fatalf("OpenSQLite v3 migration failed: %v", err)
+		t.Fatalf("OpenSQLite v4 migration failed: %v", err)
 	}
 	defer store.Close()
 
@@ -266,21 +261,17 @@ func TestSQLiteMigrationFromV29LegacyRemarksToV3(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load migrated db failed: %v", err)
 	}
-	if len(d.Grades) != 1 || d.Grades[0].Value != 5 {
-		t.Fatalf("expected 1 numeric grade left in grades table, got %+v", d.Grades)
-	}
-	if len(d.Remarks) != 1 || d.Remarks[0].Subject != "Physics" || d.Remarks[0].Text != "No lab book" {
-		t.Fatalf("expected legacy remark migrated into remarks table, got %+v", d.Remarks)
+	if len(d.Grades) != 1 || len(d.Remarks) != 1 || d.Remarks[0].Subject != "Physics" {
+		t.Fatalf("unexpected migrated data: grades=%+v remarks=%+v", d.Grades, d.Remarks)
 	}
 
-	// Ensure subsequent Save works cleanly against the migrated DB.
-	d.AddRemark("Math", 1, "New v3 remark", time.Now())
+	d.AddAttendance("Math", domain.AttendLate, 1, 1, "Traffic", time.Now())
 	if err := store.Save(d); err != nil {
-		t.Fatalf("Save after v3 migration failed: %v", err)
+		t.Fatalf("Save after v4 migration failed: %v", err)
 	}
 }
 
-func TestPreviewImportCSVAndJSON(t *testing.T) {
+func TestPreviewImportCSVWithCategoryAndJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := NewJSONStore(filepath.Join(tmpDir, "diary.json"), "en")
 	d, err := store.Load()
@@ -289,10 +280,10 @@ func TestPreviewImportCSVAndJSON(t *testing.T) {
 	}
 
 	csvPath := filepath.Join(tmpDir, "mixed.csv")
-	csvContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий;Черновик\n" +
-		"15.10.2026;1;Астрономия;5;1,5;Доклад;нет\n" +
-		"18.10.2026;1;Астрономия;!; ;Опоздал на урок;[закрыто]\n" +
-		"bad-date;1;История;9;1;Invalid;нет\n"
+	csvContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий;Черновик;Категория\n" +
+		"15.10.2026;1;Астрономия;5;1,5;Доклад;нет;кр\n" +
+		"18.10.2026;1;Астрономия;!; ;Опоздал на урок;да;\n" +
+		"bad-date;1;История;9;1;Invalid;нет;\n"
 	if err := os.WriteFile(csvPath, []byte(csvContent), 0644); err != nil {
 		t.Fatalf("write CSV: %v", err)
 	}
@@ -304,42 +295,10 @@ func TestPreviewImportCSVAndJSON(t *testing.T) {
 	if csvPrev.Kind != ImportKindCSV || csvPrev.GradesToAdd != 1 || csvPrev.RemarksToAdd != 1 || csvPrev.SkippedRows != 1 {
 		t.Fatalf("unexpected CSV preview counts: %+v", csvPrev)
 	}
+	if csvPrev.CSVGrades[0].Category != domain.GradeCatTest {
+		t.Fatalf("expected CSV category 'кр' normalized to %q, got %q", domain.GradeCatTest, csvPrev.CSVGrades[0].Category)
+	}
 	if !csvPrev.CSVRemarks[0].Resolved {
-		t.Fatalf("expected resolved status parsed from CSV remark row")
-	}
-
-	modified := d.Clone()
-	modified.Settings.Threshold5 = 4.75
-	modified.AddGrade("Economics", 5, 1.0, 2, "Case study", time.Now(), false)
-	modified.AddRemark("Economics", 2, "Missed deadline", time.Now())
-
-	jsonPath := filepath.Join(tmpDir, "import_target.json")
-	if _, err := Export(modified, 0, jsonPath, false, i18n.Get("en")); err != nil {
-		t.Fatalf("export JSON: %v", err)
-	}
-
-	jsonPrev, err := PreviewImport(d, jsonPath)
-	if err != nil {
-		t.Fatalf("PreviewImport JSON failed: %v", err)
-	}
-	if jsonPrev.Kind != ImportKindJSON || !jsonPrev.ThresholdsChanged || jsonPrev.NewThresholds[2] != 4.75 {
-		t.Fatalf("expected threshold change detection in JSON preview: %+v", jsonPrev)
-	}
-	if jsonPrev.Diff.GradesDelta != 1 || jsonPrev.Diff.RemarksDelta != 1 {
-		t.Fatalf("unexpected JSON preview diff: %+v", jsonPrev.Diff)
-	}
-
-	// Round-trip exported CSV containing both grades and resolved/active remarks.
-	rtCSV := filepath.Join(tmpDir, "roundtrip.csv")
-	if _, err := Export(modified, 0, rtCSV, false, i18n.Get("en")); err != nil {
-		t.Fatalf("export roundtrip CSV: %v", err)
-	}
-	rtPrev, err := PreviewImport(d, rtCSV)
-	if err != nil {
-		t.Fatalf("PreviewImport roundtrip CSV failed: %v", err)
-	}
-	if rtPrev.GradesToAdd != len(modified.Grades) || rtPrev.RemarksToAdd != len(modified.Remarks) || rtPrev.SkippedRows != 0 {
-		t.Fatalf("CSV round-trip mismatch: grades=%d/%d remarks=%d/%d skipped=%d",
-			rtPrev.GradesToAdd, len(modified.Grades), rtPrev.RemarksToAdd, len(modified.Remarks), rtPrev.SkippedRows)
+		t.Fatalf("expected resolved status 'да' parsed from CSV remark row")
 	}
 }

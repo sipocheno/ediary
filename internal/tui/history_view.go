@@ -74,6 +74,7 @@ func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
 	}
 	add(diff.GradesDelta, m.tr.DiffGrades)
 	add(diff.RemarksDelta, m.tr.DiffRemarks)
+	add(diff.AttendanceDelta, m.tr.DiffAttendance)
 	add(diff.HWDelta, m.tr.DiffHW)
 	add(diff.ExamsDelta, m.tr.DiffExams)
 	add(diff.LessonsDelta, m.tr.DiffLessons)

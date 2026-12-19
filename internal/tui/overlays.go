@@ -53,6 +53,12 @@ func (m Model) updateRemarks(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			r := remarks[m.remarksCursor]
 			return m.openRemarkEditModal(&r)
 		}
+	case "y":
+		if len(remarks) > 0 && m.remarksCursor < len(remarks) {
+			r := remarks[m.remarksCursor]
+			text := fmt.Sprintf("[%s] [!] %s: %s", r.Date.Format("2006-01-02"), r.Subject, r.Text)
+			m.yankText(r.Subject, text)
+		}
 
 	case "d", "delete":
 		if len(remarks) > 0 && m.remarksCursor < len(remarks) {
@@ -184,7 +190,7 @@ func (m Model) updateImportPreview(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			m.commitMutation(func() {
 				for _, g := range p.CSVGrades {
-					m.diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date, g.Draft)
+					m.diary.AddGradeWithCategory(g.Subject, g.Value, g.Weight, g.Quarter, g.Category, g.Comment, g.Date, g.Draft)
 				}
 				for _, r := range p.CSVRemarks {
 					id := m.diary.AddRemark(r.Subject, r.Quarter, r.Text, r.Date)

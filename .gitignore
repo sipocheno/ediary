@@ -28,7 +28,7 @@ ediary_calendar_*.ics
 *.csv
 *.ics
 *.zip
-
+*.html
 # Chat handoff context bundles
 ediary_codebase.txt
 ediary_part*.txt

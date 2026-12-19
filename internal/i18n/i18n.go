@@ -40,29 +40,32 @@ type Catalog struct {
 	LangName string
 
 	// Header & navigation
-	AppTitle        string
-	AvgBadge        string
-	FilterBadge     string
-	DraftsBadgeFmt  string
-	RemarksBadgeFmt string
-	AllQuarters     string
-	QuarterFmt      string
-	QuarterShortFmt string
-	Tabs            [8]string
-	ShortTabs       [8]string
-	Weekdays        [6]string
-	ShortWeekdays   [6]string
-	ShortMonths     [12]string
-	Sunday          string
-	SortLabels      [4]string
-	SortPrefix      string
-	DayPrefix       string
-	ShowingRange    string
-	DefaultKind     string
-	YesWord         string
-	NoWord          string
-	PeriodLabel     string
-	GeneratedLabel  string
+	AppTitle           string
+	AvgBadge           string
+	FilterBadge        string
+	DraftsBadgeFmt     string
+	RemarksBadgeFmt    string
+	AttendanceBadgeFmt string
+	AllQuarters        string
+	QuarterFmt         string
+	QuarterShortFmt    string
+	Tabs               [8]string
+	ShortTabs          [8]string
+	Weekdays           [6]string
+	ShortWeekdays      [6]string
+	CalWeekdays        [7]string
+	ShortMonths        [12]string
+	FullMonths         [12]string
+	Sunday             string
+	SortLabels         [4]string
+	SortPrefix         string
+	DayPrefix          string
+	ShowingRange       string
+	DefaultKind        string
+	YesWord            string
+	NoWord             string
+	PeriodLabel        string
+	GeneratedLabel     string
 
 	// Weight profiles
 	WeightProfSchool string
@@ -71,6 +74,79 @@ type Catalog struct {
 	StatusWeightProf string
 	SetWeightProfile string
 	PalActWeightProf string
+
+	// Grade work categories
+	ColCategory         string
+	LblCategory         string
+	PhCategory          string
+	CatHW               string
+	CatClasswork        string
+	CatQuiz             string
+	CatTest             string
+	CatExam             string
+	CatShortHW          string
+	CatShortClasswork   string
+	CatShortQuiz        string
+	CatShortTest        string
+	CatShortExam        string
+	CatBreakdownLineFmt string
+	ReportCatSec        string
+	ReportShareCol      string
+
+	// Attendance & absences
+	ModalAttendance     string
+	ModalAddAtt         string
+	ModalEditAtt        string
+	AttendanceHeaderFmt string
+	AttendanceEmpty     string
+	AttendanceWarnFmt   string
+	AttAbsent           string
+	AttExcused          string
+	AttSick             string
+	AttLate             string
+	AttShortAbsent      string
+	AttShortExcused     string
+	AttShortSick        string
+	AttShortLate        string
+	ColLessons          string
+	ColReason           string
+	LblAttKind          string
+	LblAttLessons       string
+	LblAttReason        string
+	PhAttKind           string
+	PhAttLessons        string
+	PhAttReason         string
+	StatusAttAdded      string
+	StatusAttUpdated    string
+	StatusAttCycled     string
+	StatusAttDeleted    string
+	ErrAttLessons       string
+	ErrAttKind          string
+	FooterAttendance    string
+	DiffAttendance      string
+	ReportAttSec        string
+	SummaryAttLine      string
+
+	// Monthly Calendar, schedule conflicts & overloaded days
+	ModalCalendar             string
+	CalendarHeaderFmt         string
+	CalendarLegend            string
+	CalendarDayHeaderFmt      string
+	CalendarDayEmpty          string
+	CalendarOverloadTag       string
+	FooterCalendar            string
+	DashConflictsSec          string
+	DashOverloadsSec          string
+	ConflictLineFmt           string
+	OverloadLineFmt           string
+	ScheduleConflictBannerFmt string
+	SummaryConflicts          string
+	SummaryOverloads          string
+
+	// Clipboard / Yank
+	StatusCopied    string
+	StatusCopyErr   string
+	StatusCopyEmpty string
 
 	// Bi-weekly schedule (numerator / denominator)
 	WeekParityLabels [3]string // 0=All, 1=Odd (Numerator), 2=Even (Denominator)
@@ -230,35 +306,40 @@ type Catalog struct {
 	StatusQFilterOff    string
 	StatusAllFiltersClr string
 
-	// Command Palette (:)
-	ModalPalette    string
-	PhPalette       string
-	PaletteEmpty    string
-	PaletteCountFmt string
-	PalCatNav       string
-	PalCatAction    string
-	PalCatFilter    string
-	PalCatSubject   string
-	PalCatHW        string
-	PalCatExam      string
-	PalActCalc      string
-	PalActScenarios string
-	PalActMatrix    string
-	PalActSnapshots string
-	PalActRemarks   string
-	PalActWeekCycle string
-	PalActDrafts    string
-	PalActNotify    string
-	PalActBackup    string
-	PalActBackups   string
-	PalActHistory   string
-	PalActExport    string
-	PalActImport    string
-	PalActFocusTop  string
-	PalActLang      string
-	PalActTheme     string
-	PalActClearFlt  string
-	PalSubjOpenFmt  string
+	// Command Palette (:) & Quick-Add
+	ModalPalette     string
+	PhPalette        string
+	PaletteEmpty     string
+	PaletteCountFmt  string
+	PalCatNav        string
+	PalCatAction     string
+	PalCatFilter     string
+	PalCatSubject    string
+	PalCatHW         string
+	PalCatExam       string
+	PalCatQuick      string
+	PalQuickHint     string
+	PalActCalc       string
+	PalActScenarios  string
+	PalActMatrix     string
+	PalActSnapshots  string
+	PalActRemarks    string
+	PalActAttendance string
+	PalActCalendar   string
+	PalActYank       string
+	PalActWeekCycle  string
+	PalActDrafts     string
+	PalActNotify     string
+	PalActBackup     string
+	PalActBackups    string
+	PalActHistory    string
+	PalActExport     string
+	PalActImport     string
+	PalActFocusTop   string
+	PalActLang       string
+	PalActTheme      string
+	PalActClearFlt   string
+	PalSubjOpenFmt   string
 
 	// Undo History Log & Diff Preview (U)
 	ModalHistory       string
@@ -611,6 +692,70 @@ func (c Catalog) WeightProfileLabel(profile string) string {
 	}
 }
 
+// FormatGradeCategory returns the localized full name of a canonical grade category.
+func (c Catalog) FormatGradeCategory(cat string) string {
+	switch cat {
+	case "hw":
+		return c.CatHW
+	case "classwork":
+		return c.CatClasswork
+	case "quiz":
+		return c.CatQuiz
+	case "test":
+		return c.CatTest
+	case "exam":
+		return c.CatExam
+	default:
+		return "—"
+	}
+}
+
+// FormatGradeCategoryShort returns the compact localized badge for a grade category.
+func (c Catalog) FormatGradeCategoryShort(cat string) string {
+	switch cat {
+	case "hw":
+		return c.CatShortHW
+	case "classwork":
+		return c.CatShortClasswork
+	case "quiz":
+		return c.CatShortQuiz
+	case "test":
+		return c.CatShortTest
+	case "exam":
+		return c.CatShortExam
+	default:
+		return ""
+	}
+}
+
+// FormatAttendanceKind returns the localized full label of an attendance status.
+func (c Catalog) FormatAttendanceKind(kind string) string {
+	switch kind {
+	case "excused":
+		return c.AttExcused
+	case "sick":
+		return c.AttSick
+	case "late":
+		return c.AttLate
+	default:
+		return c.AttAbsent
+	}
+}
+
+// FormatAttendanceShort returns the 1-letter localized code (A/E/S/L or Н/У/Б/О).
+func (c Catalog) FormatAttendanceShort(kind string) string {
+	switch kind {
+	case "excused":
+		return c.AttShortExcused
+	case "sick":
+		return c.AttShortSick
+	case "late":
+		return c.AttShortLate
+	default:
+		return c.AttShortAbsent
+	}
+}
+
 // FormatDuration formats minutes as "45m" or "2h 15m" (localized).
 func (c Catalog) FormatDuration(minutes int) string {
 	if minutes < 60 {
@@ -733,29 +878,32 @@ var catalogEN = Catalog{
 	LangCode: LangEN,
 	LangName: "English (en)",
 
-	AppTitle:        "ELECTRONIC DIARY",
-	AvgBadge:        "Avg: %.2f",
-	FilterBadge:     "Filter: %s",
-	DraftsBadgeFmt:  "Drafts ON (%d)",
-	RemarksBadgeFmt: "! %d",
-	AllQuarters:     "All quarters",
-	QuarterFmt:      "Quarter %d",
-	QuarterShortFmt: "Q%d",
-	Tabs:            [8]string{"1. Overview", "2. Grades", "3. HW", "4. Exams", "5. Stats", "6. Focus", "7. Schedule", "8. Settings"},
-	ShortTabs:       [8]string{"1:Ov", "2:Gr", "3:HW", "4:Ex", "5:St", "6:Fo", "7:Sc", "8:Se"},
-	Weekdays:        [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
-	ShortWeekdays:   [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
-	ShortMonths:     [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
-	Sunday:          "Sunday",
-	SortLabels:      [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (high→low)"},
-	SortPrefix:      "  Sort: %s (s) • [!] remark (click/M) • [~] draft (D) • P: %s",
-	DayPrefix:       "  Day: ",
-	ShowingRange:    "  Showing %d–%d of %d",
-	DefaultKind:     "Test",
-	YesWord:         "yes",
-	NoWord:          "no",
-	PeriodLabel:     "Period",
-	GeneratedLabel:  "Generated",
+	AppTitle:           "ELECTRONIC DIARY",
+	AvgBadge:           "Avg: %.2f",
+	FilterBadge:        "Filter: %s",
+	DraftsBadgeFmt:     "Drafts ON (%d)",
+	RemarksBadgeFmt:    "! %d",
+	AttendanceBadgeFmt: "A %d",
+	AllQuarters:        "All quarters",
+	QuarterFmt:         "Quarter %d",
+	QuarterShortFmt:    "Q%d",
+	Tabs:               [8]string{"1. Overview", "2. Grades", "3. HW", "4. Exams", "5. Stats", "6. Focus", "7. Schedule", "8. Settings"},
+	ShortTabs:          [8]string{"1:Ov", "2:Gr", "3:HW", "4:Ex", "5:St", "6:Fo", "7:Sc", "8:Se"},
+	Weekdays:           [6]string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
+	ShortWeekdays:      [6]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+	CalWeekdays:        [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
+	ShortMonths:        [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
+	FullMonths:         [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
+	Sunday:             "Sunday",
+	SortLabels:         [4]string{"Date (newest)", "Subject (A→Z)", "Grade (5→1)", "Weight (high→low)"},
+	SortPrefix:         "  Sort: %s (s) • [!] remark (M) • [~] draft (D) • P: %s • y: copy",
+	DayPrefix:          "  Day: ",
+	ShowingRange:       "  Showing %d–%d of %d",
+	DefaultKind:        "Test",
+	YesWord:            "yes",
+	NoWord:             "no",
+	PeriodLabel:        "Period",
+	GeneratedLabel:     "Generated",
 
 	WeightProfSchool: "School (0.5 / 1 / 1.5 / 2 / 3)",
 	WeightProfUni:    "University (1 / 2 / 3 / 4 / 5)",
@@ -763,6 +911,75 @@ var catalogEN = Catalog{
 	StatusWeightProf: "Weight profile: %s",
 	SetWeightProfile: "  Weight presets:        %s  (press W to cycle)\n",
 	PalActWeightProf: "Cycle calculator weight scale (School / Uni / Flat)",
+
+	ColCategory:         "Category",
+	LblCategory:         "Work category (hw / classwork / quiz / test / exam, optional):",
+	PhCategory:          "hw, classwork, quiz, test, exam (or blank)",
+	CatHW:               "Homework",
+	CatClasswork:        "Classwork",
+	CatQuiz:             "Quiz / Lab",
+	CatTest:             "Unit Test",
+	CatExam:             "Exam / Final",
+	CatShortHW:          "HW",
+	CatShortClasswork:   "CW",
+	CatShortQuiz:        "Quiz",
+	CatShortTest:        "Test",
+	CatShortExam:        "Exam",
+	CatBreakdownLineFmt: "  By category (%s): %s",
+	ReportCatSec:        "\n## Breakdown by Work Category\n\n",
+	ReportShareCol:      "Weight %",
+
+	ModalAttendance:     "ATTENDANCE & ABSENCES",
+	ModalAddAtt:         "New Attendance Record",
+	ModalEditAtt:        "Edit Attendance Record",
+	AttendanceHeaderFmt: "Period: %s • Missed: %d lessons (Unexcused: %d, Sick: %d, Excused: %d, Late: %d)",
+	AttendanceEmpty:     "  ✓ Perfect attendance — no absences or tardiness recorded for this period.",
+	AttendanceWarnFmt:   "  ⚠ High unexcused absences (>=3 lessons): %s",
+	AttAbsent:           "Absent (unexcused)",
+	AttExcused:          "Excused",
+	AttSick:             "Sick leave",
+	AttLate:             "Late",
+	AttShortAbsent:      "A",
+	AttShortExcused:     "E",
+	AttShortSick:        "S",
+	AttShortLate:        "L",
+	ColLessons:          "Lessons",
+	ColReason:           "Reason",
+	LblAttKind:          "Status (absent / excused / sick / late):",
+	LblAttLessons:       "Lessons missed (1–10):",
+	LblAttReason:        "Reason / note (optional):",
+	PhAttKind:           "absent (A), excused (E), sick (S), or late (L)",
+	PhAttLessons:        "1",
+	PhAttReason:         "e.g. Medical note, olympiad, traffic",
+	StatusAttAdded:      "Logged %s (%d lesson(s)) for «%s»",
+	StatusAttUpdated:    "Attendance record updated",
+	StatusAttCycled:     "Attendance status cycled (u to undo)",
+	StatusAttDeleted:    "Attendance record deleted (u to undo)",
+	ErrAttLessons:       "Lessons must be an integer between 1 and 10",
+	ErrAttKind:          "Status must be absent (A), excused (E), sick (S), or late (L)",
+	FooterAttendance:    "↑/↓: browse • Space: cycle status • a: add • r: edit • d: delete • y: copy • Esc: close",
+	DiffAttendance:      "attendance",
+	ReportAttSec:        "\n## Attendance & Absences\n\n",
+	SummaryAttLine:      "Attendance: %d missed lessons (unexcused: %d, sick: %d, excused: %d, late: %d)\n",
+
+	ModalCalendar:             "MONTHLY CALENDAR",
+	CalendarHeaderFmt:         "%s %d  •  Exams: %d  •  Active HW: %d  •  Overloaded days: %d",
+	CalendarLegend:            "Legend: E=exam  H=HW  A=attendance  •=focus  !=overloaded (>=2 exams or >=3 tasks)",
+	CalendarDayHeaderFmt:      "Agenda for %s",
+	CalendarDayEmpty:          "  No exams, deadlines, remarks, or focus sessions on this date.",
+	CalendarOverloadTag:       "⚠ OVERLOADED DAY",
+	FooterCalendar:            "←/→/↑/↓: day • [/]: prev/next month • 0: today • y: copy agenda • Esc: close",
+	DashConflictsSec:          "Schedule conflicts",
+	DashOverloadsSec:          "Overloaded upcoming days",
+	ConflictLineFmt:           "%s %s: %s overlaps with %s",
+	OverloadLineFmt:           "%s: %d exam(s) + %d HW",
+	ScheduleConflictBannerFmt: "  ⚠ %d schedule conflict(s) detected: %s",
+	SummaryConflicts:          "Schedule conflicts:\n",
+	SummaryOverloads:          "Overloaded days:\n",
+
+	StatusCopied:    "Copied to clipboard: %s",
+	StatusCopyErr:   "Clipboard error: %v",
+	StatusCopyEmpty: "Nothing selected to copy",
 
 	WeekParityLabels: [3]string{"Every week", "Odd (Numerator)", "Even (Denominator)"},
 	WeekParityShort:  [3]string{"All", "Odd", "Even"},
@@ -886,10 +1103,10 @@ var catalogEN = Catalog{
 	NoStats:            "  No subjects match current filters.\n",
 	NoLessons:          "\n  No lessons on this day/week. Press [a] to add one or [w] to change week.\n",
 	NoBackups:          "  No backups found in .ediary_backups/ yet. Press [b] to create one.",
-	HWAllNote:          "  All HW (f: hide done • o: overdue • !: priority • X: clear done • F: focus)",
-	HWHiddenNote:       "  Done HW hidden (f: show all • o: overdue • !: priority • F: focus)",
-	ExamsUpNote:        "  Upcoming exams (f: show past • o: <=7d • Space: ready • F: focus)",
-	ExamsAllNote:       "  All exams (f: hide past • o: <=7d • Space: ready • F: focus)",
+	HWAllNote:          "  All HW (f: hide done • o: overdue • !: priority • X: clear done • F: focus • y: copy)",
+	HWHiddenNote:       "  Done HW hidden (f: show all • o: overdue • !: priority • F: focus • y: copy)",
+	ExamsUpNote:        "  Upcoming exams (f: show past • o: <=7d • Space: ready • F: focus • y: copy)",
+	ExamsAllNote:       "  All exams (f: hide past • o: <=7d • Space: ready • F: focus • y: copy)",
 	GradesDraftsHint:   "excluded",
 	StatsSummaryFmt:    "Period: %s • Grades: %d • Avg: %.2f • [v] Matrix • [Z] Archive • [P] Drafts: %s",
 	MatrixHeaderFmt:    "Quarter Matrix (Q1–Q4 & Annual) • Subjects: %d • Annual GPA: %.2f • [Z] Archive • [P] Drafts: %s",
@@ -914,34 +1131,39 @@ var catalogEN = Catalog{
 	StatusQFilterOff:    "Quick filter OFF: %s",
 	StatusAllFiltersClr: "Cleared all search & quick filters",
 
-	ModalPalette:    "COMMAND PALETTE",
-	PhPalette:       "Type a command, tab, filter, subject, homework, or exam...",
-	PaletteEmpty:    "  No matching commands or items.",
-	PaletteCountFmt: "%d / %d matches",
-	PalCatNav:       "TAB",
-	PalCatAction:    "CMD",
-	PalCatFilter:    "FLT",
-	PalCatSubject:   "SUBJ",
-	PalCatHW:        "HW",
-	PalCatExam:      "EXAM",
-	PalActCalc:      "Open Quarter Calculator (What-If)",
-	PalActScenarios: "Open End-of-Quarter Scenarios Solver",
-	PalActMatrix:    "Toggle Q1–Q4 Annual Matrix view",
-	PalActSnapshots: "Open Quarter Snapshots Archive (freeze Q1–Q4)",
-	PalActRemarks:   "Open Remarks Window (!)",
-	PalActWeekCycle: "Cycle Schedule Week (All / Odd / Even)",
-	PalActDrafts:    "Toggle Draft/Forecast preview in stats",
-	PalActNotify:    "Toggle OS Pomodoro notifications",
-	PalActBackup:    "Create instant database backup",
-	PalActBackups:   "Open Backup Manager (restore snapshot)",
-	PalActHistory:   "Open Undo History Log (diff preview)",
-	PalActExport:    "Export (.json / .md / .csv / .ics / .zip bundle)",
-	PalActImport:    "Import diary (.json) or grades (.csv) with diff preview",
-	PalActFocusTop:  "Focus top Smart Queue task in Pomodoro",
-	PalActLang:      "Switch UI language (EN ↔ RU)",
-	PalActTheme:     "Cycle color theme (auto / light / dark)",
-	PalActClearFlt:  "Clear all search & quick filters",
-	PalSubjOpenFmt:  "Open calculator for %s",
+	ModalPalette:     "COMMAND PALETTE & QUICK-ADD",
+	PhPalette:        "Search or quick-add: add Math 5 x2 @test Quiz | hw Math +2d ! Task | att Physics sick 2",
+	PaletteEmpty:     "  No matching commands or items.",
+	PaletteCountFmt:  "%d / %d matches",
+	PalCatNav:        "TAB",
+	PalCatAction:     "CMD",
+	PalCatFilter:     "FLT",
+	PalCatSubject:    "SUBJ",
+	PalCatHW:         "HW",
+	PalCatExam:       "EXAM",
+	PalCatQuick:      "RUN",
+	PalQuickHint:     "Press Enter to execute immediately (undoable via u)",
+	PalActCalc:       "Open Quarter Calculator (What-If)",
+	PalActScenarios:  "Open End-of-Quarter Scenarios Solver",
+	PalActMatrix:     "Toggle Q1–Q4 Annual Matrix view",
+	PalActSnapshots:  "Open Quarter Snapshots Archive (freeze Q1–Q4)",
+	PalActRemarks:    "Open Remarks Window (!)",
+	PalActAttendance: "Open Attendance & Absences Tracker",
+	PalActCalendar:   "Open Monthly Calendar View",
+	PalActYank:       "Copy selected item / schedule to clipboard",
+	PalActWeekCycle:  "Cycle Schedule Week (All / Odd / Even)",
+	PalActDrafts:     "Toggle Draft/Forecast preview in stats",
+	PalActNotify:     "Toggle OS Pomodoro notifications",
+	PalActBackup:     "Create instant database backup",
+	PalActBackups:    "Open Backup Manager (restore snapshot)",
+	PalActHistory:    "Open Undo History Log (diff preview)",
+	PalActExport:     "Export (.json / .md / .html / .csv / .ics / .zip)",
+	PalActImport:     "Import diary (.json) or grades (.csv) with diff preview",
+	PalActFocusTop:   "Focus top Smart Queue task in Pomodoro",
+	PalActLang:       "Switch UI language (EN ↔ RU)",
+	PalActTheme:      "Cycle color theme (auto / light / dark)",
+	PalActClearFlt:   "Clear all search & quick filters",
+	PalSubjOpenFmt:   "Open calculator for %s",
 
 	ModalHistory:       "UNDO HISTORY LOG — DIFF PREVIEW",
 	HistoryEmpty:       "  No recorded mutations yet. Edit, add, or delete an item to build undo history.",
@@ -1056,7 +1278,7 @@ var catalogEN = Catalog{
 	SetSnapshots:     "  Frozen quarters:       %d / 4  (press Z to manage)\n",
 	SetStudyTotals:   "  Total focus logged:    %s (%d sessions)\n\n",
 	SettingsHint1:    "  Press [Enter] or [r] to edit owner/thresholds; [b] quick backup; [B] backup manager.",
-	SettingsHint2:    "  Export [e] supports .json/.md/.csv/.ics/.zip; [M] Remarks (!); [Z] Archive; [:] Palette.",
+	SettingsHint2:    "  Export [e] supports .json/.md/.html/.csv/.ics/.zip; [K] Calendar; [A] Attendance; [M] Remarks.",
 
 	ModalAddGrade:    "New Grade or Remark (!)",
 	ModalEditGrade:   "Edit Grade / Remark",
@@ -1071,13 +1293,16 @@ var catalogEN = Catalog{
 	ModalLogStudy:    "Log Focus Session",
 	ModalSettings:    "Diary Settings & Thresholds",
 	ModalFilter:      "Search & Filter",
-	ModalExport:      "Export (.json / .md / .csv / .ics / .zip)",
+	ModalExport:      "Export (.json / .md / .html / .csv / .ics / .zip)",
 	ModalImport:      "Import Diary (.json) or Grades (.csv)",
 	ModalBackups:     "BACKUPS — SELECT TO RESTORE",
 	HelpTitleFmt:     "KEYBOARD & MOUSE SHORTCUTS — ediary v%s",
 	HelpRows: []HelpRow{
-		{":  or  Ctrl+P", "Open Command Palette (commands, tabs, filters, jumps)"},
+		{":  or  Ctrl+P", "Command Palette & Quick-Add (add / hw / rem / att / study)"},
+		{"K  (globally)", "Open Monthly Calendar View (exams, HW, attendance, overloads)"},
+		{"A  (or click A badge)", "Open Attendance & Absences tracker (Space cycles A/E/S/L)"},
 		{"M  (or click ! badge)", "Open Remarks (!) window (Space resolves); click ! to read"},
+		{"y  (globally / overlays)", "Copy selected item, day schedule, or agenda to clipboard"},
 		{"Z  (in Stats / globally)", "Open Quarter Snapshots Archive (freeze/unfreeze Q1–Q4)"},
 		{"w  (in Schedule)", "Cycle bi-weekly schedule (All / Odd Numerator / Even Denominator)"},
 		{"W  (Settings / Calc)", "Cycle weight presets (School / University / Flat)"},
@@ -1093,14 +1318,14 @@ var catalogEN = Catalog{
 		{"v / g / m  (in Stats)", "Q1–Q4 Matrix toggle / chart scope / cumulative mode"},
 		{"Space / f / p / g / N (Focus)", "Start-pause / link task / preset / heatmap / OS alerts"},
 		{"u  /  Ctrl+R  /  U", "Undo / Redo / Open Undo History Log with diff preview"},
-		{"e  and  i", "Export (.json/.md/.csv/.ics/.zip) and Import with Diff Preview"},
+		{"e  and  i", "Export (.json/.md/.html/.csv/.ics/.zip) and Import with Diff"},
 		{"t / L / b / B / ? / q", "Theme / EN↔RU / backup / backups / help / quit"},
 	},
 
 	LblSubject:        "Subject:",
-	LblNewSubject:     "New subject name (updates grades, remarks, HW, exams, schedule, notes, focus):",
+	LblNewSubject:     "New subject name (updates grades, remarks, attendance, HW, exams, schedule, notes, focus):",
 	LblGradeVal:       "Grade (1–5, or ! for remark):",
-	LblWeight:         "Weight (0.1–10.0, ignored for !):",
+	LblWeight:         "Weight (0.1–10.0, auto-fills from category if blank):",
 	LblQuarter:        "Quarter (1–4):",
 	LblDate:           "Date (YYYY-MM-DD):",
 	LblComment:        "Comment / Remark text:",
@@ -1123,7 +1348,7 @@ var catalogEN = Catalog{
 	LblThresh4:        "Threshold for «4» (e.g. 3.50):",
 	LblThresh5:        "Threshold for «5» (e.g. 4.50):",
 	LblFilterQuery:    "Search query (empty to reset):",
-	LblExportFile:     "Output filename (.json, .md, .csv, .ics, or .zip):",
+	LblExportFile:     "Output filename (.json, .md, .html, .csv, .ics, or .zip):",
 	LblImportFile:     "File path (.json or .csv — shows diff preview first):",
 
 	PhSubject:        "e.g. Mathematics",
@@ -1147,7 +1372,7 @@ var catalogEN = Catalog{
 	PhStudyMin:       "e.g. 25",
 	PhOwner:          "Diary owner name",
 	PhFilter:         "Subject or keyword (empty to clear)",
-	PhExport:         "diary_export.json / report.md / bundle.zip",
+	PhExport:         "report.html / report.md / bundle.zip",
 	PhImport:         "Path to .json or .csv file",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
@@ -1223,20 +1448,20 @@ var catalogEN = Catalog{
 	ErrThreshOrder:   "Thresholds must satisfy: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Select a grade or subject first",
 
-	FooterDefault:       ":/Ctrl+P: palette • M: remarks (!) • Z: archive • F: focus #1 • U: undo log • [/]: quarter • ?: help",
-	FooterGrades:        "a/r/d: edit (! remark) • Click/Enter on !: read • M: all remarks • !: filter • D: draft • :: palette",
-	FooterHW:            "Space: done • o: overdue • !: priority • F: focus • f: hide done • X: clear • :: palette • ?: help",
-	FooterExams:         "a/r/d: edit • o: <=7d • F: focus • Space: ready • f: past • U: undo log • :: palette • ?: help",
-	FooterStats:         "v: Q1-Q4 matrix • Z: freeze quarter • o: risk • P: drafts • Enter/c: calc • g/m: chart • :: palette",
+	FooterDefault:       ":/Ctrl+P: palette • K: calendar • A: attendance • M: remarks • F: focus #1 • y: copy • ?: help",
+	FooterGrades:        "a/r/d: edit • M: remarks • A: attendance • !: filter • D: draft • y: copy • :: palette",
+	FooterHW:            "Space: done • o: overdue • !: priority • F: focus • y: copy • f: hide done • K: calendar",
+	FooterExams:         "a/r/d: edit • o: <=7d • F: focus • Space: ready • y: copy • K: calendar • :: palette",
+	FooterStats:         "v: Q1-Q4 matrix • Z: freeze • o: risk • P: drafts • Enter/c: calc • g/m: chart • y: copy",
 	FooterFocus:         "Space: start/pause • ←/→: subject • f: link task • p: preset • g: heatmap • Click cell • N: alerts",
-	FooterSchedule:      "←/→/Click: day • w: week (All/Odd/Even) • 0: today • a/r/d • e: .ics • :: palette • ?: help",
-	FooterSettings:      "Enter/r: edit • W: weights • N: alerts • Z: archive • M: remarks • U: undo log • L: EN/RU • :: palette",
+	FooterSchedule:      "←/→/Click: day • w: week (All/Odd/Even) • 0: today • y: copy day • a/r/d • e: .ics • K: calendar",
+	FooterSettings:      "Enter/r: edit • W: weights • N: alerts • K: calendar • A: attendance • Z: archive • L: EN/RU",
 	FooterCalc:          "Tab: scenarios • ←/→: subject • 2-5: sim • w: weight • W: scale • A: apply • Backspace: pop • Esc: close",
 	FooterCalcScenarios: "Tab: What-If • ←/→: subject • -/+: remaining works • w: weight • W: scale • Esc: close",
 	FooterBackups:       "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
-	FooterPalette:       "Type to filter • ↑/↓: select • Enter: execute / jump • Esc: close",
+	FooterPalette:       "Type to search or quick-add (add/hw/rem/att/study) • ↑/↓: select • Enter: run • Esc: close",
 	FooterHistory:       "↑/↓: inspect diff • Enter: revert to selected state • Ctrl+R: redo • Esc: close",
-	FooterRemarks:       "↑/↓: browse • Space: resolve [✓] • a: add (!) • r: edit • d: delete • Esc: close",
+	FooterRemarks:       "↑/↓: browse • Space: resolve [✓] • a: add (!) • r: edit • d: delete • y: copy • Esc: close",
 	FooterHelp:          "Press Esc, Enter, ?, or click anywhere to close help",
 	FooterModal:         "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
 
@@ -1251,7 +1476,7 @@ var catalogEN = Catalog{
 	ReportDriftSec:      "\n## 30-Day Drift & Anomaly Detection\n\n",
 	ReportFormulaSec:    "\n## Calculation Formulas\n\n",
 	ReportFormulaIntro:  "All averages and target counts are evaluated in exact integer hundredths to avoid floating-point rounding drift:\n\n",
-	ReportFormulaAvg:    "- **Weighted average:** `avg = sum(grade_i * weight_i) / sum(weight_i)` (remarks `!` are stored separately and never affect averages)\n",
+	ReportFormulaAvg:    "- **Weighted average:** `avg = sum(grade_i * weight_i) / sum(weight_i)` (remarks `!` and attendance are stored separately and never affect averages)\n",
 	ReportFormulaRound:  "- **Quarter rounding:** `5` if `avg >= %.2f`, `4` if `avg >= %.2f`, `3` if `avg >= %.2f`, else `2`\n",
 	ReportFormulaNeeded: "- **Minimum incoming grades `n` of mark `g` (weight `w`) to reach threshold `T`:** `n = ceil((T * W - S) / (w * (g - T)))`, where `S = sum(grade_i * weight_i)` and `W = sum(weight_i)`\n",
 	ReportGradesSec:     "\n## Grades\n\n",
@@ -1278,29 +1503,32 @@ var catalogRU = Catalog{
 	LangCode: LangRU,
 	LangName: "Русский (ru)",
 
-	AppTitle:        "ЭЛЕКТРОННЫЙ ДНЕВНИК",
-	AvgBadge:        "Ср. балл: %.2f",
-	FilterBadge:     "Фильтр: %s",
-	DraftsBadgeFmt:  "Черновики ВКЛ (%d)",
-	RemarksBadgeFmt: "! %d",
-	AllQuarters:     "Все четверти",
-	QuarterFmt:      "%d четверть",
-	QuarterShortFmt: "Ч%d",
-	Tabs:            [8]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Фокус", "7. Расписание", "8. Настройки"},
-	ShortTabs:       [8]string{"1:Об", "2:Оц", "3:ДЗ", "4:Эк", "5:Ст", "6:Фк", "7:Рс", "8:Нс"},
-	Weekdays:        [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
-	ShortWeekdays:   [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
-	ShortMonths:     [12]string{"Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"},
-	Sunday:          "Воскресенье",
-	SortLabels:      [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (убыв.)"},
-	SortPrefix:      "  Сортировка: %s (s) • [!] замечание (клик/M) • [~] черновик (D) • P: %s",
-	DayPrefix:       "  День: ",
-	ShowingRange:    "  Показаны %d–%d из %d",
-	DefaultKind:     "Контрольная",
-	YesWord:         "да",
-	NoWord:          "нет",
-	PeriodLabel:     "Период",
-	GeneratedLabel:  "Сформировано",
+	AppTitle:           "ЭЛЕКТРОННЫЙ ДНЕВНИК",
+	AvgBadge:           "Ср. балл: %.2f",
+	FilterBadge:        "Фильтр: %s",
+	DraftsBadgeFmt:     "Черновики ВКЛ (%d)",
+	RemarksBadgeFmt:    "! %d",
+	AttendanceBadgeFmt: "Н %d",
+	AllQuarters:        "Все четверти",
+	QuarterFmt:         "%d четверть",
+	QuarterShortFmt:    "Ч%d",
+	Tabs:               [8]string{"1. Обзор", "2. Оценки", "3. ДЗ", "4. Экзамены", "5. Статистика", "6. Фокус", "7. Расписание", "8. Настройки"},
+	ShortTabs:          [8]string{"1:Об", "2:Оц", "3:ДЗ", "4:Эк", "5:Ст", "6:Фк", "7:Рс", "8:Нс"},
+	Weekdays:           [6]string{"Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"},
+	ShortWeekdays:      [6]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб"},
+	CalWeekdays:        [7]string{"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"},
+	ShortMonths:        [12]string{"Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"},
+	FullMonths:         [12]string{"Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"},
+	Sunday:             "Воскресенье",
+	SortLabels:         [4]string{"Дата (новые)", "Предмет (А→Я)", "Оценка (5→1)", "Вес (убыв.)"},
+	SortPrefix:         "  Сортировка: %s (s) • [!] замечание (M) • [~] черновик (D) • P: %s • y: копия",
+	DayPrefix:          "  День: ",
+	ShowingRange:       "  Показаны %d–%d из %d",
+	DefaultKind:        "Контрольная",
+	YesWord:            "да",
+	NoWord:             "нет",
+	PeriodLabel:        "Период",
+	GeneratedLabel:     "Сформировано",
 
 	WeightProfSchool: "Школьная (0.5 / 1 / 1.5 / 2 / 3)",
 	WeightProfUni:    "Вузовская (1 / 2 / 3 / 4 / 5)",
@@ -1308,6 +1536,75 @@ var catalogRU = Catalog{
 	StatusWeightProf: "Шкала весов: %s",
 	SetWeightProfile: "  Шкала весов:           %s  (клавиша W для смены)\n",
 	PalActWeightProf: "Сменить шкалу весов (Школьная / Вуз / Равная)",
+
+	ColCategory:         "Категория",
+	LblCategory:         "Категория работы (дз / урок / сам / кр / экз, необязательно):",
+	PhCategory:          "дз, урок, сам, кр, экз (или пусто)",
+	CatHW:               "Домашняя",
+	CatClasswork:        "Работа на уроке",
+	CatQuiz:             "Самостоятельная / Лаб.",
+	CatTest:             "Контрольная",
+	CatExam:             "Экзамен / Зачет",
+	CatShortHW:          "ДЗ",
+	CatShortClasswork:   "Ур",
+	CatShortQuiz:        "Сам",
+	CatShortTest:        "КР",
+	CatShortExam:        "Экз",
+	CatBreakdownLineFmt: "  По категориям (%s): %s",
+	ReportCatSec:        "\n## Разбивка по категориям работ\n\n",
+	ReportShareCol:      "Доля веса",
+
+	ModalAttendance:     "ПОСЕЩАЕМОСТЬ И ПРОПУСКИ",
+	ModalAddAtt:         "Новая запись о пропуске",
+	ModalEditAtt:        "Редактирование пропуска",
+	AttendanceHeaderFmt: "Период: %s • Пропущено: %d ур. (Неув: %d, Болезнь: %d, Уваж: %d, Опозданий: %d)",
+	AttendanceEmpty:     "  ✓ Отличная посещаемость — пропусков и опозданий за период нет.",
+	AttendanceWarnFmt:   "  ⚠ Много пропусков без уваж. причины (>=3 ур.): %s",
+	AttAbsent:           "Пропуск (Н)",
+	AttExcused:          "Уважительная (У)",
+	AttSick:             "Болезнь (Б)",
+	AttLate:             "Опоздание (О)",
+	AttShortAbsent:      "Н",
+	AttShortExcused:     "У",
+	AttShortSick:        "Б",
+	AttShortLate:        "О",
+	ColLessons:          "Уроков",
+	ColReason:           "Причина",
+	LblAttKind:          "Статус (н / у / б / о — absent / excused / sick / late):",
+	LblAttLessons:       "Количество уроков (1–10):",
+	LblAttReason:        "Причина / комментарий (необязательно):",
+	PhAttKind:           "н (пропуск), у (уваж.), б (болезнь), о (опоздание)",
+	PhAttLessons:        "1",
+	PhAttReason:         "Например: справка, олимпиада, транспорт",
+	StatusAttAdded:      "Записано: %s (%d ур.) по предмету «%s»",
+	StatusAttUpdated:    "Запись о посещаемости обновлена",
+	StatusAttCycled:     "Статус пропуска изменен (u — отменить)",
+	StatusAttDeleted:    "Запись о посещаемости удалена (u — отменить)",
+	ErrAttLessons:       "Количество уроков должно быть от 1 до 10",
+	ErrAttKind:          "Статус: н (absent), у (excused), б (sick) или о (late)",
+	FooterAttendance:    "↑/↓: выбор • Space: сменить статус • a: добавить • r: правка • d: удалить • y: копия • Esc: закрыть",
+	DiffAttendance:      "посещаемость",
+	ReportAttSec:        "\n## Посещаемость и пропуски\n\n",
+	SummaryAttLine:      "Посещаемость: пропущено %d ур. (неув: %d, болезнь: %d, уваж: %d, опозданий: %d)\n",
+
+	ModalCalendar:             "МЕСЯЧНЫЙ КАЛЕНДАРЬ",
+	CalendarHeaderFmt:         "%s %d  •  Экзаменов: %d  •  Активных ДЗ: %d  •  Перегруженных дней: %d",
+	CalendarLegend:            "Легенда: E=экзамен  H=ДЗ  A=пропуск  •=фокус  !=перегрузка (>=2 экз. или >=3 задач)",
+	CalendarDayHeaderFmt:      "События на %s",
+	CalendarDayEmpty:          "  На эту дату экзаменов, дедлайнов, замечаний и сессий нет.",
+	CalendarOverloadTag:       "⚠ ПЕРЕГРУЖЕННЫЙ ДЕНЬ",
+	FooterCalendar:            "←/→/↑/↓: день • [/]: пред/след месяц • 0: сегодня • y: копировать день • Esc: закрыть",
+	DashConflictsSec:          "Конфликты расписания",
+	DashOverloadsSec:          "Перегруженные дни",
+	ConflictLineFmt:           "%s %s: %s пересекается с %s",
+	OverloadLineFmt:           "%s: %d экз. + %d ДЗ",
+	ScheduleConflictBannerFmt: "  ⚠ Обнаружено конфликтов расписания (%d): %s",
+	SummaryConflicts:          "Конфликты расписания:\n",
+	SummaryOverloads:          "Перегруженные дни:\n",
+
+	StatusCopied:    "Скопировано в буфер: %s",
+	StatusCopyErr:   "Ошибка буфера обмена: %v",
+	StatusCopyEmpty: "Нечего копировать на текущем экране",
 
 	WeekParityLabels: [3]string{"Обе недели", "Числитель (неч.)", "Знаменатель (чет.)"},
 	WeekParityShort:  [3]string{"Все", "Числ", "Знам"},
@@ -1431,10 +1728,10 @@ var catalogRU = Catalog{
 	NoStats:            "  Нет предметов под текущие фильтры.\n",
 	NoLessons:          "\n  На этот день/неделю уроков нет. Нажмите [a] (добавить) или [w] (неделя).\n",
 	NoBackups:          "  Бэкапов в .ediary_backups/ пока нет. Нажмите [b], чтобы создать.",
-	HWAllNote:          "  Все ДЗ (f: скрыть готовые • o: долги • !: важные • X: очистить • F: фокус)",
-	HWHiddenNote:       "  Готовые ДЗ скрыты (f: все • o: долги • !: важные • F: фокус)",
-	ExamsUpNote:        "  Предстоящие работы (f: прошедшие • o: <=7д • Space: готов • F: фокус)",
-	ExamsAllNote:       "  Все работы (f: скрыть прошедшие • o: <=7д • Space: готов • F: фокус)",
+	HWAllNote:          "  Все ДЗ (f: скрыть готовые • o: долги • !: важные • X: очистить • F: фокус • y: копия)",
+	HWHiddenNote:       "  Готовые ДЗ скрыты (f: все • o: долги • !: важные • F: фокус • y: копия)",
+	ExamsUpNote:        "  Предстоящие работы (f: прошедшие • o: <=7д • Space: готов • F: фокус • y: копия)",
+	ExamsAllNote:       "  Все работы (f: скрыть прошедшие • o: <=7д • Space: готов • F: фокус • y: копия)",
 	GradesDraftsHint:   "не учтены",
 	StatsSummaryFmt:    "Период: %s • Оценок: %d • Ср. балл: %.2f • [v] Матрица • [Z] Архив • [P] Черновики: %s",
 	MatrixHeaderFmt:    "Матрица четвертей (Ч1–Ч4 и год) • Предметов: %d • Ср. год: %.2f • [Z] Архив • [P] Черновики: %s",
@@ -1459,34 +1756,39 @@ var catalogRU = Catalog{
 	StatusQFilterOff:    "Быстрый фильтр ВЫКЛ: %s",
 	StatusAllFiltersClr: "Сброшены поиск и все быстрые фильтры",
 
-	ModalPalette:    "КОМАНДНАЯ ПАЛИТРА",
-	PhPalette:       "Введите команду, вкладку, фильтр, предмет, ДЗ или экзамен...",
-	PaletteEmpty:    "  Подходящих команд или записей не найдено.",
-	PaletteCountFmt: "%d / %d найдено",
-	PalCatNav:       "ВКЛ",
-	PalCatAction:    "КОМ",
-	PalCatFilter:    "ФЛТ",
-	PalCatSubject:   "ПРД",
-	PalCatHW:        "ДЗ",
-	PalCatExam:      "ЭКЗ",
-	PalActCalc:      "Открыть калькулятор четверти (Что если)",
-	PalActScenarios: "Открыть сценарии до конца четверти",
-	PalActMatrix:    "Переключить матрицу Ч1–Ч4 / график",
-	PalActSnapshots: "Открыть архив четвертей (заморозка Ч1–Ч4)",
-	PalActRemarks:   "Открыть окно всех замечаний (!)",
-	PalActWeekCycle: "Сменить неделю расписания (Обе / Числ / Знам)",
-	PalActDrafts:    "Вкл/выкл учет черновиков оценок",
-	PalActNotify:    "Вкл/выкл уведомления ОС для Pomodoro",
-	PalActBackup:    "Создать быстрый бэкап базы",
-	PalActBackups:   "Открыть менеджер бэкапов (восстановление)",
-	PalActHistory:   "Открыть журнал Undo (предпросмотр diff)",
-	PalActExport:    "Экспорт (.json / .md / .csv / .ics / .zip архив)",
-	PalActImport:    "Импорт дневника (.json) или оценок (.csv) с предпросмотром diff",
-	PalActFocusTop:  "Отправить задачу №1 умной очереди в Pomodoro",
-	PalActLang:      "Переключить язык интерфейса (EN ↔ RU)",
-	PalActTheme:     "Сменить цветовую тему (auto / light / dark)",
-	PalActClearFlt:  "Сбросить поиск и все быстрые фильтры",
-	PalSubjOpenFmt:  "Открыть калькулятор по предмету %s",
+	ModalPalette:     "КОМАНДНАЯ ПАЛИТРА И БЫСТРЫЙ ВВОД",
+	PhPalette:        "Поиск или ввод: add Физика 5 x2 @кр Тест | hw Математика +2d ! Номера | att Физика б 2",
+	PaletteEmpty:     "  Подходящих команд или записей не найдено.",
+	PaletteCountFmt:  "%d / %d найдено",
+	PalCatNav:        "ВКЛ",
+	PalCatAction:     "КОМ",
+	PalCatFilter:     "ФЛТ",
+	PalCatSubject:    "ПРД",
+	PalCatHW:         "ДЗ",
+	PalCatExam:       "ЭКЗ",
+	PalCatQuick:      "ВВОД",
+	PalQuickHint:     "Нажмите Enter для мгновенного добавления (откат по u)",
+	PalActCalc:       "Открыть калькулятор четверти (Что если)",
+	PalActScenarios:  "Открыть сценарии до конца четверти",
+	PalActMatrix:     "Переключить матрицу Ч1–Ч4 / график",
+	PalActSnapshots:  "Открыть архив четвертей (заморозка Ч1–Ч4)",
+	PalActRemarks:    "Открыть окно всех замечаний (!)",
+	PalActAttendance: "Открыть учет посещаемости и пропусков",
+	PalActCalendar:   "Открыть месячный календарь событий",
+	PalActYank:       "Скопировать выбранную запись / расписание в буфер",
+	PalActWeekCycle:  "Сменить неделю расписания (Обе / Числ / Знам)",
+	PalActDrafts:     "Вкл/выкл учет черновиков оценок",
+	PalActNotify:     "Вкл/выкл уведомления ОС для Pomodoro",
+	PalActBackup:     "Создать быстрый бэкап базы",
+	PalActBackups:    "Открыть менеджер бэкапов (восстановление)",
+	PalActHistory:    "Открыть журнал Undo (предпросмотр diff)",
+	PalActExport:     "Экспорт (.json / .md / .html / .csv / .ics / .zip)",
+	PalActImport:     "Импорт дневника (.json) или оценок (.csv) с предпросмотром diff",
+	PalActFocusTop:   "Отправить задачу №1 умной очереди в Pomodoro",
+	PalActLang:       "Переключить язык интерфейса (EN ↔ RU)",
+	PalActTheme:      "Сменить цветовую тему (auto / light / dark)",
+	PalActClearFlt:   "Сбросить поиск и все быстрые фильтры",
+	PalSubjOpenFmt:   "Открыть калькулятор по предмету %s",
 
 	ModalHistory:       "ЖУРНАЛ UNDO — ПРЕДПРОСМОТР DIFF",
 	HistoryEmpty:       "  Изменений пока нет. Добавьте, отредактируйте или удалите запись для истории.",
@@ -1601,7 +1903,7 @@ var catalogRU = Catalog{
 	SetSnapshots:     "  Архивов четвертей:     %d / 4  (Z — управление)\n",
 	SetStudyTotals:   "  Всего времени фокуса:  %s (%d сессий)\n\n",
 	SettingsHint1:    "  Нажмите [Enter] или [r] для правки; [b] быстрый бэкап; [B] менеджер бэкапов.",
-	SettingsHint2:    "  Экспорт [e] — .json/.md/.csv/.ics/.zip; [M] Замечания (!); [Z] Архив; [:] Палитра.",
+	SettingsHint2:    "  Экспорт [e] — .json/.md/.html/.csv/.ics/.zip; [K] Календарь; [A] Пропуски; [M] Замечания.",
 
 	ModalAddGrade:    "Новая оценка или замечание (!)",
 	ModalEditGrade:   "Редактирование оценки / замечания",
@@ -1616,13 +1918,16 @@ var catalogRU = Catalog{
 	ModalLogStudy:    "Записать учебную сессию",
 	ModalSettings:    "Настройки дневника и порогов",
 	ModalFilter:      "Поиск и фильтрация",
-	ModalExport:      "Экспорт (.json / .md / .csv / .ics / .zip)",
+	ModalExport:      "Экспорт (.json / .md / .html / .csv / .ics / .zip)",
 	ModalImport:      "Импорт дневника (.json) или оценок (.csv)",
 	ModalBackups:     "БЭКАПЫ — ВЫБЕРИТЕ ДЛЯ ВОССТАНОВЛЕНИЯ",
 	HelpTitleFmt:     "СПРАВКА ПО УПРАВЛЕНИЮ — ediary v%s",
 	HelpRows: []HelpRow{
-		{":  или  Ctrl+P", "Командная палитра (команды, вкладки, фильтры, прыжки)"},
+		{":  или  Ctrl+P", "Палитра команд и быстрый ввод (add / hw / rem / att / study)"},
+		{"K  (глобально)", "Месячный календарь (экзамены, ДЗ, пропуски, перегрузки)"},
+		{"A  (или клик по бейджу Н)", "Посещаемость и пропуски (Space меняет Н/У/Б/О)"},
 		{"M  (или клик по бейджу !)", "Окно замечаний (!) (Space — закрыть); клик по ! — текст"},
+		{"y  (глобально / в окнах)", "Копировать выбранную запись, день или расписание в буфер"},
 		{"Z  (в Статистике / глобально)", "Архив четвертей (заморозка / разморозка Ч1–Ч4)"},
 		{"w  (в Расписании)", "Сменить неделю (Обе / Числитель / Знаменатель)"},
 		{"W  (Настройки / Калькулятор)", "Сменить шкалу весов (Школьная / Вуз / Равная)"},
@@ -1638,14 +1943,14 @@ var catalogRU = Catalog{
 		{"v / g / m  (в Статистике)", "Матрица Ч1–Ч4 / охват графика / накопительный режим"},
 		{"Space / f / p / g / N (Фокус)", "Старт-пауза / задача / режим / карта / уведомл. ОС"},
 		{"u  /  Ctrl+R  /  U", "Undo / Redo / Журнал Undo с предпросмотром diff"},
-		{"e  и  i", "Экспорт (.json/.md/.csv/.ics/.zip) и Импорт с diff-превью"},
+		{"e  и  i", "Экспорт (.json/.md/.html/.csv/.ics/.zip) и Импорт с diff"},
 		{"t / L / b / B / ? / q", "Тема / EN↔RU / бэкап / бэкапы / справка / выход"},
 	},
 
 	LblSubject:        "Предмет:",
-	LblNewSubject:     "Новое название (обновит оценки, замечания, ДЗ, экзамены, расписание, заметки, фокус):",
+	LblNewSubject:     "Новое название (обновит оценки, замечания, пропуски, ДЗ, экзамены, расписание, заметки, фокус):",
 	LblGradeVal:       "Оценка (1–5 или ! для замечания):",
-	LblWeight:         "Вес (0.1–10.0, для ! не учитывается):",
+	LblWeight:         "Вес (0.1–10.0, если пусто — подставится по категории):",
 	LblQuarter:        "Четверть (1–4):",
 	LblDate:           "Дата (ГГГГ-ММ-ДД):",
 	LblComment:        "Комментарий / текст замечания:",
@@ -1668,7 +1973,7 @@ var catalogRU = Catalog{
 	LblThresh4:        "Порог на «4» (например, 3.50):",
 	LblThresh5:        "Порог на «5» (например, 4.50):",
 	LblFilterQuery:    "Запрос (пустая строка — сброс):",
-	LblExportFile:     "Имя файла (.json, .md, .csv, .ics или .zip):",
+	LblExportFile:     "Имя файла (.json, .md, .html, .csv, .ics или .zip):",
 	LblImportFile:     "Путь к файлу (.json или .csv — сначала покажет diff):",
 
 	PhSubject:        "Например: Математика",
@@ -1692,7 +1997,7 @@ var catalogRU = Catalog{
 	PhStudyMin:       "Например: 25",
 	PhOwner:          "Имя владельца дневника",
 	PhFilter:         "Название предмета или слово (пусто — сброс)",
-	PhExport:         "diary_export.json / report.md / bundle.zip",
+	PhExport:         "report.html / report.md / bundle.zip",
 	PhImport:         "Путь к .json или .csv файлу",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
@@ -1768,20 +2073,20 @@ var catalogRU = Catalog{
 	ErrThreshOrder:   "Пороги должны удовлетворять условию: 1.0 < T3 < T4 < T5 <= 5.0",
 	ErrNoSubjectPick: "Сначала выберите оценку или предмет",
 
-	FooterDefault:       ":/Ctrl+P: палитра • M: замечания (!) • Z: архив • F: фокус #1 • U: журнал • [/]: четв • ?: справка",
-	FooterGrades:        "a/r/d: правка (! замечание) • Клик/Enter по !: текст • M: все замечания • !: фильтр • D: черновик",
-	FooterHW:            "Space: готово • o: долги • !: важные • F: фокус • f: скрыть • X: очистить • :: палитра • ?: справка",
-	FooterExams:         "a/r/d: правка • o: <=7д • F: фокус • Space: готов • f: прошедшие • U: журнал • :: палитра • ?: справка",
-	FooterStats:         "v: матрица Ч1-Ч4 • Z: архив четв. • o: риск • P: черновики • Enter/c: калькулятор • g/m: график",
+	FooterDefault:       ":/Ctrl+P: палитра • K: календарь • A: пропуски • M: замечания • F: фокус #1 • y: копия • ?: справка",
+	FooterGrades:        "a/r/d: правка • M: замечания • A: пропуски • !: фильтр • D: черновик • y: копия • :: палитра",
+	FooterHW:            "Space: готово • o: долги • !: важные • F: фокус • y: копия • f: скрыть • K: календарь",
+	FooterExams:         "a/r/d: правка • o: <=7д • F: фокус • Space: готов • y: копия • K: календарь • :: палитра",
+	FooterStats:         "v: матрица Ч1-Ч4 • Z: архив • o: риск • P: черновики • Enter/c: калькулятор • g/m: график • y: копия",
 	FooterFocus:         "Space: старт/пауза • ←/→: предмет • f: задача • p: режим • g: карта • Клик: день • N: уведомл.",
-	FooterSchedule:      "←/→/Клик: день • w: неделя (Обе/Числ/Знам) • 0: сегодня • a/r/d • e: .ics • :: палитра",
-	FooterSettings:      "Enter/r: правка • W: веса • N: уведомл. • Z: архив • M: замечания • U: журнал • L: EN/RU • :: палитра",
+	FooterSchedule:      "←/→/Клик: день • w: неделя (Обе/Числ/Знам) • 0: сегодня • y: копия дня • a/r/d • e: .ics • K: календарь",
+	FooterSettings:      "Enter/r: правка • W: веса • N: уведомл. • K: календарь • A: пропуски • Z: архив • L: EN/RU",
 	FooterCalc:          "Tab: сценарии • ←/→: предмет • 2-5: симуляция • w: вес • W: шкала • A: применить • Esc: закрыть",
 	FooterCalcScenarios: "Tab: Что если • ←/→: предмет • -/+: осталось работ • w: вес • W: шкала • Esc: закрыть",
 	FooterBackups:       "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
-	FooterPalette:       "Вводите запрос • ↑/↓: выбор • Enter: выполнить / перейти • Esc: закрыть",
+	FooterPalette:       "Поиск или ввод (add/hw/rem/att/study) • ↑/↓: выбор • Enter: выполнить • Esc: закрыть",
 	FooterHistory:       "↑/↓: просмотр diff • Enter: откатить к выбранному шагу • Ctrl+R: redo • Esc: закрыть",
-	FooterRemarks:       "↑/↓: выбор • Space: закрыть [✓] • a: добавить (!) • r: правка • d: удалить • Esc: закрыть",
+	FooterRemarks:       "↑/↓: выбор • Space: закрыть [✓] • a: добавить (!) • r: правка • d: удалить • y: копия • Esc: закрыть",
 	FooterHelp:          "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
 	FooterModal:         "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
 
@@ -1796,7 +2101,7 @@ var catalogRU = Catalog{
 	ReportDriftSec:      "\n## Дрейф за 30 дней и аномальные оценки\n\n",
 	ReportFormulaSec:    "\n## Формулы расчета\n\n",
 	ReportFormulaIntro:  "Все средние баллы и добор оценок вычисляются в целых сотых долях без погрешностей float64:\n\n",
-	ReportFormulaAvg:    "- **Взвешенный средний балл:** `avg = sum(оценка_i * вес_i) / sum(вес_i)` (замечания `!` хранятся отдельно и на балл не влияют)\n",
+	ReportFormulaAvg:    "- **Взвешенный средний балл:** `avg = sum(оценка_i * вес_i) / sum(вес_i)` (замечания `!` и пропуски хранятся отдельно и на балл не влияют)\n",
 	ReportFormulaRound:  "- **Округление четверти:** `5` при `avg >= %.2f`, `4` при `avg >= %.2f`, `3` при `avg >= %.2f`, иначе `2`\n",
 	ReportFormulaNeeded: "- **Минимум оценок `n` достоинством `g` (вес `w`) до порога `T`:** `n = ceil((T * W - S) / (w * (g - T)))`, где `S = sum(оценка_i * вес_i)`, `W = sum(вес_i)`\n",
 	ReportGradesSec:     "\n## Оценки\n\n",

@@ -13,7 +13,8 @@ import (
 type paletteItemKind int
 
 const (
-	palKindTab paletteItemKind = iota
+	palKindQuick paletteItemKind = iota
+	palKindTab
 	palKindAction
 	palKindFilter
 	palKindSubject
@@ -30,6 +31,7 @@ type paletteItem struct {
 	actionID string
 	subject  string
 	targetID int
+	quick    parsedQuickCmd
 }
 
 func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
@@ -38,8 +40,8 @@ func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
 
 	ti := textinput.New()
 	ti.Placeholder = m.tr.PhPalette
-	ti.CharLimit = 80
-	ti.SetWidth(max(20, m.boxWidth(82)-10))
+	ti.CharLimit = 120
+	ti.SetWidth(max(20, m.boxWidth(84)-10))
 	ti.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	cmd := ti.Focus()
 	m.paletteInput = ti
@@ -47,7 +49,7 @@ func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) buildPaletteItems(now time.Time) []paletteItem {
-	items := make([]paletteItem, 0, 60)
+	items := make([]paletteItem, 0, 64)
 
 	// 1. Navigation tabs.
 	for i, name := range m.tr.Tabs {
@@ -64,7 +66,10 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 	actions := []struct {
 		id, title, hint string
 	}{
+		{"calendar", m.tr.PalActCalendar, "K"},
+		{"attendance", m.tr.PalActAttendance, "A"},
 		{"remarks", m.tr.PalActRemarks, "M"},
+		{"yank", m.tr.PalActYank, "y"},
 		{"snapshots", m.tr.PalActSnapshots, "Z"},
 		{"week_cycle", m.tr.PalActWeekCycle, "7 + w"},
 		{"weight_profile", m.tr.PalActWeightProf, "W"},
@@ -154,13 +159,23 @@ func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total
 	all := m.buildPaletteItems(now)
 	total = len(all)
 
-	query := strings.ToLower(strings.TrimSpace(m.paletteInput.Value()))
-	if query == "" {
+	rawQuery := strings.TrimSpace(m.paletteInput.Value())
+	if rawQuery == "" {
 		return all, total
 	}
 
-	tokens := strings.Fields(query)
-	matched = make([]paletteItem, 0, len(all))
+	matched = make([]paletteItem, 0, len(all)+1)
+	if qCmd, ok := m.parseQuickCommand(rawQuery, now); ok {
+		matched = append(matched, paletteItem{
+			kind:     palKindQuick,
+			cat:      m.tr.PalCatQuick,
+			title:    qCmd.preview,
+			subtitle: m.tr.PalQuickHint,
+			quick:    qCmd,
+		})
+	}
+
+	tokens := strings.Fields(strings.ToLower(rawQuery))
 	for _, it := range all {
 		haystack := strings.ToLower(it.cat + " " + it.title + " " + it.subtitle)
 		ok := true
@@ -219,6 +234,10 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 	m.mode = modeNormal
 
 	switch it.kind {
+	case palKindQuick:
+		m.executeQuickCommand(it.quick, now)
+		return m, nil
+
 	case palKindTab:
 		m.tab = it.tab
 		m.clampCursors()
@@ -226,8 +245,14 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 
 	case palKindAction:
 		switch it.actionID {
+		case "calendar":
+			return m.openCalendarModal()
+		case "attendance":
+			return m.openAttendanceModal()
 		case "remarks":
 			return m.openRemarksModal()
+		case "yank":
+			m.yankCurrentContext()
 		case "snapshots":
 			return m.openSnapshotsModal()
 		case "week_cycle":
@@ -353,6 +378,8 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 
 func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 	switch kind {
+	case palKindQuick:
+		return m.theme.StatusOK
 	case palKindTab:
 		return m.theme.QuarterBadge
 	case palKindAction:
@@ -373,7 +400,7 @@ func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 func (m Model) renderPalette() string {
 	now := m.now()
 	items, total := m.filteredPaletteItems(now)
-	boxW := m.boxWidth(84)
+	boxW := m.boxWidth(86)
 	innerW := max(20, boxW-6)
 
 	var b strings.Builder

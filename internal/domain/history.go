@@ -16,6 +16,7 @@ type historyEntry struct {
 type DiaryDiff struct {
 	GradesDelta     int
 	RemarksDelta    int
+	AttendanceDelta int
 	HWDelta         int
 	ExamsDelta      int
 	LessonsDelta    int
@@ -28,8 +29,9 @@ type DiaryDiff struct {
 
 // HasCountDeltas reports whether any collection size differs between snapshots.
 func (d DiaryDiff) HasCountDeltas() bool {
-	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.HWDelta != 0 || d.ExamsDelta != 0 ||
-		d.LessonsDelta != 0 || d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0
+	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
+		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 ||
+		d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0
 }
 
 // IsEmpty reports whether no differences were detected between the two snapshots.
@@ -46,7 +48,8 @@ func gradesEqual(a, b []Grade) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Value != b[i].Value ||
 			a[i].Weight != b[i].Weight || a[i].Quarter != b[i].Quarter ||
-			a[i].Comment != b[i].Comment || a[i].Draft != b[i].Draft || !a[i].Date.Equal(b[i].Date) {
+			a[i].Category != b[i].Category || a[i].Comment != b[i].Comment ||
+			a[i].Draft != b[i].Draft || !a[i].Date.Equal(b[i].Date) {
 			return false
 		}
 	}
@@ -60,6 +63,20 @@ func remarksEqual(a, b []Remark) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Quarter != b[i].Quarter ||
 			a[i].Text != b[i].Text || a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
+			return false
+		}
+	}
+	return true
+}
+
+func attendanceEqual(a, b []Attendance) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Quarter != b[i].Quarter ||
+			a[i].Kind != b[i].Kind || a[i].Lessons != b[i].Lessons || a[i].Reason != b[i].Reason ||
+			!a[i].Date.Equal(b[i].Date) {
 			return false
 		}
 	}
@@ -143,14 +160,15 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	}
 
 	diff := DiaryDiff{
-		GradesDelta:    len(target.Grades) - len(base.Grades),
-		RemarksDelta:   len(target.Remarks) - len(base.Remarks),
-		HWDelta:        len(target.Homeworks) - len(base.Homeworks),
-		ExamsDelta:     len(target.Exams) - len(base.Exams),
-		LessonsDelta:   len(target.Schedule) - len(base.Schedule),
-		NotesDelta:     len(target.Notes) - len(base.Notes),
-		SessionsDelta:  len(target.StudySessions) - len(base.StudySessions),
-		SnapshotsDelta: len(target.QuarterSnapshots) - len(base.QuarterSnapshots),
+		GradesDelta:     len(target.Grades) - len(base.Grades),
+		RemarksDelta:    len(target.Remarks) - len(base.Remarks),
+		AttendanceDelta: len(target.Attendance) - len(base.Attendance),
+		HWDelta:         len(target.Homeworks) - len(base.Homeworks),
+		ExamsDelta:      len(target.Exams) - len(base.Exams),
+		LessonsDelta:    len(target.Schedule) - len(base.Schedule),
+		NotesDelta:      len(target.Notes) - len(base.Notes),
+		SessionsDelta:   len(target.StudySessions) - len(base.StudySessions),
+		SnapshotsDelta:  len(target.QuarterSnapshots) - len(base.QuarterSnapshots),
 		SettingsChanged: base.Owner != target.Owner ||
 			base.Settings.Language != target.Settings.Language ||
 			base.Settings.Theme != target.Settings.Theme ||
@@ -164,6 +182,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
 		diff.ContentEdited = !gradesEqual(base.Grades, target.Grades) ||
 			!remarksEqual(base.Remarks, target.Remarks) ||
+			!attendanceEqual(base.Attendance, target.Attendance) ||
 			!homeworksEqual(base.Homeworks, target.Homeworks) ||
 			!examsEqual(base.Exams, target.Exams) ||
 			!slices.Equal(base.Schedule, target.Schedule) ||

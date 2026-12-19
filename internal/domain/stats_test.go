@@ -34,7 +34,6 @@ func TestRemarksSeparateEntityResolveAndLegacyMigration(t *testing.T) {
 		t.Fatalf("expected 2 active/total remarks, got %d/%d", d.ActiveRemarkCount(2), d.RemarkCount(2))
 	}
 
-	// Resolving a remark lowers ActiveRemarkCount while keeping RemarkCount and sorting unresolved first.
 	d.ToggleRemarkResolvedByID(remID)
 	if d.ActiveRemarkCount(2) != 1 || d.RemarkCount(2) != 2 {
 		t.Fatalf("expected 1 active / 2 total after resolve, got %d/%d", d.ActiveRemarkCount(2), d.RemarkCount(2))
@@ -44,10 +43,99 @@ func TestRemarksSeparateEntityResolveAndLegacyMigration(t *testing.T) {
 		t.Fatalf("expected unresolved remark sorted before resolved: %+v", filtered)
 	}
 
-	// Merged Grades & Remarks list includes both entities cleanly.
 	merged := d.FilterGradesAndRemarks(2, "", SortByDateDesc)
 	if len(merged) != 4 {
 		t.Fatalf("expected 4 merged entries (2 grades + 2 remarks), got %d", len(merged))
+	}
+}
+
+func TestAttendanceAnalyticsIsolationAndRename(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := &Diary{Settings: DefaultSettings()}
+	d.AddGrade("Physics", 5, 1.0, 2, "Lab", now, false)
+	avgBefore := d.OverallAverage(2, false)
+
+	id1 := d.AddAttendance("Physics", AttendAbsent, 2, 2, "Overslept", now.AddDate(0, 0, -2))
+	d.AddAttendance("Physics", AttendAbsent, 1, 2, "Skipped", now.AddDate(0, 0, -1))
+	d.AddAttendance("Physics", AttendSick, 2, 2, "Flu", now.AddDate(0, 0, -5))
+	d.AddAttendance("History", AttendLate, 1, 2, "Bus delay", now)
+
+	if got := d.OverallAverage(2, false); got != avgBefore {
+		t.Fatalf("attendance must never affect grade average: got %.4f want %.4f", got, avgBefore)
+	}
+
+	att := d.AttendanceAnalytics(2)
+	if att.AbsentLessons != 3 || att.SickLessons != 2 || att.LateCount != 1 || att.WarningSubjects != 1 {
+		t.Fatalf("unexpected attendance summary: %+v", att)
+	}
+	if len(att.BySubject) != 2 || !att.BySubject[0].Warning || att.BySubject[0].Subject != "Physics" {
+		t.Fatalf("expected Physics warning flag at 3 unexcused lessons: %+v", att.BySubject)
+	}
+
+	d.CycleAttendanceKindByID(id1) // absent -> excused
+	if d.UnexcusedAttendanceCount(2) != 1 {
+		t.Fatalf("expected 1 unexcused lesson after cycling kind, got %d", d.UnexcusedAttendanceCount(2))
+	}
+
+	d.RenameSubject("Physics", "Astrophysics")
+	if len(d.FilterAttendance(2, "Astrophysics")) != 3 {
+		t.Fatalf("RenameSubject must update attendance records")
+	}
+}
+
+func TestGradeCategoryStats(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := &Diary{Settings: DefaultSettings()}
+	d.AddGradeWithCategory("Mathematics", 5, 0.5, 2, "дз", "HW 1", now, false)
+	d.AddGradeWithCategory("Mathematics", 5, 1.0, 2, "classwork", "Board", now, false)
+	d.AddGradeWithCategory("Mathematics", 3, 2.0, 2, "test", "Unit test", now, false)
+	d.AddGradeWithCategory("Mathematics", 5, 2.0, 2, "exam", "Draft exam", now, true)
+
+	cats := d.CategoryStats(2, "Mathematics", false)
+	if len(cats) != 3 {
+		t.Fatalf("expected 3 official categories, got %+v", cats)
+	}
+	if cats[0].Category != GradeCatHW || cats[2].Category != GradeCatTest || cats[2].Average != 3.0 {
+		t.Fatalf("unexpected category stats: %+v", cats)
+	}
+
+	catsWithDrafts := d.CategoryStats(2, "Mathematics", true)
+	if len(catsWithDrafts) != 4 || catsWithDrafts[3].Category != GradeCatExam {
+		t.Fatalf("expected draft exam category when includeDrafts=true: %+v", catsWithDrafts)
+	}
+}
+
+func TestScheduleConflictsOverloadsAndMonthCalendar(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := &Diary{Settings: DefaultSettings()}
+	// Odd + Even at the same time do NOT conflict.
+	d.AddLesson(0, "08:30", "CS", "401", WeekOdd)
+	d.AddLesson(0, "08:30", "Physics Lab", "214", WeekEven)
+	if got := d.ScheduleConflicts(); len(got) != 0 {
+		t.Fatalf("odd/even bi-weekly lessons should not conflict: %+v", got)
+	}
+
+	// WeekAll + WeekOdd at the same time DO conflict.
+	d.AddLesson(0, "08:30", "Mathematics", "304", WeekAll)
+	conflicts := d.ScheduleConflicts()
+	if len(conflicts) != 2 {
+		t.Fatalf("expected 2 conflicts against WeekAll lesson, got %+v", conflicts)
+	}
+
+	// Two exams on 2026-12-21 trigger overload detection and calendar marker.
+	d.AddExam("Mathematics", "Test 1", "Test", "2026-12-21", "304", "")
+	d.AddExam("Physics", "Test 2", "Quiz", "2026-12-21", "212", "")
+	d.AddHomework("History", "Essay", "2026-12-21", true)
+
+	overloads := d.OverloadedDays(now)
+	if len(overloads) != 1 || overloads[0].Date != "2026-12-21" || overloads[0].Exams != 2 || overloads[0].Total != 3 {
+		t.Fatalf("unexpected overloaded days: %+v", overloads)
+	}
+
+	cal := d.MonthCalendar(2026, time.December, now)
+	if cal.TotalExams != 2 || cal.TotalHW != 1 || cal.OverloadedCount != 1 {
+		t.Fatalf("unexpected month calendar totals: exams=%d hw=%d overloaded=%d",
+			cal.TotalExams, cal.TotalHW, cal.OverloadedCount)
 	}
 }
 
@@ -69,10 +157,13 @@ func TestWeightProfilesAndSemanticDiffTimeEquality(t *testing.T) {
 	d1 := NewDemoDiary("en")
 	d2 := d1.Clone()
 	for i := range d2.Grades {
-		d2.Grades[i].Date = d2.Grades[i].Date.Round(0) // strips monotonic clock reading
+		d2.Grades[i].Date = d2.Grades[i].Date.Round(0)
 	}
 	for i := range d2.Remarks {
 		d2.Remarks[i].Date = d2.Remarks[i].Date.Round(0)
+	}
+	for i := range d2.Attendance {
+		d2.Attendance[i].Date = d2.Attendance[i].Date.Round(0)
 	}
 	for i := range d2.StudySessions {
 		d2.StudySessions[i].CompletedAt = d2.StudySessions[i].CompletedAt.Round(0)
@@ -172,11 +263,11 @@ func TestSmartQueueRankingAndHistoryDiff(t *testing.T) {
 	}
 
 	h := NewHistory(20)
-	h.PushLabeled(d, "Added remark")
-	d.AddRemark("Physics", 2, "Late to class", now)
+	h.PushLabeled(d, "Added attendance")
+	d.AddAttendance("Physics", AttendAbsent, 1, 2, "Missed", now)
 	entries := h.UndoEntries(d, 10)
-	if len(entries) != 1 || entries[0].Diff.RemarksDelta != -1 || entries[0].Diff.GradesDelta != 0 {
-		t.Fatalf("expected RemarksDelta=-1 GradesDelta=0 in undo diff, got %+v", entries[0].Diff)
+	if len(entries) != 1 || entries[0].Diff.AttendanceDelta != -1 || entries[0].Diff.GradesDelta != 0 {
+		t.Fatalf("expected AttendanceDelta=-1 GradesDelta=0 in undo diff, got %+v", entries[0].Diff)
 	}
 }
 
@@ -186,13 +277,14 @@ func newLargeBenchmarkDiary(gradeCount, sessionCount int) (*Diary, time.Time) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
 	d := &Diary{Settings: DefaultSettings()}
 	subjects := []string{"Mathematics", "Physics", "Computer Science", "Literature", "History", "Chemistry", "Biology", "English"}
+	cats := []string{GradeCatHW, GradeCatClasswork, GradeCatQuiz, GradeCatTest}
 
 	for i := range gradeCount {
 		subj := subjects[i%len(subjects)]
 		val := 2 + (i % 4)
 		weight := []float64{0.5, 1.0, 1.5, 2.0}[i%4]
 		quarter := 1 + (i % 4)
-		d.AddGrade(subj, val, weight, quarter, "Benchmark grade", now.AddDate(0, 0, -(i%120)), i%17 == 0)
+		d.AddGradeWithCategory(subj, val, weight, quarter, cats[i%len(cats)], "Benchmark grade", now.AddDate(0, 0, -(i%120)), i%17 == 0)
 	}
 	for i := range 40 {
 		subj := subjects[i%len(subjects)]

@@ -16,7 +16,7 @@ import (
 )
 
 // Export atomically writes a localized report in JSON (.json), Markdown (.md),
-// CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip).
+// HTML (.html), CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip).
 func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
@@ -40,6 +40,10 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 		data := buildMarkdownBytes(d, quarter, includeDrafts, tr)
 		return filename, writeFileAtomic(filename, data)
 
+	case ".html", ".htm":
+		data := buildHTMLBytes(d, quarter, includeDrafts, tr)
+		return filename, writeFileAtomic(filename, data)
+
 	case ".csv":
 		data, err := buildCSVBytes(d, quarter, tr)
 		if err != nil {
@@ -59,7 +63,7 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 		return filename, writeFileAtomic(filename, data)
 
 	default:
-		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .csv, .ics, .zip)", ext)
+		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .html, .csv, .ics, .zip)", ext)
 	}
 }
 
@@ -73,6 +77,7 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i1
 		return nil, err
 	}
 	mdBytes := buildMarkdownBytes(d, quarter, includeDrafts, tr)
+	htmlBytes := buildHTMLBytes(d, quarter, includeDrafts, tr)
 	icsBytes := buildICSBytes(d, tr)
 
 	var buf bytes.Buffer
@@ -84,6 +89,7 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i1
 	}{
 		{"diary.json", jsonBytes},
 		{"report.md", mdBytes},
+		{"report.html", htmlBytes},
 		{"grades.csv", csvBytes},
 		{"schedule.ics", icsBytes},
 	}
@@ -119,7 +125,9 @@ func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Ca
 		IncludeDrafts: includeDrafts,
 		OverallAvg:    d.OverallAverage(quarter, includeDrafts),
 		Stats:         d.SubjectStats(quarter, "", includeDrafts, now),
+		Categories:    d.CategoryStats(quarter, "", includeDrafts),
 		Annual:        d.AnnualMatrix("", includeDrafts),
+		Attendance:    d.AttendanceAnalytics(quarter),
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
 	}
@@ -172,6 +180,17 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 			escapeMDCell(s.Subject), s.Count, s.Average, s.QuarterGrade, driftStr,
 			formatMDTarget(s.Targets[0], tr), formatMDTarget(s.Targets[1], tr), formatMDTarget(s.Targets[2], tr),
 		)
+	}
+
+	cats := d.CategoryStats(quarter, "", includeDrafts)
+	if len(cats) > 0 {
+		b.WriteString(tr.ReportCatSec)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.ColCategory, tr.ColGrade, tr.ColAvg, tr.ReportShareCol)
+		b.WriteString("|---|---:|---:|---:|\n")
+		for _, c := range cats {
+			fmt.Fprintf(&b, "| %s | %d | %.2f | %d%% |\n",
+				escapeMDCell(tr.FormatGradeCategory(c.Category)), c.Count, c.Average, c.WeightSharePct)
+		}
 	}
 
 	if quarter == 0 {
@@ -232,16 +251,21 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 	numericGrades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
 	if len(numericGrades) > 0 {
 		b.WriteString(tr.ReportGradesSec)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColDraft, tr.ColComment)
-		b.WriteString("|---|---:|---|---:|---:|---|---|\n")
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColCategory, tr.ColDraft, tr.ColComment)
+		b.WriteString("|---|---:|---|---:|---:|---|---|---|\n")
 		for _, g := range numericGrades {
 			draftMark := tr.NoWord
 			if g.Draft {
 				draftMark = tr.YesWord
 			}
-			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s |\n",
-				g.Date.Format("2006-01-02"), g.Quarter, escapeMDCell(g.Subject), g.Value, domain.FormatWeight(g.Weight), draftMark, escapeMDCell(g.Comment))
+			catStr := "—"
+			if g.Category != "" {
+				catStr = tr.FormatGradeCategoryShort(g.Category)
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s | %s |\n",
+				g.Date.Format("2006-01-02"), g.Quarter, escapeMDCell(g.Subject), g.Value, domain.FormatWeight(g.Weight),
+				escapeMDCell(catStr), draftMark, escapeMDCell(g.Comment))
 		}
 	}
 
@@ -258,6 +282,19 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n",
 				r.Date.Format("2006-01-02"), r.Quarter, escapeMDCell(r.Subject), st, escapeMDCell(r.Text))
+		}
+	}
+
+	attList := d.FilterAttendance(quarter, "")
+	if len(attList) > 0 {
+		b.WriteString(tr.ReportAttSec)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
+			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColStatus, tr.ColLessons, tr.ColReason)
+		b.WriteString("|---|---:|---|---|---:|---|\n")
+		for _, a := range attList {
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | %d | %s |\n",
+				a.Date.Format("2006-01-02"), a.Quarter, escapeMDCell(a.Subject),
+				escapeMDCell(tr.FormatAttendanceKind(a.Kind)), a.Lessons, escapeMDCell(a.Reason))
 		}
 	}
 
@@ -347,7 +384,7 @@ func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft}); err != nil {
+	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft, tr.ColCategory}); err != nil {
 		return nil, err
 	}
 	for _, entry := range d.FilterGradesAndRemarks(quarter, "", domain.SortByDateDesc) {
@@ -366,6 +403,7 @@ func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error
 				"",
 				r.Text,
 				status,
+				"",
 			}
 		} else {
 			g := entry.Grade
@@ -381,6 +419,7 @@ func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error
 				domain.FormatWeight(g.Weight),
 				g.Comment,
 				draftStr,
+				g.Category,
 			}
 		}
 		if err := w.Write(row); err != nil {
@@ -527,11 +566,32 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDr
 
 	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, tr.QuarterLabel(quarter))
 	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW)
+	if dash.Attendance.TotalRecords > 0 {
+		fmt.Fprintf(&b, tr.SummaryAttLine,
+			dash.Attendance.TotalLessons, dash.Attendance.AbsentLessons,
+			dash.Attendance.SickLessons, dash.Attendance.ExcusedLessons, dash.Attendance.LateCount)
+	}
 	fmt.Fprintf(&b, tr.SummaryStudyLine,
 		tr.FormatDuration(dash.Study.TodayMinutes),
 		tr.FormatDuration(dash.Study.WeekMinutes),
 		dash.Study.StreakDays,
 	)
+
+	if len(dash.Conflicts) > 0 {
+		b.WriteString(tr.SummaryConflicts)
+		for _, c := range dash.Conflicts {
+			fmt.Fprintf(&b, "  ! "+tr.ConflictLineFmt+"\n", tr.ShortWeekdays[c.Day], c.StartTime, c.LessonA.Subject, c.LessonB.Subject)
+		}
+		b.WriteByte('\n')
+	}
+
+	if len(dash.Overloads) > 0 {
+		b.WriteString(tr.SummaryOverloads)
+		for _, ov := range dash.Overloads {
+			fmt.Fprintf(&b, "  ! "+tr.OverloadLineFmt+"\n", ov.Date, ov.Exams, ov.Homeworks)
+		}
+		b.WriteByte('\n')
+	}
 
 	if len(dash.SmartQueue) > 0 {
 		b.WriteString(tr.SummaryQueue)

@@ -123,13 +123,14 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 }
 
 type csvColMap struct {
-	date    int
-	quarter int
-	subject int
-	value   int
-	weight  int
-	comment int
-	draft   int
+	date     int
+	quarter  int
+	subject  int
+	value    int
+	weight   int
+	comment  int
+	draft    int
+	category int
 }
 
 // ImportGradesCSV parses numeric grades and standalone remarks (!) from a CSV file supporting UTF-8 BOM,
@@ -241,13 +242,14 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 		}
 
 		grades = append(grades, domain.Grade{
-			Subject: subj,
-			Value:   val,
-			Weight:  domain.NormalizeWeight(weight),
-			Quarter: quarter,
-			Comment: cellAt(row, cols.comment),
-			Draft:   draft,
-			Date:    gradeDate,
+			Subject:  subj,
+			Value:    val,
+			Weight:   domain.NormalizeWeight(weight),
+			Quarter:  quarter,
+			Comment:  cellAt(row, cols.comment),
+			Draft:    draft,
+			Date:     gradeDate,
+			Category: domain.NormalizeGradeCategory(cellAt(row, cols.category)),
 		})
 	}
 
@@ -291,7 +293,7 @@ func detectCSVDelimiter(data []byte) rune {
 }
 
 func detectCSVHeader(row []string) (csvColMap, bool) {
-	m := csvColMap{date: -1, quarter: -1, subject: -1, value: -1, weight: -1, comment: -1, draft: -1}
+	m := csvColMap{date: -1, quarter: -1, subject: -1, value: -1, weight: -1, comment: -1, draft: -1, category: -1}
 	for i, cell := range row {
 		key := strings.ToLower(strings.TrimSpace(cell))
 		switch key {
@@ -309,6 +311,9 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 			m.comment = i
 		case "draft", "forecast", "status", "черновик", "прогноз", "статус":
 			m.draft = i
+		case "category", "cat", "type", "work", "категория", "тип":
+			m.category = i
+
 		}
 	}
 	if m.subject >= 0 && m.value >= 0 {
@@ -320,10 +325,10 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 func inferHeaderlessColumns(firstRow []string) csvColMap {
 	if len(firstRow) >= 4 {
 		if _, ok := parseFlexibleDate(cellAt(firstRow, 0)); ok {
-			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6}
+			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6, category: 7}
 		}
 	}
-	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4}
+	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4, category: 5}
 }
 
 func parseCSVWeight(s string) (float64, bool) {
