@@ -146,6 +146,7 @@ jobs:
       - name: Publish release via GitHub CLI
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="${GITHUB_REF_NAME}"
           prerelease_flag=""
@@ -154,6 +155,7 @@ jobs:
           fi
 
           gh release create "$tag" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "ediary ${tag}" \
             --verify-tag \
             --generate-notes \
