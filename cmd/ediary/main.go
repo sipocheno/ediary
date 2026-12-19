@@ -17,12 +17,12 @@ import (
 )
 
 // parseQuickGrade parses "Subject:Value[:Weight[:Comment[:draft]]]" or "Subject:!:Remark text" for CLI logging.
-func parseQuickGrade(spec string) (subject string, value int, weight float64, comment string, draft, isRemark bool, err error) {
+func parseQuickGrade(spec string) (string, int, float64, string, bool, bool, error) {
 	parts := strings.SplitN(spec, ":", 5)
 	if len(parts) < 2 {
 		return "", 0, 0, "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
 	}
-	subject = strings.TrimSpace(parts[0])
+	subject := strings.TrimSpace(parts[0])
 	if subject == "" {
 		return "", 0, 0, "", false, false, fmt.Errorf("subject name cannot be empty")
 	}
@@ -36,22 +36,24 @@ func parseQuickGrade(spec string) (subject string, value int, weight float64, co
 		return subject, 0, 1.0, strings.TrimSpace(rest[2]), false, true, nil
 	}
 
-	value, err = strconv.Atoi(valToken)
+	value, err := strconv.Atoi(valToken)
 	if err != nil || value < 1 || value > 5 {
-		return "", 0, 0, "", false, false, fmt.Errorf("grade value must be 1–5 or !")
+		return "", 0, 0, "", false, false, fmt.Errorf("grade value must be 1–5 or '!' for remark")
 	}
-	weight = 1.0
+	weight := 1.0
 	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
 		wStr := strings.ReplaceAll(strings.TrimSpace(parts[2]), ",", ".")
-		weight, err = strconv.ParseFloat(wStr, 64)
-		if err != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
+		w, parseErr := strconv.ParseFloat(wStr, 64)
+		if parseErr != nil || w < domain.MinWeight || w > domain.MaxWeight {
 			return "", 0, 0, "", false, false, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
 		}
-		weight = domain.NormalizeWeight(weight)
+		weight = domain.NormalizeWeight(w)
 	}
+	comment := ""
 	if len(parts) >= 4 {
 		comment = strings.TrimSpace(parts[3])
 	}
+	draft := false
 	if len(parts) == 5 {
 		flagStr := strings.ToLower(strings.TrimSpace(parts[4]))
 		draft = flagStr == "draft" || flagStr == "true" || flagStr == "yes" || flagStr == "1" || flagStr == "да" || flagStr == "черновик"

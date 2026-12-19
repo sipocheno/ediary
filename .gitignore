@@ -1,13 +1,42 @@
+# Build artifacts & release archives
 /ediary
+/ediary.exe
+bin/
+dist/
+
+# Test & coverage outputs
+coverage.out
+*.test
+*.out
+
+# Diary databases & backups
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 .ediary_backups/
+.ediary-tmp-*
 diary_data.json
-diary_export_*.json
+
+# Exported reports, calendars & bundles
+diary_export_*
+ediary_calendar_*.ics
 *.csv
+*.ics
+*.zip
+
+# Chat handoff context bundles
+ediary_codebase.txt
+ediary_part*.txt
+
+# OS & editor files
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/
+*.swp
+*~

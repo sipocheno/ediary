@@ -2,9 +2,10 @@ APP          := ediary
 CMD          := ./cmd/ediary
 BIN_DIR      := bin
 DIST_DIR     := dist
-CONTEXT_FILE := ediary_codebase.txt
 LDFLAGS      := -s -w
 VERSION      := $(shell awk -F'"' '/^const Version = / {print $$2}' internal/tui/app.go)
+CONTEXT_CORE := ediary_part1_core.txt
+CONTEXT_TUI  := ediary_part2_tui.txt
 
 PLATFORMS := \
 	linux/amd64 \
@@ -135,9 +136,8 @@ release-check: check ## Verify clean git tree and binary version before tagging 
 	fi; \
 	echo "Release v$(VERSION) ready to tag: git tag -a v$(VERSION) -m 'ediary v$(VERSION)'"
 
-context: ## Bundle all project source files into ediary_codebase.txt for chat handoff
+context: ## Bundle source files into 2 parts for chat handoff without truncation
 	@set -e; \
-	count=0; \
 	{ \
 		for f in go.mod Makefile README.md LICENSE .gitignore; do \
 			[ -f "$$f" ] || continue; \
@@ -145,7 +145,7 @@ context: ## Bundle all project source files into ediary_codebase.txt for chat ha
 			cat "$$f"; \
 			printf '\n\n'; \
 		done; \
-		for dir in cmd internal .github; do \
+		for dir in .github cmd internal/domain internal/i18n internal/notify internal/storage; do \
 			[ -d "$$dir" ] || continue; \
 			find "$$dir" -type f \( -name '*.go' -o -name '*.yml' -o -name '*.yaml' \); \
 		done | LC_ALL=C sort | while IFS= read -r f; do \
@@ -153,10 +153,16 @@ context: ## Bundle all project source files into ediary_codebase.txt for chat ha
 			cat "$$f"; \
 			printf '\n\n'; \
 		done; \
-	} > $(CONTEXT_FILE); \
-	count=$$(grep -c '^===== FILE: ' $(CONTEXT_FILE)); \
-	lines=$$(wc -l < $(CONTEXT_FILE) | tr -d ' '); \
-	echo "Bundled $$count files ($$lines lines) into $(CONTEXT_FILE)"
+	} > $(CONTEXT_CORE); \
+	{ \
+		find internal/tui -type f -name '*.go' | LC_ALL=C sort | while IFS= read -r f; do \
+			printf '===== FILE: %s =====\n' "$$f"; \
+			cat "$$f"; \
+			printf '\n\n'; \
+		done; \
+	} > $(CONTEXT_TUI); \
+	echo "Part 1: $$(grep -c '^===== FILE: ' $(CONTEXT_CORE)) files, $$(wc -l < $(CONTEXT_CORE) | tr -d ' ') lines -> $(CONTEXT_CORE)"; \
+	echo "Part 2: $$(grep -c '^===== FILE: ' $(CONTEXT_TUI)) files, $$(wc -l < $(CONTEXT_TUI) | tr -d ' ') lines -> $(CONTEXT_TUI)"
 
-clean: ## Remove build artifacts, coverage, and context bundle
-	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out $(APP) $(CONTEXT_FILE)
+clean: ## Remove build artifacts, coverage, and context bundles
+	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out $(APP) $(CONTEXT_CORE) $(CONTEXT_TUI) ediary_codebase.txt

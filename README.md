@@ -51,7 +51,7 @@ A fast, keyboard- and mouse-driven terminal academic diary written in Go. Powere
 ## Installation
 
 ```bash
-git clone [https://github.com/sipocheno/ediary.git](https://github.com/sipocheno/ediary.git)
+git clone https://github.com/sipocheno/ediary.git
 cd ediary
 go build -ldflags="-s -w" -o ediary ./cmd/ediary
 ```
