@@ -630,6 +630,10 @@ func (d *Diary) GradeDistribution(quarter int, includeDrafts bool) [6]int {
 
 // SubjectStats builds per-subject statistics including 30-day drift and anomaly detection.
 func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now time.Time) []SubjectStat {
+	if now.IsZero() {
+		now = time.Now()
+	}
+
 	type item struct {
 		grade Grade
 		w100  int

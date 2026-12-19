@@ -462,6 +462,11 @@ func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 	gridX = layoutLeftPad + 3 + 4
 	return gridX, gridY
 }
+func (m Model) focusHeatmapWeeks() int {
+	totalW := m.boxWidth(104)
+	innerW := max(12, totalW-6)
+	return min(12, max(4, (innerW-4)/2))
+}
 
 // handleFocusHeatmapClick maps a left-click to a 12-week heatmap day and reports its details in the status bar.
 func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
@@ -475,7 +480,7 @@ func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
 		return false
 	}
 	week := colOffset / 2
-	const weeks = 12
+	weeks := m.focusHeatmapWeeks()
 	if week < 0 || week >= weeks {
 		return false
 	}
@@ -524,7 +529,7 @@ func (m Model) renderStudyHeatmap(now time.Time, maxW int) string {
 		scopeLabel = truncate(scopeSubj, 14)
 	}
 
-	const weeks = 12
+	weeks := m.focusHeatmapWeeks()
 	hm := m.cachedStudyHeatmap(now, weeks, scopeSubj)
 
 	var b strings.Builder

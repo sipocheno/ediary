@@ -655,15 +655,26 @@ func (d *Diary) Normalize() {
 	if d.NextHWID <= 0 {
 		d.NextHWID = 1
 	}
+	for _, h := range d.Homeworks {
+		if h.ID >= d.NextHWID {
+			d.NextHWID = h.ID + 1
+		}
+	}
 	for i := range d.Homeworks {
 		d.Homeworks[i].Subject = strings.TrimSpace(d.Homeworks[i].Subject)
-		if d.Homeworks[i].ID >= d.NextHWID {
-			d.NextHWID = d.Homeworks[i].ID + 1
+		if d.Homeworks[i].ID <= 0 {
+			d.Homeworks[i].ID = d.NextHWID
+			d.NextHWID++
 		}
 	}
 
 	if d.NextLessonID <= 0 {
 		d.NextLessonID = 1
+	}
+	for _, l := range d.Schedule {
+		if l.ID >= d.NextLessonID {
+			d.NextLessonID = l.ID + 1
+		}
 	}
 	for i := range d.Schedule {
 		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
@@ -671,13 +682,19 @@ func (d *Diary) Normalize() {
 		if d.Schedule[i].Day < 0 || d.Schedule[i].Day >= WeekdayCount {
 			d.Schedule[i].Day = 0
 		}
-		if d.Schedule[i].ID >= d.NextLessonID {
-			d.NextLessonID = d.Schedule[i].ID + 1
+		if d.Schedule[i].ID <= 0 {
+			d.Schedule[i].ID = d.NextLessonID
+			d.NextLessonID++
 		}
 	}
 
 	if d.NextExamID <= 0 {
 		d.NextExamID = 1
+	}
+	for _, ex := range d.Exams {
+		if ex.ID >= d.NextExamID {
+			d.NextExamID = ex.ID + 1
+		}
 	}
 	for i := range d.Exams {
 		d.Exams[i].Subject = strings.TrimSpace(d.Exams[i].Subject)
@@ -687,8 +704,9 @@ func (d *Diary) Normalize() {
 		if d.Exams[i].Created.IsZero() {
 			d.Exams[i].Created = time.Now()
 		}
-		if d.Exams[i].ID >= d.NextExamID {
-			d.NextExamID = d.Exams[i].ID + 1
+		if d.Exams[i].ID <= 0 {
+			d.Exams[i].ID = d.NextExamID
+			d.NextExamID++
 		}
 	}
 

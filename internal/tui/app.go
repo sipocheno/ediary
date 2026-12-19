@@ -294,10 +294,6 @@ func (m Model) availableContentWidth() int {
 	return max(24, m.width-layoutLeftPad*2)
 }
 
-func (m Model) headerExtraLines() int {
-	return max(0, len(m.renderedHeaderRows())-1)
-}
-
 func (m Model) tabBarRowY() int {
 	return headerBarY + len(m.renderedHeaderRows()) + 1
 }
@@ -454,10 +450,11 @@ func (m Model) boxWidth(preferred int) int {
 	return min(preferred, avail)
 }
 
-func (m Model) gradesMaxRows() int { return max(5, m.height-16-m.chromeExtraLines()) }
-func (m Model) hwMaxRows() int     { return max(5, m.height-16-m.chromeExtraLines()) }
-func (m Model) examsMaxRows() int  { return max(5, m.height-16-m.chromeExtraLines()) }
-func (m Model) focusMaxRows() int  { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
+func (m Model) gradesMaxRows() int   { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) hwMaxRows() int       { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) examsMaxRows() int    { return max(5, m.height-16-m.chromeExtraLines()) }
+func (m Model) focusMaxRows() int    { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
+func (m Model) scheduleMaxRows() int { return max(5, m.height-16-m.chromeExtraLines()) }
 
 func (m Model) statsMaxRows() int {
 	if m.statsMatrix {
@@ -1332,10 +1329,11 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			if idx := start + relRow; idx >= start && idx < end {
 				m.hwCursor = idx
 				id := hws[idx].ID
+				statusW, _, _, _ := m.homeworkColWidths()
 				if msg.Button == tea.MouseRight {
 					m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id) }, m.tr.StatusHWPrioToggled)
 					m.selectHWByID(id)
-				} else if msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+10 {
+				} else if msg.X >= layoutLeftPad+2 && msg.X < layoutLeftPad+2+statusW {
 					m.commitMutation(func() { m.diary.ToggleHomeworkByID(id) }, m.tr.StatusHWToggled)
 					if !m.hideDoneHW {
 						m.selectHWByID(id)
@@ -1348,7 +1346,8 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			start, end := visibleWindow(len(exams), m.examCursor, m.examsMaxRows())
 			if idx := start + relRow; idx >= start && idx < end {
 				m.examCursor = idx
-				if msg.Button == tea.MouseRight || (msg.X >= layoutLeftPad+2 && msg.X <= layoutLeftPad+8) {
+				_, readyW, _, _, _, _, _ := m.examsColWidths()
+				if msg.Button == tea.MouseRight || (msg.X >= layoutLeftPad+2 && msg.X < layoutLeftPad+2+readyW) {
 					id := exams[idx].ID
 					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id) }, m.tr.StatusExamToggled)
 					m.selectExamByID(id)
@@ -1368,8 +1367,9 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 
 		case tabSchedule:
 			lessons := m.visibleLessons()
-			if relRow >= 0 && relRow < len(lessons) {
-				m.lessonCursor = relRow
+			start, end := visibleWindow(len(lessons), m.lessonCursor, m.scheduleMaxRows())
+			if idx := start + relRow; idx >= start && idx < end {
+				m.lessonCursor = idx
 			}
 		}
 	}

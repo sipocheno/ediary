@@ -126,6 +126,17 @@ func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Ca
 	return json.MarshalIndent(payload, "", "  ")
 }
 
+var mdCellEscaper = strings.NewReplacer(
+	`|`, `\|`,
+	"\r\n", " ",
+	"\n", " ",
+	"\r", " ",
+)
+
+func escapeMDCell(s string) string {
+	return mdCellEscaper.Replace(strings.TrimSpace(s))
+}
+
 func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) []byte {
 	var b strings.Builder
 	now := time.Now()
@@ -158,7 +169,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 			driftStr = fmt.Sprintf("%+.2f", s.Drift30d)
 		}
 		fmt.Fprintf(&b, "| %s | %d | %.2f | %d | %s | %s | %s | %s |\n",
-			s.Subject, s.Count, s.Average, s.QuarterGrade, driftStr,
+			escapeMDCell(s.Subject), s.Count, s.Average, s.QuarterGrade, driftStr,
 			formatMDTarget(s.Targets[0], tr), formatMDTarget(s.Targets[1], tr), formatMDTarget(s.Targets[2], tr),
 		)
 	}
@@ -179,7 +190,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 			b.WriteString("|---|---|---|---|---|---:|---:|\n")
 			for _, r := range matrix {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.2f | %d |\n",
-					r.Subject,
+					escapeMDCell(r.Subject),
 					formatMDQuarterCell(r.Quarters[0]),
 					formatMDQuarterCell(r.Quarters[1]),
 					formatMDQuarterCell(r.Quarters[2]),
@@ -208,7 +219,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 				worst := s.Anomalies[0]
 				details = append(details, fmt.Sprintf(tr.AnomalyTagFmt, len(s.Anomalies), worst.Value, domain.FormatWeight(worst.Weight), worst.Date, worst.Impact))
 			}
-			fmt.Fprintf(&b, "- **%s:** %s\n", s.Subject, strings.Join(details, " • "))
+			fmt.Fprintf(&b, "- **%s:** %s\n", escapeMDCell(s.Subject), strings.Join(details, " • "))
 		}
 	}
 
@@ -230,7 +241,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 				draftMark = tr.YesWord
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s |\n",
-				g.Date.Format("2006-01-02"), g.Quarter, g.Subject, g.Value, domain.FormatWeight(g.Weight), draftMark, g.Comment)
+				g.Date.Format("2006-01-02"), g.Quarter, escapeMDCell(g.Subject), g.Value, domain.FormatWeight(g.Weight), draftMark, escapeMDCell(g.Comment))
 		}
 	}
 
@@ -246,7 +257,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 				st = tr.RemarkResolvedTag
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n",
-				r.Date.Format("2006-01-02"), r.Quarter, r.Subject, st, r.Text)
+				r.Date.Format("2006-01-02"), r.Quarter, escapeMDCell(r.Subject), st, escapeMDCell(r.Text))
 		}
 	}
 
@@ -262,7 +273,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 				prep = tr.YesWord
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
-				ex.Date, ex.Kind, ex.Subject, ex.Title, prep)
+				ex.Date, escapeMDCell(ex.Kind), escapeMDCell(ex.Subject), escapeMDCell(ex.Title), prep)
 		}
 	}
 
@@ -275,7 +286,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 			if n.TargetGrade >= 3 {
 				goal = strconv.Itoa(n.TargetGrade)
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", n.Subject, n.Teacher, goal, n.Notes)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeMDCell(n.Subject), escapeMDCell(n.Teacher), goal, escapeMDCell(n.Notes))
 		}
 	}
 
@@ -290,7 +301,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 		fmt.Fprintf(&b, "| %s | %s |\n", tr.ColSubject, tr.ColMinutes)
 		b.WriteString("|---|---:|\n")
 		for _, st := range study.BySubject {
-			fmt.Fprintf(&b, "| %s | %s |\n", st.Subject, tr.FormatDuration(st.Minutes))
+			fmt.Fprintf(&b, "| %s | %s |\n", escapeMDCell(st.Subject), tr.FormatDuration(st.Minutes))
 		}
 
 		if len(study.ByTarget) > 0 {
@@ -302,7 +313,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18
 				if lt.TargetKind == domain.TargetKindExam {
 					tag = tr.QueueTagExam
 				}
-				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tag, lt.Subject, lt.TargetTitle, tr.FormatDuration(lt.Minutes))
+				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tag, escapeMDCell(lt.Subject), escapeMDCell(lt.TargetTitle), tr.FormatDuration(lt.Minutes))
 			}
 		}
 	}

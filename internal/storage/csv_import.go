@@ -268,7 +268,8 @@ func isCSVRemarkToken(s string) bool {
 
 func parseCSVResolved(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "resolved", "[resolved]", "закрыто", "[закрыто]", "done", "✓":
+	case "resolved", "[resolved]", "закрыто", "[закрыто]", "done", "✓",
+		"1", "true", "yes", "y", "да", "д", "+":
 		return true
 	default:
 		return false

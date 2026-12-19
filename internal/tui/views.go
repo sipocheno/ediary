@@ -822,9 +822,10 @@ func (m Model) renderStats() string {
 			if note.TargetGrade >= 3 {
 				if selectedStat.QuarterGrade >= note.TargetGrade {
 					parts = append(parts, fmt.Sprintf(m.tr.GoalMetTag, note.TargetGrade))
-				} else {
-					need := selectedStat.Targets[note.TargetGrade-3].NeedBy5
+				} else if need := selectedStat.Targets[note.TargetGrade-3].NeedBy5; need > 0 {
 					parts = append(parts, fmt.Sprintf(m.tr.GoalMissFmt, note.TargetGrade, need))
+				} else {
+					parts = append(parts, fmt.Sprintf("%s «%d»: %s", m.tr.ColTarget, note.TargetGrade, m.tr.CalcUnreachable))
 				}
 			}
 			if note.Teacher != "" {
@@ -1206,7 +1207,9 @@ func (m Model) renderSchedule() string {
 		return b.String()
 	}
 
-	for i, l := range lessons {
+	start, end := visibleWindow(len(lessons), m.lessonCursor, m.scheduleMaxRows())
+	for i := start; i < end; i++ {
+		l := lessons[i]
 		sel := i == m.lessonCursor
 		prefix := "  "
 		if sel {
@@ -1250,7 +1253,13 @@ func (m Model) renderSchedule() string {
 		b.WriteString(row)
 		b.WriteByte('\n')
 	}
+
+	if end < len(lessons) || start > 0 {
+		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(lessons))))
+		b.WriteByte('\n')
+	}
 	return b.String()
+
 }
 
 func (m Model) renderSettings() string {
