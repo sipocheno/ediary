@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,7 @@ type SQLiteStore struct {
 
 func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	if path != ":memory:" {
+		path = ExpandUserPath(path)
 		dir := filepath.Dir(path)
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0755); err != nil {
@@ -653,13 +655,39 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	}
 
 	beforeNorm := d.Clone()
+	beforeMeta := buildMetaMap(beforeNorm)
 	d.Normalize()
-	if domain.DiffDiaries(beforeNorm, d).IsEmpty() {
+	if domain.DiffDiaries(beforeNorm, d).IsEmpty() &&
+		maps.Equal(beforeMeta, buildMetaMap(d)) &&
+		recordTimestampsEqual(beforeNorm, d) {
 		s.lastSaved = d.Clone()
 	} else {
+		// Normalization repaired counters, IDs, or missing timestamps; force full sync on next Save.
 		s.lastSaved = nil
 	}
 	return d, nil
+}
+
+func recordTimestampsEqual(a, b *domain.Diary) bool {
+	if len(a.Homeworks) != len(b.Homeworks) || len(a.Exams) != len(b.Exams) || len(a.Notes) != len(b.Notes) {
+		return false
+	}
+	for i := range a.Homeworks {
+		if !a.Homeworks[i].Created.Equal(b.Homeworks[i].Created) {
+			return false
+		}
+	}
+	for i := range a.Exams {
+		if !a.Exams[i].Created.Equal(b.Exams[i].Created) {
+			return false
+		}
+	}
+	for i := range a.Notes {
+		if !a.Notes[i].UpdatedAt.Equal(b.Notes[i].UpdatedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func buildMetaMap(d *domain.Diary) map[string]string {

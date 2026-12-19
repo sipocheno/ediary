@@ -96,6 +96,46 @@ func (f *focusState) clearTarget() {
 	f.targetTitle = ""
 }
 
+// syncFocusTarget reconciles any linked homework/exam against the current diary state:
+// updates title/subject after edits or renames, and clears the link if the item was deleted or completed.
+func (m *Model) syncFocusTarget() {
+	if m.focus.targetKind == "" || m.focus.targetID <= 0 {
+		return
+	}
+	switch m.focus.targetKind {
+	case domain.TargetKindHW:
+		for _, h := range m.diary.Homeworks {
+			if h.ID == m.focus.targetID {
+				if h.Done {
+					m.focus.clearTarget()
+					return
+				}
+				m.focus.targetTitle = h.Task
+				m.focus.subject = h.Subject
+				return
+			}
+		}
+		m.focus.clearTarget()
+
+	case domain.TargetKindExam:
+		for _, ex := range m.diary.Exams {
+			if ex.ID == m.focus.targetID {
+				if ex.Prepared {
+					m.focus.clearTarget()
+					return
+				}
+				m.focus.targetTitle = ex.Title
+				m.focus.subject = ex.Subject
+				return
+			}
+		}
+		m.focus.clearTarget()
+
+	default:
+		m.focus.clearTarget()
+	}
+}
+
 func (m Model) focusSubjectOptions() []string {
 	subjects := m.diary.UniqueSubjects()
 	opts := make([]string, 0, len(subjects)+1)
@@ -281,6 +321,7 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	p := m.focus.currentPreset()
 
 	if !m.focus.onBreak {
+		m.syncFocusTarget()
 		subj := m.currentFocusSubject()
 		mins := p.workMin
 		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
@@ -341,6 +382,12 @@ func (m Model) focusHeatmapScopeSubject() string {
 		return ""
 	}
 	return m.currentFocusSubject()
+}
+
+func (m Model) focusHeatmapWeeks() int {
+	totalW := m.boxWidth(104)
+	innerW := max(12, totalW-6)
+	return min(12, max(4, (innerW-4)/2))
 }
 
 func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
@@ -455,20 +502,12 @@ func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 	topBlock := m.renderFocusTop(m.cachedStudyAnalytics(now), innerW)
 	topLines := lipgloss.Height(topBlock)
 
-	// ContainerPad top + header + tabs -> contentStartY; Box border (1) + padding (1) = +2;
-	// blank separator = +1; heatmap title (1) + month header (1) = +2.
 	gridY = m.contentStartY() + 2 + topLines + 1 + 2
-	// ContainerPad left (2) + Box border (1) + Box padding (2) + weekday label ("Mon " = 4).
 	gridX = layoutLeftPad + 3 + 4
 	return gridX, gridY
 }
-func (m Model) focusHeatmapWeeks() int {
-	totalW := m.boxWidth(104)
-	innerW := max(12, totalW-6)
-	return min(12, max(4, (innerW-4)/2))
-}
 
-// handleFocusHeatmapClick maps a left-click to a 12-week heatmap day and reports its details in the status bar.
+// handleFocusHeatmapClick maps a left-click to a heatmap day and reports its details in the status bar.
 func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
 	gridX, gridY := m.focusHeatmapOrigin(now)
 	day := y - gridY
@@ -533,7 +572,7 @@ func (m Model) renderStudyHeatmap(now time.Time, maxW int) string {
 	hm := m.cachedStudyHeatmap(now, weeks, scopeSubj)
 
 	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.HeatmapTitleFmt, scopeLabel), max(20, maxW))))
+	b.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.HeatmapTitleFmt, hm.Weeks, scopeLabel), max(20, maxW))))
 	b.WriteByte('\n')
 
 	b.WriteString("    ")
@@ -606,6 +645,7 @@ func (m Model) renderStudyHeatmap(now time.Time, maxW int) string {
 	b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(
 		m.tr.HeatmapSummaryFmt,
 		hm.ActiveDays,
+		hm.Weeks,
 		m.tr.FormatDuration(hm.TotalMinutes),
 		m.tr.FormatDuration(hm.MaxMinutes),
 	), max(18, maxW-2))))

@@ -17,7 +17,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "3.1.0"
+const Version = "3.1.1"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -308,6 +308,10 @@ func (m Model) cachedStudyHeatmap(now time.Time, weeks int, subject string) doma
 	return m.cache.StudyHeatmap(m.diary, now, weeks, subject)
 }
 
+func (m Model) cachedMonthCalendar(year int, month time.Month, now time.Time) domain.MonthCalendarData {
+	return m.cache.MonthCalendar(m.diary, year, month, now)
+}
+
 func (m Model) cachedAttendanceAnalytics() domain.AttendanceSummary {
 	return m.cache.AttendanceAnalytics(m.diary, m.quarterFilter)
 }
@@ -398,24 +402,25 @@ func (m *Model) setStatus(msg string, isErr bool) {
 	m.isError = isErr
 }
 
-func (m *Model) yankText(label, text string) {
+// yankText writes text to the native OS clipboard and falls back to terminal OSC 52
+// (tea.SetClipboard) when native clipboard binaries are unavailable (e.g. SSH or containers).
+func (m *Model) yankText(label, text string) tea.Cmd {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		m.setStatus(m.tr.StatusCopyEmpty, true)
-		return
+		return nil
 	}
-	if m.copyFn == nil {
-		m.setStatus(m.tr.StatusCopyEmpty, true)
-		return
-	}
-	if err := m.copyFn(text); err != nil {
-		m.setStatus(fmt.Sprintf(m.tr.StatusCopyErr, err), true)
-		return
+	if m.copyFn != nil {
+		if err := m.copyFn(text); err == nil {
+			m.setStatus(fmt.Sprintf(m.tr.StatusCopied, truncate(label, 42)), false)
+			return nil
+		}
 	}
 	m.setStatus(fmt.Sprintf(m.tr.StatusCopied, truncate(label, 42)), false)
+	return tea.SetClipboard(text)
 }
 
-func (m *Model) yankCurrentContext() {
+func (m *Model) yankCurrentContext() tea.Cmd {
 	now := m.now()
 	switch m.tab {
 	case tabDashboard:
@@ -428,74 +433,72 @@ func (m *Model) yankCurrentContext() {
 				fmt.Fprintf(&b, "%d. %s %s\n", i+1, l.StartTime, l.Subject)
 			}
 		}
-		m.yankText(m.diary.Owner, b.String())
+		return m.yankText(m.diary.Owner, b.String())
 
 	case tabGrades:
 		entries := m.visibleGrades()
 		if len(entries) == 0 || m.gradeCursor >= len(entries) {
 			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return
+			return nil
 		}
 		e := entries[m.gradeCursor]
 		if e.IsRemark {
 			r := e.Remark
 			text := fmt.Sprintf("[%s] [!] %s: %s", r.Date.Format("2006-01-02"), r.Subject, r.Text)
-			m.yankText(r.Subject, text)
-			return
+			return m.yankText(r.Subject, text)
 		}
 		g := e.Grade
 		text := fmt.Sprintf("[%s] %s: %d (×%s) %s", g.Date.Format("2006-01-02"), g.Subject, g.Value, domain.FormatWeight(g.Weight), g.Comment)
-		m.yankText(g.Subject, strings.TrimSpace(text))
+		return m.yankText(g.Subject, strings.TrimSpace(text))
 
 	case tabHomework:
 		hws := m.visibleHomeworks(now)
 		if len(hws) == 0 || m.hwCursor >= len(hws) {
 			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return
+			return nil
 		}
 		h := hws[m.hwCursor]
 		text := fmt.Sprintf("%s (%s): %s", h.Subject, h.DueDate, h.Task)
-		m.yankText(h.Subject, text)
+		return m.yankText(h.Subject, text)
 
 	case tabExams:
 		exams := m.visibleExams(now)
 		if len(exams) == 0 || m.examCursor >= len(exams) {
 			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return
+			return nil
 		}
 		ex := exams[m.examCursor]
 		text := fmt.Sprintf("[%s] %s (%s): %s", ex.Kind, ex.Subject, ex.Date, ex.Title)
 		if ex.Notes != "" {
 			text += " — " + ex.Notes
 		}
-		m.yankText(ex.Subject, text)
+		return m.yankText(ex.Subject, text)
 
 	case tabStats:
 		if m.statsMatrix {
 			rows := m.visibleAnnualMatrix()
 			if len(rows) == 0 || m.statCursor >= len(rows) {
 				m.setStatus(m.tr.StatusCopyEmpty, true)
-				return
+				return nil
 			}
 			r := rows[m.statCursor]
 			text := fmt.Sprintf("%s: Year %.2f («%d»)", r.Subject, r.YearWeighted, r.AnnualGrade)
-			m.yankText(r.Subject, text)
-			return
+			return m.yankText(r.Subject, text)
 		}
 		stats := m.visibleSubjectStats(now)
 		if len(stats) == 0 || m.statCursor >= len(stats) {
 			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return
+			return nil
 		}
 		s := stats[m.statCursor]
 		text := fmt.Sprintf("%s: %.2f («%d», %d grades)", s.Subject, s.Average, s.QuarterGrade, s.Count)
-		m.yankText(s.Subject, text)
+		return m.yankText(s.Subject, text)
 
 	case tabSchedule:
 		lessons := m.visibleLessons()
 		if len(lessons) == 0 {
 			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return
+			return nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "%s (%s):\n", m.tr.Weekdays[m.dayCursor], m.tr.WeekParityLabels[m.scheduleWeek])
@@ -506,7 +509,7 @@ func (m *Model) yankCurrentContext() {
 			}
 			fmt.Fprintf(&b, "%d. %s %s%s\n", i+1, l.StartTime, l.Subject, room)
 		}
-		m.yankText(m.tr.Weekdays[m.dayCursor], b.String())
+		return m.yankText(m.tr.Weekdays[m.dayCursor], b.String())
 
 	case tabFocus:
 		study := m.cachedStudyAnalytics(now)
@@ -515,11 +518,11 @@ func (m *Model) yankCurrentContext() {
 			fmt.Sprintf(m.tr.FocusWeekLabel, m.tr.FormatDuration(study.WeekMinutes)),
 			fmt.Sprintf(m.tr.FocusStreakLabel, study.StreakDays),
 		)
-		m.yankText(m.tr.FocusTitle, text)
+		return m.yankText(m.tr.FocusTitle, text)
 
 	default:
 		text := fmt.Sprintf("%s — %.2f", m.diary.Owner, m.cachedOverallAverage())
-		m.yankText(m.diary.Owner, text)
+		return m.yankText(m.diary.Owner, text)
 	}
 }
 
@@ -771,6 +774,7 @@ func (m *Model) clampCursors() {
 		m.focus.sessionCursor = n - 1
 	}
 
+	m.syncFocusTarget()
 	if m.focus.subject != "" && !slices.Contains(m.diary.UniqueSubjects(), m.focus.subject) {
 		m.focus.subject = ""
 	}
@@ -1387,9 +1391,112 @@ func (m Model) updateMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
-	if m.mode == modeHelp {
+	now := m.now()
+
+	switch m.mode {
+	case modeHelp:
 		if msg.Button == tea.MouseLeft {
 			m.mode = modeNormal
+		}
+		return m, nil
+
+	case modeCalendar:
+		if msg.Button == tea.MouseLeft {
+			m.handleCalendarClick(msg.X, msg.Y, now)
+		}
+		return m, nil
+
+	case modeAttendance:
+		if msg.Button == tea.MouseLeft || msg.Button == tea.MouseRight {
+			items := m.diary.FilterAttendance(m.quarterFilter, m.searchQuery)
+			start, end := visibleWindow(len(items), m.attendanceCursor, m.attendanceMaxRows())
+			relRow := msg.Y - m.attendanceFirstRowY()
+			if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+				alreadySel := m.attendanceCursor == idx
+				m.attendanceCursor = idx
+				if alreadySel || msg.Button == tea.MouseRight {
+					id := items[idx].ID
+					m.commitMutation(func() { m.diary.CycleAttendanceKindByID(id) }, m.tr.StatusAttCycled)
+					m.selectAttendanceByID(id)
+				}
+			}
+		}
+		return m, nil
+
+	case modeRemarks:
+		if msg.Button == tea.MouseLeft || msg.Button == tea.MouseRight {
+			remarks := m.diary.FilterRemarks(m.quarterFilter, m.searchQuery)
+			start, end := visibleWindow(len(remarks), m.remarksCursor, m.remarksMaxRows())
+			firstRowY := m.contentStartY() + 5
+			relRow := msg.Y - firstRowY
+			if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+				alreadySel := m.remarksCursor == idx
+				m.remarksCursor = idx
+				if alreadySel || msg.Button == tea.MouseRight {
+					id := remarks[idx].ID
+					m.commitMutation(func() { m.diary.ToggleRemarkResolvedByID(id) }, m.tr.StatusRemarkResolved)
+					m.selectRemarkByID(id)
+				}
+			}
+		}
+		return m, nil
+
+	case modePalette:
+		if msg.Button == tea.MouseLeft {
+			items, _ := m.filteredPaletteItems(now)
+			start, end := visibleWindow(len(items), m.paletteCursor, m.paletteMaxRows())
+			relRow := msg.Y - m.paletteListFirstRowY(now)
+			if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+				alreadySel := m.paletteCursor == idx
+				m.paletteCursor = idx
+				if alreadySel {
+					return m.executePaletteItem(items[idx], now)
+				}
+			}
+		}
+		return m, nil
+
+	case modeHistory:
+		if msg.Button == tea.MouseLeft {
+			entries := m.history.UndoEntries(m.diary, maxHistoryLogEntries)
+			maxRows := max(5, min(10, m.height-18))
+			start, end := visibleWindow(len(entries), m.historyCursor, maxRows)
+			firstRowY := m.contentStartY() + 5
+			relRow := msg.Y - firstRowY
+			if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+				alreadySel := m.historyCursor == idx
+				m.historyCursor = idx
+				if alreadySel {
+					stepsBack := entries[idx].StepsBack
+					if restored, count, ok := m.history.RestoreUndoAt(stepsBack, m.diary); ok {
+						m.diary = restored
+						m.syncPreferences()
+						m.clampCursors()
+						m.saveAndNotify(fmt.Sprintf(m.tr.HistoryRestoredFmt, count))
+						m.mode = modeNormal
+					}
+				}
+			}
+		}
+		return m, nil
+
+	case modeBackups:
+		if msg.Button == tea.MouseLeft {
+			firstRowY := m.contentStartY() + 4
+			relRow := msg.Y - firstRowY
+			if relRow >= 0 && relRow < len(m.backups) {
+				m.backupCursor = relRow
+			}
+		}
+		return m, nil
+
+	case modeSnapshots:
+		if msg.Button == tea.MouseLeft {
+			firstRowY := m.contentStartY() + 5
+			relRow := msg.Y - firstRowY
+			if relRow >= 0 && relRow < 4 {
+				m.snapshotCursor = relRow
+			}
 		}
 		return m, nil
 	}
@@ -1397,8 +1504,6 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if m.mode != modeNormal {
 		return m, nil
 	}
-
-	now := m.now()
 
 	// Click on header badges (supports arbitrary wrapped rows in narrow terminals).
 	headerRows := m.renderedHeaderRows()
@@ -1465,7 +1570,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Click on any square in the 12-week study activity heatmap on the Focus tab.
+	// Click on any square in the study activity heatmap on the Focus tab.
 	if m.tab == tabFocus && msg.Button == tea.MouseLeft {
 		if m.handleFocusHeatmapClick(msg.X, msg.Y, now) {
 			return m, nil
@@ -1641,7 +1746,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openCalendarModal()
 
 	case "y":
-		m.yankCurrentContext()
+		return m, m.yankCurrentContext()
 
 	case "Z":
 		return m.openSnapshotsModal()
@@ -2331,6 +2436,35 @@ func (m Model) updateCalculator(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 			}, fmt.Sprintf(m.tr.StatusSimApplied, count, subj))
 			m.simGrades = nil
+
+			// If applying simulated grades lifted the subject out of onlyRiskStats, keep the
+			// calculator pointed at that subject instead of falling into an empty view.
+			if m.calcFiltered && len(m.visibleSubjectStats(now)) == 0 {
+				m.calcFiltered = false
+			}
+			updatedStats := m.calcSubjectStats(now)
+			if len(updatedStats) == 0 {
+				m.calcFiltered = false
+				m.mode = modeNormal
+			} else {
+				found := false
+				for i, s := range updatedStats {
+					if s.Subject == subj {
+						m.calcCursor = i
+						found = true
+						break
+					}
+				}
+				if !found && m.calcFiltered {
+					m.calcFiltered = false
+					for i, s := range m.cachedSubjectStats(now) {
+						if s.Subject == subj {
+							m.calcCursor = i
+							break
+						}
+					}
+				}
+			}
 		}
 	}
 	return m, nil

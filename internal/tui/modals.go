@@ -14,6 +14,18 @@ import (
 	"ediary/internal/storage"
 )
 
+// Grade / Remark modal field indices (Category placed before Weight so weight auto-fills naturally).
+const (
+	gradeFieldSubject = iota
+	gradeFieldValue
+	gradeFieldCategory
+	gradeFieldWeight
+	gradeFieldQuarter
+	gradeFieldDate
+	gradeFieldComment
+	gradeFieldDraftOrResolved
+)
+
 func (m Model) inputWidth() int {
 	return max(24, m.boxWidth(74)-10)
 }
@@ -32,8 +44,20 @@ func (m *Model) focusField(idx int) tea.Cmd {
 	if idx < 0 || idx >= len(m.inputs) {
 		return nil
 	}
+	prev := m.focusIndex
 	m.inputs[m.focusIndex].Blur()
 	m.focusIndex = idx
+
+	// When stepping out of Category into an empty Weight field, pre-fill the category's standard weight.
+	if (m.mode == modeAddGrade || m.mode == modeEditGrade) &&
+		prev == gradeFieldCategory && idx == gradeFieldWeight &&
+		len(m.inputs) > gradeFieldWeight &&
+		strings.TrimSpace(m.inputs[gradeFieldWeight].Value()) == "" {
+		if defW := domain.DefaultWeightForCategory(m.inputs[gradeFieldCategory].Value()); defW > 0 {
+			m.inputs[gradeFieldWeight].SetValue(domain.FormatWeight(defW))
+		}
+	}
+
 	return m.inputs[m.focusIndex].Focus()
 }
 
@@ -78,18 +102,19 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
 	val := newTextInput(m.tr.PhGrade, 12, w, dark)
+	catIn := newTextInput(m.tr.PhCategory, 20, w, dark)
 	weight := newTextInput(m.tr.PhWeight, 5, w, dark)
 	quarter := newTextInput(m.tr.PhQuarter, 1, w, dark)
 	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
 	comm := newTextInput(m.tr.PhComment, 140, w, dark)
 	draftIn := newTextInput(m.tr.PhDraft, 5, w, dark)
-	catIn := newTextInput(m.tr.PhCategory, 20, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditGrade
 		m.editID = existing.ID
 		subj.SetValue(existing.Subject)
 		val.SetValue(strconv.Itoa(existing.Value))
+		catIn.SetValue(existing.Category)
 		weight.SetValue(domain.FormatWeight(existing.Weight))
 		quarter.SetValue(strconv.Itoa(existing.Quarter))
 		dateIn.SetValue(existing.Date.Format("2006-01-02"))
@@ -99,7 +124,6 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 		} else {
 			draftIn.SetValue(m.tr.NoWord)
 		}
-		catIn.SetValue(existing.Category)
 	} else {
 		m.mode = modeAddGrade
 		m.editID = 0
@@ -113,7 +137,7 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	}
 
 	cmd := subj.Focus()
-	m.inputs = []textinput.Model{subj, val, weight, quarter, dateIn, comm, draftIn, catIn}
+	m.inputs = []textinput.Model{subj, val, catIn, weight, quarter, dateIn, comm, draftIn}
 	return m, cmd
 }
 
@@ -121,12 +145,12 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 func (m Model) openRemarkModal() (tea.Model, tea.Cmd) {
 	updated, cmd := m.openGradeModal(nil)
 	res := updated.(Model)
-	res.inputs[1].SetValue("!")
+	res.inputs[gradeFieldValue].SetValue("!")
 	return res, cmd
 }
 
 // openRemarkEditModal opens the grade modal bound to an existing Remark entity,
-// exposing the Resolved toggle in field 6 alongside Subject, Quarter, Date, and Text.
+// exposing the Resolved toggle in field 7 alongside Subject, Quarter, Date, and Text.
 func (m Model) openRemarkEditModal(existing *domain.Remark) (tea.Model, tea.Cmd) {
 	updated, cmd := m.openGradeModal(nil)
 	res := updated.(Model)
@@ -134,16 +158,16 @@ func (m Model) openRemarkEditModal(existing *domain.Remark) (tea.Model, tea.Cmd)
 	res.editID = existing.ID
 	res.editIsRemark = true
 	res.editRemarkResolved = existing.Resolved
-	res.inputs[0].SetValue(existing.Subject)
-	res.inputs[1].SetValue("!")
-	res.inputs[3].SetValue(strconv.Itoa(existing.Quarter))
-	res.inputs[4].SetValue(existing.Date.Format("2006-01-02"))
-	res.inputs[5].SetValue(existing.Text)
-	res.inputs[6].Placeholder = res.tr.PhRemarkResolved
+	res.inputs[gradeFieldSubject].SetValue(existing.Subject)
+	res.inputs[gradeFieldValue].SetValue("!")
+	res.inputs[gradeFieldQuarter].SetValue(strconv.Itoa(existing.Quarter))
+	res.inputs[gradeFieldDate].SetValue(existing.Date.Format("2006-01-02"))
+	res.inputs[gradeFieldComment].SetValue(existing.Text)
+	res.inputs[gradeFieldDraftOrResolved].Placeholder = res.tr.PhRemarkResolved
 	if existing.Resolved {
-		res.inputs[6].SetValue(res.tr.YesWord)
+		res.inputs[gradeFieldDraftOrResolved].SetValue(res.tr.YesWord)
 	} else {
-		res.inputs[6].SetValue(res.tr.NoWord)
+		res.inputs[gradeFieldDraftOrResolved].SetValue(res.tr.NoWord)
 	}
 	return res, cmd
 }
@@ -350,19 +374,21 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) isGradeModalRemark() bool {
-	return (m.mode == modeAddGrade || m.mode == modeEditGrade) && len(m.inputs) >= 8 && isRemarkInput(m.inputs[1].Value())
+	return (m.mode == modeAddGrade || m.mode == modeEditGrade) &&
+		len(m.inputs) > gradeFieldDraftOrResolved &&
+		isRemarkInput(m.inputs[gradeFieldValue].Value())
 }
 
 // isGradeModalFieldHidden reports whether a grade-modal field should be hidden and skipped.
-// Weight (2) and Category (7) are hidden for remarks; field 6 is hidden on quick-add remark and shown as Resolved on edit.
+// Category (2) and Weight (3) are hidden for remarks; field 7 is hidden on quick-add remark and shown as Resolved on edit.
 func (m Model) isGradeModalFieldHidden(idx int) bool {
 	if !m.isGradeModalRemark() {
 		return false
 	}
-	if idx == 2 || idx == 7 {
+	if idx == gradeFieldCategory || idx == gradeFieldWeight {
 		return true
 	}
-	if idx == 6 && m.mode == modeAddGrade {
+	if idx == gradeFieldDraftOrResolved && m.mode == modeAddGrade {
 		return true
 	}
 	return false
@@ -478,15 +504,15 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 	now := m.now()
 	switch m.mode {
 	case modeAddGrade, modeEditGrade:
-		subject := strings.TrimSpace(m.inputs[0].Value())
-		valStr := strings.TrimSpace(m.inputs[1].Value())
-		quarter, errQ := strconv.Atoi(strings.TrimSpace(m.inputs[3].Value()))
-		dateStr := strings.TrimSpace(m.inputs[4].Value())
-		comment := strings.TrimSpace(m.inputs[5].Value())
+		subject := strings.TrimSpace(m.inputs[gradeFieldSubject].Value())
+		valStr := strings.TrimSpace(m.inputs[gradeFieldValue].Value())
+		quarter, errQ := strconv.Atoi(strings.TrimSpace(m.inputs[gradeFieldQuarter].Value()))
+		dateStr := strings.TrimSpace(m.inputs[gradeFieldDate].Value())
+		comment := strings.TrimSpace(m.inputs[gradeFieldComment].Value())
 
 		if subject == "" {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
-			return m, m.focusField(0)
+			return m, m.focusField(gradeFieldSubject)
 		}
 
 		isRemark := isRemarkInput(valStr)
@@ -499,10 +525,10 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			val, errVal = strconv.Atoi(valStr)
 			if errVal != nil || val < 1 || val > 5 {
 				m.setStatus(m.tr.ErrGradeRange, true)
-				return m, m.focusField(1)
+				return m, m.focusField(gradeFieldValue)
 			}
-			category = domain.NormalizeGradeCategory(m.inputs[7].Value())
-			rawW := strings.TrimSpace(m.inputs[2].Value())
+			category = domain.NormalizeGradeCategory(m.inputs[gradeFieldCategory].Value())
+			rawW := strings.TrimSpace(m.inputs[gradeFieldWeight].Value())
 			if rawW == "" {
 				if defW := domain.DefaultWeightForCategory(category); defW > 0 {
 					weight = defW
@@ -512,15 +538,15 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 				weight, errW = parseDecimal(rawW)
 				if errW != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
 					m.setStatus(m.tr.ErrWeightRange, true)
-					return m, m.focusField(2)
+					return m, m.focusField(gradeFieldWeight)
 				}
 			}
-			draft = parseYesNo(m.inputs[6].Value())
+			draft = parseYesNo(m.inputs[gradeFieldDraftOrResolved].Value())
 		}
 
 		if errQ != nil || quarter < 1 || quarter > 4 {
 			m.setStatus(m.tr.ErrQuarterRange, true)
-			return m, m.focusField(3)
+			return m, m.focusField(gradeFieldQuarter)
 		}
 
 		gradeDate := now
@@ -528,14 +554,14 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			parsed, err := time.ParseInLocation("2006-01-02", dateStr, time.Local)
 			if err != nil {
 				m.setStatus(m.tr.ErrDateFormat, true)
-				return m, m.focusField(4)
+				return m, m.focusField(gradeFieldDate)
 			}
 			gradeDate = parsed
 		}
 
 		if isRemark && comment == "" {
 			m.setStatus(m.tr.ErrRemarkText, true)
-			return m, m.focusField(5)
+			return m, m.focusField(gradeFieldComment)
 		}
 
 		var targetID int
@@ -543,7 +569,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		case m.mode == modeEditGrade && m.editIsRemark && isRemark:
 			targetID = m.editID
 			resolved := m.editRemarkResolved
-			if rawRes := strings.TrimSpace(m.inputs[6].Value()); rawRes != "" {
+			if rawRes := strings.TrimSpace(m.inputs[gradeFieldDraftOrResolved].Value()); rawRes != "" {
 				resolved = parseYesNo(rawRes)
 			}
 			m.commitMutation(func() {
@@ -841,7 +867,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		m.mode = modeNormal
 
 	case modeExport:
-		outFile, err := storage.Export(m.diary, m.quarterFilter, m.inputs[0].Value(), m.includeDrafts, m.tr)
+		outFile, err := storage.ExportAt(m.diary, m.quarterFilter, m.inputs[0].Value(), m.includeDrafts, now, m.tr)
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusExportErr, err), true)
 			return m, m.focusField(0)
@@ -869,14 +895,14 @@ func (m Model) renderModal() string {
 	switch m.mode {
 	case modeAddGrade:
 		title = m.tr.ModalAddGrade
-		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft, m.tr.LblCategory}
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblCategory, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, m.tr.LblDraft}
 	case modeEditGrade:
 		title = m.tr.ModalEditGrade
 		lastToggle := m.tr.LblDraft
 		if m.isGradeModalRemark() {
 			lastToggle = m.tr.LblRemarkResolved
 		}
-		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, lastToggle, m.tr.LblCategory}
+		labels = []string{m.tr.LblSubject, m.tr.LblGradeVal, m.tr.LblCategory, m.tr.LblWeight, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblComment, lastToggle}
 	case modeAddAttendance:
 		title = m.tr.ModalAddAtt
 		labels = []string{m.tr.LblSubject, m.tr.LblAttKind, m.tr.LblAttLessons, m.tr.LblQuarter, m.tr.LblDate, m.tr.LblAttReason}

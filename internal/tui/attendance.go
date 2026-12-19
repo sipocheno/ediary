@@ -12,6 +12,19 @@ import (
 	"ediary/internal/domain"
 )
 
+func (m Model) attendanceMaxRows() int {
+	return max(5, min(10, m.height-20))
+}
+
+func (m Model) attendanceFirstRowY() int {
+	// contentStartY + Modal border(1) + pad(1) + title(1) + header(1) + blank(1) = +5 (+1 when warning banner shown).
+	y := m.contentStartY() + 5
+	if m.cachedAttendanceAnalytics().WarningSubjects > 0 {
+		y++
+	}
+	return y
+}
+
 func (m Model) openAttendanceModal() (tea.Model, tea.Cmd) {
 	m.attendanceCursor = 0
 	m.mode = modeAttendance
@@ -118,7 +131,7 @@ func (m Model) updateAttendance(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			a := items[m.attendanceCursor]
 			text := fmt.Sprintf("%s [%s ×%d] %s — %s",
 				a.Date.Format("2006-01-02"), m.tr.FormatAttendanceKind(a.Kind), a.Lessons, a.Subject, a.Reason)
-			m.yankText(a.Subject, strings.TrimSpace(text))
+			return m, m.yankText(a.Subject, strings.TrimSpace(text))
 		}
 	}
 
@@ -178,8 +191,7 @@ func (m Model) renderAttendance() string {
 		m.attendanceCursor = len(items) - 1
 	}
 
-	maxRows := max(5, min(10, m.height-20))
-	start, end := visibleWindow(len(items), m.attendanceCursor, maxRows)
+	start, end := visibleWindow(len(items), m.attendanceCursor, m.attendanceMaxRows())
 
 	subjW := 16
 	reasonW := max(10, innerW-2-11-5-7-5-subjW)

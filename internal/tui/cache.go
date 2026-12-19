@@ -90,6 +90,12 @@ type heatmapCacheKey struct {
 	minuteKey string
 }
 
+type calendarCacheKey struct {
+	year     int
+	month    time.Month
+	todayKey string
+}
+
 // viewCache memoizes expensive domain aggregations across 1-second Pomodoro View() ticks.
 // Held by pointer inside Model so value-receiver View() methods populate and share it safely.
 type viewCache struct {
@@ -106,6 +112,7 @@ type viewCache struct {
 	averages      map[avgCacheKey]float64
 	weeklies      map[weeklyCacheKey][]domain.WeeklyPoint
 	heatmaps      map[heatmapCacheKey]domain.StudyHeatmap
+	calendars     map[calendarCacheKey]domain.MonthCalendarData
 	attendance    map[int]domain.AttendanceSummary
 	overloads     map[string][]domain.DayLoad
 	conflicts     []domain.ScheduleConflict
@@ -131,6 +138,7 @@ func (c *viewCache) resetMapsLocked() {
 	c.averages = make(map[avgCacheKey]float64)
 	c.weeklies = make(map[weeklyCacheKey][]domain.WeeklyPoint)
 	c.heatmaps = make(map[heatmapCacheKey]domain.StudyHeatmap)
+	c.calendars = make(map[calendarCacheKey]domain.MonthCalendarData)
 	c.attendance = make(map[int]domain.AttendanceSummary)
 	c.overloads = make(map[string][]domain.DayLoad)
 	c.conflicts = nil
@@ -380,6 +388,30 @@ func (c *viewCache) StudyHeatmap(d *domain.Diary, now time.Time, weeks int, subj
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.heatmaps[key] = v
+	}
+	c.mu.Unlock()
+	return v
+}
+
+func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, now time.Time) domain.MonthCalendarData {
+	if c == nil {
+		return d.MonthCalendar(year, month, now)
+	}
+	key := calendarCacheKey{year: year, month: month, todayKey: now.In(time.Local).Format("2006-01-02")}
+	c.mu.Lock()
+	c.ensureFreshLocked(d)
+	if v, ok := c.calendars[key]; ok {
+		c.hits++
+		c.mu.Unlock()
+		return v
+	}
+	c.misses++
+	c.mu.Unlock()
+
+	v := d.MonthCalendar(year, month, now)
+	c.mu.Lock()
+	if c.stamp == makeDiaryStamp(d, c.rev) {
+		c.calendars[key] = v
 	}
 	c.mu.Unlock()
 	return v

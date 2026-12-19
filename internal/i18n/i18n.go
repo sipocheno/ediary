@@ -184,6 +184,7 @@ type Catalog struct {
 	ImportPreviewNoNew    string
 	ImportPreviewConfirm  string
 	FooterImportPreview   string
+	StatusImportBackupErr string
 
 	// Quarter Snapshots (Archive)
 	ModalSnapshots       string
@@ -210,8 +211,6 @@ type Catalog struct {
 	DashNoLessons    string
 	DashQueueSec     string
 	DashQueueEmpty   string
-	DashUrgentHW     string
-	DashNoUrgentHW   string
 	DashExams        string
 	DashNoExams      string
 	DashFocus        string
@@ -281,7 +280,6 @@ type Catalog struct {
 	HWHiddenNote       string
 	ExamsUpNote        string
 	ExamsAllNote       string
-	GradesDraftsHint   string
 	StatsSummaryFmt    string
 	MatrixHeaderFmt    string
 	MatrixFooterFmt    string
@@ -319,6 +317,11 @@ type Catalog struct {
 	PalCatExam       string
 	PalCatQuick      string
 	PalQuickHint     string
+	QuickHintGrade   string
+	QuickHintHW      string
+	QuickHintRem     string
+	QuickHintAtt     string
+	QuickHintStudy   string
 	PalActCalc       string
 	PalActScenarios  string
 	PalActMatrix     string
@@ -402,7 +405,6 @@ type Catalog struct {
 	FocusGeneralSubj   string
 	FocusTargetLabel   string
 	FocusTargetNone    string
-	FocusPresetLabel   string
 	FocusNotifyOn      string
 	FocusNotifyOff     string
 	FocusTodayLabel    string
@@ -414,10 +416,10 @@ type Catalog struct {
 	FocusControlsNote  string
 	FocusMinShort      string
 	FocusHourShort     string
-	HeatmapTitleFmt    string
+	HeatmapTitleFmt    string // (%d weeks, %s scope)
 	HeatmapLess        string
 	HeatmapMore        string
-	HeatmapSummaryFmt  string
+	HeatmapSummaryFmt  string // (active days, weeks, total, peak)
 	HeatmapScaleHint   string
 	HeatmapClickHint   string
 	HeatmapDayEmptyFmt string
@@ -656,10 +658,7 @@ type Catalog struct {
 	SummaryStudyLine    string
 	SummaryQueue        string
 	SummaryLessons      string
-	SummaryHW           string
-	SummaryExams        string
 	SummaryStats        string
-	ICSExamPrefix       string
 	ICSHWPrefix         string
 	ICSReminderDesc     string
 }
@@ -913,7 +912,7 @@ var catalogEN = Catalog{
 	PalActWeightProf: "Cycle calculator weight scale (School / Uni / Flat)",
 
 	ColCategory:         "Category",
-	LblCategory:         "Work category (hw / classwork / quiz / test / exam, optional):",
+	LblCategory:         "Work category (hw / classwork / quiz / test / exam, auto-sets weight):",
 	PhCategory:          "hw, classwork, quiz, test, exam (or blank)",
 	CatHW:               "Homework",
 	CatClasswork:        "Classwork",
@@ -957,7 +956,7 @@ var catalogEN = Catalog{
 	StatusAttDeleted:    "Attendance record deleted (u to undo)",
 	ErrAttLessons:       "Lessons must be an integer between 1 and 10",
 	ErrAttKind:          "Status must be absent (A), excused (E), sick (S), or late (L)",
-	FooterAttendance:    "↑/↓: browse • Space: cycle status • a: add • r: edit • d: delete • y: copy • Esc: close",
+	FooterAttendance:    "↑/↓/Click: browse • Space: cycle status • a: add • r: edit • d: delete • y: copy • Esc: close",
 	DiffAttendance:      "attendance",
 	ReportAttSec:        "\n## Attendance & Absences\n\n",
 	SummaryAttLine:      "Attendance: %d missed lessons (unexcused: %d, sick: %d, excused: %d, late: %d)\n",
@@ -968,7 +967,7 @@ var catalogEN = Catalog{
 	CalendarDayHeaderFmt:      "Agenda for %s",
 	CalendarDayEmpty:          "  No exams, deadlines, remarks, or focus sessions on this date.",
 	CalendarOverloadTag:       "⚠ OVERLOADED DAY",
-	FooterCalendar:            "←/→/↑/↓: day • [/]: prev/next month • 0: today • y: copy agenda • Esc: close",
+	FooterCalendar:            "←/→/↑/↓/Click: day • [/]: prev/next month • 0: today • y: copy agenda • Esc: close",
 	DashConflictsSec:          "Schedule conflicts",
 	DashOverloadsSec:          "Overloaded upcoming days",
 	ConflictLineFmt:           "%s %s: %s overlaps with %s",
@@ -1014,6 +1013,7 @@ var catalogEN = Catalog{
 	ImportPreviewNoNew:    "none",
 	ImportPreviewConfirm:  "Press [Enter] to apply this import (undoable via u) or [Esc] to cancel.",
 	FooterImportPreview:   "Enter: confirm & apply import • Esc: cancel",
+	StatusImportBackupErr: "Import aborted: safety backup failed (%v)",
 
 	ModalSnapshots:       "QUARTER SNAPSHOTS (ARCHIVE)",
 	SnapshotsHeader:      "Freeze closed quarters so retroactive edits never change historical Q1–Q4 finals",
@@ -1038,8 +1038,6 @@ var catalogEN = Catalog{
 	DashNoLessons:    "  No lessons scheduled for today.",
 	DashQueueSec:     "Do Next (smart priority queue • press F to focus #1)",
 	DashQueueEmpty:   "  ✓ All homework done and upcoming exams prepared.",
-	DashUrgentHW:     "Upcoming & important homework",
-	DashNoUrgentHW:   "  ✓ No urgent or overdue homework.",
 	DashExams:        "Upcoming tests & exams",
 	DashNoExams:      "  ✓ No upcoming tests or exams.",
 	DashFocus:        "Subjects to watch (at risk or below personal goal)",
@@ -1107,7 +1105,6 @@ var catalogEN = Catalog{
 	HWHiddenNote:       "  Done HW hidden (f: show all • o: overdue • !: priority • F: focus • y: copy)",
 	ExamsUpNote:        "  Upcoming exams (f: show past • o: <=7d • Space: ready • F: focus • y: copy)",
 	ExamsAllNote:       "  All exams (f: hide past • o: <=7d • Space: ready • F: focus • y: copy)",
-	GradesDraftsHint:   "excluded",
 	StatsSummaryFmt:    "Period: %s • Grades: %d • Avg: %.2f • [v] Matrix • [Z] Archive • [P] Drafts: %s",
 	MatrixHeaderFmt:    "Quarter Matrix (Q1–Q4 & Annual) • Subjects: %d • Annual GPA: %.2f • [Z] Archive • [P] Drafts: %s",
 	MatrixFooterFmt:    "  * = frozen quarter snapshot (press Z to freeze/unfreeze) • Enter/c: calculator",
@@ -1143,6 +1140,11 @@ var catalogEN = Catalog{
 	PalCatExam:       "EXAM",
 	PalCatQuick:      "RUN",
 	PalQuickHint:     "Press Enter to execute immediately (undoable via u)",
+	QuickHintGrade:   "Syntax: add <Subject> <1–5 | !> [xWeight] [@hw|classwork|quiz|test|exam] [draft] [comment]",
+	QuickHintHW:      "Syntax: hw <Subject> [+Nd | today | tomorrow | YYYY-MM-DD] [!] <task description>",
+	QuickHintRem:     "Syntax: rem <Subject> <remark text>",
+	QuickHintAtt:     "Syntax: att <Subject> <absent|excused|sick|late> [1–10 lessons] [reason]",
+	QuickHintStudy:   "Syntax: study <Subject> <1–600 minutes> [notes]",
 	PalActCalc:       "Open Quarter Calculator (What-If)",
 	PalActScenarios:  "Open End-of-Quarter Scenarios Solver",
 	PalActMatrix:     "Toggle Q1–Q4 Annual Matrix view",
@@ -1222,7 +1224,6 @@ var catalogEN = Catalog{
 	FocusGeneralSubj:   "General Study",
 	FocusTargetLabel:   "Task: ",
 	FocusTargetNone:    "None (press f to link HW/Exam)",
-	FocusPresetLabel:   "Preset: ",
 	FocusNotifyOn:      "Alerts: ON",
 	FocusNotifyOff:     "Alerts: OFF",
 	FocusTodayLabel:    "Today: %s",
@@ -1234,10 +1235,10 @@ var catalogEN = Catalog{
 	FocusControlsNote:  "  Space: start/pause • ←/→: subject • f: link HW/Exam • p: preset • g: heatmap • N: OS alerts",
 	FocusMinShort:      "m",
 	FocusHourShort:     "h",
-	HeatmapTitleFmt:    "Activity (12w • %s)",
+	HeatmapTitleFmt:    "Activity (%dw • %s)",
 	HeatmapLess:        "Less",
 	HeatmapMore:        "More",
-	HeatmapSummaryFmt:  "Active: %dd • 12w: %s • Peak: %s",
+	HeatmapSummaryFmt:  "Active: %dd • %dw: %s • Peak: %s",
 	HeatmapScaleHint:   "0 / 1–24m / 25–59m / 1–2h / 2h+",
 	HeatmapClickHint:   "Click any square to inspect day details",
 	HeatmapDayEmptyFmt: "%s: 0m (no focus sessions)",
@@ -1325,7 +1326,7 @@ var catalogEN = Catalog{
 	LblSubject:        "Subject:",
 	LblNewSubject:     "New subject name (updates grades, remarks, attendance, HW, exams, schedule, notes, focus):",
 	LblGradeVal:       "Grade (1–5, or ! for remark):",
-	LblWeight:         "Weight (0.1–10.0, auto-fills from category if blank):",
+	LblWeight:         "Weight (0.1–10.0, leave blank to auto-fill from category):",
 	LblQuarter:        "Quarter (1–4):",
 	LblDate:           "Date (YYYY-MM-DD):",
 	LblComment:        "Comment / Remark text:",
@@ -1353,7 +1354,7 @@ var catalogEN = Catalog{
 
 	PhSubject:        "e.g. Mathematics",
 	PhGrade:          "1–5 or !",
-	PhWeight:         "0.5, 1, 1.5, 2, or 3",
+	PhWeight:         "0.5, 1, 1.5, 2, or 3 (blank = auto)",
 	PhQuarter:        "1, 2, 3, or 4",
 	PhDate:           "YYYY-MM-DD",
 	PhComment:        "Comment or remark text",
@@ -1372,8 +1373,8 @@ var catalogEN = Catalog{
 	PhStudyMin:       "e.g. 25",
 	PhOwner:          "Diary owner name",
 	PhFilter:         "Subject or keyword (empty to clear)",
-	PhExport:         "report.html / report.md / bundle.zip",
-	PhImport:         "Path to .json or .csv file",
+	PhExport:         "~/report.html / report.md / bundle.zip",
+	PhImport:         "Path to .json or .csv file (supports ~/...)",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Canceled",
@@ -1459,9 +1460,9 @@ var catalogEN = Catalog{
 	FooterCalc:          "Tab: scenarios • ←/→: subject • 2-5: sim • w: weight • W: scale • A: apply • Backspace: pop • Esc: close",
 	FooterCalcScenarios: "Tab: What-If • ←/→: subject • -/+: remaining works • w: weight • W: scale • Esc: close",
 	FooterBackups:       "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
-	FooterPalette:       "Type to search or quick-add (add/hw/rem/att/study) • ↑/↓: select • Enter: run • Esc: close",
-	FooterHistory:       "↑/↓: inspect diff • Enter: revert to selected state • Ctrl+R: redo • Esc: close",
-	FooterRemarks:       "↑/↓: browse • Space: resolve [✓] • a: add (!) • r: edit • d: delete • y: copy • Esc: close",
+	FooterPalette:       "Type to search or quick-add (add/hw/rem/att/study) • ↑/↓/Click: select • Enter: run • Esc: close",
+	FooterHistory:       "↑/↓/Click: inspect diff • Enter: revert to selected state • Ctrl+R: redo • Esc: close",
+	FooterRemarks:       "↑/↓/Click: browse • Space: resolve [✓] • a: add (!) • r: edit • d: delete • y: copy • Esc: close",
 	FooterHelp:          "Press Esc, Enter, ?, or click anywhere to close help",
 	FooterModal:         "Tab/↑/↓: fields • →/Ctrl+E: autocomplete subject • Enter: next • Ctrl+S: save • Esc: cancel",
 
@@ -1491,10 +1492,7 @@ var catalogEN = Catalog{
 	SummaryStudyLine:    "Focus today: %s | This week: %s | Streak: %d d\n\n",
 	SummaryQueue:        "Do Next (smart priority queue):\n",
 	SummaryLessons:      "Today's lessons (%s • %s):\n",
-	SummaryHW:           "Upcoming / important homework:\n",
-	SummaryExams:        "Upcoming tests & exams:\n",
 	SummaryStats:        "Subject averages:\n",
-	ICSExamPrefix:       "Exam",
 	ICSHWPrefix:         "HW",
 	ICSReminderDesc:     "Reminder from ediary",
 }
@@ -1538,7 +1536,7 @@ var catalogRU = Catalog{
 	PalActWeightProf: "Сменить шкалу весов (Школьная / Вуз / Равная)",
 
 	ColCategory:         "Категория",
-	LblCategory:         "Категория работы (дз / урок / сам / кр / экз, необязательно):",
+	LblCategory:         "Категория работы (дз / урок / сам / кр / экз, подставит вес):",
 	PhCategory:          "дз, урок, сам, кр, экз (или пусто)",
 	CatHW:               "Домашняя",
 	CatClasswork:        "Работа на уроке",
@@ -1582,7 +1580,7 @@ var catalogRU = Catalog{
 	StatusAttDeleted:    "Запись о посещаемости удалена (u — отменить)",
 	ErrAttLessons:       "Количество уроков должно быть от 1 до 10",
 	ErrAttKind:          "Статус: н (absent), у (excused), б (sick) или о (late)",
-	FooterAttendance:    "↑/↓: выбор • Space: сменить статус • a: добавить • r: правка • d: удалить • y: копия • Esc: закрыть",
+	FooterAttendance:    "↑/↓/Клик: выбор • Space: сменить статус • a: добавить • r: правка • d: удалить • y: копия • Esc: закрыть",
 	DiffAttendance:      "посещаемость",
 	ReportAttSec:        "\n## Посещаемость и пропуски\n\n",
 	SummaryAttLine:      "Посещаемость: пропущено %d ур. (неув: %d, болезнь: %d, уваж: %d, опозданий: %d)\n",
@@ -1593,7 +1591,7 @@ var catalogRU = Catalog{
 	CalendarDayHeaderFmt:      "События на %s",
 	CalendarDayEmpty:          "  На эту дату экзаменов, дедлайнов, замечаний и сессий нет.",
 	CalendarOverloadTag:       "⚠ ПЕРЕГРУЖЕННЫЙ ДЕНЬ",
-	FooterCalendar:            "←/→/↑/↓: день • [/]: пред/след месяц • 0: сегодня • y: копировать день • Esc: закрыть",
+	FooterCalendar:            "←/→/↑/↓/Клик: день • [/]: пред/след месяц • 0: сегодня • y: копировать день • Esc: закрыть",
 	DashConflictsSec:          "Конфликты расписания",
 	DashOverloadsSec:          "Перегруженные дни",
 	ConflictLineFmt:           "%s %s: %s пересекается с %s",
@@ -1639,6 +1637,7 @@ var catalogRU = Catalog{
 	ImportPreviewNoNew:    "нет",
 	ImportPreviewConfirm:  "Нажмите [Enter] для применения (откат по u) или [Esc] для отмены.",
 	FooterImportPreview:   "Enter: применить импорт • Esc: отмена",
+	StatusImportBackupErr: "Импорт отменен: не удалось создать страховочный бэкап (%v)",
 
 	ModalSnapshots:       "АРХИВ ЧЕТВЕРТЕЙ (СНИМКИ Ч1–Ч4)",
 	SnapshotsHeader:      "Заморозка закрытых четвертей: правки задним числом не сломают итоги Ч1–Ч4",
@@ -1663,8 +1662,6 @@ var catalogRU = Catalog{
 	DashNoLessons:    "  На сегодня уроков не запланировано.",
 	DashQueueSec:     "Что делать сейчас (умная очередь • F — в фокус #1)",
 	DashQueueEmpty:   "  ✓ Все ДЗ выполнены, подготовка к экзаменам закрыта.",
-	DashUrgentHW:     "Ближайшие и важные ДЗ",
-	DashNoUrgentHW:   "  ✓ Срочных и просроченных заданий нет.",
 	DashExams:        "Ближайшие контрольные и экзамены",
 	DashNoExams:      "  ✓ Предстоящих контрольных и экзаменов нет.",
 	DashFocus:        "Фокус по оценкам (риск или ниже личной цели)",
@@ -1732,7 +1729,6 @@ var catalogRU = Catalog{
 	HWHiddenNote:       "  Готовые ДЗ скрыты (f: все • o: долги • !: важные • F: фокус • y: копия)",
 	ExamsUpNote:        "  Предстоящие работы (f: прошедшие • o: <=7д • Space: готов • F: фокус • y: копия)",
 	ExamsAllNote:       "  Все работы (f: скрыть прошедшие • o: <=7д • Space: готов • F: фокус • y: копия)",
-	GradesDraftsHint:   "не учтены",
 	StatsSummaryFmt:    "Период: %s • Оценок: %d • Ср. балл: %.2f • [v] Матрица • [Z] Архив • [P] Черновики: %s",
 	MatrixHeaderFmt:    "Матрица четвертей (Ч1–Ч4 и год) • Предметов: %d • Ср. год: %.2f • [Z] Архив • [P] Черновики: %s",
 	MatrixFooterFmt:    "  * = замороженный архив четверти (Z — заморозить/разморозить) • Enter/c: калькулятор",
@@ -1768,6 +1764,11 @@ var catalogRU = Catalog{
 	PalCatExam:       "ЭКЗ",
 	PalCatQuick:      "ВВОД",
 	PalQuickHint:     "Нажмите Enter для мгновенного добавления (откат по u)",
+	QuickHintGrade:   "Формат: add <Предмет> <1–5 | !> [xВес] [@дз|урок|сам|кр|экз] [черновик] [комментарий]",
+	QuickHintHW:      "Формат: hw <Предмет> [+Nд | сегодня | завтра | ГГГГ-ММ-ДД] [!] <текст задания>",
+	QuickHintRem:     "Формат: rem <Предмет> <текст замечания>",
+	QuickHintAtt:     "Формат: att <Предмет> <н|у|б|о> [1–10 уроков] [причина]",
+	QuickHintStudy:   "Формат: study <Предмет> <1–600 минут> [заметка]",
 	PalActCalc:       "Открыть калькулятор четверти (Что если)",
 	PalActScenarios:  "Открыть сценарии до конца четверти",
 	PalActMatrix:     "Переключить матрицу Ч1–Ч4 / график",
@@ -1847,7 +1848,6 @@ var catalogRU = Catalog{
 	FocusGeneralSubj:   "Общая учеба",
 	FocusTargetLabel:   "Задача: ",
 	FocusTargetNone:    "Нет (f — привязать ДЗ/экзамен)",
-	FocusPresetLabel:   "Режим: ",
 	FocusNotifyOn:      "Уведомл.: ВКЛ",
 	FocusNotifyOff:     "Уведомл.: ВЫКЛ",
 	FocusTodayLabel:    "Сегодня: %s",
@@ -1859,10 +1859,10 @@ var catalogRU = Catalog{
 	FocusControlsNote:  "  Space: старт/пауза • ←/→: предмет • f: ДЗ/экз • p: режим • g: карта • N: уведомл. ОС",
 	FocusMinShort:      "м",
 	FocusHourShort:     "ч",
-	HeatmapTitleFmt:    "Активность (12 нед. • %s)",
+	HeatmapTitleFmt:    "Активность (%d нед. • %s)",
 	HeatmapLess:        "Меньше",
 	HeatmapMore:        "Больше",
-	HeatmapSummaryFmt:  "Активных: %dд • 12н: %s • Пик: %s",
+	HeatmapSummaryFmt:  "Активных: %dд • %dн: %s • Пик: %s",
 	HeatmapScaleHint:   "0 / 1–24м / 25–59м / 1–2ч / 2ч+",
 	HeatmapClickHint:   "Клик по квадрату — детали за день",
 	HeatmapDayEmptyFmt: "%s: 0м (сессий не было)",
@@ -1978,7 +1978,7 @@ var catalogRU = Catalog{
 
 	PhSubject:        "Например: Математика",
 	PhGrade:          "1–5 или !",
-	PhWeight:         "0.5, 1, 1.5, 2 или 3",
+	PhWeight:         "0.5, 1, 1.5, 2 или 3 (пусто = авто)",
 	PhQuarter:        "1, 2, 3 или 4",
 	PhDate:           "ГГГГ-ММ-ДД",
 	PhComment:        "Комментарий или текст замечания",
@@ -1997,8 +1997,8 @@ var catalogRU = Catalog{
 	PhStudyMin:       "Например: 25",
 	PhOwner:          "Имя владельца дневника",
 	PhFilter:         "Название предмета или слово (пусто — сброс)",
-	PhExport:         "report.html / report.md / bundle.zip",
-	PhImport:         "Путь к .json или .csv файлу",
+	PhExport:         "~/report.html / report.md / bundle.zip",
+	PhImport:         "Путь к .json или .csv файлу (поддерживает ~/...)",
 
 	StatusLoaded:        "ediary v%s • %s (%s)",
 	StatusCanceled:      "Отменено",
@@ -2084,9 +2084,9 @@ var catalogRU = Catalog{
 	FooterCalc:          "Tab: сценарии • ←/→: предмет • 2-5: симуляция • w: вес • W: шкала • A: применить • Esc: закрыть",
 	FooterCalcScenarios: "Tab: Что если • ←/→: предмет • -/+: осталось работ • w: вес • W: шкала • Esc: закрыть",
 	FooterBackups:       "↑/↓: выбор бэкапа • Enter: восстановить • b: создать новый • Esc: закрыть",
-	FooterPalette:       "Поиск или ввод (add/hw/rem/att/study) • ↑/↓: выбор • Enter: выполнить • Esc: закрыть",
-	FooterHistory:       "↑/↓: просмотр diff • Enter: откатить к выбранному шагу • Ctrl+R: redo • Esc: закрыть",
-	FooterRemarks:       "↑/↓: выбор • Space: закрыть [✓] • a: добавить (!) • r: правка • d: удалить • y: копия • Esc: закрыть",
+	FooterPalette:       "Поиск или ввод (add/hw/rem/att/study) • ↑/↓/Клик: выбор • Enter: выполнить • Esc: закрыть",
+	FooterHistory:       "↑/↓/Клик: просмотр diff • Enter: откатить к выбранному шагу • Ctrl+R: redo • Esc: закрыть",
+	FooterRemarks:       "↑/↓/Клик: выбор • Space: закрыть [✓] • a: добавить (!) • r: правка • d: удалить • y: копия • Esc: закрыть",
 	FooterHelp:          "Нажмите Esc, Enter, ? или кликните мышью чтобы закрыть справку",
 	FooterModal:         "Tab/↑/↓: поля • →/Ctrl+E: автодополнение предмета • Enter: далее • Ctrl+S: сохранить • Esc: отмена",
 
@@ -2116,10 +2116,7 @@ var catalogRU = Catalog{
 	SummaryStudyLine:    "Фокус сегодня: %s | За неделю: %s | Серия: %d дн.\n\n",
 	SummaryQueue:        "Что делать сейчас (умная очередь):\n",
 	SummaryLessons:      "Уроки сегодня (%s • %s):\n",
-	SummaryHW:           "Ближайшие / важные ДЗ:\n",
-	SummaryExams:        "Ближайшие контрольные и экзамены:\n",
 	SummaryStats:        "Средний балл по предметам:\n",
-	ICSExamPrefix:       "Экзамен",
 	ICSHWPrefix:         "ДЗ",
 	ICSReminderDesc:     "Напоминание из ediary",
 }

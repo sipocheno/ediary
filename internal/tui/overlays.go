@@ -13,6 +13,10 @@ import (
 
 // ── 1. Remarks (!) Viewer Modal ──────────────────────────────────────────────
 
+func (m Model) remarksMaxRows() int {
+	return max(4, min(8, m.height-22))
+}
+
 func (m Model) openRemarksModal() (tea.Model, tea.Cmd) {
 	m.remarksCursor = 0
 	m.mode = modeRemarks
@@ -53,12 +57,6 @@ func (m Model) updateRemarks(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			r := remarks[m.remarksCursor]
 			return m.openRemarkEditModal(&r)
 		}
-	case "y":
-		if len(remarks) > 0 && m.remarksCursor < len(remarks) {
-			r := remarks[m.remarksCursor]
-			text := fmt.Sprintf("[%s] [!] %s: %s", r.Date.Format("2006-01-02"), r.Subject, r.Text)
-			m.yankText(r.Subject, text)
-		}
 
 	case "d", "delete":
 		if len(remarks) > 0 && m.remarksCursor < len(remarks) {
@@ -66,6 +64,13 @@ func (m Model) updateRemarks(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.commitMutation(func() {
 				m.diary.DeleteRemarkByID(id)
 			}, m.tr.StatusRemarkDeleted)
+		}
+
+	case "y":
+		if len(remarks) > 0 && m.remarksCursor < len(remarks) {
+			r := remarks[m.remarksCursor]
+			text := fmt.Sprintf("[%s] [!] %s: %s", r.Date.Format("2006-01-02"), r.Subject, r.Text)
+			return m, m.yankText(r.Subject, text)
 		}
 	}
 	return m, nil
@@ -98,8 +103,7 @@ func (m Model) renderRemarks() string {
 		m.remarksCursor = len(remarks) - 1
 	}
 
-	maxRows := max(4, min(8, m.height-22))
-	start, end := visibleWindow(len(remarks), m.remarksCursor, maxRows)
+	start, end := visibleWindow(len(remarks), m.remarksCursor, m.remarksMaxRows())
 
 	subjW := 16
 	textW := max(10, innerW-2-11-5-4-subjW)
@@ -180,9 +184,9 @@ func (m Model) updateImportPreview(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		p := m.pendingImport
-		m.pendingImport = nil
 
 		if p.Kind == storage.ImportKindCSV {
+			m.pendingImport = nil
 			total := len(p.CSVGrades) + len(p.CSVRemarks)
 			msgText := fmt.Sprintf(m.tr.StatusCSVImported, total)
 			if p.SkippedRows > 0 {
@@ -203,8 +207,12 @@ func (m Model) updateImportPreview(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// JSON full diary replacement: write an automatic on-disk safety backup before overwriting.
-		_, _ = m.store.Backup()
+		// JSON full diary replacement: require an on-disk safety backup before overwriting.
+		if _, err := m.store.Backup(); err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.StatusImportBackupErr, err), true)
+			return m, nil
+		}
+		m.pendingImport = nil
 		m.history.PushLabeled(m.diary, m.tr.StatusImported)
 		m.diary = p.ImportedDiary
 		m.syncPreferences()

@@ -49,6 +49,72 @@ func TestRemarksSeparateEntityResolveAndLegacyMigration(t *testing.T) {
 	}
 }
 
+func TestNormalizeDeduplicatesPositiveIDsAndLocalDaysUntilDue(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := &Diary{
+		Settings: DefaultSettings(),
+		Grades: []Grade{
+			{ID: 1, Subject: "Math", Value: 5, Weight: 1, Quarter: 2, Date: now},
+			{ID: 1, Subject: "Math", Value: 4, Weight: 1, Quarter: 2, Date: now},
+			{ID: 0, Subject: "Math", Value: 3, Weight: 1, Quarter: 2, Date: now},
+		},
+		Remarks: []Remark{
+			{ID: 2, Subject: "Math", Quarter: 2, Text: "A", Date: now},
+			{ID: 2, Subject: "Math", Quarter: 2, Text: "B", Date: now},
+		},
+		Attendance: []Attendance{
+			{ID: 1, Subject: "Math", Quarter: 2, Kind: AttendAbsent, Lessons: 1, Date: now},
+			{ID: 1, Subject: "Math", Quarter: 2, Kind: AttendLate, Lessons: 1, Date: now},
+		},
+		Homeworks: []Homework{
+			{ID: 5, Subject: "Math", Task: "T1", DueDate: "2026-12-20"},
+			{ID: 5, Subject: "Math", Task: "T2", DueDate: "2026-12-21"},
+		},
+		Schedule: []Lesson{
+			{ID: 3, Day: 0, StartTime: "08:30", Subject: "Math"},
+			{ID: 3, Day: 0, StartTime: "09:25", Subject: "Physics"},
+		},
+		Exams: []Exam{
+			{ID: 4, Subject: "Math", Title: "E1", Date: "2026-12-22"},
+			{ID: 4, Subject: "Physics", Title: "E2", Date: "2026-12-23"},
+		},
+		StudySessions: []StudySession{
+			{ID: 7, Subject: "Math", Minutes: 25, CompletedAt: now},
+			{ID: 7, Subject: "Physics", Minutes: 25, CompletedAt: now},
+		},
+	}
+
+	d.Normalize()
+
+	assertUnique := func(name string, ids []int) {
+		t.Helper()
+		seen := make(map[int]bool, len(ids))
+		for _, id := range ids {
+			if id <= 0 || seen[id] {
+				t.Fatalf("%s has invalid or duplicate ID %d in %v", name, id, ids)
+			}
+			seen[id] = true
+		}
+	}
+
+	assertUnique("Grades", []int{d.Grades[0].ID, d.Grades[1].ID, d.Grades[2].ID})
+	assertUnique("Remarks", []int{d.Remarks[0].ID, d.Remarks[1].ID})
+	assertUnique("Attendance", []int{d.Attendance[0].ID, d.Attendance[1].ID})
+	assertUnique("Homeworks", []int{d.Homeworks[0].ID, d.Homeworks[1].ID})
+	assertUnique("Schedule", []int{d.Schedule[0].ID, d.Schedule[1].ID})
+	assertUnique("Exams", []int{d.Exams[0].ID, d.Exams[1].ID})
+	assertUnique("StudySessions", []int{d.StudySessions[0].ID, d.StudySessions[1].ID})
+
+	// DaysUntilDue must evaluate calendar date consistently in time.Local even when given a UTC instant.
+	localMidnight := time.Date(2026, 12, 19, 0, 30, 0, 0, time.Local)
+	utcEquivalent := localMidnight.UTC()
+	dLocal, ok1 := DaysUntilDue("2026-12-19", localMidnight)
+	dUTC, ok2 := DaysUntilDue("2026-12-19", utcEquivalent)
+	if !ok1 || !ok2 || dLocal != 0 || dUTC != 0 {
+		t.Fatalf("DaysUntilDue mismatch across Local/UTC for same instant: local=%d utc=%d", dLocal, dUTC)
+	}
+}
+
 func TestAttendanceAnalyticsIsolationAndRename(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := &Diary{Settings: DefaultSettings()}
@@ -72,7 +138,7 @@ func TestAttendanceAnalyticsIsolationAndRename(t *testing.T) {
 		t.Fatalf("expected Physics warning flag at 3 unexcused lessons: %+v", att.BySubject)
 	}
 
-	d.CycleAttendanceKindByID(id1) // absent -> excused
+	d.CycleAttendanceKindByID(id1)
 	if d.UnexcusedAttendanceCount(2) != 1 {
 		t.Fatalf("expected 1 unexcused lesson after cycling kind, got %d", d.UnexcusedAttendanceCount(2))
 	}
@@ -108,21 +174,18 @@ func TestGradeCategoryStats(t *testing.T) {
 func TestScheduleConflictsOverloadsAndMonthCalendar(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := &Diary{Settings: DefaultSettings()}
-	// Odd + Even at the same time do NOT conflict.
 	d.AddLesson(0, "08:30", "CS", "401", WeekOdd)
 	d.AddLesson(0, "08:30", "Physics Lab", "214", WeekEven)
 	if got := d.ScheduleConflicts(); len(got) != 0 {
 		t.Fatalf("odd/even bi-weekly lessons should not conflict: %+v", got)
 	}
 
-	// WeekAll + WeekOdd at the same time DO conflict.
 	d.AddLesson(0, "08:30", "Mathematics", "304", WeekAll)
 	conflicts := d.ScheduleConflicts()
 	if len(conflicts) != 2 {
 		t.Fatalf("expected 2 conflicts against WeekAll lesson, got %+v", conflicts)
 	}
 
-	// Two exams on 2026-12-21 trigger overload detection and calendar marker.
 	d.AddExam("Mathematics", "Test 1", "Test", "2026-12-21", "304", "")
 	d.AddExam("Physics", "Test 2", "Quiz", "2026-12-21", "212", "")
 	d.AddHomework("History", "Essay", "2026-12-21", true)
@@ -153,7 +216,6 @@ func TestWeightProfilesAndSemanticDiffTimeEquality(t *testing.T) {
 		t.Fatalf("unexpected flat weight presets: %s %v", cfg.WeightProfile, cfg.WeightPresets())
 	}
 
-	// Semantic diff must ignore monotonic clock differences on identical instants.
 	d1 := NewDemoDiary("en")
 	d2 := d1.Clone()
 	for i := range d2.Grades {

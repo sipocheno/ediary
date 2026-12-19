@@ -46,7 +46,6 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, cfg domain.Settings) string 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg viewBox="0 0 %d %d" width="100%%" style="max-width:%dpx;height:auto" role="img" aria-label="Subject averages">`, width, height, width)
 
-	// Threshold guide lines (T3, T4, T5).
 	thresholds := []struct {
 		val   float64
 		color string
@@ -164,15 +163,25 @@ func buildHeatmapSVG(hm domain.StudyHeatmap, tr i18n.Catalog) string {
 }
 
 // buildHTMLBytes produces a standalone zero-JS HTML report with embedded SVG charts and print-to-PDF styling.
-func buildHTMLBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) []byte {
-	now := time.Now()
+func buildHTMLBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	stats := d.SubjectStats(quarter, "", includeDrafts, now)
 	cats := d.CategoryStats(quarter, "", includeDrafts)
 	att := d.AttendanceAnalytics(quarter)
 	study := d.StudyAnalytics(now)
 	hm := d.StudyHeatmap(now, 12, "")
 	dist := d.GradeDistribution(quarter, includeDrafts)
-	overall := d.OverallAverage(quarter, includeDrafts)
+
+	wSum, wTotal := d.OverallWeightedTotals(quarter, includeDrafts)
+	overall := 0.0
+	overallColor := "#64748b"
+	if wTotal > 0 {
+		overall = float64(wSum) / float64(wTotal)
+		overallColor = gradeHexColor(domain.QuarterGrade(wSum, wTotal, d.Settings))
+	}
+
 	totalGrades := 0
 	for v := 1; v <= 5; v++ {
 		totalGrades += dist[v]
@@ -226,7 +235,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	// KPI summary cards.
 	b.WriteString(`<div class="cards">`)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%.2f</div></div>`,
-		html.EscapeString(tr.ReportOverallAvg), gradeHexColor(domain.QuarterGrade(int(overall*100), 100, d.Settings)), overall)
+		html.EscapeString(tr.ReportOverallAvg), overallColor, overall)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d</div></div>`,
 		html.EscapeString(tr.ColGrade), totalGrades)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--err)">%d / %d</div></div>`,
@@ -253,10 +262,10 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 		b.WriteString("</section>")
 	}
 	b.WriteString("<section>")
-	fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(fmt.Sprintf(tr.HeatmapTitleFmt, tr.ChartAllSubj)))
+	fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(fmt.Sprintf(tr.HeatmapTitleFmt, hm.Weeks, tr.ChartAllSubj)))
 	b.WriteString(buildHeatmapSVG(hm, tr))
 	fmt.Fprintf(&b, `<div class="meta" style="margin-top:8px">%s</div>`,
-		html.EscapeString(fmt.Sprintf(tr.HeatmapSummaryFmt, hm.ActiveDays, tr.FormatDuration(hm.TotalMinutes), tr.FormatDuration(hm.MaxMinutes))))
+		html.EscapeString(fmt.Sprintf(tr.HeatmapSummaryFmt, hm.ActiveDays, hm.Weeks, tr.FormatDuration(hm.TotalMinutes), tr.FormatDuration(hm.MaxMinutes))))
 	b.WriteString("</section></div>\n")
 
 	// Subject stats table.

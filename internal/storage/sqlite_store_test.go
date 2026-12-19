@@ -2,6 +2,7 @@ package storage
 
 import (
 	"archive/zip"
+	"bytes"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -88,24 +89,35 @@ func TestSQLiteStoreV4RoundTripHTMLZIPBundleAndExports(t *testing.T) {
 			foundGradeCat, foundRem, foundAtt, foundEven, hasSnap)
 	}
 
-	// Verify standalone HTML report contains inline SVG charts, categories, attendance, and print styles.
-	htmlPath := filepath.Join(tmpDir, "report.html")
-	if _, err := Export(reloaded, 0, htmlPath, false, i18n.Get("en")); err != nil {
-		t.Fatalf("HTML export failed: %v", err)
+	// Verify ExportAt produces deterministic byte-identical HTML, Markdown, and ICS reports.
+	htmlPath1 := filepath.Join(tmpDir, "report1.html")
+	htmlPath2 := filepath.Join(tmpDir, "report2.html")
+	if _, err := ExportAt(reloaded, 0, htmlPath1, false, now, i18n.Get("en")); err != nil {
+		t.Fatalf("HTML export 1 failed: %v", err)
 	}
-	rawHTML, err := os.ReadFile(htmlPath)
+	if _, err := ExportAt(reloaded, 0, htmlPath2, false, now, i18n.Get("en")); err != nil {
+		t.Fatalf("HTML export 2 failed: %v", err)
+	}
+	rawHTML1, err := os.ReadFile(htmlPath1)
 	if err != nil {
-		t.Fatalf("read HTML export: %v", err)
+		t.Fatalf("read HTML export 1: %v", err)
+	}
+	rawHTML2, err := os.ReadFile(htmlPath2)
+	if err != nil {
+		t.Fatalf("read HTML export 2: %v", err)
+	}
+	if !bytes.Equal(rawHTML1, rawHTML2) {
+		t.Fatalf("expected deterministic ExportAt HTML output")
 	}
 	for _, want := range []string{"<!DOCTYPE html>", "<svg", "@media print", "Algebra", "Unexcused absence", "Forgot graph paper"} {
-		if !strings.Contains(string(rawHTML), want) {
+		if !strings.Contains(string(rawHTML1), want) {
 			t.Fatalf("HTML report missing %q", want)
 		}
 	}
 
 	// Verify all-in-one ZIP bundle export contains all 5 files with valid content.
 	zipPath := filepath.Join(tmpDir, "bundle.zip")
-	if _, err := Export(reloaded, 0, zipPath, false, i18n.Get("en")); err != nil {
+	if _, err := ExportAt(reloaded, 0, zipPath, false, now, i18n.Get("en")); err != nil {
 		t.Fatalf("ZIP export failed: %v", err)
 	}
 	zr, err := zip.OpenReader(zipPath)
@@ -128,7 +140,7 @@ func TestSQLiteStoreV4RoundTripHTMLZIPBundleAndExports(t *testing.T) {
 
 	// Verify Markdown report escapes pipe characters and includes Categories & Attendance sections.
 	mdPath := filepath.Join(tmpDir, "report.md")
-	if _, err := Export(reloaded, 0, mdPath, false, i18n.Get("en")); err != nil {
+	if _, err := ExportAt(reloaded, 0, mdPath, false, now, i18n.Get("en")); err != nil {
 		t.Fatalf("Markdown export failed: %v", err)
 	}
 	rawMD, err := os.ReadFile(mdPath)
@@ -144,6 +156,51 @@ func TestSQLiteStoreV4RoundTripHTMLZIPBundleAndExports(t *testing.T) {
 	summary := FormatConsoleSummary(reloaded, 0, now, false, i18n.Get("en"))
 	if !strings.Contains(summary, "active remarks:") || !strings.Contains(summary, "Attendance:") {
 		t.Fatalf("CLI summary missing remarks or attendance section: %s", summary)
+	}
+}
+
+func TestHTMLOverallCardUsesExactHundredthsAndExpandUserPath(t *testing.T) {
+	// IEEE 754 float trap: 4.14 * 100 = 413.99999999999994 -> int(4.14*100) truncates to 413 (< 414).
+	// Using OverallWeightedTotals must keep exact integer hundredths and render grade-4 color (#0284c7).
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	cfg := domain.DefaultSettings()
+	cfg.Threshold4 = 4.14
+	d := &domain.Diary{
+		Owner:    "ExactMath",
+		Settings: cfg,
+	}
+	d.AddGrade("Math", 5, 0.14, 1, "", now, false)
+	d.AddGrade("Math", 4, 0.86, 1, "", now, false)
+
+	htmlBytes := buildHTMLBytes(d, 1, false, now, i18n.Get("en"))
+	if !strings.Contains(string(htmlBytes), `style="color:#0284c7">4.14</div>`) {
+		t.Fatalf("expected exact grade-4 color (#0284c7) for 4.14 at threshold 4.14, got:\n%s", string(htmlBytes))
+	}
+
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		if got := ExpandUserPath("~/reports/out.html"); got != filepath.Join(home, "reports", "out.html") {
+			t.Fatalf("ExpandUserPath(~/...) = %q, want %q", got, filepath.Join(home, "reports", "out.html"))
+		}
+		if got := ExpandUserPath("~"); got != home {
+			t.Fatalf("ExpandUserPath(~) = %q, want %q", got, home)
+		}
+	}
+	if got := ExpandUserPath("~otheruser/file"); got != "~otheruser/file" {
+		t.Fatalf("ExpandUserPath must not alter ~otheruser paths, got %q", got)
+	}
+}
+
+func TestOpenReturnsErrorOnCorruptLegacyJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	legacyJSON := filepath.Join(tmpDir, DefaultJSONFile)
+	if err := os.WriteFile(legacyJSON, []byte("{not valid json"), 0644); err != nil {
+		t.Fatalf("write corrupt legacy JSON: %v", err)
+	}
+
+	dbPath := filepath.Join(tmpDir, DefaultDBFile)
+	if _, err := Open(dbPath, "en"); err == nil || !strings.Contains(err.Error(), "migrate legacy") {
+		t.Fatalf("expected Open to surface legacy JSON migration error, got %v", err)
 	}
 }
 
@@ -184,6 +241,25 @@ func TestSQLiteIncrementalSaveAndCorruptChecks(t *testing.T) {
 	d.AddAttendance("Astronomy", domain.AttendExcused, 1, 2, "Olympiad", now)
 	if err := store.Save(d); err != nil {
 		t.Fatalf("incremental Save (update/delete/attendance) failed: %v", err)
+	}
+
+	// Simulate missing next_attendance_id meta counter; Load must clear lastSaved so next Save persists it.
+	if _, err := store.db.Exec(`DELETE FROM meta WHERE key = 'next_attendance_id'`); err != nil {
+		t.Fatalf("delete meta key failed: %v", err)
+	}
+	repaired, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load after meta deletion failed: %v", err)
+	}
+	if store.lastSaved != nil {
+		t.Fatalf("expected Load to clear lastSaved when Normalize repairs next_attendance_id")
+	}
+	if err := store.Save(repaired); err != nil {
+		t.Fatalf("Save after meta repair failed: %v", err)
+	}
+	var savedNextAtt string
+	if err := store.db.QueryRow(`SELECT value FROM meta WHERE key = 'next_attendance_id'`).Scan(&savedNextAtt); err != nil || savedNextAtt == "" {
+		t.Fatalf("expected repaired next_attendance_id persisted to meta, got %q err=%v", savedNextAtt, err)
 	}
 
 	fresh, err := OpenSQLite(dbPath, "en")

@@ -15,12 +15,21 @@ import (
 	"ediary/internal/i18n"
 )
 
-// Export atomically writes a localized report in JSON (.json), Markdown (.md),
-// HTML (.html), CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip).
+// Export atomically writes a localized report using the current wall-clock time.
 func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
-	filename = strings.TrimSpace(filename)
+	return ExportAt(d, quarter, filename, includeDrafts, time.Now(), tr)
+}
+
+// ExportAt atomically writes a localized report in JSON (.json), Markdown (.md),
+// HTML (.html), CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip)
+// evaluated deterministically at timestamp now.
+func ExportAt(d *domain.Diary, quarter int, filename string, includeDrafts bool, now time.Time, tr i18n.Catalog) (string, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	filename = ExpandUserPath(filename)
 	if filename == "" {
-		filename = fmt.Sprintf("diary_export_%s.json", time.Now().Format("2006-01-02_15-04-05"))
+		filename = fmt.Sprintf("diary_export_%s.json", now.Format("2006-01-02_15-04-05"))
 	}
 	ext := strings.ToLower(filepath.Ext(filename))
 	if ext == "" {
@@ -30,18 +39,18 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 
 	switch ext {
 	case ".json":
-		data, err := buildJSONBytes(d, quarter, includeDrafts, tr)
+		data, err := buildJSONBytes(d, quarter, includeDrafts, now, tr)
 		if err != nil {
 			return "", err
 		}
 		return filename, writeFileAtomic(filename, data)
 
 	case ".md":
-		data := buildMarkdownBytes(d, quarter, includeDrafts, tr)
+		data := buildMarkdownBytes(d, quarter, includeDrafts, now, tr)
 		return filename, writeFileAtomic(filename, data)
 
 	case ".html", ".htm":
-		data := buildHTMLBytes(d, quarter, includeDrafts, tr)
+		data := buildHTMLBytes(d, quarter, includeDrafts, now, tr)
 		return filename, writeFileAtomic(filename, data)
 
 	case ".csv":
@@ -52,11 +61,11 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 		return filename, writeFileAtomic(filename, data)
 
 	case ".ics":
-		data := buildICSBytes(d, tr)
+		data := buildICSBytes(d, now, tr)
 		return filename, writeFileAtomic(filename, data)
 
 	case ".zip":
-		data, err := buildZIPBundleBytes(d, quarter, includeDrafts, tr)
+		data, err := buildZIPBundleBytes(d, quarter, includeDrafts, now, tr)
 		if err != nil {
 			return "", err
 		}
@@ -67,8 +76,8 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 	}
 }
 
-func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) ([]byte, error) {
-	jsonBytes, err := buildJSONBytes(d, quarter, includeDrafts, tr)
+func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
+	jsonBytes, err := buildJSONBytes(d, quarter, includeDrafts, now, tr)
 	if err != nil {
 		return nil, err
 	}
@@ -76,9 +85,9 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i1
 	if err != nil {
 		return nil, err
 	}
-	mdBytes := buildMarkdownBytes(d, quarter, includeDrafts, tr)
-	htmlBytes := buildHTMLBytes(d, quarter, includeDrafts, tr)
-	icsBytes := buildICSBytes(d, tr)
+	mdBytes := buildMarkdownBytes(d, quarter, includeDrafts, now, tr)
+	htmlBytes := buildHTMLBytes(d, quarter, includeDrafts, now, tr)
+	icsBytes := buildICSBytes(d, now, tr)
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -94,7 +103,6 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i1
 		{"schedule.ics", icsBytes},
 	}
 
-	now := time.Now()
 	for _, f := range files {
 		hdr := &zip.FileHeader{
 			Name:     f.name,
@@ -117,8 +125,7 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i1
 	return buf.Bytes(), nil
 }
 
-func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) ([]byte, error) {
-	now := time.Now()
+func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
 		Period:        tr.QuarterLabel(quarter),
@@ -145,9 +152,8 @@ func escapeMDCell(s string) string {
 	return mdCellEscaper.Replace(strings.TrimSpace(s))
 }
 
-func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) []byte {
+func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
 	var b strings.Builder
-	now := time.Now()
 	stats := d.SubjectStats(quarter, "", includeDrafts, now)
 
 	draftsState := tr.ReportDraftsExcl
@@ -453,8 +459,7 @@ func writeICSLine(b *strings.Builder, line string) {
 
 // buildICSBytes builds an RFC 5545 iCalendar payload containing weekly and bi-weekly (INTERVAL=2)
 // lessons, upcoming exams, and active homework deadlines with 1-day VALARM reminders.
-func buildICSBytes(d *domain.Diary, tr i18n.Catalog) []byte {
-	now := time.Now()
+func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
 	localNow := now.In(time.Local)
@@ -561,6 +566,9 @@ func buildICSBytes(d *domain.Diary, tr i18n.Catalog) []byte {
 
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
 func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDrafts bool, tr i18n.Catalog) string {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	var b strings.Builder
 	dash := d.Dashboard(quarter, now, includeDrafts)
 

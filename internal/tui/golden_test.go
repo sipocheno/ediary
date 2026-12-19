@@ -32,25 +32,30 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 	cfg.Language = "en"
 
 	d := &domain.Diary{
-		SchemaVersion: domain.CurrentSchemaVersion,
-		Owner:         "Alex",
-		Settings:      cfg,
-		UpdatedAt:     fixedNow,
-		NextGradeID:   6,
-		NextRemarkID:  2,
-		NextHWID:      3,
-		NextLessonID:  4,
-		NextExamID:    2,
-		NextSessionID: 3,
+		SchemaVersion:    domain.CurrentSchemaVersion,
+		Owner:            "Alex",
+		Settings:         cfg,
+		UpdatedAt:        fixedNow,
+		NextGradeID:      6,
+		NextRemarkID:     2,
+		NextAttendanceID: 3,
+		NextHWID:         3,
+		NextLessonID:     4,
+		NextExamID:       2,
+		NextSessionID:    3,
 		Grades: []domain.Grade{
-			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 2.0, Quarter: 2, Comment: "Unit test", Date: fixedNow.AddDate(0, 0, -9)},
-			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1.0, Quarter: 2, Comment: "Quiz", Date: fixedNow.AddDate(0, 0, -2)},
-			{ID: 3, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: 2, Comment: "Oral quiz", Date: fixedNow.AddDate(0, 0, -14)},
-			{ID: 4, Subject: "Physics", Value: 5, Weight: 1.0, Quarter: 1, Comment: "Mechanics", Date: fixedNow.AddDate(0, 0, -45)},
-			{ID: 5, Subject: "Physics", Value: 5, Weight: 2.0, Quarter: 2, Comment: "Forecast", Draft: true, Date: fixedNow},
+			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 2.0, Quarter: 2, Category: domain.GradeCatTest, Comment: "Unit test", Date: fixedNow.AddDate(0, 0, -9)},
+			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1.0, Quarter: 2, Category: domain.GradeCatQuiz, Comment: "Quiz", Date: fixedNow.AddDate(0, 0, -2)},
+			{ID: 3, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: 2, Category: domain.GradeCatQuiz, Comment: "Oral quiz", Date: fixedNow.AddDate(0, 0, -14)},
+			{ID: 4, Subject: "Physics", Value: 5, Weight: 1.0, Quarter: 1, Category: domain.GradeCatClasswork, Comment: "Mechanics", Date: fixedNow.AddDate(0, 0, -45)},
+			{ID: 5, Subject: "Physics", Value: 5, Weight: 2.0, Quarter: 2, Category: domain.GradeCatExam, Comment: "Forecast", Draft: true, Date: fixedNow},
 		},
 		Remarks: []domain.Remark{
 			{ID: 1, Subject: "Physics", Quarter: 2, Text: "Forgot lab notebook", Date: fixedNow.AddDate(0, 0, -1)},
+		},
+		Attendance: []domain.Attendance{
+			{ID: 1, Subject: "Physics", Quarter: 2, Kind: domain.AttendSick, Lessons: 2, Reason: "Medical note", Date: fixedNow.AddDate(0, 0, -4)},
+			{ID: 2, Subject: "History", Quarter: 2, Kind: domain.AttendLate, Lessons: 1, Reason: "Traffic", Date: fixedNow.AddDate(0, 0, -1)},
 		},
 		Homeworks: []domain.Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12-18", DueDate: "2026-12-19", Priority: true, Done: false, Created: fixedNow},
@@ -80,6 +85,7 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 
 	m := NewModel(d, store)
 	m.SetNotifyFunc(nil)
+	m.SetCopyFunc(func(string) error { return nil })
 	m.SetNowFunc(func() time.Time { return fixedNow })
 	m.dayCursor = 0
 	m.statusMsg = "Ready"
@@ -101,7 +107,7 @@ func assertGoldenOrUpdate(t *testing.T, name, actual string) {
 	}
 	wantBytes, err := os.ReadFile(goldenPath)
 	if os.IsNotExist(err) {
-		return // golden file not yet checked in; structural and coordinate checks below still enforce layout
+		return
 	}
 	if err != nil {
 		t.Fatalf("read golden %s: %v", goldenPath, err)
@@ -151,7 +157,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "grades_"+sz.label, gradesFrame)
 
-			// 3. Schedule: verify scheduleDayRowY() lands on "Day:" and tableFirstRowRowY() lands on "▸ 1.".
+			// 3. Schedule: verify scheduleDayRowY() lands on "Mon" and tableFirstRowRowY() lands on "▸ 1.".
 			m.tab = tabSchedule
 			schedFrame := stripANSI(m.View().Content)
 			schedLines := strings.Split(schedFrame, "\n")
@@ -193,7 +199,31 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 					tabY, sz.label, safeLine(focusLines, tabY))
 			}
 
-			// 6. Verify Calculator renders cleanly without panics or empty frame.
+			// 6. Verify Calendar overlay grid coordinates align with the first rendered calendar week row.
+			m = pressKey(m, "K")
+			calFrame := stripANSI(m.View().Content)
+			calLines := strings.Split(calFrame, "\n")
+			_, calGridY := m.calendarGridOrigin()
+			if calGridY < 0 || calGridY >= len(calLines) || !strings.Contains(calLines[calGridY], "30") {
+				t.Fatalf("Calendar (%s) calGridY=%d does not point to first week row (Nov 30 / Dec 1); line=%q",
+					sz.label, calGridY, safeLine(calLines, calGridY))
+			}
+			assertGoldenOrUpdate(t, "calendar_"+sz.label, calFrame)
+			m = pressKey(m, "esc")
+
+			// 7. Verify Attendance overlay first row coordinate aligns with selected row ("▸ ").
+			m = pressKey(m, "A")
+			attFrame := stripANSI(m.View().Content)
+			attLines := strings.Split(attFrame, "\n")
+			attRowY := m.attendanceFirstRowY()
+			if attRowY < 0 || attRowY >= len(attLines) || !strings.Contains(attLines[attRowY], "▸ ") {
+				t.Fatalf("Attendance (%s) attendanceFirstRowY=%d does not match selected row; line=%q",
+					sz.label, attRowY, safeLine(attLines, attRowY))
+			}
+			assertGoldenOrUpdate(t, "attendance_"+sz.label, attFrame)
+			m = pressKey(m, "esc")
+
+			// 8. Verify Calculator renders cleanly without panics or empty frame.
 			m.tab = tabStats
 			m = pressKey(m, "c")
 			calcFrame := stripANSI(m.View().Content)
@@ -202,13 +232,31 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "calculator_"+sz.label, calcFrame)
 
-			// Verify rendered box widths do not wildly exceed narrow viewport on key screens.
 			for _, line := range strings.Split(schedFrame, "\n") {
 				if w := lipgloss.Width(line); w > sz.width+2 {
 					t.Fatalf("Schedule (%s) line exceeded viewport width (%d > %d): %q", sz.label, w, sz.width, line)
 				}
 			}
 		})
+	}
+}
+
+func TestGoldenScheduleConflictBanner(t *testing.T) {
+	m, _ := newDeterministicGoldenModel(t, 112, 40)
+	// Add a WeekAll lesson colliding with Monday 09:25 Odd/Even lessons.
+	m.diary.AddLesson(0, "09:25", "History", "205", domain.WeekAll)
+	m.cache.Invalidate()
+
+	m.tab = tabSchedule
+	schedFrame := stripANSI(m.View().Content)
+	if !strings.Contains(schedFrame, "schedule conflict") || !strings.Contains(schedFrame, "09:25") {
+		t.Fatalf("expected schedule conflict banner on tabSchedule:\n%s", schedFrame)
+	}
+
+	m.tab = tabDashboard
+	dashFrame := stripANSI(m.View().Content)
+	if !strings.Contains(dashFrame, "Schedule conflicts") {
+		t.Fatalf("expected Schedule conflicts section on Dashboard:\n%s", dashFrame)
 	}
 }
 

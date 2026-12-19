@@ -37,11 +37,30 @@ type Store interface {
 	Close() error
 }
 
+// ExpandUserPath expands a leading "~", "~/", or "~\" into the current user's home directory.
+func ExpandUserPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || path[0] != '~' {
+		return path
+	}
+	if len(path) > 1 && path[1] != '/' && path[1] != '\\' {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if len(path) == 1 {
+		return home
+	}
+	return filepath.Join(home, path[2:])
+}
+
 // Open selects SQLite or JSON storage based on file extension.
 // When opening the default SQLite path for the first time, it automatically migrates
 // an existing diary_data.json file in the same directory if present.
 func Open(path, defaultLang string) (Store, error) {
-	path = strings.TrimSpace(path)
+	path = ExpandUserPath(path)
 	if path == "" {
 		path = DefaultDBFile
 	}
@@ -61,11 +80,14 @@ func Open(path, defaultLang string) (Store, error) {
 	if dbMissing && filepath.Base(path) == DefaultDBFile {
 		legacyJSON := filepath.Join(filepath.Dir(path), DefaultJSONFile)
 		if info, err := os.Stat(legacyJSON); err == nil && !info.IsDir() {
-			if migrated, err := ImportJSON(legacyJSON); err == nil {
-				if err := store.Save(migrated); err != nil {
-					_ = store.Close()
-					return nil, fmt.Errorf("migrate legacy JSON to SQLite: %w", err)
-				}
+			migrated, err := ImportJSON(legacyJSON)
+			if err != nil {
+				_ = store.Close()
+				return nil, fmt.Errorf("migrate legacy %s: %w", legacyJSON, err)
+			}
+			if err := store.Save(migrated); err != nil {
+				_ = store.Close()
+				return nil, fmt.Errorf("save migrated legacy JSON to SQLite: %w", err)
 			}
 		}
 	}
@@ -147,7 +169,7 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 
 // ListBackups returns all .db/.sqlite/.json backup snapshots in .ediary_backups/, newest first.
 func ListBackups(storePath string) ([]BackupInfo, error) {
-	dir := backupDirFor(storePath)
+	dir := backupDirFor(ExpandUserPath(storePath))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -191,7 +213,7 @@ func ListBackups(storePath string) ([]BackupInfo, error) {
 
 // LoadBackup reads a diary snapshot from either a .json or SQLite backup file.
 func LoadBackup(backupPath string) (*domain.Diary, error) {
-	backupPath = strings.TrimSpace(backupPath)
+	backupPath = ExpandUserPath(backupPath)
 	if backupPath == "" {
 		return nil, fmt.Errorf("backup path is required")
 	}
@@ -214,6 +236,7 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 
 // writeFileAtomic writes data to a temporary file in the same directory, syncs, and renames atomically.
 func writeFileAtomic(filename string, data []byte) error {
+	filename = ExpandUserPath(filename)
 	dir := filepath.Dir(filename)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0755); err != nil {

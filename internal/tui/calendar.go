@@ -20,6 +20,53 @@ func (m Model) openCalendarModal() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) calendarCellWidth() int {
+	innerW := max(24, m.boxWidth(88)-6)
+	if innerW < 72 {
+		return max(5, innerW/7)
+	}
+	return 10
+}
+
+func (m Model) calendarGridOrigin() (gridX, gridY int) {
+	// ContainerPad left(2) + Modal border(1) + Modal left pad(2) = 5.
+	gridX = layoutLeftPad + 3
+	// contentStartY + Modal border(1) + Modal pad(1) + title(1) + header(1) + blank(1) + wdHeaderWithBorder(2) = +7.
+	gridY = m.contentStartY() + 7
+	return gridX, gridY
+}
+
+func (m *Model) handleCalendarClick(x, y int, now time.Time) bool {
+	sel := m.calDate
+	if sel.IsZero() {
+		sel = now.In(time.Local)
+	}
+	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
+	gridX, gridY := m.calendarGridOrigin()
+	cellW := m.calendarCellWidth()
+
+	weekIdx := y - gridY
+	if weekIdx < 0 || weekIdx >= len(cal.Weeks) {
+		return false
+	}
+	colOffset := x - gridX
+	if colOffset < 0 {
+		return false
+	}
+	dayIdx := colOffset / cellW
+	if dayIdx < 0 || dayIdx >= 7 {
+		return false
+	}
+
+	target := cal.Weeks[weekIdx][dayIdx]
+	parsed, err := time.ParseInLocation("2006-01-02", target.Date, time.Local)
+	if err != nil {
+		return false
+	}
+	m.calDate = parsed
+	return true
+}
+
 func (m Model) updateCalendar(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.calDate.IsZero() {
 		now := m.now().In(time.Local)
@@ -59,7 +106,7 @@ func (m Model) updateCalendar(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		text := m.formatCalendarAgendaText(day)
-		m.yankText(day.Date, text)
+		return m, m.yankText(day.Date, text)
 	}
 
 	return m, nil
@@ -71,7 +118,7 @@ func (m Model) selectedCalendarDay() (domain.CalendarDay, bool) {
 	if sel.IsZero() {
 		sel = now.In(time.Local)
 	}
-	cal := m.diary.MonthCalendar(sel.Year(), sel.Month(), now)
+	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
 	selKey := sel.Format("2006-01-02")
 	for _, week := range cal.Weeks {
 		for _, day := range week {
@@ -118,15 +165,11 @@ func (m Model) renderCalendar() string {
 		sel = now.In(time.Local)
 	}
 	selKey := sel.Format("2006-01-02")
-	cal := m.diary.MonthCalendar(sel.Year(), sel.Month(), now)
+	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
 
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
-
-	cellW := 10
-	if innerW < 72 {
-		cellW = max(6, innerW/7)
-	}
+	cellW := m.calendarCellWidth()
 
 	var b strings.Builder
 	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalCalendar))

@@ -39,7 +39,7 @@ type ImportPreview struct {
 
 // PreviewImport parses filename (.json or .csv) without mutating current and computes a detailed diff preview.
 func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, error) {
-	filename = strings.TrimSpace(filename)
+	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return nil, fmt.Errorf("import file path is required")
 	}
@@ -134,9 +134,9 @@ type csvColMap struct {
 }
 
 // ImportGradesCSV parses numeric grades and standalone remarks (!) from a CSV file supporting UTF-8 BOM,
-// comma or semicolon delimiters, fractional weights (0.1..10.0), draft/resolved flags, and EN/RU headers.
+// comma or semicolon delimiters, fractional weights (0.1..10.0), categories, draft/resolved flags, and EN/RU headers.
 func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, error) {
-	filename = strings.TrimSpace(filename)
+	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return nil, nil, 0, fmt.Errorf("CSV file path is required")
 	}
@@ -246,10 +246,10 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 			Value:    val,
 			Weight:   domain.NormalizeWeight(weight),
 			Quarter:  quarter,
+			Category: domain.NormalizeGradeCategory(cellAt(row, cols.category)),
 			Comment:  cellAt(row, cols.comment),
 			Draft:    draft,
 			Date:     gradeDate,
-			Category: domain.NormalizeGradeCategory(cellAt(row, cols.category)),
 		})
 	}
 
@@ -313,7 +313,6 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 			m.draft = i
 		case "category", "cat", "type", "work", "категория", "тип":
 			m.category = i
-
 		}
 	}
 	if m.subject >= 0 && m.value >= 0 {

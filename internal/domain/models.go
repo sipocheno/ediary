@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the v3.1.0 data layout (Attendance table + Grade.Category).
+	// CurrentSchemaVersion identifies the v3.1 data layout (Attendance table + Grade.Category).
 	CurrentSchemaVersion = 4
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
@@ -239,7 +239,7 @@ func (s *Settings) SetNotifications(enabled bool) {
 
 // DefaultQuarter infers the academic quarter (1..4) from a calendar date.
 func DefaultQuarter(t time.Time) int {
-	switch t.Month() {
+	switch t.In(time.Local).Month() {
 	case time.September, time.October:
 		return 1
 	case time.November, time.December:
@@ -251,14 +251,15 @@ func DefaultQuarter(t time.Time) int {
 	}
 }
 
-// DaysUntilDue returns calendar days from now until dueStr (YYYY-MM-DD).
+// DaysUntilDue returns calendar days from now (evaluated in local timezone) until dueStr (YYYY-MM-DD).
 // Negative values indicate the date has already passed.
 func DaysUntilDue(dueStr string, now time.Time) (int, bool) {
 	due, err := time.Parse("2006-01-02", dueStr)
 	if err != nil {
 		return 0, false
 	}
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	localNow := now.In(time.Local)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
 	dueUTC := time.Date(due.Year(), due.Month(), due.Day(), 0, 0, 0, 0, time.UTC)
 	return int(dueUTC.Sub(today).Hours() / 24), true
 }
@@ -688,7 +689,7 @@ func (d *Diary) Clone() *Diary {
 	return &cp
 }
 
-// Normalize upgrades legacy data, repairs defaults, trims names, and fixes ID counters.
+// Normalize upgrades legacy data, repairs defaults, trims names, and guarantees unique positive IDs.
 func (d *Diary) Normalize() {
 	d.SchemaVersion = CurrentSchemaVersion
 	d.Settings.Normalize()
@@ -703,6 +704,11 @@ func (d *Diary) Normalize() {
 	if d.NextGradeID <= 0 {
 		d.NextGradeID = 1
 	}
+	for _, g := range d.Grades {
+		if !(g.LegacyIsRemark || g.Value == 0) && g.ID >= d.NextGradeID {
+			d.NextGradeID = g.ID + 1
+		}
+	}
 	if d.NextRemarkID <= 0 {
 		d.NextRemarkID = 1
 	}
@@ -712,7 +718,9 @@ func (d *Diary) Normalize() {
 		}
 	}
 
-	// Migrate legacy v2.9 remarks stored inside Grades into dedicated Diary.Remarks.
+	// Migrate legacy v2.9 remarks stored inside Grades into dedicated Diary.Remarks
+	// and deduplicate Grade IDs so SQLite UPSERT never overwrites colliding rows.
+	seenGradeIDs := make(map[int]struct{}, len(d.Grades))
 	cleanGrades := make([]Grade, 0, len(d.Grades))
 	for _, g := range d.Grades {
 		g.Subject = strings.TrimSpace(g.Subject)
@@ -745,13 +753,16 @@ func (d *Diary) Normalize() {
 		if g.ID <= 0 {
 			g.ID = d.NextGradeID
 			d.NextGradeID++
-		} else if g.ID >= d.NextGradeID {
-			d.NextGradeID = g.ID + 1
+		} else if _, dup := seenGradeIDs[g.ID]; dup {
+			g.ID = d.NextGradeID
+			d.NextGradeID++
 		}
+		seenGradeIDs[g.ID] = struct{}{}
 		cleanGrades = append(cleanGrades, g)
 	}
 	d.Grades = cleanGrades
 
+	seenRemarkIDs := make(map[int]struct{}, len(d.Remarks))
 	cleanRemarks := make([]Remark, 0, len(d.Remarks))
 	for _, r := range d.Remarks {
 		r.Subject = strings.TrimSpace(r.Subject)
@@ -768,9 +779,11 @@ func (d *Diary) Normalize() {
 		if r.ID <= 0 {
 			r.ID = d.NextRemarkID
 			d.NextRemarkID++
-		} else if r.ID >= d.NextRemarkID {
-			d.NextRemarkID = r.ID + 1
+		} else if _, dup := seenRemarkIDs[r.ID]; dup {
+			r.ID = d.NextRemarkID
+			d.NextRemarkID++
 		}
+		seenRemarkIDs[r.ID] = struct{}{}
 		cleanRemarks = append(cleanRemarks, r)
 	}
 	d.Remarks = cleanRemarks
@@ -783,6 +796,7 @@ func (d *Diary) Normalize() {
 			d.NextAttendanceID = a.ID + 1
 		}
 	}
+	seenAttIDs := make(map[int]struct{}, len(d.Attendance))
 	cleanAtt := make([]Attendance, 0, len(d.Attendance))
 	for _, a := range d.Attendance {
 		a.Subject = strings.TrimSpace(a.Subject)
@@ -805,7 +819,11 @@ func (d *Diary) Normalize() {
 		if a.ID <= 0 {
 			a.ID = d.NextAttendanceID
 			d.NextAttendanceID++
+		} else if _, dup := seenAttIDs[a.ID]; dup {
+			a.ID = d.NextAttendanceID
+			d.NextAttendanceID++
 		}
+		seenAttIDs[a.ID] = struct{}{}
 		cleanAtt = append(cleanAtt, a)
 	}
 	d.Attendance = cleanAtt
@@ -818,12 +836,20 @@ func (d *Diary) Normalize() {
 			d.NextHWID = h.ID + 1
 		}
 	}
+	seenHWIDs := make(map[int]struct{}, len(d.Homeworks))
 	for i := range d.Homeworks {
 		d.Homeworks[i].Subject = strings.TrimSpace(d.Homeworks[i].Subject)
+		if d.Homeworks[i].Created.IsZero() {
+			d.Homeworks[i].Created = time.Now()
+		}
 		if d.Homeworks[i].ID <= 0 {
 			d.Homeworks[i].ID = d.NextHWID
 			d.NextHWID++
+		} else if _, dup := seenHWIDs[d.Homeworks[i].ID]; dup {
+			d.Homeworks[i].ID = d.NextHWID
+			d.NextHWID++
 		}
+		seenHWIDs[d.Homeworks[i].ID] = struct{}{}
 	}
 
 	if d.NextLessonID <= 0 {
@@ -834,6 +860,7 @@ func (d *Diary) Normalize() {
 			d.NextLessonID = l.ID + 1
 		}
 	}
+	seenLessonIDs := make(map[int]struct{}, len(d.Schedule))
 	for i := range d.Schedule {
 		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
 		d.Schedule[i].WeekParity = NormalizeWeekParity(d.Schedule[i].WeekParity)
@@ -843,7 +870,11 @@ func (d *Diary) Normalize() {
 		if d.Schedule[i].ID <= 0 {
 			d.Schedule[i].ID = d.NextLessonID
 			d.NextLessonID++
+		} else if _, dup := seenLessonIDs[d.Schedule[i].ID]; dup {
+			d.Schedule[i].ID = d.NextLessonID
+			d.NextLessonID++
 		}
+		seenLessonIDs[d.Schedule[i].ID] = struct{}{}
 	}
 
 	if d.NextExamID <= 0 {
@@ -854,6 +885,7 @@ func (d *Diary) Normalize() {
 			d.NextExamID = ex.ID + 1
 		}
 	}
+	seenExamIDs := make(map[int]struct{}, len(d.Exams))
 	for i := range d.Exams {
 		d.Exams[i].Subject = strings.TrimSpace(d.Exams[i].Subject)
 		if strings.TrimSpace(d.Exams[i].Kind) == "" {
@@ -865,12 +897,22 @@ func (d *Diary) Normalize() {
 		if d.Exams[i].ID <= 0 {
 			d.Exams[i].ID = d.NextExamID
 			d.NextExamID++
+		} else if _, dup := seenExamIDs[d.Exams[i].ID]; dup {
+			d.Exams[i].ID = d.NextExamID
+			d.NextExamID++
 		}
+		seenExamIDs[d.Exams[i].ID] = struct{}{}
 	}
 
 	if d.NextSessionID <= 0 {
 		d.NextSessionID = 1
 	}
+	for _, s := range d.StudySessions {
+		if s.ID >= d.NextSessionID {
+			d.NextSessionID = s.ID + 1
+		}
+	}
+	seenSessIDs := make(map[int]struct{}, len(d.StudySessions))
 	validSessions := make([]StudySession, 0, len(d.StudySessions))
 	for _, s := range d.StudySessions {
 		if s.Minutes <= 0 {
@@ -894,9 +936,11 @@ func (d *Diary) Normalize() {
 		if s.ID <= 0 {
 			s.ID = d.NextSessionID
 			d.NextSessionID++
-		} else if s.ID >= d.NextSessionID {
-			d.NextSessionID = s.ID + 1
+		} else if _, dup := seenSessIDs[s.ID]; dup {
+			s.ID = d.NextSessionID
+			d.NextSessionID++
 		}
+		seenSessIDs[s.ID] = struct{}{}
 		validSessions = append(validSessions, s)
 	}
 	d.StudySessions = validSessions

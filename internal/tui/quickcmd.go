@@ -102,44 +102,52 @@ func parseRelativeDueToken(tok string, now time.Time) (string, bool) {
 	return "", false
 }
 
-// parseQuickCommand recognizes one-line quick-add syntax inside the Command Palette:
-//   - add <Subject> <1-5> [xWeight] [@category] [draft] [comment...]
-//   - hw <Subject> [+Nd|today|tomorrow|YYYY-MM-DD] [!] <task...>
-//   - rem <Subject> <remark text...>
-//   - att <Subject> <absent|excused|sick|late> [lessons] [reason...]
-//   - study <Subject> <minutes> [notes...]
-func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, bool) {
-	tokens := splitQuickArgs(strings.TrimSpace(raw))
-	if len(tokens) < 3 {
-		return parsedQuickCmd{}, false
+// parseQuickCommandDetailed parses a quick-add command and, when a known verb is typed
+// with incomplete or invalid arguments, returns a localized syntax hint for the palette UI.
+func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuickCmd, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedQuickCmd{}, "", false
+	}
+	tokens := splitQuickArgs(trimmed)
+	if len(tokens) == 0 {
+		return parsedQuickCmd{}, "", false
 	}
 
 	verb := strings.ToLower(strings.TrimPrefix(tokens[0], ":"))
+	hasSpace := strings.ContainsAny(trimmed, " \t")
+
 	switch verb {
 	case "add", "grade", "оценка":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.QuickHintGrade, false
+		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.QuickHintGrade, false
 		}
 		if tokens[2] == "!" {
 			if len(tokens) < 4 {
-				return parsedQuickCmd{}, false
+				return parsedQuickCmd{}, m.tr.QuickHintRem, false
 			}
 			text := strings.TrimSpace(strings.Join(tokens[3:], " "))
 			if text == "" {
-				return parsedQuickCmd{}, false
+				return parsedQuickCmd{}, m.tr.QuickHintRem, false
 			}
 			return parsedQuickCmd{
 				kind:    quickCmdRemark,
 				subject: subj,
 				text:    text,
 				preview: fmt.Sprintf("[!] %s — %s", subj, text),
-			}, true
+			}, "", true
 		}
 
 		val, err := strconv.Atoi(tokens[2])
 		if err != nil || val < 1 || val > 5 {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.ErrGradeRange + " • " + m.tr.QuickHintGrade, false
 		}
 
 		weight := 1.0
@@ -198,12 +206,18 @@ func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, boo
 			draft:    draft,
 			text:     comment,
 			preview:  preview,
-		}, true
+		}, "", true
 
 	case "hw", "дз":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.QuickHintHW, false
+		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.QuickHintHW, false
 		}
 		dueDate := now.AddDate(0, 0, 1).Format("2006-01-02")
 		priority := false
@@ -224,7 +238,7 @@ func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, boo
 		}
 		task := strings.TrimSpace(strings.Join(taskParts, " "))
 		if task == "" {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.QuickHintHW, false
 		}
 
 		prioMark := ""
@@ -238,34 +252,49 @@ func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, boo
 			priority: priority,
 			text:     task,
 			preview:  fmt.Sprintf("+ %s %s%s (%s): %s", m.tr.QueueTagHW, subj, prioMark, dueDate, task),
-		}, true
+		}, "", true
 
 	case "rem", "remark", "замечание", "!":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.QuickHintRem, false
+		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		text := strings.TrimSpace(strings.Join(tokens[2:], " "))
 		if subj == "" || text == "" {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.QuickHintRem, false
 		}
 		return parsedQuickCmd{
 			kind:    quickCmdRemark,
 			subject: subj,
 			text:    text,
 			preview: fmt.Sprintf("[!] %s — %s", subj, text),
-		}, true
+		}, "", true
 
 	case "att", "attend", "пропуск":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.QuickHintAtt, false
+		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.QuickHintAtt, false
 		}
 		attKind, ok := domain.ParseAttendanceKind(tokens[2])
 		if !ok {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.ErrAttKind + " • " + m.tr.QuickHintAtt, false
 		}
 		lessons := 1
 		reasonIdx := 3
 		if len(tokens) >= 4 {
-			if n, err := strconv.Atoi(tokens[3]); err == nil && n >= 1 && n <= 10 {
+			if n, err := strconv.Atoi(tokens[3]); err == nil {
+				if n < 1 || n > 10 {
+					return parsedQuickCmd{}, m.tr.ErrAttLessons, false
+				}
 				lessons = n
 				reasonIdx = 4
 			}
@@ -285,13 +314,19 @@ func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, boo
 			lessons: lessons,
 			text:    reason,
 			preview: preview,
-		}, true
+		}, "", true
 
 	case "study", "focus", "фокус":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.QuickHintStudy, false
+		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		mins, err := strconv.Atoi(tokens[2])
 		if subj == "" || err != nil || mins < 1 || mins > 600 {
-			return parsedQuickCmd{}, false
+			return parsedQuickCmd{}, m.tr.ErrMinutesRange + " • " + m.tr.QuickHintStudy, false
 		}
 		notes := ""
 		if len(tokens) >= 4 {
@@ -307,10 +342,10 @@ func (m Model) parseQuickCommand(raw string, now time.Time) (parsedQuickCmd, boo
 			minutes: mins,
 			text:    notes,
 			preview: preview,
-		}, true
+		}, "", true
 	}
 
-	return parsedQuickCmd{}, false
+	return parsedQuickCmd{}, "", false
 }
 
 func (m *Model) executeQuickCommand(cmd parsedQuickCmd, now time.Time) {

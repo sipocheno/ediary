@@ -165,7 +165,7 @@ func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total
 	}
 
 	matched = make([]paletteItem, 0, len(all)+1)
-	if qCmd, ok := m.parseQuickCommand(rawQuery, now); ok {
+	if qCmd, _, ok := m.parseQuickCommandDetailed(rawQuery, now); ok {
 		matched = append(matched, paletteItem{
 			kind:     palKindQuick,
 			cat:      m.tr.PalCatQuick,
@@ -215,6 +215,10 @@ func (m Model) updatePalette(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		if len(items) == 0 {
+			if _, hint, ok := m.parseQuickCommandDetailed(m.paletteInput.Value(), now); !ok && hint != "" {
+				m.setStatus(hint, true)
+				return m, nil
+			}
 			m.mode = modeNormal
 			return m, nil
 		}
@@ -252,7 +256,7 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 		case "remarks":
 			return m.openRemarksModal()
 		case "yank":
-			m.yankCurrentContext()
+			return m, m.yankCurrentContext()
 		case "snapshots":
 			return m.openSnapshotsModal()
 		case "week_cycle":
@@ -397,9 +401,24 @@ func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 	}
 }
 
+func (m Model) paletteMaxRows() int {
+	return max(5, min(10, m.height-18))
+}
+
+func (m Model) paletteListFirstRowY(now time.Time) int {
+	// contentStartY + Modal border(1) + Modal pad(1) + title(1) + blank(1) + input(1) + blank(1) = +6.
+	y := m.contentStartY() + 6
+	if _, hint, ok := m.parseQuickCommandDetailed(m.paletteInput.Value(), now); !ok && hint != "" {
+		y += 2
+	}
+	return y
+}
+
 func (m Model) renderPalette() string {
 	now := m.now()
 	items, total := m.filteredPaletteItems(now)
+	_, quickHint, quickOK := m.parseQuickCommandDetailed(m.paletteInput.Value(), now)
+
 	boxW := m.boxWidth(86)
 	innerW := max(20, boxW-6)
 
@@ -413,6 +432,11 @@ func (m Model) renderPalette() string {
 	b.WriteString(m.paletteInput.View())
 	b.WriteString("\n\n")
 
+	if !quickOK && quickHint != "" {
+		b.WriteString(m.theme.Soon.Render("  " + truncate(quickHint, max(16, innerW-2))))
+		b.WriteString("\n\n")
+	}
+
 	if len(items) == 0 {
 		b.WriteString(m.theme.Muted.Render(m.tr.PaletteEmpty))
 		return m.theme.Modal.Width(boxW).Render(b.String())
@@ -421,8 +445,7 @@ func (m Model) renderPalette() string {
 	if m.paletteCursor >= len(items) {
 		m.paletteCursor = 0
 	}
-	maxRows := max(5, min(10, m.height-18))
-	start, end := visibleWindow(len(items), m.paletteCursor, maxRows)
+	start, end := visibleWindow(len(items), m.paletteCursor, m.paletteMaxRows())
 
 	titleW := max(14, (innerW-12)*60/100)
 	subW := max(8, innerW-12-titleW)

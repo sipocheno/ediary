@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"ediary/internal/domain"
@@ -18,7 +17,7 @@ type JSONStore struct {
 }
 
 func NewJSONStore(path, defaultLang string) *JSONStore {
-	return &JSONStore{path: path, defaultLang: defaultLang}
+	return &JSONStore{path: ExpandUserPath(path), defaultLang: defaultLang}
 }
 
 func (s *JSONStore) Path() string { return s.path }
@@ -71,9 +70,9 @@ func (s *JSONStore) Backup() (string, error) {
 	return target, nil
 }
 
-// ImportJSON reads either a raw Diary JSON file or an ExportPayload JSON wrapper and upgrades it to v3.0.
+// ImportJSON reads either a raw Diary JSON file or an ExportPayload JSON wrapper and upgrades it to current schema.
 func ImportJSON(filename string) (*domain.Diary, error) {
-	filename = strings.TrimSpace(filename)
+	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return nil, fmt.Errorf("JSON file path is required")
 	}
