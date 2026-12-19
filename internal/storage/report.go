@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
@@ -14,7 +15,8 @@ import (
 	"ediary/internal/i18n"
 )
 
-// Export atomically writes a localized report in JSON (.json), Markdown (.md), CSV (.csv), or iCalendar (.ics).
+// Export atomically writes a localized report in JSON (.json), Markdown (.md),
+// CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip).
 func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
@@ -28,19 +30,88 @@ func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, t
 
 	switch ext {
 	case ".json":
-		return filename, exportJSON(d, quarter, filename, includeDrafts, tr)
+		data, err := buildJSONBytes(d, quarter, includeDrafts, tr)
+		if err != nil {
+			return "", err
+		}
+		return filename, writeFileAtomic(filename, data)
+
 	case ".md":
-		return filename, exportMarkdown(d, quarter, filename, includeDrafts, tr)
+		data := buildMarkdownBytes(d, quarter, includeDrafts, tr)
+		return filename, writeFileAtomic(filename, data)
+
 	case ".csv":
-		return filename, exportCSV(d, quarter, filename, tr)
+		data, err := buildCSVBytes(d, quarter, tr)
+		if err != nil {
+			return "", err
+		}
+		return filename, writeFileAtomic(filename, data)
+
 	case ".ics":
-		return filename, exportICS(d, filename, tr)
+		data := buildICSBytes(d, tr)
+		return filename, writeFileAtomic(filename, data)
+
+	case ".zip":
+		data, err := buildZIPBundleBytes(d, quarter, includeDrafts, tr)
+		if err != nil {
+			return "", err
+		}
+		return filename, writeFileAtomic(filename, data)
+
 	default:
-		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .csv, .ics)", ext)
+		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .csv, .ics, .zip)", ext)
 	}
 }
 
-func exportJSON(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) error {
+func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) ([]byte, error) {
+	jsonBytes, err := buildJSONBytes(d, quarter, includeDrafts, tr)
+	if err != nil {
+		return nil, err
+	}
+	csvBytes, err := buildCSVBytes(d, quarter, tr)
+	if err != nil {
+		return nil, err
+	}
+	mdBytes := buildMarkdownBytes(d, quarter, includeDrafts, tr)
+	icsBytes := buildICSBytes(d, tr)
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{"diary.json", jsonBytes},
+		{"report.md", mdBytes},
+		{"grades.csv", csvBytes},
+		{"schedule.ics", icsBytes},
+	}
+
+	now := time.Now()
+	for _, f := range files {
+		hdr := &zip.FileHeader{
+			Name:     f.name,
+			Method:   zip.Deflate,
+			Modified: now,
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if _, err := w.Write(f.data); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) ([]byte, error) {
 	now := time.Now()
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
@@ -52,14 +123,10 @@ func exportJSON(d *domain.Diary, quarter int, filename string, includeDrafts boo
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
 	}
-	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filename, data)
+	return json.MarshalIndent(payload, "", "  ")
 }
 
-func exportMarkdown(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) error {
+func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, tr i18n.Catalog) []byte {
 	var b strings.Builder
 	now := time.Now()
 	stats := d.SubjectStats(quarter, "", includeDrafts, now)
@@ -124,7 +191,6 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, includeDrafts
 		}
 	}
 
-	// 30-day drift & anomaly detection section.
 	var flagged []domain.SubjectStat
 	for _, s := range stats {
 		if (s.HasDrift && (s.Drift30d <= -0.30 || s.Drift30d >= 0.30)) || len(s.Anomalies) > 0 {
@@ -146,26 +212,41 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, includeDrafts
 		}
 	}
 
-	// Calculation formulas reference section.
 	b.WriteString(tr.ReportFormulaSec)
 	b.WriteString(tr.ReportFormulaIntro)
 	b.WriteString(tr.ReportFormulaAvg)
 	fmt.Fprintf(&b, tr.ReportFormulaRound, d.Settings.Threshold5, d.Settings.Threshold4, d.Settings.Threshold3)
 	b.WriteString(tr.ReportFormulaNeeded)
 
-	grades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
-	if len(grades) > 0 {
+	numericGrades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
+	if len(numericGrades) > 0 {
 		b.WriteString(tr.ReportGradesSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
 			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColDraft, tr.ColComment)
 		b.WriteString("|---|---:|---|---:|---:|---|---|\n")
-		for _, g := range grades {
+		for _, g := range numericGrades {
 			draftMark := tr.NoWord
 			if g.Draft {
 				draftMark = tr.YesWord
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s |\n",
 				g.Date.Format("2006-01-02"), g.Quarter, g.Subject, g.Value, domain.FormatWeight(g.Weight), draftMark, g.Comment)
+		}
+	}
+
+	remarks := d.FilterRemarks(quarter, "")
+	if len(remarks) > 0 {
+		b.WriteString(tr.ReportRemarksSec)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColStatus, tr.ColComment)
+		b.WriteString("|---|---:|---|---|---|\n")
+		for _, r := range remarks {
+			st := "!"
+			if r.Resolved {
+				st = tr.RemarkResolvedTag
+			}
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n",
+				r.Date.Format("2006-01-02"), r.Quarter, r.Subject, st, r.Text)
 		}
 	}
 
@@ -211,14 +292,30 @@ func exportMarkdown(d *domain.Diary, quarter int, filename string, includeDrafts
 		for _, st := range study.BySubject {
 			fmt.Fprintf(&b, "| %s | %s |\n", st.Subject, tr.FormatDuration(st.Minutes))
 		}
+
+		if len(study.ByTarget) > 0 {
+			b.WriteString(tr.ReportLinkedSec)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.ColType, tr.ColSubject, tr.ColTitleNotes, tr.ColMinutes)
+			b.WriteString("|---|---|---|---:|\n")
+			for _, lt := range study.ByTarget {
+				tag := tr.QueueTagHW
+				if lt.TargetKind == domain.TargetKindExam {
+					tag = tr.QueueTagExam
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tag, lt.Subject, lt.TargetTitle, tr.FormatDuration(lt.Minutes))
+			}
+		}
 	}
 
-	return writeFileAtomic(filename, []byte(b.String()))
+	return []byte(b.String())
 }
 
 func formatMDQuarterCell(c domain.QuarterCell) string {
-	if c.Count == 0 {
+	if c.Count == 0 && !c.Frozen {
 		return "—"
+	}
+	if c.Frozen {
+		return fmt.Sprintf("%d* (%.2f)", c.QuarterGrade, c.Average)
 	}
 	return fmt.Sprintf("%d (%.2f)", c.QuarterGrade, c.Average)
 }
@@ -233,38 +330,57 @@ func formatMDTarget(req domain.TargetRequirement, tr i18n.Catalog) string {
 	return "—"
 }
 
-func exportCSV(d *domain.Diary, quarter int, filename string, tr i18n.Catalog) error {
+func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error) {
 	var buf bytes.Buffer
 	// Write UTF-8 BOM so Excel and Numbers detect Unicode encoding automatically.
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
 	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft}); err != nil {
-		return err
+		return nil, err
 	}
-	for _, g := range d.FilterGrades(quarter, "", domain.SortByDateDesc) {
-		draftStr := tr.NoWord
-		if g.Draft {
-			draftStr = tr.YesWord
-		}
-		row := []string{
-			g.Date.Format("2006-01-02"),
-			strconv.Itoa(g.Quarter),
-			g.Subject,
-			strconv.Itoa(g.Value),
-			domain.FormatWeight(g.Weight),
-			g.Comment,
-			draftStr,
+	for _, entry := range d.FilterGradesAndRemarks(quarter, "", domain.SortByDateDesc) {
+		var row []string
+		if entry.IsRemark {
+			r := entry.Remark
+			status := tr.NoWord
+			if r.Resolved {
+				status = tr.RemarkResolvedTag
+			}
+			row = []string{
+				r.Date.Format("2006-01-02"),
+				strconv.Itoa(r.Quarter),
+				r.Subject,
+				"!",
+				"",
+				r.Text,
+				status,
+			}
+		} else {
+			g := entry.Grade
+			draftStr := tr.NoWord
+			if g.Draft {
+				draftStr = tr.YesWord
+			}
+			row = []string{
+				g.Date.Format("2006-01-02"),
+				strconv.Itoa(g.Quarter),
+				g.Subject,
+				strconv.Itoa(g.Value),
+				domain.FormatWeight(g.Weight),
+				g.Comment,
+				draftStr,
+			}
 		}
 		if err := w.Write(row); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
-		return err
+		return nil, err
 	}
-	return writeFileAtomic(filename, buf.Bytes())
+	return buf.Bytes(), nil
 }
 
 var icsWeekdays = [6]string{"MO", "TU", "WE", "TH", "FR", "SA"}
@@ -285,9 +401,9 @@ func writeICSLine(b *strings.Builder, line string) {
 	b.WriteString("\r\n")
 }
 
-// exportICS writes an RFC 5545 iCalendar file containing the weekly schedule (recurring VEVENTs),
-// upcoming exams, and active homework deadlines with 1-day VALARM reminders.
-func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
+// buildICSBytes builds an RFC 5545 iCalendar payload containing weekly and bi-weekly (INTERVAL=2)
+// lessons, upcoming exams, and active homework deadlines with 1-day VALARM reminders.
+func buildICSBytes(d *domain.Diary, tr i18n.Catalog) []byte {
 	now := time.Now()
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
@@ -297,6 +413,7 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 		wd = 7
 	}
 	weekMonday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, -(wd - 1))
+	curParity := domain.CurrentWeekParity(weekMonday)
 
 	var b strings.Builder
 	writeICSLine(&b, "BEGIN:VCALENDAR")
@@ -313,7 +430,19 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 			if err != nil {
 				continue
 			}
-			start := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), parsed.Hour(), parsed.Minute(), 0, 0, time.Local)
+
+			lessonDate := dayDate
+			rrule := fmt.Sprintf("RRULE:FREQ=WEEKLY;BYDAY=%s", icsWeekdays[day])
+			summary := l.Subject
+			if l.WeekParity == domain.WeekOdd || l.WeekParity == domain.WeekEven {
+				if l.WeekParity != curParity {
+					lessonDate = dayDate.AddDate(0, 0, 7)
+				}
+				rrule = fmt.Sprintf("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=%s", icsWeekdays[day])
+				summary = fmt.Sprintf("%s (%s)", l.Subject, tr.WeekParityShort[l.WeekParity])
+			}
+
+			start := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsed.Hour(), parsed.Minute(), 0, 0, time.Local)
 			end := start.Add(45 * time.Minute)
 
 			writeICSLine(&b, "BEGIN:VEVENT")
@@ -321,8 +450,8 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 			writeICSLine(&b, fmt.Sprintf("DTSTAMP:%s", dtStamp))
 			writeICSLine(&b, fmt.Sprintf("DTSTART:%s", start.Format("20060102T150405")))
 			writeICSLine(&b, fmt.Sprintf("DTEND:%s", end.Format("20060102T150405")))
-			writeICSLine(&b, fmt.Sprintf("RRULE:FREQ=WEEKLY;BYDAY=%s", icsWeekdays[day]))
-			writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(l.Subject)))
+			writeICSLine(&b, rrule)
+			writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
 			if l.Room != "" {
 				writeICSLine(&b, fmt.Sprintf("LOCATION:%s %s", escapeICS(tr.RoomShort), escapeICS(l.Room)))
 			}
@@ -377,7 +506,7 @@ func exportICS(d *domain.Diary, filename string, tr i18n.Catalog) error {
 	}
 
 	writeICSLine(&b, "END:VCALENDAR")
-	return writeFileAtomic(filename, []byte(b.String()))
+	return []byte(b.String())
 }
 
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
@@ -386,47 +515,54 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDr
 	dash := d.Dashboard(quarter, now, includeDrafts)
 
 	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, tr.QuarterLabel(quarter))
-	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveHW, dash.OverdueHW)
+	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW)
 	fmt.Fprintf(&b, tr.SummaryStudyLine,
 		tr.FormatDuration(dash.Study.TodayMinutes),
 		tr.FormatDuration(dash.Study.WeekMinutes),
 		dash.Study.StreakDays,
 	)
 
+	if len(dash.SmartQueue) > 0 {
+		b.WriteString(tr.SummaryQueue)
+		limit := min(5, len(dash.SmartQueue))
+		for i := range limit {
+			item := dash.SmartQueue[i]
+			tag := tr.QueueTagHW
+			if item.Kind == domain.TargetKindExam {
+				tag = tr.QueueTagExam
+			}
+			reasons := make([]string, 0, len(item.Reasons))
+			for _, r := range item.Reasons {
+				reasons = append(reasons, tr.FormatQueueReason(r))
+			}
+			focusNote := ""
+			if item.FocusMinutes > 0 {
+				focusNote = fmt.Sprintf(" [⏱ %s]", tr.FormatDuration(item.FocusMinutes))
+			}
+			reasonNote := ""
+			if len(reasons) > 0 {
+				reasonNote = " (" + strings.Join(reasons, ", ") + ")"
+			}
+			fmt.Fprintf(&b, "  %d. [%s %s] %s — %s (%s)%s%s\n",
+				i+1, fmt.Sprintf(tr.QueueScoreFmt, item.Score), tag,
+				item.Subject, item.Title, item.DueDate, focusNote, reasonNote,
+			)
+		}
+		b.WriteByte('\n')
+	}
+
 	if dash.DayIndex >= 0 && len(dash.TodayLessons) > 0 {
-		fmt.Fprintf(&b, tr.SummaryLessons, tr.Weekdays[dash.DayIndex])
+		fmt.Fprintf(&b, tr.SummaryLessons, tr.Weekdays[dash.DayIndex], tr.WeekParityLabels[dash.WeekParity])
 		for i, l := range dash.TodayLessons {
 			room := l.Room
 			if room == "" {
 				room = "—"
 			}
-			fmt.Fprintf(&b, "  %d. %s  %s (%s %s)\n", i+1, l.StartTime, l.Subject, tr.RoomShort, room)
-		}
-		b.WriteByte('\n')
-	}
-
-	if len(dash.UrgentHWs) > 0 {
-		b.WriteString(tr.SummaryHW)
-		for _, h := range dash.UrgentHWs {
-			flag := " "
-			if h.Priority {
-				flag = "!"
+			paritySuffix := ""
+			if l.WeekParity != domain.WeekAll {
+				paritySuffix = fmt.Sprintf(" [%s]", tr.WeekParityShort[l.WeekParity])
 			}
-			fmt.Fprintf(&b, "  [%s] %s — %s: %s\n", flag, h.DueDate, h.Subject, h.Task)
-		}
-		b.WriteByte('\n')
-	}
-
-	if len(dash.UpcomingExams) > 0 {
-		b.WriteString(tr.SummaryExams)
-		for _, ex := range dash.UpcomingExams {
-			days, ok := domain.DaysUntilDue(ex.Date, now)
-			mark := " "
-			if ex.Prepared {
-				mark = "✓"
-			}
-			fmt.Fprintf(&b, "  [%s] %-12s (%s) — %s [%s]: %s\n",
-				mark, tr.FormatCountdown(ex.Date, days, ok), ex.Date, ex.Subject, ex.Kind, ex.Title)
+			fmt.Fprintf(&b, "  %d. %s  %s%s (%s %s)\n", i+1, l.StartTime, l.Subject, paritySuffix, tr.RoomShort, room)
 		}
 		b.WriteByte('\n')
 	}

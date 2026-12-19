@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +14,8 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a normalized SQLite database using WAL mode.
+// SQLiteStore persists diary data in a normalized SQLite database using WAL mode
+// and explicit PRAGMA user_version schema migrations.
 type SQLiteStore struct {
 	db          *sql.DB
 	path        string
@@ -37,7 +39,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	db.SetMaxOpenConns(1)
 
 	s := &SQLiteStore{db: db, path: path, defaultLang: defaultLang}
-	if err := s.initSchema(); err != nil {
+	if err := s.initAndMigrate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -48,8 +50,21 @@ func (s *SQLiteStore) Path() string { return s.path }
 func (s *SQLiteStore) Kind() string { return "SQLite" }
 func (s *SQLiteStore) Close() error { return s.db.Close() }
 
-func (s *SQLiteStore) initSchema() error {
-	stmts := []string{
+func (s *SQLiteStore) schemaVersion() (int, error) {
+	var ver int
+	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&ver); err != nil {
+		return 0, err
+	}
+	return ver, nil
+}
+
+func (s *SQLiteStore) setSchemaVersion(ver int) error {
+	_, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, ver))
+	return err
+}
+
+func (s *SQLiteStore) initAndMigrate() error {
+	baseStmts := []string{
 		`PRAGMA journal_mode = WAL;`,
 		`PRAGMA busy_timeout = 5000;`,
 		`PRAGMA synchronous = NORMAL;`,
@@ -68,6 +83,14 @@ func (s *SQLiteStore) initSchema() error {
 			draft   INTEGER NOT NULL DEFAULT 0,
 			date    TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS remarks (
+			id       INTEGER PRIMARY KEY,
+			subject  TEXT NOT NULL,
+			quarter  INTEGER NOT NULL,
+			text     TEXT NOT NULL DEFAULT '',
+			resolved INTEGER NOT NULL DEFAULT 0,
+			date     TEXT NOT NULL
+		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
 			id       INTEGER PRIMARY KEY,
 			subject  TEXT NOT NULL,
@@ -78,11 +101,12 @@ func (s *SQLiteStore) initSchema() error {
 			created  TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS schedule (
-			id         INTEGER PRIMARY KEY,
-			day        INTEGER NOT NULL,
-			start_time TEXT NOT NULL,
-			subject    TEXT NOT NULL,
-			room       TEXT NOT NULL DEFAULT ''
+			id          INTEGER PRIMARY KEY,
+			day         INTEGER NOT NULL,
+			start_time  TEXT NOT NULL,
+			subject     TEXT NOT NULL,
+			room        TEXT NOT NULL DEFAULT '',
+			week_parity INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE TABLE IF NOT EXISTS exams (
 			id       INTEGER PRIMARY KEY,
@@ -107,31 +131,159 @@ func (s *SQLiteStore) initSchema() error {
 			subject      TEXT NOT NULL,
 			minutes      INTEGER NOT NULL,
 			notes        TEXT NOT NULL DEFAULT '',
+			target_kind  TEXT NOT NULL DEFAULT '',
+			target_id    INTEGER NOT NULL DEFAULT 0,
+			target_title TEXT NOT NULL DEFAULT '',
 			completed_at TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS quarter_snapshots (
+			quarter     INTEGER PRIMARY KEY,
+			frozen_at   TEXT NOT NULL,
+			overall_avg REAL NOT NULL DEFAULT 0,
+			subjects    TEXT NOT NULL DEFAULT '[]'
+		);`,
 		`CREATE INDEX IF NOT EXISTS idx_grades_quarter_date ON grades(quarter, date);`,
+		`CREATE INDEX IF NOT EXISTS idx_remarks_quarter_date ON remarks(quarter, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_schedule_day_time ON schedule(day, start_time);`,
 		`CREATE INDEX IF NOT EXISTS idx_exams_date ON exams(date);`,
 		`CREATE INDEX IF NOT EXISTS idx_study_sessions_date ON study_sessions(completed_at);`,
 	}
 
-	for _, q := range stmts {
+	for _, q := range baseStmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
 
-	// Non-destructive migrations for pre-v2.6 databases.
-	if err := s.ensureColumn("subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	return s.ensureColumn("grades", "draft", "INTEGER NOT NULL DEFAULT 0")
-}
-
-func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
-	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	ver, err := s.schemaVersion()
 	if err != nil {
 		return err
+	}
+
+	// Migration v0/v1 -> v2: ensure all v2.x columns exist on legacy databases.
+	if ver < 2 {
+		v2Cols := []struct {
+			table, column, def string
+		}{
+			{"subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0"},
+			{"grades", "draft", "INTEGER NOT NULL DEFAULT 0"},
+			{"schedule", "week_parity", "INTEGER NOT NULL DEFAULT 0"},
+			{"study_sessions", "target_kind", "TEXT NOT NULL DEFAULT ''"},
+			{"study_sessions", "target_id", "INTEGER NOT NULL DEFAULT 0"},
+			{"study_sessions", "target_title", "TEXT NOT NULL DEFAULT ''"},
+		}
+		for _, col := range v2Cols {
+			if err := s.ensureColumn(col.table, col.column, col.def); err != nil {
+				return fmt.Errorf("migrate v2 (%s.%s): %w", col.table, col.column, err)
+			}
+		}
+		if err := s.setSchemaVersion(2); err != nil {
+			return err
+		}
+		ver = 2
+	}
+
+	// Migration v2 -> v3: move legacy v2.9 remarks stored in grades(is_remark=1 or value=0)
+	// into the dedicated remarks table and stamp PRAGMA user_version = 3.
+	if ver < domain.CurrentSchemaVersion {
+		if err := s.migrateLegacyRemarksToV3(); err != nil {
+			return fmt.Errorf("migrate v3 remarks: %w", err)
+		}
+		if err := s.setSchemaVersion(domain.CurrentSchemaVersion); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (s *SQLiteStore) migrateLegacyRemarksToV3() error {
+	hasIsRemark, err := s.hasColumn("grades", "is_remark")
+	if err != nil {
+		return err
+	}
+
+	whereClause := `value = 0`
+	if hasIsRemark {
+		whereClause = `is_remark != 0 OR value = 0`
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxRemarkID int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM remarks`).Scan(&maxRemarkID); err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(`SELECT id, subject, quarter, comment, date FROM grades WHERE ` + whereClause + ` ORDER BY id ASC`)
+	if err != nil {
+		return err
+	}
+	type legacyRem struct {
+		gradeID int
+		subject string
+		quarter int
+		text    string
+		date    string
+	}
+	var toMove []legacyRem
+	for rows.Next() {
+		var r legacyRem
+		if err := rows.Scan(&r.gradeID, &r.subject, &r.quarter, &r.text, &r.date); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		toMove = append(toMove, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if len(toMove) > 0 {
+		insStmt, err := tx.Prepare(`INSERT INTO remarks(id, subject, quarter, text, resolved, date) VALUES(?, ?, ?, ?, 0, ?)`)
+		if err != nil {
+			return err
+		}
+		defer insStmt.Close()
+
+		delStmt, err := tx.Prepare(`DELETE FROM grades WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+		defer delStmt.Close()
+
+		nextID := maxRemarkID + 1
+		for _, r := range toMove {
+			if _, err := insStmt.Exec(nextID, r.subject, r.quarter, r.text, r.date); err != nil {
+				return err
+			}
+			if _, err := delStmt.Exec(r.gradeID); err != nil {
+				return err
+			}
+			nextID++
+		}
+
+		if _, err := tx.Exec(
+			`INSERT INTO meta(key, value) VALUES('next_remark_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			strconv.Itoa(nextID),
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) hasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
 	}
 	defer rows.Close()
 
@@ -145,16 +297,20 @@ func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
 			pk        int
 		)
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
-			return err
+			return false, err
 		}
 		if name == column {
-			return nil
+			return true, nil
 		}
 	}
-	if err := rows.Err(); err != nil {
+	return false, rows.Err()
+}
+
+func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
+	exists, err := s.hasColumn(table, column)
+	if err != nil || exists {
 		return err
 	}
-
 	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
 	return err
 }
@@ -190,7 +346,8 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	}
 
 	d := &domain.Diary{
-		Settings: domain.DefaultSettings(),
+		SchemaVersion: domain.CurrentSchemaVersion,
+		Settings:      domain.DefaultSettings(),
 	}
 
 	metaRows, err := s.db.Query(`SELECT key, value FROM meta`)
@@ -211,6 +368,10 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 			d.Settings.Language = v
 		case "theme":
 			d.Settings.Theme = v
+		case "weight_profile":
+			d.Settings.WeightProfile = v
+		case "notifications":
+			d.Settings.SetNotifications(v != "0" && v != "false")
 		case "threshold_3":
 			if f, err := strconv.ParseFloat(v, 64); err == nil {
 				d.Settings.Threshold3 = f
@@ -230,6 +391,10 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		case "next_grade_id":
 			if n, err := strconv.Atoi(v); err == nil {
 				d.NextGradeID = n
+			}
+		case "next_remark_id":
+			if n, err := strconv.Atoi(v); err == nil {
+				d.NextRemarkID = n
 			}
 		case "next_hw_id":
 			if n, err := strconv.Atoi(v); err == nil {
@@ -275,6 +440,28 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
+	rRows, err := s.db.Query(`SELECT id, subject, quarter, text, resolved, date FROM remarks ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rRows.Close()
+	for rRows.Next() {
+		var r domain.Remark
+		var resolved int
+		var dateStr string
+		if err := rRows.Scan(&r.ID, &r.Subject, &r.Quarter, &r.Text, &resolved, &dateStr); err != nil {
+			return nil, err
+		}
+		r.Resolved = resolved != 0
+		if t, err := parseStoredTime(dateStr); err == nil {
+			r.Date = t
+		}
+		d.Remarks = append(d.Remarks, r)
+	}
+	if err := rRows.Err(); err != nil {
+		return nil, err
+	}
+
 	hRows, err := s.db.Query(`SELECT id, subject, task, due_date, priority, done, created FROM homeworks ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -298,14 +485,14 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	lRows, err := s.db.Query(`SELECT id, day, start_time, subject, room FROM schedule ORDER BY id ASC`)
+	lRows, err := s.db.Query(`SELECT id, day, start_time, subject, room, week_parity FROM schedule ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer lRows.Close()
 	for lRows.Next() {
 		var l domain.Lesson
-		if err := lRows.Scan(&l.ID, &l.Day, &l.StartTime, &l.Subject, &l.Room); err != nil {
+		if err := lRows.Scan(&l.ID, &l.Day, &l.StartTime, &l.Subject, &l.Room, &l.WeekParity); err != nil {
 			return nil, err
 		}
 		d.Schedule = append(d.Schedule, l)
@@ -356,7 +543,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	sRows, err := s.db.Query(`SELECT id, subject, minutes, notes, completed_at FROM study_sessions ORDER BY id ASC`)
+	sRows, err := s.db.Query(`SELECT id, subject, minutes, notes, target_kind, target_id, target_title, completed_at FROM study_sessions ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +551,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	for sRows.Next() {
 		var sess domain.StudySession
 		var compStr string
-		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &compStr); err != nil {
+		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &sess.TargetKind, &sess.TargetID, &sess.TargetTitle, &compStr); err != nil {
 			return nil, err
 		}
 		if t, err := parseStoredTime(compStr); err == nil {
@@ -376,11 +563,35 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
+	qRows, err := s.db.Query(`SELECT quarter, frozen_at, overall_avg, subjects FROM quarter_snapshots ORDER BY quarter ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer qRows.Close()
+	for qRows.Next() {
+		var snap domain.QuarterSnapshot
+		var frozenStr, subjectsJSON string
+		if err := qRows.Scan(&snap.Quarter, &frozenStr, &snap.OverallAvg, &subjectsJSON); err != nil {
+			return nil, err
+		}
+		if t, err := parseStoredTime(frozenStr); err == nil {
+			snap.FrozenAt = t
+		}
+		if subjectsJSON != "" {
+			_ = json.Unmarshal([]byte(subjectsJSON), &snap.Subjects)
+		}
+		d.QuarterSnapshots = append(d.QuarterSnapshots, snap)
+	}
+	if err := qRows.Err(); err != nil {
+		return nil, err
+	}
+
 	d.Normalize()
 	return d, nil
 }
 
 func (s *SQLiteStore) Save(d *domain.Diary) error {
+	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
 
 	tx, err := s.db.Begin()
@@ -391,14 +602,18 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 
 	metaEntries := map[string]string{
 		"initialized":     "1",
+		"schema_version":  strconv.Itoa(domain.CurrentSchemaVersion),
 		"owner":           d.Owner,
 		"language":        d.Settings.Language,
 		"theme":           d.Settings.Theme,
+		"weight_profile":  d.Settings.WeightProfile,
+		"notifications":   strconv.Itoa(boolToInt(d.Settings.NotificationsEnabled())),
 		"threshold_3":     strconv.FormatFloat(d.Settings.Threshold3, 'f', 2, 64),
 		"threshold_4":     strconv.FormatFloat(d.Settings.Threshold4, 'f', 2, 64),
 		"threshold_5":     strconv.FormatFloat(d.Settings.Threshold5, 'f', 2, 64),
 		"updated_at":      d.UpdatedAt.Format(time.RFC3339Nano),
 		"next_grade_id":   strconv.Itoa(d.NextGradeID),
+		"next_remark_id":  strconv.Itoa(d.NextRemarkID),
 		"next_hw_id":      strconv.Itoa(d.NextHWID),
 		"next_lesson_id":  strconv.Itoa(d.NextLessonID),
 		"next_exam_id":    strconv.Itoa(d.NextExamID),
@@ -416,7 +631,7 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	for _, table := range []string{"grades", "homeworks", "schedule", "exams", "subject_notes", "study_sessions"} {
+	for _, table := range []string{"grades", "remarks", "homeworks", "schedule", "exams", "subject_notes", "study_sessions", "quarter_snapshots"} {
 		if _, err := tx.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
@@ -433,6 +648,17 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
+	rStmt, err := tx.Prepare(`INSERT INTO remarks(id, subject, quarter, text, resolved, date) VALUES(?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer rStmt.Close()
+	for _, r := range d.Remarks {
+		if _, err := rStmt.Exec(r.ID, r.Subject, r.Quarter, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+
 	hStmt, err := tx.Prepare(`INSERT INTO homeworks(id, subject, task, due_date, priority, done, created) VALUES(?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
@@ -444,13 +670,13 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	lStmt, err := tx.Prepare(`INSERT INTO schedule(id, day, start_time, subject, room) VALUES(?, ?, ?, ?, ?)`)
+	lStmt, err := tx.Prepare(`INSERT INTO schedule(id, day, start_time, subject, room, week_parity) VALUES(?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer lStmt.Close()
 	for _, l := range d.Schedule {
-		if _, err := lStmt.Exec(l.ID, l.Day, l.StartTime, l.Subject, l.Room); err != nil {
+		if _, err := lStmt.Exec(l.ID, l.Day, l.StartTime, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity)); err != nil {
 			return err
 		}
 	}
@@ -477,13 +703,28 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 		}
 	}
 
-	sStmt, err := tx.Prepare(`INSERT INTO study_sessions(id, subject, minutes, notes, completed_at) VALUES(?, ?, ?, ?, ?)`)
+	sStmt, err := tx.Prepare(`INSERT INTO study_sessions(id, subject, minutes, notes, target_kind, target_id, target_title, completed_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer sStmt.Close()
 	for _, sess := range d.StudySessions {
-		if _, err := sStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
+		if _, err := sStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.TargetKind, sess.TargetID, sess.TargetTitle, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+
+	qStmt, err := tx.Prepare(`INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects) VALUES(?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer qStmt.Close()
+	for _, snap := range d.QuarterSnapshots {
+		rawSubs, err := json.Marshal(snap.Subjects)
+		if err != nil {
+			return err
+		}
+		if _, err := qStmt.Exec(snap.Quarter, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubs)); err != nil {
 			return err
 		}
 	}

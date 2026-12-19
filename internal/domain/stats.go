@@ -55,6 +55,31 @@ type ScenarioReport struct {
 	Scenarios        []QuarterScenario `json:"scenarios"`
 }
 
+// ActionItem represents a ranked entry in the "Do Next" smart priority queue.
+type ActionItem struct {
+	Kind         string   `json:"kind"` // "hw" or "exam"
+	ID           int      `json:"id"`
+	Subject      string   `json:"subject"`
+	Title        string   `json:"title"`
+	DueDate      string   `json:"due_date"`
+	DaysLeft     int      `json:"days_left"`
+	HasDate      bool     `json:"has_date"`
+	Priority     bool     `json:"priority"`
+	Score        int      `json:"score"`
+	Reasons      []string `json:"reasons"` // "overdue", "due_today", "due_soon", "priority", "exam", "risk", "goal", "near_5", "drift"
+	FocusMinutes int      `json:"focus_minutes"`
+}
+
+// LinkedStudyStat aggregates total Pomodoro/manual study time logged for one linked HW or Exam.
+type LinkedStudyStat struct {
+	TargetKind  string `json:"target_kind"`
+	TargetID    int    `json:"target_id"`
+	Subject     string `json:"subject"`
+	TargetTitle string `json:"target_title"`
+	Sessions    int    `json:"sessions"`
+	Minutes     int    `json:"minutes"`
+}
+
 // SubjectStat aggregates weighted grades (in exact hundredths), 30-day drift, anomalies, and quarter targets.
 type SubjectStat struct {
 	Subject        string              `json:"subject"`
@@ -84,6 +109,7 @@ type QuarterCell struct {
 	TotalWeight  int     `json:"total_weight_100"`
 	Average      float64 `json:"average"`
 	QuarterGrade int     `json:"quarter_grade"` // 0 when no grades exist in this quarter
+	Frozen       bool    `json:"frozen,omitempty"`
 }
 
 // AnnualSubjectRow summarizes all four quarters (Q1–Q4) and the computed annual grade for a subject.
@@ -93,7 +119,7 @@ type AnnualSubjectRow struct {
 	QuartersCount int            `json:"quarters_count"`
 	AnnualAvg     float64        `json:"annual_avg"`    // arithmetic mean of existing quarter final grades
 	AnnualGrade   int            `json:"annual_grade"`  // rounded annual mark using user thresholds
-	YearWeighted  float64        `json:"year_weighted"` // weighted mean of all raw grades across the year
+	YearWeighted  float64        `json:"year_weighted"` // weighted mean of all grades across the year
 	PersonalGoal  int            `json:"personal_goal,omitempty"`
 }
 
@@ -117,14 +143,15 @@ type StudyStat struct {
 	Minutes  int    `json:"minutes"`
 }
 
-// StudySummary aggregates daily/weekly/total focus time, streak, and per-subject breakdown.
+// StudySummary aggregates daily/weekly/total focus time, streak, per-subject, and per-task breakdowns.
 type StudySummary struct {
-	TodayMinutes int         `json:"today_minutes"`
-	WeekMinutes  int         `json:"week_minutes"`
-	TotalMinutes int         `json:"total_minutes"`
-	TotalCount   int         `json:"total_count"`
-	StreakDays   int         `json:"streak_days"`
-	BySubject    []StudyStat `json:"by_subject"`
+	TodayMinutes int               `json:"today_minutes"`
+	WeekMinutes  int               `json:"week_minutes"`
+	TotalMinutes int               `json:"total_minutes"`
+	TotalCount   int               `json:"total_count"`
+	StreakDays   int               `json:"streak_days"`
+	BySubject    []StudyStat       `json:"by_subject"`
+	ByTarget     []LinkedStudyStat `json:"by_target,omitempty"`
 }
 
 // HeatmapCell represents a single calendar day in the GitHub-style study activity grid.
@@ -149,7 +176,9 @@ type StudyHeatmap struct {
 type DashboardSummary struct {
 	Now           time.Time
 	DayIndex      int // 0..5, or -1 for Sunday
+	WeekParity    int // WeekOdd or WeekEven for today's bi-weekly schedule
 	TodayLessons  []Lesson
+	SmartQueue    []ActionItem
 	UrgentHWs     []Homework
 	UpcomingExams []Exam
 	ActiveHW      int
@@ -159,6 +188,8 @@ type DashboardSummary struct {
 	OverallWeight int // total_weight_100
 	OverallAvg    float64
 	TotalGrades   int
+	ActiveRemarks int
+	TotalRemarks  int
 	DraftGrades   int
 	Distribution  [6]int // counts indexed by grade value 1..5
 	RiskSubjects  []SubjectStat
@@ -178,8 +209,202 @@ type ExportPayload struct {
 	Diary         Diary              `json:"diary"`
 }
 
+// FreezeQuarter captures an immutable end-of-quarter snapshot from official (non-draft)
+// numeric grades in quarter (1..4). Returns false if the quarter has no official grades.
+func (d *Diary) FreezeQuarter(quarter int, now time.Time) (QuarterSnapshot, bool) {
+	if quarter < 1 || quarter > 4 {
+		return QuarterSnapshot{}, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	stats := d.SubjectStats(quarter, "", false, now)
+	if len(stats) == 0 {
+		return QuarterSnapshot{}, false
+	}
+
+	subjects := make([]QuarterSnapshotSubject, 0, len(stats))
+	for _, st := range stats {
+		subjects = append(subjects, QuarterSnapshotSubject{
+			Subject:      st.Subject,
+			Count:        st.Count,
+			WeightedSum:  st.WeightedSum,
+			TotalWeight:  st.TotalWeight,
+			Average:      st.Average,
+			QuarterGrade: st.QuarterGrade,
+		})
+	}
+	slices.SortFunc(subjects, func(a, b QuarterSnapshotSubject) int {
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+
+	snap := QuarterSnapshot{
+		Quarter:    quarter,
+		FrozenAt:   now,
+		OverallAvg: d.OverallAverage(quarter, false),
+		Subjects:   subjects,
+	}
+
+	replaced := false
+	for i := range d.QuarterSnapshots {
+		if d.QuarterSnapshots[i].Quarter == quarter {
+			d.QuarterSnapshots[i] = snap
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		d.QuarterSnapshots = append(d.QuarterSnapshots, snap)
+		slices.SortFunc(d.QuarterSnapshots, func(a, b QuarterSnapshot) int {
+			return cmp.Compare(a.Quarter, b.Quarter)
+		})
+	}
+	d.UpdatedAt = now
+	return snap, true
+}
+
+// SmartQueue ranks incomplete homeworks and unprepared upcoming exams using a composite formula:
+// deadline urgency + priority flag + exam weight + subject academic pressure (risk, goal gap, near 5, 30d drift).
+func (d *Diary) SmartQueue(quarter int, includeDrafts bool, now time.Time) []ActionItem {
+	statsList := d.SubjectStats(quarter, "", includeDrafts, now)
+	statsBySubj := make(map[string]SubjectStat, len(statsList))
+	for _, st := range statsList {
+		statsBySubj[st.Subject] = st
+	}
+
+	scoreAcademicPressure := func(subject string) (int, []string) {
+		st, ok := statsBySubj[subject]
+		if !ok {
+			return 0, nil
+		}
+		pts := 0
+		var reasons []string
+		if st.QuarterGrade <= 3 {
+			pts += 30
+			reasons = append(reasons, "risk")
+		}
+		if st.PersonalGoal >= 3 && st.QuarterGrade < st.PersonalGoal {
+			pts += 25
+			reasons = append(reasons, "goal")
+		} else if st.QuarterGrade == 4 && len(st.Targets) > 2 && st.Targets[2].NeedBy5 > 0 && st.Targets[2].NeedBy5 <= 2 {
+			pts += 15
+			reasons = append(reasons, "near_5")
+		}
+		if st.HasDrift && st.Drift30d <= -0.30 {
+			pts += 15
+			reasons = append(reasons, "drift")
+		}
+		return pts, reasons
+	}
+
+	scoreDeadline := func(days int, hasDate bool) (int, string) {
+		if !hasDate {
+			return 10, ""
+		}
+		switch {
+		case days < 0:
+			return 100 + min(30, (-days)*5), "overdue"
+		case days == 0:
+			return 85, "due_today"
+		case days == 1:
+			return 65, "due_soon"
+		case days <= 3:
+			return 45, "due_soon"
+		case days <= 7:
+			return 25, ""
+		default:
+			return 10, ""
+		}
+	}
+
+	items := make([]ActionItem, 0, len(d.Homeworks)+len(d.Exams))
+
+	for _, h := range d.Homeworks {
+		if h.Done {
+			continue
+		}
+		days, ok := DaysUntilDue(h.DueDate, now)
+		score, dlReason := scoreDeadline(days, ok)
+		reasons := make([]string, 0, 4)
+		if dlReason != "" {
+			reasons = append(reasons, dlReason)
+		}
+		if h.Priority {
+			score += 30
+			reasons = append(reasons, "priority")
+		}
+		acPts, acReasons := scoreAcademicPressure(h.Subject)
+		score += acPts
+		reasons = append(reasons, acReasons...)
+
+		items = append(items, ActionItem{
+			Kind:         TargetKindHW,
+			ID:           h.ID,
+			Subject:      h.Subject,
+			Title:        h.Task,
+			DueDate:      h.DueDate,
+			DaysLeft:     days,
+			HasDate:      ok,
+			Priority:     h.Priority,
+			Score:        score,
+			Reasons:      reasons,
+			FocusMinutes: d.StudyMinutesForTarget(TargetKindHW, h.ID),
+		})
+	}
+
+	for _, ex := range d.Exams {
+		if ex.Prepared {
+			continue
+		}
+		days, ok := DaysUntilDue(ex.Date, now)
+		if ok && days < 0 {
+			continue
+		}
+		score, dlReason := scoreDeadline(days, ok)
+		score += 20 // exams carry higher grade weight than routine homework
+		reasons := make([]string, 0, 5)
+		if dlReason != "" {
+			reasons = append(reasons, dlReason)
+		}
+		reasons = append(reasons, "exam")
+		acPts, acReasons := scoreAcademicPressure(ex.Subject)
+		score += acPts
+		reasons = append(reasons, acReasons...)
+
+		items = append(items, ActionItem{
+			Kind:         TargetKindExam,
+			ID:           ex.ID,
+			Subject:      ex.Subject,
+			Title:        ex.Title,
+			DueDate:      ex.Date,
+			DaysLeft:     days,
+			HasDate:      ok,
+			Score:        score,
+			Reasons:      reasons,
+			FocusMinutes: d.StudyMinutesForTarget(TargetKindExam, ex.ID),
+		})
+	}
+
+	slices.SortStableFunc(items, func(a, b ActionItem) int {
+		if c := cmp.Compare(b.Score, a.Score); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.DueDate, b.DueDate); c != 0 {
+			return c
+		}
+		if a.Kind != b.Kind {
+			if a.Kind == TargetKindExam {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return items
+}
+
 // QuarterGrade computes the resulting quarter mark using exact integer-hundredths thresholds.
-// Works identically for any consistent weight scaling (raw or hundredths).
 func QuarterGrade(weightedSum, totalWeight int, cfg Settings) int {
 	if totalWeight <= 0 {
 		return 0
@@ -269,7 +494,6 @@ func SolveQuarterScenarios(weightedSum100, totalWeight100, targetGrade, threshol
 	}
 	report.Reachable = true
 
-	// Compute exact minimum sum S of the remainingLessons integer marks in {2,3,4,5}.
 	deficit := threshold100*newTotalW - weightedSum100*100
 	minS := 0
 	if deficit > 0 {
@@ -298,7 +522,6 @@ func SolveQuarterScenarios(weightedSum100, totalWeight100, targetGrade, threshol
 		}
 	}
 
-	// Prefer realistic combinations: fewest 2s first, then fewest 3s, then fewest 5s required.
 	slices.SortFunc(candidates, func(a, b QuarterScenario) int {
 		if c := cmp.Compare(a.Count2, b.Count2); c != 0 {
 			return c
@@ -388,7 +611,7 @@ func (d *Diary) OverallAverage(quarter int, includeDrafts bool) float64 {
 	return float64(sum100) / float64(weight100)
 }
 
-// GradeDistribution returns grade counts indexed by mark value (1..5).
+// GradeDistribution returns numeric grade counts indexed by mark value (1..5).
 func (d *Diary) GradeDistribution(quarter int, includeDrafts bool) [6]int {
 	var dist [6]int
 	for _, g := range d.Grades {
@@ -475,7 +698,6 @@ func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now 
 			heavyPct = (a.heavyW * 100) / a.wTotal
 		}
 
-		// Compute 30-day drift (recent <= 30d vs prior > 30d).
 		var recSum, recW, priorSum, priorW int
 		for _, it := range a.items {
 			if !it.grade.Date.Before(cutoff30) {
@@ -500,7 +722,6 @@ func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now 
 			drift30d = recentAvg - priorAvg
 		}
 
-		// Detect sharp negative anomalies using leave-one-out weighted average comparison.
 		var anomalies []GradeAnomaly
 		if a.count >= 3 {
 			for _, it := range a.items {
@@ -524,7 +745,7 @@ func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now 
 				}
 			}
 			slices.SortFunc(anomalies, func(x, y GradeAnomaly) int {
-				return cmp.Compare(x.Impact, y.Impact) // most negative impact first
+				return cmp.Compare(x.Impact, y.Impact)
 			})
 		}
 
@@ -557,6 +778,7 @@ func (d *Diary) SubjectStats(quarter int, query string, includeDrafts bool, now 
 }
 
 // AnnualMatrix builds a Q1–Q4 and annual grade matrix for every subject matching query.
+// Frozen quarters use their archived QuarterSnapshot so retroactive edits never alter closed quarters.
 func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRow {
 	type qAcc struct {
 		count  int
@@ -565,22 +787,51 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 	}
 	type subjAcc struct {
 		q      [4]qAcc
-		ySum   int
-		yTotal int
+		frozen [4]bool
+		qGrade [4]int
+		qAvg   [4]float64
 	}
 
 	q := strings.ToLower(strings.TrimSpace(query))
 	grouped := make(map[string]*subjAcc)
 
+	var frozenQuarter [4]bool
+	for quarter := 1; quarter <= 4; quarter++ {
+		snap, ok := d.GetQuarterSnapshot(quarter)
+		if !ok {
+			continue
+		}
+		qi := quarter - 1
+		frozenQuarter[qi] = true
+		for _, sub := range snap.Subjects {
+			if q != "" && !strings.Contains(strings.ToLower(sub.Subject), q) {
+				continue
+			}
+			acc, exists := grouped[sub.Subject]
+			if !exists {
+				acc = &subjAcc{}
+				grouped[sub.Subject] = acc
+			}
+			acc.q[qi] = qAcc{
+				count:  sub.Count,
+				wSum:   sub.WeightedSum,
+				wTotal: sub.TotalWeight,
+			}
+			acc.frozen[qi] = true
+			acc.qGrade[qi] = sub.QuarterGrade
+			acc.qAvg[qi] = sub.Average
+		}
+	}
+
 	for _, g := range d.Grades {
 		if g.Draft && !includeDrafts {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
+		qi := g.Quarter - 1
+		if qi < 0 || qi > 3 || frozenQuarter[qi] {
 			continue
 		}
-		qi := g.Quarter - 1
-		if qi < 0 || qi > 3 {
+		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
 			continue
 		}
 		w100 := WeightHundredths(g.Weight)
@@ -592,36 +843,46 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		acc.q[qi].count++
 		acc.q[qi].wSum += g.Value * w100
 		acc.q[qi].wTotal += w100
-		acc.ySum += g.Value * w100
-		acc.yTotal += w100
 	}
 
 	rows := make([]AnnualSubjectRow, 0, len(grouped))
 	for subj, acc := range grouped {
 		row := AnnualSubjectRow{Subject: subj}
-		if acc.yTotal > 0 {
-			row.YearWeighted = float64(acc.ySum) / float64(acc.yTotal)
-		}
 		if note, ok := d.GetSubjectNote(subj); ok {
 			row.PersonalGoal = note.TargetGrade
 		}
 
 		qGradeSum := 0
+		ySum, yTotal := 0, 0
 		for i := range 4 {
 			qa := acc.q[i]
-			if qa.wTotal <= 0 {
+			if qa.wTotal <= 0 && !acc.frozen[i] {
 				continue
 			}
-			qGrade := QuarterGrade(qa.wSum, qa.wTotal, d.Settings)
+			var qGrade int
+			var qAvg float64
+			if acc.frozen[i] {
+				qGrade = acc.qGrade[i]
+				qAvg = acc.qAvg[i]
+			} else {
+				qGrade = QuarterGrade(qa.wSum, qa.wTotal, d.Settings)
+				qAvg = float64(qa.wSum) / float64(qa.wTotal)
+			}
 			row.Quarters[i] = QuarterCell{
 				Count:        qa.count,
 				WeightedSum:  qa.wSum,
 				TotalWeight:  qa.wTotal,
-				Average:      float64(qa.wSum) / float64(qa.wTotal),
+				Average:      qAvg,
 				QuarterGrade: qGrade,
+				Frozen:       acc.frozen[i],
 			}
 			qGradeSum += qGrade
 			row.QuartersCount++
+			ySum += qa.wSum
+			yTotal += qa.wTotal
+		}
+		if yTotal > 0 {
+			row.YearWeighted = float64(ySum) / float64(yTotal)
 		}
 		if row.QuartersCount > 0 {
 			row.AnnualAvg = float64(qGradeSum) / float64(row.QuartersCount)
@@ -728,7 +989,7 @@ func mondayOfWeek(t time.Time) time.Time {
 	return midnight.AddDate(0, 0, -(wd - 1))
 }
 
-// WeeklyAverages groups grades into Monday–Sunday buckets.
+// WeeklyAverages groups numeric grades into Monday–Sunday buckets.
 // Passing an empty subject computes the overall average trend across all subjects.
 func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int, includeDrafts bool) []WeeklyPoint {
 	type bucket struct {
@@ -793,14 +1054,20 @@ func (d *Diary) WeeklyAverages(quarter int, subject string, maxWeeks int, includ
 	return points
 }
 
-// StudyAnalytics computes today's and this week's focus minutes, consecutive-day streak, and per-subject breakdown.
+// StudyAnalytics computes today's and this week's focus minutes, consecutive-day streak,
+// per-subject breakdown, and per-linked-target breakdown.
 func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
+	type targetKey struct {
+		kind string
+		id   int
+	}
 	localNow := now.In(time.Local)
 	todayKey := localNow.Format("2006-01-02")
 	weekStart := mondayOfWeek(localNow)
 
 	summary := StudySummary{}
 	bySubj := make(map[string]*StudyStat)
+	byTarget := make(map[targetKey]*LinkedStudyStat)
 	activeDays := make(map[string]struct{})
 
 	for _, s := range d.StudySessions {
@@ -831,6 +1098,27 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 			st.Sessions++
 			st.Minutes += s.Minutes
 		}
+
+		if s.TargetKind != "" && s.TargetID > 0 {
+			tk := targetKey{kind: s.TargetKind, id: s.TargetID}
+			lt, ok := byTarget[tk]
+			if !ok {
+				byTarget[tk] = &LinkedStudyStat{
+					TargetKind:  s.TargetKind,
+					TargetID:    s.TargetID,
+					Subject:     subj,
+					TargetTitle: s.TargetTitle,
+					Sessions:    1,
+					Minutes:     s.Minutes,
+				}
+			} else {
+				lt.Sessions++
+				lt.Minutes += s.Minutes
+				if lt.TargetTitle == "" && s.TargetTitle != "" {
+					lt.TargetTitle = s.TargetTitle
+				}
+			}
+		}
 	}
 
 	cursor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
@@ -855,6 +1143,19 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 		}
 		return cmp.Compare(a.Subject, b.Subject)
 	})
+
+	if len(byTarget) > 0 {
+		summary.ByTarget = make([]LinkedStudyStat, 0, len(byTarget))
+		for _, lt := range byTarget {
+			summary.ByTarget = append(summary.ByTarget, *lt)
+		}
+		slices.SortFunc(summary.ByTarget, func(a, b LinkedStudyStat) int {
+			if c := cmp.Compare(b.Minutes, a.Minutes); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.TargetTitle, b.TargetTitle)
+		})
+	}
 	return summary
 }
 
@@ -864,6 +1165,7 @@ func (d *Diary) Dashboard(quarter int, now time.Time, includeDrafts bool) Dashbo
 	if dayIdx < 0 || dayIdx >= WeekdayCount {
 		dayIdx = -1
 	}
+	weekParity := CurrentWeekParity(now)
 
 	wSum, wTotal := d.OverallWeightedTotals(quarter, includeDrafts)
 	avg := 0.0
@@ -874,16 +1176,20 @@ func (d *Diary) Dashboard(quarter int, now time.Time, includeDrafts bool) Dashbo
 	summary := DashboardSummary{
 		Now:           now,
 		DayIndex:      dayIdx,
+		WeekParity:    weekParity,
 		OverallSum:    wSum,
 		OverallWeight: wTotal,
 		OverallAvg:    avg,
+		ActiveRemarks: d.ActiveRemarkCount(quarter),
+		TotalRemarks:  d.RemarkCount(quarter),
 		DraftGrades:   d.DraftGradeCount(quarter),
 		Distribution:  d.GradeDistribution(quarter, includeDrafts),
+		SmartQueue:    d.SmartQueue(quarter, includeDrafts, now),
 		UpcomingExams: d.FilterExams("", true, now),
 		Study:         d.StudyAnalytics(now),
 	}
 	if dayIdx >= 0 {
-		summary.TodayLessons = d.LessonsForDay(dayIdx)
+		summary.TodayLessons = d.LessonsForDayWeek(dayIdx, weekParity)
 	}
 
 	for _, g := range d.Grades {

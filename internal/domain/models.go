@@ -10,12 +10,27 @@ import (
 )
 
 const (
-	WeekdayCount = 6 // Monday (0) through Saturday (5)
-	MinWeight    = 0.1
-	MaxWeight    = 10.0
+	// CurrentSchemaVersion identifies the v3.0.0 data layout (dedicated Remarks entity + WeightProfile).
+	CurrentSchemaVersion = 3
+
+	WeekdayCount   = 6 // Monday (0) through Saturday (5)
+	MinWeight      = 0.1
+	MaxWeight      = 10.0
+	TargetKindHW   = "hw"
+	TargetKindExam = "exam"
+
+	// Bi-weekly schedule parity constants.
+	WeekAll  = 0 // Every week
+	WeekOdd  = 1 // Odd ISO week (Numerator / Числитель)
+	WeekEven = 2 // Even ISO week (Denominator / Знаменатель)
+
+	// Calculator weight scale profiles.
+	WeightProfileSchool     = "school"
+	WeightProfileUniversity = "university"
+	WeightProfileFlat       = "flat"
 )
 
-// GradeSortMode determines the ordering of grades in the grades table.
+// GradeSortMode determines the ordering of entries in the grades table.
 type GradeSortMode int
 
 const (
@@ -24,6 +39,25 @@ const (
 	SortByValueDesc
 	SortByWeightDesc
 )
+
+// NormalizeWeekParity ensures week parity is one of WeekAll (0), WeekOdd (1), or WeekEven (2).
+func NormalizeWeekParity(p int) int {
+	switch p {
+	case WeekOdd, WeekEven:
+		return p
+	default:
+		return WeekAll
+	}
+}
+
+// CurrentWeekParity returns WeekOdd for odd ISO calendar weeks and WeekEven for even ISO weeks.
+func CurrentWeekParity(t time.Time) int {
+	_, isoWeek := t.In(time.Local).ISOWeek()
+	if isoWeek%2 == 1 {
+		return WeekOdd
+	}
+	return WeekEven
+}
 
 // NormalizeWeight clamps invalid weights to 1.0 and rounds to two decimal places.
 func NormalizeWeight(w float64) float64 {
@@ -43,24 +77,67 @@ func FormatWeight(w float64) string {
 	return strconv.FormatFloat(NormalizeWeight(w), 'f', -1, 64)
 }
 
-// Settings stores user-configurable preferences and rounding thresholds.
-type Settings struct {
-	Language   string  `json:"language"`    // "en" (default) or "ru"
-	Theme      string  `json:"theme"`       // "auto", "light", "dark"
-	Threshold3 float64 `json:"threshold_3"` // default 2.50
-	Threshold4 float64 `json:"threshold_4"` // default 3.50
-	Threshold5 float64 `json:"threshold_5"` // default 4.50
+// NextWeightProfile cycles through School -> University -> Flat weight preset scales.
+func NextWeightProfile(cur string) string {
+	switch strings.ToLower(strings.TrimSpace(cur)) {
+	case WeightProfileSchool:
+		return WeightProfileUniversity
+	case WeightProfileUniversity:
+		return WeightProfileFlat
+	default:
+		return WeightProfileSchool
+	}
 }
 
-// DefaultSettings returns default application settings (English UI, standard 0.5 thresholds).
+func boolPtr(v bool) *bool { return &v }
+
+// Settings stores user-configurable preferences, rounding thresholds, weight scale, and OS alerts.
+type Settings struct {
+	Language      string  `json:"language"`                 // "en" (default) or "ru"
+	Theme         string  `json:"theme"`                    // "auto", "light", "dark"
+	WeightProfile string  `json:"weight_profile,omitempty"` // "school", "university", "flat"
+	Threshold3    float64 `json:"threshold_3"`              // default 2.50
+	Threshold4    float64 `json:"threshold_4"`              // default 3.50
+	Threshold5    float64 `json:"threshold_5"`              // default 4.50
+	Notifications *bool   `json:"notifications,omitempty"`  // nil/true = OS alerts enabled
+}
+
+// DefaultSettings returns default application settings (English UI, standard 0.5 thresholds, alerts ON).
 func DefaultSettings() Settings {
 	return Settings{
-		Language:   "en",
-		Theme:      "auto",
-		Threshold3: 2.50,
-		Threshold4: 3.50,
-		Threshold5: 4.50,
+		Language:      "en",
+		Theme:         "auto",
+		WeightProfile: WeightProfileSchool,
+		Threshold3:    2.50,
+		Threshold4:    3.50,
+		Threshold5:    4.50,
+		Notifications: boolPtr(true),
 	}
+}
+
+// WeightPresets returns the active weight scale values for the calculator and scenarios solver.
+func (s Settings) WeightPresets() []float64 {
+	switch s.WeightProfile {
+	case WeightProfileUniversity:
+		return []float64{1.0, 2.0, 3.0, 4.0, 5.0}
+	case WeightProfileFlat:
+		return []float64{1.0}
+	default:
+		return []float64{0.5, 1.0, 1.5, 2.0, 3.0}
+	}
+}
+
+// NotificationsEnabled reports whether OS-level Pomodoro notifications are active.
+func (s Settings) NotificationsEnabled() bool {
+	if s.Notifications == nil {
+		return true
+	}
+	return *s.Notifications
+}
+
+// SetNotifications updates the OS notification preference.
+func (s *Settings) SetNotifications(enabled bool) {
+	s.Notifications = boolPtr(enabled)
 }
 
 // DefaultQuarter infers the academic quarter (1..4) from a calendar date.
@@ -104,7 +181,7 @@ func (s Settings) ThresholdHundredths(target int) int {
 	}
 }
 
-// Normalize enforces valid theme, language, and strictly increasing threshold invariants.
+// Normalize enforces valid theme, language, weight profile, notifications, and threshold invariants.
 func (s *Settings) Normalize() {
 	switch strings.ToLower(strings.TrimSpace(s.Language)) {
 	case "ru":
@@ -119,23 +196,90 @@ func (s *Settings) Normalize() {
 		s.Theme = "auto"
 	}
 
+	switch strings.ToLower(strings.TrimSpace(s.WeightProfile)) {
+	case WeightProfileUniversity:
+		s.WeightProfile = WeightProfileUniversity
+	case WeightProfileFlat:
+		s.WeightProfile = WeightProfileFlat
+	default:
+		s.WeightProfile = WeightProfileSchool
+	}
+
 	if !(s.Threshold3 > 1.0 && s.Threshold3 < s.Threshold4 && s.Threshold4 < s.Threshold5 && s.Threshold5 <= 5.0) {
 		s.Threshold3 = 2.50
 		s.Threshold4 = 3.50
 		s.Threshold5 = 4.50
 	}
+
+	if s.Notifications == nil {
+		s.Notifications = boolPtr(true)
+	}
 }
 
-// Grade represents a single weighted academic mark (official or draft/forecast).
+// Grade represents a single numeric weighted academic mark (official or draft/forecast).
+// LegacyIsRemark is populated only when loading pre-v3.0 JSON files and auto-migrated into Diary.Remarks.
 type Grade struct {
-	ID      int       `json:"id"`
-	Subject string    `json:"subject"`
-	Value   int       `json:"value"`   // 1..5
-	Weight  float64   `json:"weight"`  // 0.1..10.0 (e.g. 0.5, 1, 1.5, 2, 3)
-	Quarter int       `json:"quarter"` // 1..4
-	Comment string    `json:"comment,omitempty"`
-	Draft   bool      `json:"draft,omitempty"` // true = forecast/draft excluded from official stats by default
-	Date    time.Time `json:"date"`
+	ID             int       `json:"id"`
+	Subject        string    `json:"subject"`
+	Value          int       `json:"value"`   // 1..5
+	Weight         float64   `json:"weight"`  // 0.1..10.0
+	Quarter        int       `json:"quarter"` // 1..4
+	Comment        string    `json:"comment,omitempty"`
+	Draft          bool      `json:"draft,omitempty"`     // true = forecast/draft excluded from official stats
+	LegacyIsRemark bool      `json:"is_remark,omitempty"` // v2.9 migration shim; cleared on Normalize
+	Date           time.Time `json:"date"`
+}
+
+// Remark represents a teacher remark (!) stored separately from numeric grades so it never affects averages.
+type Remark struct {
+	ID       int       `json:"id"`
+	Subject  string    `json:"subject"`
+	Quarter  int       `json:"quarter"` // 1..4
+	Text     string    `json:"text"`
+	Resolved bool      `json:"resolved,omitempty"`
+	Date     time.Time `json:"date"`
+}
+
+// GradeListEntry is a unified display item for the Grades tab (either a numeric Grade or a Remark !).
+type GradeListEntry struct {
+	IsRemark bool
+	Grade    Grade
+	Remark   Remark
+}
+
+func (e GradeListEntry) ID() int {
+	if e.IsRemark {
+		return e.Remark.ID
+	}
+	return e.Grade.ID
+}
+
+func (e GradeListEntry) Subject() string {
+	if e.IsRemark {
+		return e.Remark.Subject
+	}
+	return e.Grade.Subject
+}
+
+func (e GradeListEntry) Quarter() int {
+	if e.IsRemark {
+		return e.Remark.Quarter
+	}
+	return e.Grade.Quarter
+}
+
+func (e GradeListEntry) Date() time.Time {
+	if e.IsRemark {
+		return e.Remark.Date
+	}
+	return e.Grade.Date
+}
+
+func (e GradeListEntry) Comment() string {
+	if e.IsRemark {
+		return e.Remark.Text
+	}
+	return e.Grade.Comment
 }
 
 // Homework represents an assignment with a due date and optional priority flag.
@@ -162,13 +306,14 @@ type Exam struct {
 	Created  time.Time `json:"created"`
 }
 
-// Lesson represents a recurring weekly class slot.
+// Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).
 type Lesson struct {
-	ID        int    `json:"id"`
-	Day       int    `json:"day"`        // 0=Mon .. 5=Sat
-	StartTime string `json:"start_time"` // HH:MM
-	Subject   string `json:"subject"`
-	Room      string `json:"room,omitempty"`
+	ID         int    `json:"id"`
+	Day        int    `json:"day"`        // 0=Mon .. 5=Sat
+	StartTime  string `json:"start_time"` // HH:MM
+	Subject    string `json:"subject"`
+	Room       string `json:"room,omitempty"`
+	WeekParity int    `json:"week_parity,omitempty"` // 0=all, 1=odd, 2=even
 }
 
 // SubjectNote stores teacher info, personal target grade (0 or 3..5), and notes for a subject.
@@ -180,35 +325,60 @@ type SubjectNote struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// StudySession records a completed Pomodoro or manual study block.
+// StudySession records a completed Pomodoro or manual study block, optionally linked to a HW or Exam.
 type StudySession struct {
 	ID          int       `json:"id"`
 	Subject     string    `json:"subject"`
 	Minutes     int       `json:"minutes"`
 	Notes       string    `json:"notes,omitempty"`
+	TargetKind  string    `json:"target_kind,omitempty"`  // "", "hw", or "exam"
+	TargetID    int       `json:"target_id,omitempty"`    // Homework.ID or Exam.ID
+	TargetTitle string    `json:"target_title,omitempty"` // Snapshot of task/exam title
 	CompletedAt time.Time `json:"completed_at"`
 }
 
-// Diary is the root aggregate holding all user records and settings.
+// QuarterSnapshotSubject stores frozen per-subject stats captured at the end of a quarter.
+type QuarterSnapshotSubject struct {
+	Subject      string  `json:"subject"`
+	Count        int     `json:"count"`
+	WeightedSum  int     `json:"weighted_sum_100"`
+	TotalWeight  int     `json:"total_weight_100"`
+	Average      float64 `json:"average"`
+	QuarterGrade int     `json:"quarter_grade"`
+}
+
+// QuarterSnapshot archives a closed quarter so retroactive edits do not alter historical results.
+type QuarterSnapshot struct {
+	Quarter    int                      `json:"quarter"` // 1..4
+	FrozenAt   time.Time                `json:"frozen_at"`
+	OverallAvg float64                  `json:"overall_avg"`
+	Subjects   []QuarterSnapshotSubject `json:"subjects"`
+}
+
+// Diary is the root aggregate holding all user records, remarks, snapshots, and settings.
 type Diary struct {
-	Owner         string         `json:"owner"`
-	Settings      Settings       `json:"settings"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	NextGradeID   int            `json:"next_grade_id"`
-	NextHWID      int            `json:"next_hw_id"`
-	NextLessonID  int            `json:"next_lesson_id"`
-	NextExamID    int            `json:"next_exam_id"`
-	NextSessionID int            `json:"next_session_id"`
-	Grades        []Grade        `json:"grades"`
-	Homeworks     []Homework     `json:"homeworks"`
-	Schedule      []Lesson       `json:"schedule"`
-	Exams         []Exam         `json:"exams"`
-	Notes         []SubjectNote  `json:"subject_notes,omitempty"`
-	StudySessions []StudySession `json:"study_sessions,omitempty"`
+	SchemaVersion    int               `json:"schema_version"`
+	Owner            string            `json:"owner"`
+	Settings         Settings          `json:"settings"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+	NextGradeID      int               `json:"next_grade_id"`
+	NextRemarkID     int               `json:"next_remark_id"`
+	NextHWID         int               `json:"next_hw_id"`
+	NextLessonID     int               `json:"next_lesson_id"`
+	NextExamID       int               `json:"next_exam_id"`
+	NextSessionID    int               `json:"next_session_id"`
+	Grades           []Grade           `json:"grades"`
+	Remarks          []Remark          `json:"remarks,omitempty"`
+	Homeworks        []Homework        `json:"homeworks"`
+	Schedule         []Lesson          `json:"schedule"`
+	Exams            []Exam            `json:"exams"`
+	Notes            []SubjectNote     `json:"subject_notes,omitempty"`
+	StudySessions    []StudySession    `json:"study_sessions,omitempty"`
+	QuarterSnapshots []QuarterSnapshot `json:"quarter_snapshots,omitempty"`
 }
 
 // NewDemoDiary creates a starter dataset localized to lang ("en" default or "ru"),
-// including fractional weights, a forecast draft grade, and >30d history for drift analytics.
+// including fractional weights, a forecast draft grade, a remark (!), bi-weekly lessons, and linked sessions.
 func NewDemoDiary(lang string) *Diary {
 	now := time.Now()
 	q := DefaultQuarter(now)
@@ -219,12 +389,14 @@ func NewDemoDiary(lang string) *Diary {
 
 	if cfg.Language == "ru" {
 		return &Diary{
+			SchemaVersion: CurrentSchemaVersion,
 			Owner:         "Ученик",
 			Settings:      cfg,
 			UpdatedAt:     now,
 			NextGradeID:   14,
+			NextRemarkID:  2,
 			NextHWID:      4,
-			NextLessonID:  13,
+			NextLessonID:  14,
 			NextExamID:    4,
 			NextSessionID: 15,
 			Grades: []Grade{
@@ -242,15 +414,19 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 12, Subject: "Русский язык", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Изложение", Date: now.AddDate(0, 0, -38)},
 				{ID: 13, Subject: "Русский язык", Value: 3, Weight: 2, Quarter: q, Comment: "Диктант", Date: now.AddDate(0, 0, -10)},
 			},
+			Remarks: []Remark{
+				{ID: 1, Subject: "Физика", Quarter: q, Text: "Забыл тетрадь для лабораторных работ, принести на следующий урок", Date: now.AddDate(0, 0, -2)},
+			},
 			Homeworks: []Homework{
 				{ID: 1, Subject: "Математика", Task: "Решить задачи №12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v2.6", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v3.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
-				{ID: 1, Day: 0, StartTime: "08:30", Subject: "Математика", Room: "304"},
-				{ID: 2, Day: 0, StartTime: "09:25", Subject: "Физика", Room: "212"},
-				{ID: 3, Day: 0, StartTime: "10:25", Subject: "Информатика", Room: "401"},
+				{ID: 1, Day: 0, StartTime: "08:30", Subject: "Математика", Room: "304", WeekParity: WeekAll},
+				{ID: 2, Day: 0, StartTime: "09:25", Subject: "Физика", Room: "212", WeekParity: WeekAll},
+				{ID: 3, Day: 0, StartTime: "10:25", Subject: "Информатика", Room: "401", WeekParity: WeekOdd},
+				{ID: 13, Day: 0, StartTime: "10:25", Subject: "Физика (практикум)", Room: "214", WeekParity: WeekEven},
 				{ID: 4, Day: 1, StartTime: "08:30", Subject: "Русский язык", Room: "108"},
 				{ID: 5, Day: 1, StartTime: "09:25", Subject: "Математика", Room: "304"},
 				{ID: 6, Day: 2, StartTime: "08:30", Subject: "Физика", Room: "212"},
@@ -282,20 +458,22 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 9, Subject: "Информатика", Minutes: 130, Notes: "Разбор олимпиадных задач", CompletedAt: now.AddDate(0, 0, -9)},
 				{ID: 10, Subject: "Математика", Minutes: 50, Notes: "Уравнения", CompletedAt: now.AddDate(0, 0, -5)},
 				{ID: 11, Subject: "Физика", Minutes: 25, Notes: "Задачи", CompletedAt: now.AddDate(0, 0, -2)},
-				{ID: 12, Subject: "Математика", Minutes: 65, Notes: "Тригонометрия", CompletedAt: now.AddDate(0, 0, -1)},
-				{ID: 13, Subject: "Информатика", Minutes: 50, Notes: "Алгоритмы на графах", CompletedAt: now.Add(-2 * time.Hour)},
-				{ID: 14, Subject: "Физика", Minutes: 25, Notes: "Задачи на импульс", CompletedAt: now.Add(-30 * time.Minute)},
+				{ID: 12, Subject: "Математика", Minutes: 65, Notes: "Тригонометрия", TargetKind: TargetKindExam, TargetID: 1, TargetTitle: "Тригонометрические уравнения", CompletedAt: now.AddDate(0, 0, -1)},
+				{ID: 13, Subject: "Информатика", Minutes: 50, Notes: "Алгоритмы на графах", TargetKind: TargetKindExam, TargetID: 3, TargetTitle: "Итоговая работа за четверть", CompletedAt: now.Add(-2 * time.Hour)},
+				{ID: 14, Subject: "Математика", Minutes: 25, Notes: "Номера 12–15", TargetKind: TargetKindHW, TargetID: 1, TargetTitle: "Решить задачи №12–18", CompletedAt: now.Add(-30 * time.Minute)},
 			},
 		}
 	}
 
 	return &Diary{
+		SchemaVersion: CurrentSchemaVersion,
 		Owner:         "Student",
 		Settings:      cfg,
 		UpdatedAt:     now,
 		NextGradeID:   14,
+		NextRemarkID:  2,
 		NextHWID:      4,
-		NextLessonID:  13,
+		NextLessonID:  14,
 		NextExamID:    4,
 		NextSessionID: 15,
 		Grades: []Grade{
@@ -313,15 +491,19 @@ func NewDemoDiary(lang string) *Diary {
 			{ID: 12, Subject: "Literature", Value: 5, Weight: 1, Quarter: prevQ, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
 			{ID: 13, Subject: "Literature", Value: 3, Weight: 2, Quarter: q, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
 		},
+		Remarks: []Remark{
+			{ID: 1, Subject: "Physics", Quarter: q, Text: "Forgot lab notebook — bring signed copy to the next class", Date: now.AddDate(0, 0, -2)},
+		},
 		Homeworks: []Homework{
 			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Created: now},
-			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v2.6 analytics", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v3.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 		},
 		Schedule: []Lesson{
-			{ID: 1, Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304"},
-			{ID: 2, Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212"},
-			{ID: 3, Day: 0, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
+			{ID: 1, Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304", WeekParity: WeekAll},
+			{ID: 2, Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212", WeekParity: WeekAll},
+			{ID: 3, Day: 0, StartTime: "10:25", Subject: "Computer Science", Room: "401", WeekParity: WeekOdd},
+			{ID: 13, Day: 0, StartTime: "10:25", Subject: "Physics Lab", Room: "214", WeekParity: WeekEven},
 			{ID: 4, Day: 1, StartTime: "08:30", Subject: "Literature", Room: "108"},
 			{ID: 5, Day: 1, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
 			{ID: 6, Day: 2, StartTime: "08:30", Subject: "Physics", Room: "212"},
@@ -353,9 +535,9 @@ func NewDemoDiary(lang string) *Diary {
 			{ID: 9, Subject: "Computer Science", Minutes: 130, Notes: "Contest problem set", CompletedAt: now.AddDate(0, 0, -9)},
 			{ID: 10, Subject: "Mathematics", Minutes: 50, Notes: "Equations", CompletedAt: now.AddDate(0, 0, -5)},
 			{ID: 11, Subject: "Physics", Minutes: 25, Notes: "Problem set", CompletedAt: now.AddDate(0, 0, -2)},
-			{ID: 12, Subject: "Mathematics", Minutes: 65, Notes: "Trigonometry identities", CompletedAt: now.AddDate(0, 0, -1)},
-			{ID: 13, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", CompletedAt: now.Add(-2 * time.Hour)},
-			{ID: 14, Subject: "Physics", Minutes: 25, Notes: "Momentum problems", CompletedAt: now.Add(-30 * time.Minute)},
+			{ID: 12, Subject: "Mathematics", Minutes: 65, Notes: "Trigonometry identities", TargetKind: TargetKindExam, TargetID: 1, TargetTitle: "Trigonometric equations", CompletedAt: now.AddDate(0, 0, -1)},
+			{ID: 13, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", TargetKind: TargetKindExam, TargetID: 3, TargetTitle: "Quarter final exam", CompletedAt: now.Add(-2 * time.Hour)},
+			{ID: 14, Subject: "Mathematics", Minutes: 25, Notes: "Problems 12–15", TargetKind: TargetKindHW, TargetID: 1, TargetTitle: "Solve problems #12–18", CompletedAt: now.Add(-30 * time.Minute)},
 		},
 	}
 }
@@ -366,17 +548,27 @@ func (d *Diary) Clone() *Diary {
 		return nil
 	}
 	cp := *d
+	cp.Settings.Notifications = boolPtr(d.Settings.NotificationsEnabled())
 	cp.Grades = slices.Clone(d.Grades)
+	cp.Remarks = slices.Clone(d.Remarks)
 	cp.Homeworks = slices.Clone(d.Homeworks)
 	cp.Schedule = slices.Clone(d.Schedule)
 	cp.Exams = slices.Clone(d.Exams)
 	cp.Notes = slices.Clone(d.Notes)
 	cp.StudySessions = slices.Clone(d.StudySessions)
+	if len(d.QuarterSnapshots) > 0 {
+		cp.QuarterSnapshots = make([]QuarterSnapshot, len(d.QuarterSnapshots))
+		for i, snap := range d.QuarterSnapshots {
+			snap.Subjects = slices.Clone(snap.Subjects)
+			cp.QuarterSnapshots[i] = snap
+		}
+	}
 	return &cp
 }
 
-// Normalize repairs missing defaults, trims subject names, normalizes weights, and fixes ID counters.
+// Normalize upgrades pre-v3.0 legacy remarks, repairs defaults, trims names, and fixes ID counters.
 func (d *Diary) Normalize() {
+	d.SchemaVersion = CurrentSchemaVersion
 	d.Settings.Normalize()
 	if strings.TrimSpace(d.Owner) == "" {
 		if d.Settings.Language == "ru" {
@@ -389,19 +581,76 @@ func (d *Diary) Normalize() {
 	if d.NextGradeID <= 0 {
 		d.NextGradeID = 1
 	}
-	for i := range d.Grades {
-		d.Grades[i].Subject = strings.TrimSpace(d.Grades[i].Subject)
-		d.Grades[i].Weight = NormalizeWeight(d.Grades[i].Weight)
-		if d.Grades[i].Quarter < 1 || d.Grades[i].Quarter > 4 {
-			d.Grades[i].Quarter = 1
-		}
-		if d.Grades[i].Date.IsZero() {
-			d.Grades[i].Date = time.Now()
-		}
-		if d.Grades[i].ID >= d.NextGradeID {
-			d.NextGradeID = d.Grades[i].ID + 1
+	if d.NextRemarkID <= 0 {
+		d.NextRemarkID = 1
+	}
+	for _, r := range d.Remarks {
+		if r.ID >= d.NextRemarkID {
+			d.NextRemarkID = r.ID + 1
 		}
 	}
+
+	// Migrate legacy v2.9 remarks stored inside Grades into dedicated Diary.Remarks.
+	cleanGrades := make([]Grade, 0, len(d.Grades))
+	for _, g := range d.Grades {
+		g.Subject = strings.TrimSpace(g.Subject)
+		g.Comment = strings.TrimSpace(g.Comment)
+		if g.Quarter < 1 || g.Quarter > 4 {
+			g.Quarter = 1
+		}
+		if g.Date.IsZero() {
+			g.Date = time.Now()
+		}
+		if g.LegacyIsRemark || g.Value == 0 {
+			d.Remarks = append(d.Remarks, Remark{
+				ID:      d.NextRemarkID,
+				Subject: g.Subject,
+				Quarter: g.Quarter,
+				Text:    g.Comment,
+				Date:    g.Date,
+			})
+			d.NextRemarkID++
+			continue
+		}
+		g.LegacyIsRemark = false
+		g.Weight = NormalizeWeight(g.Weight)
+		if g.Value < 1 {
+			g.Value = 1
+		} else if g.Value > 5 {
+			g.Value = 5
+		}
+		if g.ID <= 0 {
+			g.ID = d.NextGradeID
+			d.NextGradeID++
+		} else if g.ID >= d.NextGradeID {
+			d.NextGradeID = g.ID + 1
+		}
+		cleanGrades = append(cleanGrades, g)
+	}
+	d.Grades = cleanGrades
+
+	cleanRemarks := make([]Remark, 0, len(d.Remarks))
+	for _, r := range d.Remarks {
+		r.Subject = strings.TrimSpace(r.Subject)
+		r.Text = strings.TrimSpace(r.Text)
+		if r.Subject == "" && r.Text == "" {
+			continue
+		}
+		if r.Quarter < 1 || r.Quarter > 4 {
+			r.Quarter = 1
+		}
+		if r.Date.IsZero() {
+			r.Date = time.Now()
+		}
+		if r.ID <= 0 {
+			r.ID = d.NextRemarkID
+			d.NextRemarkID++
+		} else if r.ID >= d.NextRemarkID {
+			d.NextRemarkID = r.ID + 1
+		}
+		cleanRemarks = append(cleanRemarks, r)
+	}
+	d.Remarks = cleanRemarks
 
 	if d.NextHWID <= 0 {
 		d.NextHWID = 1
@@ -418,6 +667,7 @@ func (d *Diary) Normalize() {
 	}
 	for i := range d.Schedule {
 		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
+		d.Schedule[i].WeekParity = NormalizeWeekParity(d.Schedule[i].WeekParity)
 		if d.Schedule[i].Day < 0 || d.Schedule[i].Day >= WeekdayCount {
 			d.Schedule[i].Day = 0
 		}
@@ -451,6 +701,17 @@ func (d *Diary) Normalize() {
 			continue
 		}
 		s.Subject = strings.TrimSpace(s.Subject)
+		s.TargetTitle = strings.TrimSpace(s.TargetTitle)
+		switch strings.ToLower(strings.TrimSpace(s.TargetKind)) {
+		case TargetKindHW:
+			s.TargetKind = TargetKindHW
+		case TargetKindExam:
+			s.TargetKind = TargetKindExam
+		default:
+			s.TargetKind = ""
+			s.TargetID = 0
+			s.TargetTitle = ""
+		}
 		if s.CompletedAt.IsZero() {
 			s.CompletedAt = time.Now()
 		}
@@ -490,6 +751,31 @@ func (d *Diary) Normalize() {
 	} else {
 		d.Notes = nil
 	}
+
+	seenSnaps := make(map[int]QuarterSnapshot, len(d.QuarterSnapshots))
+	for _, snap := range d.QuarterSnapshots {
+		if snap.Quarter < 1 || snap.Quarter > 4 {
+			continue
+		}
+		if snap.FrozenAt.IsZero() {
+			snap.FrozenAt = time.Now()
+		}
+		slices.SortFunc(snap.Subjects, func(a, b QuarterSnapshotSubject) int {
+			return cmp.Compare(a.Subject, b.Subject)
+		})
+		seenSnaps[snap.Quarter] = snap
+	}
+	if len(seenSnaps) > 0 {
+		d.QuarterSnapshots = make([]QuarterSnapshot, 0, len(seenSnaps))
+		for _, snap := range seenSnaps {
+			d.QuarterSnapshots = append(d.QuarterSnapshots, snap)
+		}
+		slices.SortFunc(d.QuarterSnapshots, func(a, b QuarterSnapshot) int {
+			return cmp.Compare(a.Quarter, b.Quarter)
+		})
+	} else {
+		d.QuarterSnapshots = nil
+	}
 }
 
 // UniqueSubjects returns a sorted list of all distinct subject names across all sections.
@@ -503,6 +789,9 @@ func (d *Diary) UniqueSubjects() []string {
 	}
 	for _, g := range d.Grades {
 		add(g.Subject)
+	}
+	for _, r := range d.Remarks {
+		add(r.Subject)
 	}
 	for _, h := range d.Homeworks {
 		add(h.Subject)
@@ -518,6 +807,11 @@ func (d *Diary) UniqueSubjects() []string {
 	}
 	for _, s := range d.StudySessions {
 		add(s.Subject)
+	}
+	for _, snap := range d.QuarterSnapshots {
+		for _, sub := range snap.Subjects {
+			add(sub.Subject)
+		}
 	}
 	res := make([]string, 0, len(seen))
 	for s := range seen {
@@ -542,7 +836,87 @@ func (d *Diary) DraftGradeCount(quarter int) int {
 	return count
 }
 
-// RenameSubject renames a subject across grades, homework, exams, schedule, notes, and focus sessions.
+// RemarkCount returns the total number of teacher remarks (!) in the given quarter (0 = all).
+func (d *Diary) RemarkCount(quarter int) int {
+	count := 0
+	for _, r := range d.Remarks {
+		if quarter > 0 && r.Quarter != quarter {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// ActiveRemarkCount returns the number of unresolved teacher remarks (!) in the given quarter (0 = all).
+func (d *Diary) ActiveRemarkCount(quarter int) int {
+	count := 0
+	for _, r := range d.Remarks {
+		if r.Resolved {
+			continue
+		}
+		if quarter > 0 && r.Quarter != quarter {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// FilterRemarks returns remarks matching quarter and query: active (unresolved) first, then newest first.
+func (d *Diary) FilterRemarks(quarter int, query string) []Remark {
+	q := strings.ToLower(strings.TrimSpace(query))
+	res := make([]Remark, 0, len(d.Remarks))
+	for _, r := range d.Remarks {
+		if quarter > 0 && r.Quarter != quarter {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(r.Subject), q) &&
+			!strings.Contains(strings.ToLower(r.Text), q) {
+			continue
+		}
+		res = append(res, r)
+	}
+	slices.SortStableFunc(res, func(a, b Remark) int {
+		if a.Resolved != b.Resolved {
+			if !a.Resolved {
+				return -1
+			}
+			return 1
+		}
+		if c := b.Date.Compare(a.Date); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return res
+}
+
+// GetQuarterSnapshot retrieves the archived snapshot for quarter (1..4), if frozen.
+func (d *Diary) GetQuarterSnapshot(quarter int) (QuarterSnapshot, bool) {
+	for _, snap := range d.QuarterSnapshots {
+		if snap.Quarter == quarter {
+			return snap, true
+		}
+	}
+	return QuarterSnapshot{}, false
+}
+
+// UnfreezeQuarter deletes the archived snapshot for quarter (1..4), returning it to live computation.
+func (d *Diary) UnfreezeQuarter(quarter int) bool {
+	for i := range d.QuarterSnapshots {
+		if d.QuarterSnapshots[i].Quarter == quarter {
+			d.QuarterSnapshots = slices.Delete(d.QuarterSnapshots, i, i+1)
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// RenameSubject renames a subject across grades, remarks, homework, exams, schedule, notes, and focus sessions.
+// Archived QuarterSnapshots remain intentionally immutable.
 func (d *Diary) RenameSubject(oldName, newName string) int {
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
@@ -554,6 +928,12 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 	for i := range d.Grades {
 		if d.Grades[i].Subject == oldName {
 			d.Grades[i].Subject = newName
+			updated++
+		}
+	}
+	for i := range d.Remarks {
+		if d.Remarks[i].Subject == oldName {
+			d.Remarks[i].Subject = newName
 			updated++
 		}
 	}
@@ -687,13 +1067,24 @@ func (d *Diary) DeleteSubjectNote(subject string) bool {
 	return false
 }
 
-// AddStudySession logs a completed study/focus session.
+// AddStudySession logs a standalone study/focus session without a linked homework/exam target.
 func (d *Diary) AddStudySession(subject string, minutes int, notes string, completedAt time.Time) int {
+	return d.AddLinkedStudySession(subject, minutes, notes, completedAt, "", 0, "")
+}
+
+// AddLinkedStudySession logs a completed study/focus session optionally bound to a homework or exam.
+func (d *Diary) AddLinkedStudySession(subject string, minutes int, notes string, completedAt time.Time, targetKind string, targetID int, targetTitle string) int {
 	if d.NextSessionID <= 0 {
 		d.NextSessionID = 1
 	}
 	if completedAt.IsZero() {
 		completedAt = time.Now()
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	if targetKind != TargetKindHW && targetKind != TargetKindExam {
+		targetKind = ""
+		targetID = 0
+		targetTitle = ""
 	}
 	id := d.NextSessionID
 	d.StudySessions = append(d.StudySessions, StudySession{
@@ -701,11 +1092,52 @@ func (d *Diary) AddStudySession(subject string, minutes int, notes string, compl
 		Subject:     strings.TrimSpace(subject),
 		Minutes:     minutes,
 		Notes:       strings.TrimSpace(notes),
+		TargetKind:  targetKind,
+		TargetID:    targetID,
+		TargetTitle: strings.TrimSpace(targetTitle),
 		CompletedAt: completedAt,
 	})
 	d.NextSessionID++
 	d.UpdatedAt = time.Now()
 	return id
+}
+
+// StudyMinutesForTarget returns total focus minutes logged against a specific HW or Exam.
+func (d *Diary) StudyMinutesForTarget(kind string, id int) int {
+	if kind == "" || id <= 0 {
+		return 0
+	}
+	total := 0
+	for _, s := range d.StudySessions {
+		if s.TargetKind == kind && s.TargetID == id {
+			total += s.Minutes
+		}
+	}
+	return total
+}
+
+// StudySessionsOnDate returns sessions completed on dateStr (YYYY-MM-DD), optionally filtered by subject.
+func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
+	filterSubj := strings.TrimSpace(subject)
+	res := make([]StudySession, 0)
+	for _, s := range d.StudySessions {
+		if s.Minutes <= 0 {
+			continue
+		}
+		if filterSubj != "" && s.Subject != filterSubj {
+			continue
+		}
+		if s.CompletedAt.In(time.Local).Format("2006-01-02") == dateStr {
+			res = append(res, s)
+		}
+	}
+	slices.SortStableFunc(res, func(a, b StudySession) int {
+		if c := b.CompletedAt.Compare(a.CompletedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return res
 }
 
 // DeleteStudySessionByID deletes a recorded study session by ID.
@@ -727,7 +1159,8 @@ func (d *Diary) RecentStudySessions(query string) []StudySession {
 	for _, s := range d.StudySessions {
 		if q != "" &&
 			!strings.Contains(strings.ToLower(s.Subject), q) &&
-			!strings.Contains(strings.ToLower(s.Notes), q) {
+			!strings.Contains(strings.ToLower(s.Notes), q) &&
+			!strings.Contains(strings.ToLower(s.TargetTitle), q) {
 			continue
 		}
 		res = append(res, s)
@@ -758,7 +1191,7 @@ func (d *Diary) AddGrade(subject string, value int, weight float64, quarter int,
 		Value:   value,
 		Weight:  NormalizeWeight(weight),
 		Quarter: quarter,
-		Comment: comment,
+		Comment: strings.TrimSpace(comment),
 		Draft:   draft,
 		Date:    date,
 	})
@@ -774,7 +1207,7 @@ func (d *Diary) UpdateGradeByID(id int, subject string, value int, weight float6
 			d.Grades[i].Value = value
 			d.Grades[i].Weight = NormalizeWeight(weight)
 			d.Grades[i].Quarter = quarter
-			d.Grades[i].Comment = comment
+			d.Grades[i].Comment = strings.TrimSpace(comment)
 			d.Grades[i].Draft = draft
 			if !date.IsZero() {
 				d.Grades[i].Date = date
@@ -786,7 +1219,7 @@ func (d *Diary) UpdateGradeByID(id int, subject string, value int, weight float6
 	return false
 }
 
-// ToggleGradeDraftByID flips a grade between official and draft/forecast status.
+// ToggleGradeDraftByID flips a numeric grade between official and draft/forecast status.
 func (d *Diary) ToggleGradeDraftByID(id int) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
@@ -802,6 +1235,70 @@ func (d *Diary) DeleteGradeByID(id int) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades = slices.Delete(d.Grades, i, i+1)
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// AddRemark appends a standalone teacher remark (!) that never enters grade average math.
+func (d *Diary) AddRemark(subject string, quarter int, text string, date time.Time) int {
+	if d.NextRemarkID <= 0 {
+		d.NextRemarkID = 1
+	}
+	if date.IsZero() {
+		date = time.Now()
+	}
+	if quarter < 1 || quarter > 4 {
+		quarter = DefaultQuarter(date)
+	}
+	id := d.NextRemarkID
+	d.Remarks = append(d.Remarks, Remark{
+		ID:      id,
+		Subject: strings.TrimSpace(subject),
+		Quarter: quarter,
+		Text:    strings.TrimSpace(text),
+		Date:    date,
+	})
+	d.NextRemarkID++
+	d.UpdatedAt = time.Now()
+	return id
+}
+
+func (d *Diary) UpdateRemarkByID(id int, subject string, quarter int, text string, date time.Time, resolved bool) bool {
+	for i := range d.Remarks {
+		if d.Remarks[i].ID == id {
+			d.Remarks[i].Subject = strings.TrimSpace(subject)
+			d.Remarks[i].Quarter = quarter
+			d.Remarks[i].Text = strings.TrimSpace(text)
+			d.Remarks[i].Resolved = resolved
+			if !date.IsZero() {
+				d.Remarks[i].Date = date
+			}
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+// ToggleRemarkResolvedByID flips a remark's resolved state.
+func (d *Diary) ToggleRemarkResolvedByID(id int) bool {
+	for i := range d.Remarks {
+		if d.Remarks[i].ID == id {
+			d.Remarks[i].Resolved = !d.Remarks[i].Resolved
+			d.UpdatedAt = time.Now()
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Diary) DeleteRemarkByID(id int) bool {
+	for i := range d.Remarks {
+		if d.Remarks[i].ID == id {
+			d.Remarks = slices.Delete(d.Remarks, i, i+1)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -993,29 +1490,31 @@ func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
 	return res
 }
 
-func (d *Diary) AddLesson(day int, startTime, subject, room string) int {
+func (d *Diary) AddLesson(day int, startTime, subject, room string, weekParity int) int {
 	if d.NextLessonID <= 0 {
 		d.NextLessonID = 1
 	}
 	id := d.NextLessonID
 	d.Schedule = append(d.Schedule, Lesson{
-		ID:        id,
-		Day:       day,
-		StartTime: startTime,
-		Subject:   strings.TrimSpace(subject),
-		Room:      room,
+		ID:         id,
+		Day:        day,
+		StartTime:  startTime,
+		Subject:    strings.TrimSpace(subject),
+		Room:       room,
+		WeekParity: NormalizeWeekParity(weekParity),
 	})
 	d.NextLessonID++
 	d.UpdatedAt = time.Now()
 	return id
 }
 
-func (d *Diary) UpdateLessonByID(id int, startTime, subject, room string) bool {
+func (d *Diary) UpdateLessonByID(id int, startTime, subject, room string, weekParity int) bool {
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
 			d.Schedule[i].StartTime = startTime
 			d.Schedule[i].Subject = strings.TrimSpace(subject)
 			d.Schedule[i].Room = room
+			d.Schedule[i].WeekParity = NormalizeWeekParity(weekParity)
 			d.UpdatedAt = time.Now()
 			return true
 		}
@@ -1034,15 +1533,30 @@ func (d *Diary) DeleteLessonByID(id int) bool {
 	return false
 }
 
+// LessonsForDay returns all lessons on a weekday across all week parities.
 func (d *Diary) LessonsForDay(day int) []Lesson {
+	return d.LessonsForDayWeek(day, WeekAll)
+}
+
+// LessonsForDayWeek returns lessons for a weekday matching weekParity:
+// WeekAll returns all lessons; WeekOdd/WeekEven return every-week (0) + matching parity lessons.
+func (d *Diary) LessonsForDayWeek(day, weekParity int) []Lesson {
+	weekParity = NormalizeWeekParity(weekParity)
 	res := make([]Lesson, 0)
 	for _, l := range d.Schedule {
-		if l.Day == day {
-			res = append(res, l)
+		if l.Day != day {
+			continue
 		}
+		if weekParity != WeekAll && l.WeekParity != WeekAll && l.WeekParity != weekParity {
+			continue
+		}
+		res = append(res, l)
 	}
 	slices.SortFunc(res, func(a, b Lesson) int {
 		if c := cmp.Compare(a.StartTime, b.StartTime); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.WeekParity, b.WeekParity); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.ID, b.ID)
@@ -1050,6 +1564,7 @@ func (d *Diary) LessonsForDay(day int) []Lesson {
 	return res
 }
 
+// FilterGrades returns numeric grades filtered by quarter and query, ordered by sortMode.
 func (d *Diary) FilterGrades(quarter int, query string, sortMode GradeSortMode) []Grade {
 	q := strings.ToLower(strings.TrimSpace(query))
 	res := make([]Grade, 0, len(d.Grades))
@@ -1087,6 +1602,70 @@ func (d *Diary) FilterGrades(quarter int, query string, sortMode GradeSortMode) 
 				return c
 			}
 			return cmp.Compare(b.ID, a.ID)
+		}
+	})
+	return res
+}
+
+// FilterGradesAndRemarks merges numeric grades and remarks (!) into a unified sorted slice for the Grades tab.
+func (d *Diary) FilterGradesAndRemarks(quarter int, query string, sortMode GradeSortMode) []GradeListEntry {
+	grades := d.FilterGrades(quarter, query, sortMode)
+	remarks := d.FilterRemarks(quarter, query)
+
+	res := make([]GradeListEntry, 0, len(grades)+len(remarks))
+	for _, g := range grades {
+		res = append(res, GradeListEntry{IsRemark: false, Grade: g})
+	}
+	for _, r := range remarks {
+		res = append(res, GradeListEntry{IsRemark: true, Remark: r})
+	}
+
+	slices.SortStableFunc(res, func(a, b GradeListEntry) int {
+		switch sortMode {
+		case SortBySubjectAsc:
+			if c := cmp.Compare(a.Subject(), b.Subject()); c != 0 {
+				return c
+			}
+			return b.Date().Compare(a.Date())
+		case SortByValueDesc:
+			if a.IsRemark != b.IsRemark {
+				if !a.IsRemark {
+					return -1
+				}
+				return 1
+			}
+			if !a.IsRemark {
+				if c := cmp.Compare(b.Grade.Value, a.Grade.Value); c != 0 {
+					return c
+				}
+				return cmp.Compare(b.Grade.Weight, a.Grade.Weight)
+			}
+			return b.Date().Compare(a.Date())
+		case SortByWeightDesc:
+			if a.IsRemark != b.IsRemark {
+				if !a.IsRemark {
+					return -1
+				}
+				return 1
+			}
+			if !a.IsRemark {
+				if c := cmp.Compare(b.Grade.Weight, a.Grade.Weight); c != 0 {
+					return c
+				}
+				return cmp.Compare(b.Grade.Value, a.Grade.Value)
+			}
+			return b.Date().Compare(a.Date())
+		default:
+			if c := b.Date().Compare(a.Date()); c != 0 {
+				return c
+			}
+			if a.IsRemark != b.IsRemark {
+				if a.IsRemark {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(b.ID(), a.ID())
 		}
 	})
 	return res

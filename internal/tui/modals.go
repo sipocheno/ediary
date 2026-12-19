@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -72,13 +71,15 @@ func (m Model) subjectSuggestion() string {
 
 func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	m.focusIndex = 0
+	m.editIsRemark = false
+	m.editRemarkResolved = false
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
-	val := newTextInput(m.tr.PhGrade, 1, w, dark)
+	val := newTextInput(m.tr.PhGrade, 12, w, dark)
 	weight := newTextInput(m.tr.PhWeight, 5, w, dark)
 	quarter := newTextInput(m.tr.PhQuarter, 1, w, dark)
 	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
-	comm := newTextInput(m.tr.PhComment, 80, w, dark)
+	comm := newTextInput(m.tr.PhComment, 140, w, dark)
 	draftIn := newTextInput(m.tr.PhDraft, 5, w, dark)
 
 	if existing != nil {
@@ -111,6 +112,30 @@ func (m Model) openGradeModal(existing *domain.Grade) (tea.Model, tea.Cmd) {
 	cmd := subj.Focus()
 	m.inputs = []textinput.Model{subj, val, weight, quarter, dateIn, comm, draftIn}
 	return m, cmd
+}
+
+// openRemarkModal opens the grade modal pre-filled with "!" to log a new standalone Remark.
+func (m Model) openRemarkModal() (tea.Model, tea.Cmd) {
+	updated, cmd := m.openGradeModal(nil)
+	res := updated.(Model)
+	res.inputs[1].SetValue("!")
+	return res, cmd
+}
+
+// openRemarkEditModal opens the grade modal bound to an existing Remark entity.
+func (m Model) openRemarkEditModal(existing *domain.Remark) (tea.Model, tea.Cmd) {
+	updated, cmd := m.openGradeModal(nil)
+	res := updated.(Model)
+	res.mode = modeEditGrade
+	res.editID = existing.ID
+	res.editIsRemark = true
+	res.editRemarkResolved = existing.Resolved
+	res.inputs[0].SetValue(existing.Subject)
+	res.inputs[1].SetValue("!")
+	res.inputs[3].SetValue(strconv.Itoa(existing.Quarter))
+	res.inputs[4].SetValue(existing.Date.Format("2006-01-02"))
+	res.inputs[5].SetValue(existing.Text)
+	return res, cmd
 }
 
 func (m Model) openHWModal(existing *domain.Homework) (tea.Model, tea.Cmd) {
@@ -181,6 +206,7 @@ func (m Model) openLessonModal(existing *domain.Lesson) (tea.Model, tea.Cmd) {
 	start := newTextInput(m.tr.PhStartTime, 5, w, dark)
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
 	room := newTextInput(m.tr.PhRoom, 15, w, dark)
+	parity := newTextInput(m.tr.PhWeekParity, 16, w, dark)
 
 	if existing != nil {
 		m.mode = modeEditLesson
@@ -188,14 +214,16 @@ func (m Model) openLessonModal(existing *domain.Lesson) (tea.Model, tea.Cmd) {
 		start.SetValue(existing.StartTime)
 		subj.SetValue(existing.Subject)
 		room.SetValue(existing.Room)
+		parity.SetValue(strconv.Itoa(existing.WeekParity))
 	} else {
 		m.mode = modeAddLesson
 		m.editID = 0
 		start.SetValue("08:30")
+		parity.SetValue(strconv.Itoa(m.scheduleWeek))
 	}
 
 	cmd := start.Focus()
-	m.inputs = []textinput.Model{start, subj, room}
+	m.inputs = []textinput.Model{start, subj, room, parity}
 	return m, cmd
 }
 
@@ -308,6 +336,10 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) isGradeModalRemark() bool {
+	return (m.mode == modeAddGrade || m.mode == modeEditGrade) && len(m.inputs) >= 6 && isRemarkInput(m.inputs[1].Value())
+}
+
 func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
@@ -335,25 +367,36 @@ func (m Model) updateModal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "tab", "down":
 		if len(m.inputs) > 1 {
-			m.inputs[m.focusIndex].Blur()
-			m.focusIndex = (m.focusIndex + 1) % len(m.inputs)
-			return m, m.inputs[m.focusIndex].Focus()
+			next := (m.focusIndex + 1) % len(m.inputs)
+			if m.isGradeModalRemark() && (next == 2 || next == 6) {
+				next = (next + 1) % len(m.inputs)
+			}
+			return m, m.focusField(next)
 		}
 		return m, nil
 
 	case "shift+tab", "up":
 		if len(m.inputs) > 1 {
-			m.inputs[m.focusIndex].Blur()
-			m.focusIndex = (m.focusIndex + len(m.inputs) - 1) % len(m.inputs)
-			return m, m.inputs[m.focusIndex].Focus()
+			prev := (m.focusIndex + len(m.inputs) - 1) % len(m.inputs)
+			if m.isGradeModalRemark() && (prev == 2 || prev == 6) {
+				prev = (prev + len(m.inputs) - 1) % len(m.inputs)
+			}
+			return m, m.focusField(prev)
 		}
 		return m, nil
 
 	case "enter":
+		// When entering a remark (!), auto-skip Weight (2) and submit immediately after Comment (5).
+		if m.isGradeModalRemark() {
+			if m.focusIndex == 1 {
+				return m, m.focusField(3)
+			}
+			if m.focusIndex >= 5 {
+				return m.submitModal()
+			}
+		}
 		if m.focusIndex < len(m.inputs)-1 {
-			m.inputs[m.focusIndex].Blur()
-			m.focusIndex++
-			return m, m.inputs[m.focusIndex].Focus()
+			return m, m.focusField(m.focusIndex + 1)
 		}
 		return m.submitModal()
 
@@ -376,29 +419,61 @@ func parseDecimal(s string) (float64, error) {
 	return strconv.ParseFloat(s, 64)
 }
 
+func parseWeekParityInput(s string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "0", "all", "every", "все", "обе":
+		return domain.WeekAll, true
+	case "1", "odd", "num", "numerator", "числ", "числитель", "неч", "нечетная":
+		return domain.WeekOdd, true
+	case "2", "even", "den", "denominator", "знам", "знаменатель", "чет", "четная":
+		return domain.WeekEven, true
+	default:
+		return domain.WeekAll, false
+	}
+}
+
+func isRemarkInput(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "!", "remark", "замечание":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m Model) submitModal() (tea.Model, tea.Cmd) {
 	switch m.mode {
 	case modeAddGrade, modeEditGrade:
 		subject := strings.TrimSpace(m.inputs[0].Value())
-		val, errVal := strconv.Atoi(strings.TrimSpace(m.inputs[1].Value()))
-		weight, errW := parseDecimal(m.inputs[2].Value())
+		valStr := strings.TrimSpace(m.inputs[1].Value())
 		quarter, errQ := strconv.Atoi(strings.TrimSpace(m.inputs[3].Value()))
 		dateStr := strings.TrimSpace(m.inputs[4].Value())
 		comment := strings.TrimSpace(m.inputs[5].Value())
-		draft := parseYesNo(m.inputs[6].Value())
 
 		if subject == "" {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
 			return m, m.focusField(0)
 		}
-		if errVal != nil || val < 1 || val > 5 {
-			m.setStatus(m.tr.ErrGradeRange, true)
-			return m, m.focusField(1)
+
+		isRemark := isRemarkInput(valStr)
+		val := 0
+		weight := 1.0
+		draft := false
+		if !isRemark {
+			var errVal, errW error
+			val, errVal = strconv.Atoi(valStr)
+			if errVal != nil || val < 1 || val > 5 {
+				m.setStatus(m.tr.ErrGradeRange, true)
+				return m, m.focusField(1)
+			}
+			weight, errW = parseDecimal(m.inputs[2].Value())
+			if errW != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
+				m.setStatus(m.tr.ErrWeightRange, true)
+				return m, m.focusField(2)
+			}
+			draft = parseYesNo(m.inputs[6].Value())
 		}
-		if errW != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
-			m.setStatus(m.tr.ErrWeightRange, true)
-			return m, m.focusField(2)
-		}
+
 		if errQ != nil || quarter < 1 || quarter > 4 {
 			m.setStatus(m.tr.ErrQuarterRange, true)
 			return m, m.focusField(3)
@@ -414,18 +489,46 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			gradeDate = parsed
 		}
 
+		if isRemark && comment == "" {
+			m.setStatus(m.tr.ErrRemarkText, true)
+			return m, m.focusField(5)
+		}
+
 		var targetID int
-		if m.mode == modeEditGrade {
+		switch {
+		case m.mode == modeEditGrade && m.editIsRemark && isRemark:
+			targetID = m.editID
+			resolved := m.editRemarkResolved
+			m.commitMutation(func() {
+				m.diary.UpdateRemarkByID(targetID, subject, quarter, comment, gradeDate, resolved)
+			}, m.tr.StatusRemarkUpdated)
+		case m.mode == modeEditGrade && m.editIsRemark && !isRemark:
+			oldID := m.editID
+			m.commitMutation(func() {
+				m.diary.DeleteRemarkByID(oldID)
+				targetID = m.diary.AddGrade(subject, val, weight, quarter, comment, gradeDate, draft)
+			}, m.tr.StatusGradeUpdated)
+		case m.mode == modeEditGrade && !m.editIsRemark && isRemark:
+			oldID := m.editID
+			m.commitMutation(func() {
+				m.diary.DeleteGradeByID(oldID)
+				targetID = m.diary.AddRemark(subject, quarter, comment, gradeDate)
+			}, fmt.Sprintf(m.tr.StatusRemarkAdded, subject))
+		case m.mode == modeEditGrade:
 			targetID = m.editID
 			m.commitMutation(func() {
 				m.diary.UpdateGradeByID(targetID, subject, val, weight, quarter, comment, gradeDate, draft)
 			}, m.tr.StatusGradeUpdated)
-		} else {
+		case isRemark:
+			m.commitMutation(func() {
+				targetID = m.diary.AddRemark(subject, quarter, comment, gradeDate)
+			}, fmt.Sprintf(m.tr.StatusRemarkAdded, subject))
+		default:
 			m.commitMutation(func() {
 				targetID = m.diary.AddGrade(subject, val, weight, quarter, comment, gradeDate, draft)
 			}, fmt.Sprintf(m.tr.StatusGradeAdded, val, domain.FormatWeight(weight), subject))
 		}
-		m.selectGradeByID(targetID)
+		m.selectEntryByID(isRemark, targetID)
 		m.mode = modeNormal
 
 	case modeAddHW, modeEditHW:
@@ -502,6 +605,7 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 		start := strings.TrimSpace(m.inputs[0].Value())
 		subject := strings.TrimSpace(m.inputs[1].Value())
 		room := strings.TrimSpace(m.inputs[2].Value())
+		parity, okParity := parseWeekParityInput(m.inputs[3].Value())
 
 		if _, err := time.Parse("15:04", start); err != nil {
 			m.setStatus(m.tr.ErrTimeFormat, true)
@@ -511,17 +615,21 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			m.setStatus(m.tr.ErrSubjectEmpty, true)
 			return m, m.focusField(1)
 		}
+		if !okParity {
+			m.setStatus(m.tr.ErrWeekParity, true)
+			return m, m.focusField(3)
+		}
 
 		var targetID int
 		if m.mode == modeEditLesson {
 			targetID = m.editID
 			m.commitMutation(func() {
-				m.diary.UpdateLessonByID(targetID, start, subject, room)
+				m.diary.UpdateLessonByID(targetID, start, subject, room, parity)
 			}, m.tr.StatusLessonUpdated)
 		} else {
 			day := m.dayCursor
 			m.commitMutation(func() {
-				targetID = m.diary.AddLesson(day, start, subject, room)
+				targetID = m.diary.AddLesson(day, start, subject, room, parity)
 			}, fmt.Sprintf(m.tr.StatusLessonAdded, subject, m.tr.Weekdays[day]))
 		}
 		m.selectLessonByID(targetID)
@@ -542,14 +650,17 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 			targetGrade = g
 		}
 
-		m.history.Push(m.diary)
+		snap := m.diary.Clone()
 		deleted := m.diary.UpsertSubjectNote(m.noteSubject, teacher, notes, targetGrade)
 		m.clampCursors()
+		var okMsg string
 		if deleted {
-			m.saveAndNotify(fmt.Sprintf(m.tr.StatusNoteDeleted, m.noteSubject))
+			okMsg = fmt.Sprintf(m.tr.StatusNoteDeleted, m.noteSubject)
 		} else {
-			m.saveAndNotify(fmt.Sprintf(m.tr.StatusNoteSaved, m.noteSubject))
+			okMsg = fmt.Sprintf(m.tr.StatusNoteSaved, m.noteSubject)
 		}
+		m.history.PushLabeled(snap, okMsg)
+		m.saveAndNotify(okMsg)
 		m.mode = modeNormal
 
 	case modeRenameSubject:
@@ -636,36 +747,12 @@ func (m Model) submitModal() (tea.Model, tea.Cmd) {
 
 	case modeImport:
 		path := strings.TrimSpace(m.inputs[0].Value())
-		if strings.EqualFold(filepath.Ext(path), ".csv") {
-			grades, skipped, err := storage.ImportGradesCSV(path)
-			if err != nil {
-				m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
-				return m, m.focusField(0)
-			}
-			msg := fmt.Sprintf(m.tr.StatusCSVImported, len(grades))
-			if skipped > 0 {
-				msg = fmt.Sprintf(m.tr.StatusCSVImportSkip, len(grades), skipped)
-			}
-			m.commitMutation(func() {
-				for _, g := range grades {
-					m.diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date, g.Draft)
-				}
-			}, msg)
-			m.mode = modeNormal
-			return m, nil
-		}
-
-		imported, err := storage.ImportJSON(path)
+		preview, err := storage.PreviewImport(m.diary, path)
 		if err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.StatusImportErr, err), true)
 			return m, m.focusField(0)
 		}
-		m.history.Push(m.diary)
-		m.diary = imported
-		m.syncPreferences()
-		m.clampCursors()
-		m.saveAndNotify(m.tr.StatusImported)
-		m.mode = modeNormal
+		return m.openImportPreviewModal(preview)
 	}
 
 	return m, nil
@@ -696,10 +783,10 @@ func (m Model) renderModal() string {
 		labels = []string{m.tr.LblSubject, m.tr.LblExamTitle, m.tr.LblExamKind, m.tr.LblDate, m.tr.LblRoom, m.tr.LblExamNotes}
 	case modeAddLesson:
 		title = fmt.Sprintf(m.tr.ModalAddLesson, m.tr.Weekdays[m.dayCursor])
-		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom}
+		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom, m.tr.LblWeekParity}
 	case modeEditLesson:
 		title = fmt.Sprintf(m.tr.ModalEditLesson, m.tr.Weekdays[m.dayCursor])
-		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom}
+		labels = []string{m.tr.LblStartTime, m.tr.LblSubject, m.tr.LblRoom, m.tr.LblWeekParity}
 	case modeEditSubjectNote:
 		title = fmt.Sprintf(m.tr.ModalSubjectNote, m.noteSubject)
 		labels = []string{m.tr.LblTeacher, m.tr.LblTargetGrade, m.tr.LblNotes}
@@ -729,8 +816,12 @@ func (m Model) renderModal() string {
 
 	subjIdx := m.subjectFieldIndex()
 	sugg := m.subjectSuggestion()
+	remarkMode := m.isGradeModalRemark()
 
 	for i, lbl := range labels {
+		if remarkMode && (i == 2 || i == 6) {
+			continue // hide irrelevant Weight and Draft fields when entering a remark (!)
+		}
 		b.WriteString(m.theme.Muted.Render(lbl))
 		b.WriteByte('\n')
 		b.WriteString(m.inputs[i].View())

@@ -1,9 +1,191 @@
 package domain
 
-// History maintains a bounded stack of diary snapshots for Undo/Redo operations.
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+type historyEntry struct {
+	snapshot  *Diary
+	label     string
+	timestamp time.Time
+}
+
+// DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
+type DiaryDiff struct {
+	GradesDelta     int
+	RemarksDelta    int
+	HWDelta         int
+	ExamsDelta      int
+	LessonsDelta    int
+	NotesDelta      int
+	SessionsDelta   int
+	SnapshotsDelta  int
+	SettingsChanged bool
+	ContentEdited   bool
+}
+
+// HasCountDeltas reports whether any collection size differs between snapshots.
+func (d DiaryDiff) HasCountDeltas() bool {
+	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.HWDelta != 0 || d.ExamsDelta != 0 ||
+		d.LessonsDelta != 0 || d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0
+}
+
+// IsEmpty reports whether no differences were detected between the two snapshots.
+func (d DiaryDiff) IsEmpty() bool {
+	return !d.HasCountDeltas() && !d.SettingsChanged && !d.ContentEdited
+}
+
+// Semantic slice equality helpers compare time.Time via .Equal() to avoid monotonic clock false positives.
+
+func gradesEqual(a, b []Grade) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Value != b[i].Value ||
+			a[i].Weight != b[i].Weight || a[i].Quarter != b[i].Quarter ||
+			a[i].Comment != b[i].Comment || a[i].Draft != b[i].Draft || !a[i].Date.Equal(b[i].Date) {
+			return false
+		}
+	}
+	return true
+}
+
+func remarksEqual(a, b []Remark) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Quarter != b[i].Quarter ||
+			a[i].Text != b[i].Text || a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
+			return false
+		}
+	}
+	return true
+}
+
+func homeworksEqual(a, b []Homework) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Task != b[i].Task ||
+			a[i].DueDate != b[i].DueDate || a[i].Priority != b[i].Priority || a[i].Done != b[i].Done {
+			return false
+		}
+	}
+	return true
+}
+
+func examsEqual(a, b []Exam) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Title != b[i].Title ||
+			a[i].Kind != b[i].Kind || a[i].Date != b[i].Date || a[i].Room != b[i].Room ||
+			a[i].Notes != b[i].Notes || a[i].Prepared != b[i].Prepared {
+			return false
+		}
+	}
+	return true
+}
+
+func notesEqual(a, b []SubjectNote) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Subject != b[i].Subject || a[i].Teacher != b[i].Teacher ||
+			a[i].Notes != b[i].Notes || a[i].TargetGrade != b[i].TargetGrade {
+			return false
+		}
+	}
+	return true
+}
+
+func sessionsEqual(a, b []StudySession) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Minutes != b[i].Minutes ||
+			a[i].Notes != b[i].Notes || a[i].TargetKind != b[i].TargetKind ||
+			a[i].TargetID != b[i].TargetID || a[i].TargetTitle != b[i].TargetTitle ||
+			!a[i].CompletedAt.Equal(b[i].CompletedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func snapshotsEqual(a, b []QuarterSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Quarter != b[i].Quarter || a[i].OverallAvg != b[i].OverallAvg || !a[i].FrozenAt.Equal(b[i].FrozenAt) {
+			return false
+		}
+		if !slices.Equal(a[i].Subjects, b[i].Subjects) {
+			return false
+		}
+	}
+	return true
+}
+
+// DiffDiaries computes the delta of moving from snapshot base to snapshot target.
+func DiffDiaries(base, target *Diary) DiaryDiff {
+	if base == nil || target == nil {
+		return DiaryDiff{}
+	}
+
+	diff := DiaryDiff{
+		GradesDelta:    len(target.Grades) - len(base.Grades),
+		RemarksDelta:   len(target.Remarks) - len(base.Remarks),
+		HWDelta:        len(target.Homeworks) - len(base.Homeworks),
+		ExamsDelta:     len(target.Exams) - len(base.Exams),
+		LessonsDelta:   len(target.Schedule) - len(base.Schedule),
+		NotesDelta:     len(target.Notes) - len(base.Notes),
+		SessionsDelta:  len(target.StudySessions) - len(base.StudySessions),
+		SnapshotsDelta: len(target.QuarterSnapshots) - len(base.QuarterSnapshots),
+		SettingsChanged: base.Owner != target.Owner ||
+			base.Settings.Language != target.Settings.Language ||
+			base.Settings.Theme != target.Settings.Theme ||
+			base.Settings.WeightProfile != target.Settings.WeightProfile ||
+			base.Settings.Threshold3 != target.Settings.Threshold3 ||
+			base.Settings.Threshold4 != target.Settings.Threshold4 ||
+			base.Settings.Threshold5 != target.Settings.Threshold5 ||
+			base.Settings.NotificationsEnabled() != target.Settings.NotificationsEnabled(),
+	}
+
+	if !diff.HasCountDeltas() && !diff.SettingsChanged {
+		diff.ContentEdited = !gradesEqual(base.Grades, target.Grades) ||
+			!remarksEqual(base.Remarks, target.Remarks) ||
+			!homeworksEqual(base.Homeworks, target.Homeworks) ||
+			!examsEqual(base.Exams, target.Exams) ||
+			!slices.Equal(base.Schedule, target.Schedule) ||
+			!notesEqual(base.Notes, target.Notes) ||
+			!sessionsEqual(base.StudySessions, target.StudySessions) ||
+			!snapshotsEqual(base.QuarterSnapshots, target.QuarterSnapshots)
+	}
+	return diff
+}
+
+// HistoryEntryInfo describes one undoable mutation entry for the Undo History Log view.
+type HistoryEntryInfo struct {
+	StepsBack int // 1 = top of undo stack, 2 = two steps back, etc.
+	Label     string
+	Timestamp time.Time
+	Diff      DiaryDiff // delta if reverting from current diary back to this snapshot
+}
+
+// History maintains a bounded stack of labeled diary snapshots for Undo/Redo and diff inspection.
 type History struct {
-	undoStack []*Diary
-	redoStack []*Diary
+	undoStack []historyEntry
+	redoStack []historyEntry
 	maxSize   int
 }
 
@@ -14,12 +196,21 @@ func NewHistory(maxSize int) *History {
 	return &History{maxSize: maxSize}
 }
 
-// Push records a snapshot before a mutation and clears the redo history.
+// Push records an unlabeled snapshot before a mutation.
 func (h *History) Push(snapshot *Diary) {
+	h.PushLabeled(snapshot, "")
+}
+
+// PushLabeled records a timestamped, human-labeled snapshot before a mutation and clears redo history.
+func (h *History) PushLabeled(snapshot *Diary, label string) {
 	if snapshot == nil {
 		return
 	}
-	h.undoStack = append(h.undoStack, snapshot.Clone())
+	h.undoStack = append(h.undoStack, historyEntry{
+		snapshot:  snapshot.Clone(),
+		label:     strings.TrimSpace(label),
+		timestamp: time.Now(),
+	})
 	if len(h.undoStack) > h.maxSize {
 		h.undoStack = h.undoStack[1:]
 	}
@@ -34,9 +225,13 @@ func (h *History) Undo(current *Diary) (*Diary, bool) {
 	prev := h.undoStack[len(h.undoStack)-1]
 	h.undoStack = h.undoStack[:len(h.undoStack)-1]
 	if current != nil {
-		h.redoStack = append(h.redoStack, current.Clone())
+		h.redoStack = append(h.redoStack, historyEntry{
+			snapshot:  current.Clone(),
+			label:     prev.label,
+			timestamp: time.Now(),
+		})
 	}
-	return prev, true
+	return prev.snapshot, true
 }
 
 // Redo re-applies the most recently undone snapshot.
@@ -47,9 +242,54 @@ func (h *History) Redo(current *Diary) (*Diary, bool) {
 	next := h.redoStack[len(h.redoStack)-1]
 	h.redoStack = h.redoStack[:len(h.redoStack)-1]
 	if current != nil {
-		h.undoStack = append(h.undoStack, current.Clone())
+		h.undoStack = append(h.undoStack, historyEntry{
+			snapshot:  current.Clone(),
+			label:     next.label,
+			timestamp: time.Now(),
+		})
 	}
-	return next, true
+	return next.snapshot, true
+}
+
+// UndoEntries returns up to limit recent undo steps (newest first) with live diffs vs. current.
+func (h *History) UndoEntries(current *Diary, limit int) []HistoryEntryInfo {
+	n := len(h.undoStack)
+	if n == 0 {
+		return nil
+	}
+	if limit <= 0 || limit > n {
+		limit = n
+	}
+	out := make([]HistoryEntryInfo, 0, limit)
+	for i := range limit {
+		entry := h.undoStack[n-1-i]
+		out = append(out, HistoryEntryInfo{
+			StepsBack: i + 1,
+			Label:     entry.label,
+			Timestamp: entry.timestamp,
+			Diff:      DiffDiaries(current, entry.snapshot),
+		})
+	}
+	return out
+}
+
+// RestoreUndoAt reverts stepsBack mutations (1 = top of undo stack), preserving every
+// intermediate state on the redo stack so Ctrl+R can step forward cleanly.
+func (h *History) RestoreUndoAt(stepsBack int, current *Diary) (*Diary, int, bool) {
+	if stepsBack <= 0 || stepsBack > len(h.undoStack) {
+		return nil, 0, false
+	}
+	cur := current
+	applied := 0
+	for range stepsBack {
+		prev, ok := h.Undo(cur)
+		if !ok {
+			break
+		}
+		cur = prev
+		applied++
+	}
+	return cur, applied, applied > 0
 }
 
 func (h *History) UndoLen() int { return len(h.undoStack) }

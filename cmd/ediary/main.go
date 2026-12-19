@@ -16,26 +16,36 @@ import (
 	"ediary/internal/tui"
 )
 
-// parseQuickGrade parses "Subject:Value[:Weight[:Comment[:draft]]]" for one-line CLI logging.
-func parseQuickGrade(spec string) (subject string, value int, weight float64, comment string, draft bool, err error) {
+// parseQuickGrade parses "Subject:Value[:Weight[:Comment[:draft]]]" or "Subject:!:Remark text" for CLI logging.
+func parseQuickGrade(spec string) (subject string, value int, weight float64, comment string, draft, isRemark bool, err error) {
 	parts := strings.SplitN(spec, ":", 5)
 	if len(parts) < 2 {
-		return "", 0, 0, "", false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\"")
+		return "", 0, 0, "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
 	}
 	subject = strings.TrimSpace(parts[0])
 	if subject == "" {
-		return "", 0, 0, "", false, fmt.Errorf("subject name cannot be empty")
+		return "", 0, 0, "", false, false, fmt.Errorf("subject name cannot be empty")
 	}
-	value, err = strconv.Atoi(strings.TrimSpace(parts[1]))
+
+	valToken := strings.TrimSpace(parts[1])
+	if valToken == "!" || strings.EqualFold(valToken, "remark") || strings.EqualFold(valToken, "замечание") {
+		rest := strings.SplitN(spec, ":", 3)
+		if len(rest) < 3 || strings.TrimSpace(rest[2]) == "" {
+			return "", 0, 0, "", false, false, fmt.Errorf("remark requires text: \"Subject:!:Remark text\"")
+		}
+		return subject, 0, 1.0, strings.TrimSpace(rest[2]), false, true, nil
+	}
+
+	value, err = strconv.Atoi(valToken)
 	if err != nil || value < 1 || value > 5 {
-		return "", 0, 0, "", false, fmt.Errorf("grade value must be an integer from 1 to 5")
+		return "", 0, 0, "", false, false, fmt.Errorf("grade value must be 1–5 or !")
 	}
 	weight = 1.0
 	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
 		wStr := strings.ReplaceAll(strings.TrimSpace(parts[2]), ",", ".")
 		weight, err = strconv.ParseFloat(wStr, 64)
 		if err != nil || weight < domain.MinWeight || weight > domain.MaxWeight {
-			return "", 0, 0, "", false, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
+			return "", 0, 0, "", false, false, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
 		}
 		weight = domain.NormalizeWeight(weight)
 	}
@@ -46,7 +56,7 @@ func parseQuickGrade(spec string) (subject string, value int, weight float64, co
 		flagStr := strings.ToLower(strings.TrimSpace(parts[4]))
 		draft = flagStr == "draft" || flagStr == "true" || flagStr == "yes" || flagStr == "1" || flagStr == "да" || flagStr == "черновик"
 	}
-	return subject, value, weight, comment, draft, nil
+	return subject, value, weight, comment, draft, false, nil
 }
 
 // parseLogStudy parses "Subject:Minutes[:Notes]" for CLI focus logging.
@@ -72,11 +82,13 @@ func parseLogStudy(spec string) (subject string, minutes int, notes string, err 
 func main() {
 	dataPath := flag.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := flag.String("lang", "", "UI/report language override: en (default) or ru")
-	exportPath := flag.String("export", "", "export report/calendar without launching TUI (.json, .md, .csv, .ics)")
-	importCSV := flag.String("import-csv", "", "append grades from a CSV file without launching TUI")
+	exportPath := flag.String("export", "", "export report/bundle without launching TUI (.json, .md, .csv, .ics, .zip)")
+	importCSV := flag.String("import-csv", "", "append grades and remarks (!) from a CSV file without launching TUI")
 	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade (0 = all / auto)")
+	freezeQuarter := flag.Int("freeze-quarter", 0, "freeze a closed quarter snapshot (1–4) into archive and exit")
 	includeDrafts := flag.Bool("include-drafts", false, "include draft/forecast grades in statistics, summary, export, and TUI")
-	quickGrade := flag.String("quick-grade", "", "log a grade from CLI without TUI: \"Subject:Value[:Weight[:Comment[:draft]]]\"")
+	noNotify := flag.Bool("no-notify", false, "disable OS desktop notifications for Pomodoro timer in this session")
+	quickGrade := flag.String("quick-grade", "", "log a grade or remark (!) from CLI: \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Text\"")
 	logStudy := flag.String("log-study", "", "log a focus session from CLI without TUI: \"Subject:Minutes[:Notes]\"")
 	restorePath := flag.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
 	showSummary := flag.Bool("summary", false, "print a concise summary to stdout and exit")
@@ -128,8 +140,25 @@ func main() {
 		return
 	}
 
+	if *freezeQuarter != 0 {
+		if *freezeQuarter < 1 || *freezeQuarter > 4 {
+			fmt.Fprintf(os.Stderr, "Invalid -freeze-quarter: must be between 1 and 4\n")
+			os.Exit(1)
+		}
+		if _, ok := diary.FreezeQuarter(*freezeQuarter, time.Now()); !ok {
+			fmt.Fprintf(os.Stderr, "%s\n", fmt.Sprintf(tr.StatusQuarterNoData, *freezeQuarter))
+			os.Exit(1)
+		}
+		if err := store.Save(diary); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to save quarter snapshot: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusQuarterFrozen, *freezeQuarter))
+		return
+	}
+
 	if strings.TrimSpace(*importCSV) != "" {
-		grades, skipped, err := storage.ImportGradesCSV(*importCSV)
+		grades, remarks, skipped, err := storage.ImportGradesCSV(*importCSV)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "CSV import failed: %v\n", err)
 			os.Exit(1)
@@ -137,20 +166,27 @@ func main() {
 		for _, g := range grades {
 			diary.AddGrade(g.Subject, g.Value, g.Weight, g.Quarter, g.Comment, g.Date, g.Draft)
 		}
+		for _, r := range remarks {
+			id := diary.AddRemark(r.Subject, r.Quarter, r.Text, r.Date)
+			if r.Resolved {
+				diary.ToggleRemarkResolvedByID(id)
+			}
+		}
 		if err := store.Save(diary); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to save imported grades: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Failed to save imported entries: %v\n", err)
 			os.Exit(1)
 		}
+		total := len(grades) + len(remarks)
 		if skipped > 0 {
-			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportSkip, len(grades), skipped))
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportSkip, total, skipped))
 		} else {
-			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImported, len(grades)))
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImported, total))
 		}
 		return
 	}
 
 	if strings.TrimSpace(*quickGrade) != "" {
-		subj, val, weight, comm, draft, err := parseQuickGrade(*quickGrade)
+		subj, val, weight, comm, draft, isRemark, err := parseQuickGrade(*quickGrade)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Invalid -quick-grade: %v\n", err)
 			os.Exit(1)
@@ -159,12 +195,20 @@ func main() {
 		if q < 1 || q > 4 {
 			q = domain.DefaultQuarter(time.Now())
 		}
-		diary.AddGrade(subj, val, weight, q, comm, time.Now(), draft)
+		if isRemark {
+			diary.AddRemark(subj, q, comm, time.Now())
+		} else {
+			diary.AddGrade(subj, val, weight, q, comm, time.Now(), draft)
+		}
 		if err := store.Save(diary); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to save grade: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Failed to save entry: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, domain.FormatWeight(weight), subj))
+		if isRemark {
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusRemarkAdded, subj))
+		} else {
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, domain.FormatWeight(weight), subj))
+		}
 		return
 	}
 
@@ -216,6 +260,9 @@ func main() {
 	model := tui.NewModel(diary, store)
 	if *includeDrafts {
 		model.SetIncludeDrafts(true)
+	}
+	if *noNotify {
+		model.SetNotifyFunc(nil)
 	}
 	p := tea.NewProgram(model)
 	if _, err := p.Run(); err != nil {

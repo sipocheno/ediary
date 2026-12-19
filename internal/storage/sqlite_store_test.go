@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"archive/zip"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -8,10 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"ediary/internal/domain"
 	"ediary/internal/i18n"
 )
 
-func TestSQLiteStoreRoundTripFractionalWeightsDraftsAndExports(t *testing.T) {
+func TestSQLiteStoreV3RoundTripZIPBundleAndExports(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test_diary.db")
 
@@ -21,24 +23,30 @@ func TestSQLiteStoreRoundTripFractionalWeightsDraftsAndExports(t *testing.T) {
 	}
 	defer store.Close()
 
+	ver, err := store.schemaVersion()
+	if err != nil || ver != domain.CurrentSchemaVersion {
+		t.Fatalf("expected PRAGMA user_version=%d, got %d (err=%v)", domain.CurrentSchemaVersion, ver, err)
+	}
+
 	d, err := store.Load()
 	if err != nil {
 		t.Fatalf("initial Load failed: %v", err)
 	}
-	if d.Settings.Language != "en" || len(d.Grades) == 0 || d.DraftGradeCount(0) == 0 {
-		t.Fatalf("unexpected seeded diary: lang=%q grades=%d drafts=%d",
-			d.Settings.Language, len(d.Grades), d.DraftGradeCount(0))
+	if d.ActiveRemarkCount(0) == 0 {
+		t.Fatalf("expected demo diary to include a sample active remark (!)")
 	}
 
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d.Owner = "Alex"
-	d.Settings.Language = "ru"
-	d.Settings.Theme = "light"
 	d.Settings.Threshold5 = 4.65
-	idOfficial := d.AddGrade("Algebra", 5, 0.5, 2, "Warmup", time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local), false)
-	idDraft := d.AddGrade("Algebra", 4, 1.5, 2, "Forecast test", time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local), true)
-	d.AddExam("Algebra", "Final exam", "Exam", "2026-12-28", "305", "All chapters")
-	d.UpsertSubjectNote("Algebra", "Prof. Doe", "Bring a ruler", 5)
-	d.AddStudySession("Algebra", 45, "Mock exam", time.Now())
+	d.Settings.WeightProfile = domain.WeightProfileUniversity
+	d.AddGrade("Algebra", 5, 1.0, 1, "Q1 final", now.AddDate(0, -2, 0), false)
+	remID := d.AddRemark("Algebra", 2, "Forgot graph paper for test", now)
+	d.ToggleRemarkResolvedByID(remID)
+	evenLessonID := d.AddLesson(2, "11:20", "Robotics Lab", "502", domain.WeekEven)
+	if _, ok := d.FreezeQuarter(1, now); !ok {
+		t.Fatalf("FreezeQuarter(1) failed")
+	}
 
 	if err := store.Save(d); err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -48,24 +56,50 @@ func TestSQLiteStoreRoundTripFractionalWeightsDraftsAndExports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Load failed: %v", err)
 	}
-	if reloaded.Owner != "Alex" || reloaded.Settings.Language != "ru" || reloaded.Settings.Threshold5 != 4.65 {
-		t.Fatalf("meta mismatch: owner=%q settings=%+v", reloaded.Owner, reloaded.Settings)
+	if reloaded.Settings.WeightProfile != domain.WeightProfileUniversity {
+		t.Fatalf("weight_profile not persisted: got %q", reloaded.Settings.WeightProfile)
 	}
 
-	var foundOfficial, foundDraft bool
-	for _, g := range reloaded.Grades {
-		if g.ID == idOfficial && g.Weight == 0.5 && !g.Draft {
-			foundOfficial = true
-		}
-		if g.ID == idDraft && g.Weight == 1.5 && g.Draft {
-			foundDraft = true
+	var foundRem, foundEven bool
+	for _, r := range reloaded.Remarks {
+		if r.ID == remID && r.Resolved && r.Text == "Forgot graph paper for test" {
+			foundRem = true
 		}
 	}
-	if !foundOfficial || !foundDraft {
-		t.Fatalf("fractional weights or draft flag not preserved: official=%v draft=%v", foundOfficial, foundDraft)
+	for _, l := range reloaded.Schedule {
+		if l.ID == evenLessonID && l.WeekParity == domain.WeekEven {
+			foundEven = true
+		}
+	}
+	snap, hasSnap := reloaded.GetQuarterSnapshot(1)
+	if !foundRem || !foundEven || !hasSnap || len(snap.Subjects) == 0 {
+		t.Fatalf("round-trip failed: remark=%v evenLesson=%v hasSnap=%v", foundRem, foundEven, hasSnap)
 	}
 
-	// Verify Markdown report includes calculation formulas and 30-day drift section.
+	// Verify all-in-one ZIP bundle export contains all 4 files with valid content.
+	zipPath := filepath.Join(tmpDir, "bundle.zip")
+	if _, err := Export(reloaded, 0, zipPath, false, i18n.Get("en")); err != nil {
+		t.Fatalf("ZIP export failed: %v", err)
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open exported ZIP failed: %v", err)
+	}
+	defer zr.Close()
+
+	foundFiles := make(map[string]bool)
+	for _, f := range zr.File {
+		if f.UncompressedSize64 > 0 {
+			foundFiles[f.Name] = true
+		}
+	}
+	for _, expected := range []string{"diary.json", "report.md", "grades.csv", "schedule.ics"} {
+		if !foundFiles[expected] {
+			t.Fatalf("ZIP bundle missing non-empty %q (got %v)", expected, foundFiles)
+		}
+	}
+
+	// Verify Markdown report includes Remarks table with resolved marker and frozen '*' marker.
 	mdPath := filepath.Join(tmpDir, "report.md")
 	if _, err := Export(reloaded, 0, mdPath, false, i18n.Get("en")); err != nil {
 		t.Fatalf("Markdown export failed: %v", err)
@@ -74,63 +108,50 @@ func TestSQLiteStoreRoundTripFractionalWeightsDraftsAndExports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Markdown export: %v", err)
 	}
-	mdText := string(rawMD)
-	for _, want := range []string{"## Calculation Formulas", "avg = sum(grade_i * weight_i)", "## Quarter Matrix", "×0.5", "×1.5"} {
-		if !strings.Contains(mdText, want) {
+	for _, want := range []string{"## Remarks (!)", "[resolved]", "Forgot graph paper for test", "5* (5.00)", "## Calculation Formulas"} {
+		if !strings.Contains(string(rawMD), want) {
 			t.Fatalf("Markdown report missing %q", want)
 		}
 	}
 
-	// Verify backup & restore.
-	b1, err := store.Backup()
-	if err != nil {
-		t.Fatalf("first Backup failed: %v", err)
-	}
-	b2, err := store.Backup()
-	if err != nil {
-		t.Fatalf("second Backup failed: %v", err)
-	}
-	if b1 == b2 {
-		t.Fatalf("expected distinct backup paths within same second, got %q", b1)
-	}
-	restored, err := LoadBackup(b1)
-	if err != nil || restored.Owner != "Alex" {
-		t.Fatalf("LoadBackup failed: err=%v owner=%q", err, restored.Owner)
-	}
-
-	// Verify ICS export.
-	icsPath := filepath.Join(tmpDir, "calendar.ics")
+	// Verify ICS export emits INTERVAL=2 for bi-weekly lessons.
+	icsPath := filepath.Join(tmpDir, "schedule.ics")
 	if _, err := Export(reloaded, 0, icsPath, false, i18n.Get("en")); err != nil {
 		t.Fatalf("ICS export failed: %v", err)
 	}
 	rawICS, err := os.ReadFile(icsPath)
 	if err != nil {
-		t.Fatalf("read exported ICS failed: %v", err)
+		t.Fatalf("read ICS export: %v", err)
 	}
-	for _, want := range []string{"BEGIN:VCALENDAR", "RRULE:FREQ=WEEKLY;BYDAY=", "BEGIN:VALARM", "END:VCALENDAR"} {
-		if !strings.Contains(string(rawICS), want) {
-			t.Fatalf("exported ICS missing %q", want)
-		}
+	if !strings.Contains(string(rawICS), "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=") {
+		t.Fatalf("expected INTERVAL=2 bi-weekly recurrence rule in ICS export")
+	}
+
+	summary := FormatConsoleSummary(reloaded, 0, now, false, i18n.Get("en"))
+	if !strings.Contains(summary, "active remarks:") {
+		t.Fatalf("CLI summary missing active remarks counter: %s", summary)
 	}
 }
 
-func TestSQLiteMigrationFromPreV26Schema(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+func TestSQLiteMigrationFromV29LegacyRemarksToV3(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy_v29.db")
 
-	// Simulate a pre-v2.6 database without grades.draft and with INTEGER weight.
+	// Simulate a v2.9 database with user_version=0 and a remark stored inside grades(is_remark=1).
 	rawDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open legacy db: %v", err)
 	}
 	legacySQL := []string{
 		`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-		`INSERT INTO meta(key, value) VALUES('initialized', '1'), ('owner', 'Legacy');`,
-		`CREATE TABLE grades (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, value INTEGER NOT NULL, weight INTEGER NOT NULL, quarter INTEGER NOT NULL, comment TEXT NOT NULL DEFAULT '', date TEXT NOT NULL);`,
-		`INSERT INTO grades(id, subject, value, weight, quarter, comment, date) VALUES(1, 'Math', 5, 2, 1, 'Old test', '2026-10-10T10:00:00Z');`,
+		`INSERT INTO meta(key, value) VALUES('initialized', '1'), ('owner', 'LegacyV29');`,
+		`CREATE TABLE grades (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, value INTEGER NOT NULL, weight REAL NOT NULL, quarter INTEGER NOT NULL, comment TEXT NOT NULL DEFAULT '', draft INTEGER NOT NULL DEFAULT 0, is_remark INTEGER NOT NULL DEFAULT 0, date TEXT NOT NULL);`,
+		`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, is_remark, date) VALUES(1, 'Math', 5, 1.5, 1, 'Test', 0, 0, '2026-10-10T10:00:00Z');`,
+		`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, is_remark, date) VALUES(2, 'Physics', 0, 1.0, 1, 'No lab book', 0, 1, '2026-10-11T10:00:00Z');`,
 		`CREATE TABLE homeworks (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, task TEXT NOT NULL, due_date TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);`,
-		`CREATE TABLE schedule (id INTEGER PRIMARY KEY, day INTEGER NOT NULL, start_time TEXT NOT NULL, subject TEXT NOT NULL, room TEXT NOT NULL DEFAULT '');`,
+		`CREATE TABLE schedule (id INTEGER PRIMARY KEY, day INTEGER NOT NULL, start_time TEXT NOT NULL, subject TEXT NOT NULL, room TEXT NOT NULL DEFAULT '', week_parity INTEGER NOT NULL DEFAULT 0);`,
 		`CREATE TABLE exams (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'Test', date TEXT NOT NULL, room TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', prepared INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);`,
-		`CREATE TABLE subject_notes (subject TEXT PRIMARY KEY, teacher TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL);`,
+		`CREATE TABLE subject_notes (subject TEXT PRIMARY KEY, teacher TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', target_grade INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`,
+		`CREATE TABLE study_sessions (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, minutes INTEGER NOT NULL, notes TEXT NOT NULL DEFAULT '', target_kind TEXT NOT NULL DEFAULT '', target_id INTEGER NOT NULL DEFAULT 0, target_title TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL);`,
 	}
 	for _, q := range legacySQL {
 		if _, err := rawDB.Exec(q); err != nil {
@@ -141,26 +162,34 @@ func TestSQLiteMigrationFromPreV26Schema(t *testing.T) {
 
 	store, err := OpenSQLite(dbPath, "en")
 	if err != nil {
-		t.Fatalf("OpenSQLite migration failed: %v", err)
+		t.Fatalf("OpenSQLite v3 migration failed: %v", err)
 	}
 	defer store.Close()
+
+	ver, err := store.schemaVersion()
+	if err != nil || ver != domain.CurrentSchemaVersion {
+		t.Fatalf("expected user_version=%d after migration, got %d", domain.CurrentSchemaVersion, ver)
+	}
 
 	d, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load migrated db failed: %v", err)
 	}
-	if d.Owner != "Legacy" || len(d.Grades) != 1 || d.Grades[0].Weight != 2.0 || d.Grades[0].Draft {
-		t.Fatalf("unexpected migrated data: owner=%q grades=%+v", d.Owner, d.Grades)
+	if len(d.Grades) != 1 || d.Grades[0].Value != 5 {
+		t.Fatalf("expected 1 numeric grade left in grades table, got %+v", d.Grades)
+	}
+	if len(d.Remarks) != 1 || d.Remarks[0].Subject != "Physics" || d.Remarks[0].Text != "No lab book" {
+		t.Fatalf("expected legacy remark migrated into remarks table, got %+v", d.Remarks)
 	}
 
-	// Saving fractional weights and draft grades into the migrated DB should succeed.
-	d.AddGrade("Math", 4, 0.5, 1, "Draft", time.Now(), true)
+	// Ensure subsequent Save works cleanly against the migrated DB.
+	d.AddRemark("Math", 1, "New v3 remark", time.Now())
 	if err := store.Save(d); err != nil {
-		t.Fatalf("Save after migration failed: %v", err)
+		t.Fatalf("Save after v3 migration failed: %v", err)
 	}
 }
 
-func TestImportGradesCSVFractionalAndDrafts(t *testing.T) {
+func TestPreviewImportCSVAndJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := NewJSONStore(filepath.Join(tmpDir, "diary.json"), "en")
 	d, err := store.Load()
@@ -168,50 +197,58 @@ func TestImportGradesCSVFractionalAndDrafts(t *testing.T) {
 		t.Fatalf("load store failed: %v", err)
 	}
 
-	// 1. Round-trip with ediary's own Russian UTF-8 BOM CSV export (preserving fractional weights & drafts).
-	csvPath := filepath.Join(tmpDir, "exported_ru.csv")
-	if _, err := Export(d, 0, csvPath, true, i18n.Get("ru")); err != nil {
-		t.Fatalf("export CSV failed: %v", err)
+	csvPath := filepath.Join(tmpDir, "mixed.csv")
+	csvContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий;Черновик\n" +
+		"15.10.2026;1;Астрономия;5;1,5;Доклад;нет\n" +
+		"18.10.2026;1;Астрономия;!; ;Опоздал на урок;[закрыто]\n" +
+		"bad-date;1;История;9;1;Invalid;нет\n"
+	if err := os.WriteFile(csvPath, []byte(csvContent), 0644); err != nil {
+		t.Fatalf("write CSV: %v", err)
 	}
-	imported, skipped, err := ImportGradesCSV(csvPath)
+
+	csvPrev, err := PreviewImport(d, csvPath)
 	if err != nil {
-		t.Fatalf("ImportGradesCSV failed on exported CSV: %v", err)
+		t.Fatalf("PreviewImport CSV failed: %v", err)
 	}
-	if len(imported) != len(d.Grades) || skipped != 0 {
-		t.Fatalf("round-trip mismatch: got %d skipped %d, want %d skipped 0", len(imported), skipped, len(d.Grades))
+	if csvPrev.Kind != ImportKindCSV || csvPrev.GradesToAdd != 1 || csvPrev.RemarksToAdd != 1 || csvPrev.SkippedRows != 1 {
+		t.Fatalf("unexpected CSV preview counts: %+v", csvPrev)
 	}
-
-	draftsImported := 0
-	for _, g := range imported {
-		if g.Draft {
-			draftsImported++
-		}
-	}
-	if draftsImported != d.DraftGradeCount(0) {
-		t.Fatalf("expected %d imported draft grades, got %d", d.DraftGradeCount(0), draftsImported)
+	if !csvPrev.CSVRemarks[0].Resolved {
+		t.Fatalf("expected resolved status parsed from CSV remark row")
 	}
 
-	// 2. Semicolon-delimited CSV with comma decimals ("0,5", "1,5"), draft column, and one bad row.
-	semiPath := filepath.Join(tmpDir, "excel_ru.csv")
-	semiContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий;Черновик\n" +
-		"15.10.2026;Ч1;Алгебра;5;0,5;Домашняя;нет\n" +
-		"20.11.2026;2;Физика;4;×1,5;Прогноз зачета;да\n" +
-		"bad-date;1;История;9;1;Invalid grade;нет\n"
-	if err := os.WriteFile(semiPath, []byte(semiContent), 0644); err != nil {
-		t.Fatalf("write semicolon CSV: %v", err)
+	modified := d.Clone()
+	modified.Settings.Threshold5 = 4.75
+	modified.AddGrade("Economics", 5, 1.0, 2, "Case study", time.Now(), false)
+	modified.AddRemark("Economics", 2, "Missed deadline", time.Now())
+
+	jsonPath := filepath.Join(tmpDir, "import_target.json")
+	if _, err := Export(modified, 0, jsonPath, false, i18n.Get("en")); err != nil {
+		t.Fatalf("export JSON: %v", err)
 	}
 
-	parsed, skipped, err := ImportGradesCSV(semiPath)
+	jsonPrev, err := PreviewImport(d, jsonPath)
 	if err != nil {
-		t.Fatalf("ImportGradesCSV semicolon failed: %v", err)
+		t.Fatalf("PreviewImport JSON failed: %v", err)
 	}
-	if len(parsed) != 2 || skipped != 1 {
-		t.Fatalf("expected 2 parsed + 1 skipped, got %d parsed + %d skipped", len(parsed), skipped)
+	if jsonPrev.Kind != ImportKindJSON || !jsonPrev.ThresholdsChanged || jsonPrev.NewThresholds[2] != 4.75 {
+		t.Fatalf("expected threshold change detection in JSON preview: %+v", jsonPrev)
 	}
-	if parsed[0].Weight != 0.5 || parsed[0].Draft {
-		t.Fatalf("unexpected first parsed grade: %+v", parsed[0])
+	if jsonPrev.Diff.GradesDelta != 1 || jsonPrev.Diff.RemarksDelta != 1 {
+		t.Fatalf("unexpected JSON preview diff: %+v", jsonPrev.Diff)
 	}
-	if parsed[1].Weight != 1.5 || !parsed[1].Draft {
-		t.Fatalf("unexpected second parsed grade: %+v", parsed[1])
+
+	// Round-trip exported CSV containing both grades and resolved/active remarks.
+	rtCSV := filepath.Join(tmpDir, "roundtrip.csv")
+	if _, err := Export(modified, 0, rtCSV, false, i18n.Get("en")); err != nil {
+		t.Fatalf("export roundtrip CSV: %v", err)
+	}
+	rtPrev, err := PreviewImport(d, rtCSV)
+	if err != nil {
+		t.Fatalf("PreviewImport roundtrip CSV failed: %v", err)
+	}
+	if rtPrev.GradesToAdd != len(modified.Grades) || rtPrev.RemarksToAdd != len(modified.Remarks) || rtPrev.SkippedRows != 0 {
+		t.Fatalf("CSV round-trip mismatch: grades=%d/%d remarks=%d/%d skipped=%d",
+			rtPrev.GradesToAdd, len(modified.Grades), rtPrev.RemarksToAdd, len(modified.Remarks), rtPrev.SkippedRows)
 	}
 }

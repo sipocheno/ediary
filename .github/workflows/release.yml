@@ -3,92 +3,158 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  test:
-    name: Pre-release checks
+  verify:
+    name: Verify Tag & Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Vet and test
+      - name: Run vet and race tests
+        env:
+          CGO_ENABLED: "1"
         run: |
           go vet ./...
-          go test -race ./...
+          go test -race -count=1 ./...
 
-  release:
-    name: Build & Publish GitHub Release
-    needs: test
+      - name: Verify binary version matches Git tag
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -o /tmp/ediary-check ./cmd/ediary
+          actual="$(/tmp/ediary-check -version)"
+          expected="ediary ${GITHUB_REF_NAME}"
+          if [ "$actual" != "$expected" ]; then
+            echo "Version mismatch: binary reported '$actual', expected '$expected'"
+            echo "Update Version constant in internal/tui/app.go before tagging."
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: verify
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+            archive: zip
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
+            archive: zip
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Cross-compile and package binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          mkdir -p dist
-
-          targets=(
-            "linux amd64"
-            "linux arm64"
-            "darwin amd64"
-            "darwin arm64"
-            "windows amd64"
-          )
-
-          for target in "${targets[@]}"; do
-            read -r GOOS GOARCH <<< "$target"
-            bin="ediary"
-            if [ "$GOOS" = "windows" ]; then
-              bin="ediary.exe"
-            fi
-
-            stage="dist/stage_${GOOS}_${GOARCH}"
-            mkdir -p "$stage"
-
-            echo "Building ${GOOS}/${GOARCH}..."
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-              go build -trimpath -ldflags="-s -w" -o "${stage}/${bin}" ./cmd/ediary
-
-            [ -f README.md ] && cp README.md "$stage/"
-            [ -f LICENSE ] && cp LICENSE "$stage/"
-
-            archive_base="ediary_${TAG}_${GOOS}_${GOARCH}"
-            if [ "$GOOS" = "windows" ]; then
-              (cd "$stage" && zip -q "../${archive_base}.zip" *)
-            else
-              tar -C "$stage" -czf "dist/${archive_base}.tar.gz" .
-            fi
-            rm -rf "$stage"
-          done
-
-          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
-          ls -lh dist/
-
-      - name: Create GitHub Release
+      - name: Build static binary & package archive
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "ediary ${GITHUB_REF_NAME}" \
-            --generate-notes
+          tag="${GITHUB_REF_NAME}"
+          pkg="ediary_${tag}_${GOOS}_${GOARCH}"
+          stage="build/${pkg}"
+          mkdir -p "$stage" dist
+
+          go build -trimpath -ldflags="-s -w" -o "${stage}/ediary${{ matrix.ext }}" ./cmd/ediary
+          cp README.md "${stage}/"
+          if [ -f LICENSE ]; then cp LICENSE "${stage}/"; fi
+
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            (cd build && zip -rq "../dist/${pkg}.zip" "${pkg}")
+          else
+            tar -C build -czf "dist/${pkg}.tar.gz" "${pkg}"
+          fi
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Generate SLSA build provenance attestations
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish release via GitHub CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          prerelease_flag=""
+          if [[ "$tag" == *-* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+
+          gh release create "$tag" release-assets/* \
+            --title "ediary ${tag}" \
+            --verify-tag \
+            --generate-notes \
+            $prerelease_flag

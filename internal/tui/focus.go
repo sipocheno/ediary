@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"ediary/internal/domain"
 )
 
 type focusPreset struct {
@@ -18,6 +20,13 @@ var focusPresets = []focusPreset{
 	{workMin: 25, breakMin: 5},
 	{workMin: 50, breakMin: 10},
 	{workMin: 15, breakMin: 3},
+}
+
+type focusTarget struct {
+	kind    string // "", domain.TargetKindHW, or domain.TargetKindExam
+	id      int
+	subject string
+	title   string
 }
 
 // focusTickMsg drives the 1-second Pomodoro countdown.
@@ -43,6 +52,10 @@ type focusState struct {
 	subjectIdx       int
 	sessionCursor    int
 	heatmapBySubject bool
+	targetKind       string
+	targetID         int
+	targetTitle      string
+	selectedDate     string
 }
 
 func newFocusState() focusState {
@@ -75,6 +88,12 @@ func (f *focusState) resetPhase() {
 	f.remaining = f.total
 }
 
+func (f *focusState) clearTarget() {
+	f.targetKind = ""
+	f.targetID = 0
+	f.targetTitle = ""
+}
+
 func (m Model) focusSubjectOptions() []string {
 	subjects := m.diary.UniqueSubjects()
 	opts := make([]string, 0, len(subjects)+1)
@@ -89,6 +108,84 @@ func (m Model) currentFocusSubject() string {
 		return opts[0]
 	}
 	return opts[m.focus.subjectIdx]
+}
+
+func (m *Model) setFocusSubjectByName(subject string) {
+	opts := m.focusSubjectOptions()
+	for i, s := range opts {
+		if s == subject {
+			m.focus.subjectIdx = i
+			return
+		}
+	}
+	m.focus.subjectIdx = 0
+}
+
+// focusTargetOptions returns active HW and unprepared upcoming exams ordered by SmartQueue priority.
+func (m Model) focusTargetOptions(now time.Time) []focusTarget {
+	queue := m.diary.SmartQueue(m.quarterFilter, m.includeDrafts, now)
+	opts := make([]focusTarget, 0, len(queue)+1)
+	opts = append(opts, focusTarget{}) // index 0 = unlinked
+	for _, it := range queue {
+		opts = append(opts, focusTarget{
+			kind:    it.Kind,
+			id:      it.ID,
+			subject: it.Subject,
+			title:   it.Title,
+		})
+	}
+	return opts
+}
+
+func (m Model) formatTargetBadge(kind, title string) string {
+	tag := m.tr.QueueTagHW
+	if kind == domain.TargetKindExam {
+		tag = m.tr.QueueTagExam
+	}
+	return fmt.Sprintf("[%s] %s", tag, title)
+}
+
+func (m *Model) cycleFocusTarget() {
+	opts := m.focusTargetOptions(time.Now())
+	if len(opts) <= 1 {
+		m.focus.clearTarget()
+		m.setStatus(m.tr.StatusFocusNoItem, true)
+		return
+	}
+
+	curIdx := 0
+	for i := 1; i < len(opts); i++ {
+		if opts[i].kind == m.focus.targetKind && opts[i].id == m.focus.targetID {
+			curIdx = i
+			break
+		}
+	}
+	next := opts[(curIdx+1)%len(opts)]
+	if next.kind == "" {
+		m.focus.clearTarget()
+		m.setStatus(fmt.Sprintf(m.tr.StatusFocusTarget, m.tr.FocusTargetNone), false)
+		return
+	}
+
+	m.focus.targetKind = next.kind
+	m.focus.targetID = next.id
+	m.focus.targetTitle = next.title
+	m.setFocusSubjectByName(next.subject)
+	m.setStatus(fmt.Sprintf(m.tr.StatusFocusTarget, m.formatTargetBadge(next.kind, next.title)), false)
+}
+
+func (m *Model) focusOnTarget(kind string, id int, subject, title string) {
+	m.focus.targetKind = kind
+	m.focus.targetID = id
+	m.focus.targetTitle = title
+	m.setFocusSubjectByName(subject)
+	m.tab = tabFocus
+
+	tag := m.tr.QueueTagHW
+	if kind == domain.TargetKindExam {
+		tag = m.tr.QueueTagExam
+	}
+	m.setStatus(fmt.Sprintf(m.tr.StatusFocusJump, tag, subject, truncate(title, 34)), false)
 }
 
 func (m *Model) toggleFocusTimer() tea.Cmd {
@@ -111,6 +208,17 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 	return scheduleFocusTick(m.focus.tickID)
 }
 
+func (m Model) notifyCmd(title, body string) tea.Cmd {
+	if !m.diary.Settings.NotificationsEnabled() || m.notifyFn == nil {
+		return nil
+	}
+	fn := m.notifyFn
+	return func() tea.Msg {
+		_ = fn(title, body)
+		return nil
+	}
+}
+
 func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	if !m.focus.running || msg.id != m.focus.tickID {
 		return nil
@@ -120,7 +228,6 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		return scheduleFocusTick(m.focus.tickID)
 	}
 
-	// Phase completed.
 	m.focus.running = false
 	m.focus.tickID++
 	p := m.focus.currentPreset()
@@ -128,20 +235,29 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	if !m.focus.onBreak {
 		subj := m.currentFocusSubject()
 		mins := p.workMin
+		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
 		m.commitMutation(func() {
-			m.diary.AddStudySession(subj, mins, "Pomodoro", msg.at)
+			m.diary.AddLinkedStudySession(subj, mins, "Pomodoro", msg.at, tKind, tID, tTitle)
 		}, fmt.Sprintf(m.tr.StatusFocusDone, mins, subj))
 		m.focus.onBreak = true
 		m.focus.total = time.Duration(p.breakMin) * time.Minute
 		m.focus.remaining = m.focus.total
-		return nil
+
+		label := subj
+		if tTitle != "" {
+			label = fmt.Sprintf("%s (%s)", subj, tTitle)
+		}
+		return m.notifyCmd(
+			m.tr.NotifyWorkTitle,
+			fmt.Sprintf(m.tr.NotifyWorkBodyFmt, mins, label, p.breakMin),
+		)
 	}
 
 	m.focus.onBreak = false
 	m.focus.total = time.Duration(p.workMin) * time.Minute
 	m.focus.remaining = m.focus.total
 	m.setStatus(m.tr.StatusBreakDone, false)
-	return nil
+	return m.notifyCmd(m.tr.NotifyBreakTitle, m.tr.NotifyBreakBody)
 }
 
 func (m *Model) cycleFocusPreset() {
@@ -164,6 +280,7 @@ func (m *Model) skipFocusPhase() {
 
 func (m *Model) toggleFocusHeatmapScope() {
 	m.focus.heatmapBySubject = !m.focus.heatmapBySubject
+	m.focus.selectedDate = ""
 	if m.focus.heatmapBySubject {
 		m.setStatus(fmt.Sprintf(m.tr.StatusHeatmapSubj, m.currentFocusSubject()), false)
 	} else {
@@ -171,12 +288,182 @@ func (m *Model) toggleFocusHeatmapScope() {
 	}
 }
 
-// renderStudyHeatmap draws a GitHub-style 12-week Mon–Sun contribution heatmap with 5 intensity levels.
+func (m Model) focusHeatmapScopeSubject() string {
+	if !m.focus.heatmapBySubject {
+		return ""
+	}
+	return m.currentFocusSubject()
+}
+
+func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
+	p := m.focus.currentPreset()
+
+	phaseBadge := m.theme.AppTitle.Render(m.tr.FocusPhaseWork)
+	if m.focus.onBreak {
+		phaseBadge = m.theme.FilterBadge.Render(m.tr.FocusPhaseBreak)
+	}
+
+	stateText := m.tr.FocusStateIdle
+	stateStyle := m.theme.Muted
+	switch {
+	case m.focus.running:
+		stateText = m.tr.FocusStateRunning
+		stateStyle = m.theme.StatusOK
+	case m.focus.remaining < m.focus.total:
+		stateText = m.tr.FocusStatePaused
+		stateStyle = m.theme.Soon
+	}
+
+	notifyBadge := m.theme.Muted.Render(m.tr.FocusNotifyOff)
+	if m.diary.Settings.NotificationsEnabled() && m.notifyFn != nil {
+		notifyBadge = m.theme.StatusOK.Render(m.tr.FocusNotifyOn)
+	}
+
+	barW := min(26, max(10, innerW-36))
+	progress := 0.0
+	if m.focus.total > 0 {
+		progress = 1.0 - (float64(m.focus.remaining) / float64(m.focus.total))
+	}
+	filled := max(0, min(barW, int(progress*float64(barW))))
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", barW-filled)
+
+	clockStyle := m.theme.Grade4
+	if m.focus.running {
+		clockStyle = m.theme.StatusOK
+	} else if m.focus.onBreak {
+		clockStyle = m.theme.Soon
+	}
+
+	var top strings.Builder
+	titleText := m.tr.FocusTitle
+	if m.isCompact() {
+		titleText = "POMODORO"
+	}
+	top.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
+		m.theme.SectionTitle.Render(titleText),
+		"  ",
+		phaseBadge,
+		"  ",
+		stateStyle.Render(stateText),
+		"  ",
+		notifyBadge,
+	))
+	top.WriteString("\n\n")
+
+	top.WriteString("  ")
+	top.WriteString(clockStyle.Render(fmt.Sprintf("⏱ %s", m.focus.formatClock())))
+	top.WriteString("  ")
+	top.WriteString(clockStyle.Render(bar))
+	top.WriteString("  ")
+	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%d/%d%s", p.workMin, p.breakMin, m.tr.FocusMinShort)))
+	top.WriteString("\n\n")
+
+	subjLimit := max(10, min(20, innerW-48))
+	if m.isCompact() {
+		subjLimit = max(10, min(16, innerW-30))
+	}
+	subjLabel := truncate(m.currentFocusSubject(), subjLimit)
+	top.WriteString("  ")
+	top.WriteString(m.theme.Muted.Render(m.tr.FocusSubjectLabel))
+	top.WriteString(m.theme.QuarterBadge.Render(fmt.Sprintf("◀ %s ▶", subjLabel)))
+	top.WriteString(" ")
+	top.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(m.tr.FocusTodayLabel, m.tr.FormatDuration(study.TodayMinutes))))
+	if !m.isCompact() {
+		top.WriteString(" • ")
+		top.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(m.tr.FocusWeekLabel, m.tr.FormatDuration(study.WeekMinutes))))
+	}
+	top.WriteString(" • ")
+	top.WriteString(m.theme.Grade5.Render(fmt.Sprintf(m.tr.FocusStreakLabel, study.StreakDays)))
+	top.WriteByte('\n')
+
+	top.WriteString("  ")
+	top.WriteString(m.theme.Muted.Render(m.tr.FocusTargetLabel))
+	if m.focus.targetKind != "" && m.focus.targetID > 0 {
+		badge := m.formatTargetBadge(m.focus.targetKind, m.focus.targetTitle)
+		mins := m.diary.StudyMinutesForTarget(m.focus.targetKind, m.focus.targetID)
+		if mins > 0 {
+			badge = fmt.Sprintf("%s (⏱ %s)", badge, m.tr.FormatDuration(mins))
+		}
+		top.WriteString(m.theme.SimBadge.Render(truncate(badge, max(16, innerW-16))))
+	} else {
+		top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusTargetNone, max(16, innerW-16))))
+	}
+	top.WriteByte('\n')
+
+	top.WriteString(m.theme.Muted.Render(truncate(m.tr.FocusControlsNote, max(24, innerW-2))))
+	return top.String()
+}
+
+// focusHeatmapOrigin returns the terminal (X, Y) coordinates of cell (week=0, day=0 Mon) on the Focus tab.
+func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
+	totalW := m.boxWidth(104)
+	innerW := max(36, totalW-6)
+	topStr := m.renderFocusTop(m.diary.StudyAnalytics(now), innerW)
+	topLines := strings.Count(topStr, "\n") + 1
+
+	gridY = m.contentStartY() + 2 + topLines + 1 + 2
+	gridX = layoutLeftPad + 3 + 4
+	return gridX, gridY
+}
+
+// handleFocusHeatmapClick maps a left-click to a 12-week heatmap day and reports its details in the status bar.
+func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
+	gridX, gridY := m.focusHeatmapOrigin(now)
+	day := y - gridY
+	if day < 0 || day >= 7 {
+		return false
+	}
+	colOffset := x - gridX
+	if colOffset < 0 {
+		return false
+	}
+	week := colOffset / 2
+	const weeks = 12
+	if week < 0 || week >= weeks {
+		return false
+	}
+
+	scopeSubj := m.focusHeatmapScopeSubject()
+	hm := m.diary.StudyHeatmap(now, weeks, scopeSubj)
+	cell := hm.Columns[week][day]
+	if cell.Future {
+		return false
+	}
+
+	m.focus.selectedDate = cell.Date
+	sessions := m.diary.StudySessionsOnDate(cell.Date, scopeSubj)
+	if len(sessions) == 0 || cell.Minutes == 0 {
+		m.setStatus(fmt.Sprintf(m.tr.HeatmapDayEmptyFmt, cell.Date), false)
+		return true
+	}
+
+	parts := make([]string, 0, min(3, len(sessions)))
+	for i := range min(3, len(sessions)) {
+		s := sessions[i]
+		item := fmt.Sprintf("%s %s", s.Subject, m.tr.FormatDuration(s.Minutes))
+		if s.TargetTitle != "" {
+			item = fmt.Sprintf("%s [%s] %s", s.Subject, truncate(s.TargetTitle, 16), m.tr.FormatDuration(s.Minutes))
+		}
+		parts = append(parts, item)
+	}
+	if len(sessions) > 3 {
+		parts = append(parts, fmt.Sprintf("+%d", len(sessions)-3))
+	}
+
+	m.setStatus(fmt.Sprintf(
+		m.tr.HeatmapDayInfoFmt,
+		cell.Date,
+		m.tr.FormatDuration(cell.Minutes),
+		len(sessions),
+		strings.Join(parts, ", "),
+	), false)
+	return true
+}
+
 func (m Model) renderStudyHeatmap(now time.Time) string {
-	scopeSubj := ""
+	scopeSubj := m.focusHeatmapScopeSubject()
 	scopeLabel := m.tr.ChartAllSubj
-	if m.focus.heatmapBySubject {
-		scopeSubj = m.currentFocusSubject()
+	if scopeSubj != "" {
 		scopeLabel = truncate(scopeSubj, 14)
 	}
 
@@ -187,13 +474,11 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.HeatmapTitleFmt, scopeLabel)))
 	b.WriteByte('\n')
 
-	// Month labels aligned above 2-column week slots (4-column left margin for weekday labels).
 	b.WriteString("    ")
 	colPos := 0
 	var prevMonth time.Month
 	for w, ws := range hm.WeekStarts {
 		mo := ws.Month()
-		// Skip a partial first week when the next column starts a new month to avoid label crowding.
 		if w == 0 && len(hm.WeekStarts) > 1 && hm.WeekStarts[1].Month() != mo {
 			continue
 		}
@@ -211,7 +496,6 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 	}
 	b.WriteByte('\n')
 
-	// Seven weekday rows (Mon=0 .. Sun=6); label Mon, Wed, and Fri in GitHub style.
 	for day := range 7 {
 		switch day {
 		case 0, 2, 4:
@@ -226,13 +510,18 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 				b.WriteString("  ")
 				continue
 			}
-			b.WriteString(m.theme.HeatmapStyle(cell.Level).Render("■"))
+			glyph := "■"
+			st := m.theme.HeatmapStyle(cell.Level)
+			if m.focus.selectedDate != "" && cell.Date == m.focus.selectedDate {
+				glyph = "◆"
+				st = m.theme.Soon
+			}
+			b.WriteString(st.Render(glyph))
 			b.WriteByte(' ')
 		}
 		b.WriteByte('\n')
 	}
 
-	// Intensity legend and minute bucket scale.
 	b.WriteString("  ")
 	b.WriteString(m.theme.Muted.Render(m.tr.HeatmapLess))
 	b.WriteByte(' ')
@@ -254,6 +543,9 @@ func (m Model) renderStudyHeatmap(now time.Time) string {
 		m.tr.FormatDuration(hm.TotalMinutes),
 		m.tr.FormatDuration(hm.MaxMinutes),
 	)))
+	b.WriteByte('\n')
+	b.WriteString("  ")
+	b.WriteString(m.theme.Muted.Render(m.tr.HeatmapClickHint))
 
 	return b.String()
 }
@@ -263,75 +555,11 @@ func (m Model) renderFocus() string {
 	study := m.diary.StudyAnalytics(now)
 	sessions := m.diary.RecentStudySessions(m.searchQuery)
 	totalW := m.boxWidth(104)
-	p := m.focus.currentPreset()
+	innerW := max(36, totalW-6)
 
-	// Phase and running state badges.
-	phaseBadge := m.theme.AppTitle.Render(m.tr.FocusPhaseWork)
-	if m.focus.onBreak {
-		phaseBadge = m.theme.FilterBadge.Render(m.tr.FocusPhaseBreak)
-	}
-
-	stateText := m.tr.FocusStateIdle
-	stateStyle := m.theme.Muted
-	switch {
-	case m.focus.running:
-		stateText = m.tr.FocusStateRunning
-		stateStyle = m.theme.StatusOK
-	case m.focus.remaining < m.focus.total:
-		stateText = m.tr.FocusStatePaused
-		stateStyle = m.theme.Soon
-	}
-
-	// Progress bar for current countdown.
-	const barW = 28
-	progress := 0.0
-	if m.focus.total > 0 {
-		progress = 1.0 - (float64(m.focus.remaining) / float64(m.focus.total))
-	}
-	filled := max(0, min(barW, int(progress*barW)))
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", barW-filled)
-
-	var top strings.Builder
-	top.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
-		m.theme.SectionTitle.Render(m.tr.FocusTitle),
-		"  ",
-		phaseBadge,
-		"  ",
-		stateStyle.Render(stateText),
-	))
-	top.WriteString("\n\n")
-
-	clockStyle := m.theme.Grade4
-	if m.focus.running {
-		clockStyle = m.theme.StatusOK
-	} else if m.focus.onBreak {
-		clockStyle = m.theme.Soon
-	}
-
-	top.WriteString("  ")
-	top.WriteString(clockStyle.Render(fmt.Sprintf("⏱  %s", m.focus.formatClock())))
-	top.WriteString("   ")
-	top.WriteString(clockStyle.Render(bar))
-	top.WriteString("   ")
-	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%s%d/%d%s", m.tr.FocusPresetLabel, p.workMin, p.breakMin, m.tr.FocusMinShort)))
-	top.WriteString("\n\n")
-
-	top.WriteString("  ")
-	top.WriteString(m.theme.Muted.Render(m.tr.FocusSubjectLabel))
-	top.WriteString(m.theme.QuarterBadge.Render(fmt.Sprintf("◀ %s ▶", m.currentFocusSubject())))
-	top.WriteString("   ")
-	top.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(m.tr.FocusTodayLabel, m.tr.FormatDuration(study.TodayMinutes))))
-	top.WriteString("  •  ")
-	top.WriteString(m.theme.RowNormal.Render(fmt.Sprintf(m.tr.FocusWeekLabel, m.tr.FormatDuration(study.WeekMinutes))))
-	top.WriteString("  •  ")
-	top.WriteString(m.theme.Grade5.Render(fmt.Sprintf(m.tr.FocusStreakLabel, study.StreakDays)))
-	top.WriteString("\n\n")
-	top.WriteString(m.theme.Muted.Render(m.tr.FocusControlsNote))
-
-	// Left panel: 12-week GitHub-style study activity heatmap.
+	topStr := m.renderFocusTop(study, innerW)
 	leftText := m.renderStudyHeatmap(now)
 
-	// Right panel: Per-subject breakdown + recent focus sessions.
 	var right strings.Builder
 	right.WriteString(m.theme.SectionTitle.Render(m.tr.FocusBySubjectSec))
 	right.WriteByte('\n')
@@ -341,15 +569,19 @@ func (m Model) renderFocus() string {
 	} else {
 		maxMin := study.BySubject[0].Minutes
 		limit := min(4, len(study.BySubject))
+		barW := 14
+		if m.isCompact() {
+			barW = 10
+		}
 		for i := range limit {
 			st := study.BySubject[i]
 			w := 0
 			if maxMin > 0 {
-				w = max(1, (st.Minutes*14)/maxMin)
+				w = max(1, (st.Minutes*barW)/maxMin)
 			}
-			sBar := strings.Repeat("█", w) + strings.Repeat("░", 14-w)
+			sBar := strings.Repeat("█", w) + strings.Repeat("░", barW-w)
 			right.WriteString("  ")
-			right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-16s ", truncate(st.Subject, 15))))
+			right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-15s ", truncate(st.Subject, 14))))
 			right.WriteString(m.theme.Grade4.Render(sBar))
 			right.WriteString(m.theme.Muted.Render(fmt.Sprintf(" %s", m.tr.FormatDuration(st.Minutes))))
 			right.WriteByte('\n')
@@ -363,6 +595,10 @@ func (m Model) renderFocus() string {
 		right.WriteString(m.theme.Muted.Render(m.tr.FocusNoSessions))
 		right.WriteByte('\n')
 	} else {
+		descW := 31
+		if totalW < 96 {
+			descW = max(14, min(31, innerW-23))
+		}
 		start, end := visibleWindow(len(sessions), m.focus.sessionCursor, m.focusMaxRows())
 		for i := start; i < end; i++ {
 			sess := sessions[i]
@@ -371,16 +607,19 @@ func (m Model) renderFocus() string {
 			if sel {
 				prefix = "▸ "
 			}
-			noteSuffix := ""
-			if sess.Notes != "" {
-				noteSuffix = " — " + sess.Notes
+			desc := sess.Subject
+			switch {
+			case sess.TargetTitle != "":
+				desc = fmt.Sprintf("%s • %s", sess.Subject, m.formatTargetBadge(sess.TargetKind, sess.TargetTitle))
+			case sess.Notes != "":
+				desc = fmt.Sprintf("%s — %s", sess.Subject, sess.Notes)
 			}
 			gStyle := m.theme.Grade5
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
 				m.theme.Cell(12, sel, nil).Render(sess.CompletedAt.Format("01-02 15:04")),
 				m.theme.Cell(7, sel, &gStyle).Render(m.tr.FormatDuration(sess.Minutes)),
-				m.theme.Cell(30, sel, nil).Render(truncate(sess.Subject+noteSuffix, 28)),
+				m.theme.Cell(descW, sel, nil).Render(truncate(desc, max(8, descW-2))),
 			)
 			right.WriteString(row)
 			right.WriteByte('\n')
@@ -388,7 +627,7 @@ func (m Model) renderFocus() string {
 	}
 
 	var out strings.Builder
-	out.WriteString(top.String())
+	out.WriteString(topStr)
 	out.WriteString("\n\n")
 	if totalW >= 96 {
 		leftCol := lipgloss.NewStyle().Width(42).PaddingRight(2).Render(leftText)

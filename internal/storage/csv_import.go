@@ -5,12 +5,122 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"ediary/internal/domain"
 )
+
+const (
+	ImportKindJSON = "json"
+	ImportKindCSV  = "csv"
+)
+
+// ImportPreview summarizes all changes that applying a JSON or CSV import would make
+// so the user can inspect new subjects, counts, skipped rows, and threshold conflicts first.
+type ImportPreview struct {
+	Path              string
+	Kind              string // ImportKindJSON or ImportKindCSV
+	ImportedDiary     *domain.Diary
+	CSVGrades         []domain.Grade
+	CSVRemarks        []domain.Remark
+	GradesToAdd       int
+	RemarksToAdd      int
+	SkippedRows       int
+	Diff              domain.DiaryDiff
+	NewSubjects       []string
+	ThresholdsChanged bool
+	OldThresholds     [3]float64
+	NewThresholds     [3]float64
+}
+
+// PreviewImport parses filename (.json or .csv) without mutating current and computes a detailed diff preview.
+func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, error) {
+	filename = strings.TrimSpace(filename)
+	if filename == "" {
+		return nil, fmt.Errorf("import file path is required")
+	}
+
+	existingSubj := make(map[string]struct{})
+	if current != nil {
+		for _, s := range current.UniqueSubjects() {
+			existingSubj[s] = struct{}{}
+		}
+	}
+
+	if strings.EqualFold(filepath.Ext(filename), ".csv") {
+		grades, remarks, skipped, err := ImportGradesCSV(filename)
+		if err != nil {
+			return nil, err
+		}
+
+		newSubjSet := make(map[string]struct{})
+		for _, g := range grades {
+			if _, ok := existingSubj[g.Subject]; !ok && g.Subject != "" {
+				newSubjSet[g.Subject] = struct{}{}
+			}
+		}
+		for _, r := range remarks {
+			if _, ok := existingSubj[r.Subject]; !ok && r.Subject != "" {
+				newSubjSet[r.Subject] = struct{}{}
+			}
+		}
+		newSubjects := make([]string, 0, len(newSubjSet))
+		for s := range newSubjSet {
+			newSubjects = append(newSubjects, s)
+		}
+		slices.Sort(newSubjects)
+
+		return &ImportPreview{
+			Path:         filename,
+			Kind:         ImportKindCSV,
+			CSVGrades:    grades,
+			CSVRemarks:   remarks,
+			GradesToAdd:  len(grades),
+			RemarksToAdd: len(remarks),
+			SkippedRows:  skipped,
+			Diff: domain.DiaryDiff{
+				GradesDelta:  len(grades),
+				RemarksDelta: len(remarks),
+			},
+			NewSubjects: newSubjects,
+		}, nil
+	}
+
+	imported, err := ImportJSON(filename)
+	if err != nil {
+		return nil, err
+	}
+
+	newSubjects := make([]string, 0)
+	for _, s := range imported.UniqueSubjects() {
+		if _, ok := existingSubj[s]; !ok {
+			newSubjects = append(newSubjects, s)
+		}
+	}
+
+	var oldT, newT [3]float64
+	threshChanged := false
+	if current != nil {
+		oldT = [3]float64{current.Settings.Threshold3, current.Settings.Threshold4, current.Settings.Threshold5}
+		newT = [3]float64{imported.Settings.Threshold3, imported.Settings.Threshold4, imported.Settings.Threshold5}
+		threshChanged = oldT != newT
+	}
+
+	return &ImportPreview{
+		Path:              filename,
+		Kind:              ImportKindJSON,
+		ImportedDiary:     imported,
+		Diff:              domain.DiffDiaries(current, imported),
+		NewSubjects:       newSubjects,
+		ThresholdsChanged: threshChanged,
+		OldThresholds:     oldT,
+		NewThresholds:     newT,
+	}, nil
+}
 
 type csvColMap struct {
 	date    int
@@ -22,17 +132,17 @@ type csvColMap struct {
 	draft   int
 }
 
-// ImportGradesCSV parses grades from a CSV file supporting UTF-8 BOM, comma or semicolon delimiters,
-// fractional weights (0.1..10.0), optional draft flags, English/Russian headers, and headerless exports.
-func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
+// ImportGradesCSV parses numeric grades and standalone remarks (!) from a CSV file supporting UTF-8 BOM,
+// comma or semicolon delimiters, fractional weights (0.1..10.0), draft/resolved flags, and EN/RU headers.
+func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, error) {
 	filename = strings.TrimSpace(filename)
 	if filename == "" {
-		return nil, 0, fmt.Errorf("CSV file path is required")
+		return nil, nil, 0, fmt.Errorf("CSV file path is required")
 	}
 
 	raw, err := os.ReadFile(filename)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	// Strip UTF-8 BOM written by Excel, Numbers, or ediary's own CSV exporter.
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
@@ -45,10 +155,10 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 
 	records, err := reader.ReadAll()
 	if err != nil {
-		return nil, 0, fmt.Errorf("invalid CSV: %w", err)
+		return nil, nil, 0, fmt.Errorf("invalid CSV: %w", err)
 	}
 	if len(records) == 0 {
-		return nil, 0, fmt.Errorf("CSV file is empty")
+		return nil, nil, 0, fmt.Errorf("CSV file is empty")
 	}
 
 	cols, hasHeader := detectCSVHeader(records[0])
@@ -61,6 +171,7 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 
 	now := time.Now()
 	grades := make([]domain.Grade, 0, len(records)-startRow)
+	remarks := make([]domain.Remark, 0)
 	skipped := 0
 
 	for _, row := range records[startRow:] {
@@ -70,8 +181,7 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 
 		subj := cellAt(row, cols.subject)
 		valStr := cellAt(row, cols.value)
-		val, errVal := strconv.Atoi(valStr)
-		if subj == "" || errVal != nil || val < 1 || val > 5 {
+		if subj == "" || valStr == "" {
 			skipped++
 			continue
 		}
@@ -86,16 +196,6 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 			gradeDate = parsed
 		}
 
-		weight := 1.0
-		if wStr := cellAt(row, cols.weight); wStr != "" {
-			w, ok := parseCSVWeight(wStr)
-			if !ok {
-				skipped++
-				continue
-			}
-			weight = w
-		}
-
 		quarter := domain.DefaultQuarter(gradeDate)
 		if qStr := cellAt(row, cols.quarter); qStr != "" {
 			cleaned := strings.TrimLeft(qStr, "QqЧч ")
@@ -105,6 +205,34 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 				continue
 			}
 			quarter = q
+		}
+
+		if isCSVRemarkToken(valStr) {
+			resolved := parseCSVResolved(cellAt(row, cols.draft))
+			remarks = append(remarks, domain.Remark{
+				Subject:  subj,
+				Quarter:  quarter,
+				Text:     cellAt(row, cols.comment),
+				Resolved: resolved,
+				Date:     gradeDate,
+			})
+			continue
+		}
+
+		val, errVal := strconv.Atoi(valStr)
+		if errVal != nil || val < 1 || val > 5 {
+			skipped++
+			continue
+		}
+
+		weight := 1.0
+		if wStr := cellAt(row, cols.weight); wStr != "" {
+			w, ok := parseCSVWeight(wStr)
+			if !ok {
+				skipped++
+				continue
+			}
+			weight = w
 		}
 
 		draft := false
@@ -123,10 +251,28 @@ func ImportGradesCSV(filename string) ([]domain.Grade, int, error) {
 		})
 	}
 
-	if len(grades) == 0 {
-		return nil, skipped, fmt.Errorf("no valid grades found in CSV (skipped %d rows)", skipped)
+	if len(grades) == 0 && len(remarks) == 0 {
+		return nil, nil, skipped, fmt.Errorf("no valid grades or remarks found in CSV (skipped %d rows)", skipped)
 	}
-	return grades, skipped, nil
+	return grades, remarks, skipped, nil
+}
+
+func isCSVRemarkToken(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "!", "remark", "замечание":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseCSVResolved(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "resolved", "[resolved]", "закрыто", "[закрыто]", "done", "✓":
+		return true
+	default:
+		return false
+	}
 }
 
 func detectCSVDelimiter(data []byte) rune {
@@ -160,7 +306,7 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 			m.weight = i
 		case "comment", "comments", "note", "notes", "комментарий", "заметка":
 			m.comment = i
-		case "draft", "forecast", "черновик", "прогноз":
+		case "draft", "forecast", "status", "черновик", "прогноз", "статус":
 			m.draft = i
 		}
 	}
@@ -171,13 +317,11 @@ func detectCSVHeader(row []string) (csvColMap, bool) {
 }
 
 func inferHeaderlessColumns(firstRow []string) csvColMap {
-	// Standard ediary CSV export order: Date, Quarter, Subject, Grade, Weight, Comment, [Draft].
 	if len(firstRow) >= 4 {
 		if _, ok := parseFlexibleDate(cellAt(firstRow, 0)); ok {
 			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6}
 		}
 	}
-	// Minimal order: Subject, Grade, [Weight], [Comment], [Draft].
 	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4}
 }
 
