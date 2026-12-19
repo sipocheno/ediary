@@ -20,9 +20,11 @@ type DiaryDiff struct {
 	HWDelta         int
 	ExamsDelta      int
 	LessonsDelta    int
+	BellsDelta      int
 	NotesDelta      int
 	SessionsDelta   int
 	SnapshotsDelta  int
+	YearsDelta      int
 	SettingsChanged bool
 	ContentEdited   bool
 }
@@ -30,8 +32,8 @@ type DiaryDiff struct {
 // HasCountDeltas reports whether any collection size differs between snapshots.
 func (d DiaryDiff) HasCountDeltas() bool {
 	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
-		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 ||
-		d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0
+		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.BellsDelta != 0 ||
+		d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0 || d.YearsDelta != 0
 }
 
 // IsEmpty reports whether no differences were detected between the two snapshots.
@@ -39,15 +41,14 @@ func (d DiaryDiff) IsEmpty() bool {
 	return !d.HasCountDeltas() && !d.SettingsChanged && !d.ContentEdited
 }
 
-// Semantic slice equality helpers compare time.Time via .Equal() to avoid monotonic clock false positives.
-
 func gradesEqual(a, b []Grade) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Value != b[i].Value ||
-			a[i].Weight != b[i].Weight || a[i].Quarter != b[i].Quarter ||
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].Subject != b[i].Subject || a[i].Value != b[i].Value ||
+			a[i].Weight != b[i].Weight || a[i].Period != b[i].Period ||
 			a[i].Category != b[i].Category || a[i].Comment != b[i].Comment ||
 			a[i].Draft != b[i].Draft || !a[i].Date.Equal(b[i].Date) {
 			return false
@@ -61,7 +62,8 @@ func remarksEqual(a, b []Remark) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Quarter != b[i].Quarter ||
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].Subject != b[i].Subject || a[i].Period != b[i].Period ||
 			a[i].Text != b[i].Text || a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
 			return false
 		}
@@ -74,7 +76,8 @@ func attendanceEqual(a, b []Attendance) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Quarter != b[i].Quarter ||
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].Subject != b[i].Subject || a[i].Period != b[i].Period ||
 			a[i].Kind != b[i].Kind || a[i].Lessons != b[i].Lessons || a[i].Reason != b[i].Reason ||
 			!a[i].Date.Equal(b[i].Date) {
 			return false
@@ -89,7 +92,9 @@ func homeworksEqual(a, b []Homework) bool {
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Task != b[i].Task ||
-			a[i].DueDate != b[i].DueDate || a[i].Priority != b[i].Priority || a[i].Done != b[i].Done {
+			a[i].DueDate != b[i].DueDate || a[i].Priority != b[i].Priority ||
+			a[i].Done != b[i].Done || a[i].Recurrence != b[i].Recurrence ||
+			!slices.Equal(a[i].Subtasks, b[i].Subtasks) {
 			return false
 		}
 	}
@@ -138,12 +143,13 @@ func sessionsEqual(a, b []StudySession) bool {
 	return true
 }
 
-func snapshotsEqual(a, b []QuarterSnapshot) bool {
+func snapshotsEqual(a, b []PeriodSnapshot) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].Quarter != b[i].Quarter || a[i].OverallAvg != b[i].OverallAvg || !a[i].FrozenAt.Equal(b[i].FrozenAt) {
+		if a[i].AcademicYear != b[i].AcademicYear || a[i].Period != b[i].Period ||
+			a[i].OverallAvg != b[i].OverallAvg || !a[i].FrozenAt.Equal(b[i].FrozenAt) {
 			return false
 		}
 		if !slices.Equal(a[i].Subjects, b[i].Subjects) {
@@ -166,17 +172,12 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		HWDelta:         len(target.Homeworks) - len(base.Homeworks),
 		ExamsDelta:      len(target.Exams) - len(base.Exams),
 		LessonsDelta:    len(target.Schedule) - len(base.Schedule),
+		BellsDelta:      len(target.BellSchedule) - len(base.BellSchedule),
 		NotesDelta:      len(target.Notes) - len(base.Notes),
 		SessionsDelta:   len(target.StudySessions) - len(base.StudySessions),
-		SnapshotsDelta:  len(target.QuarterSnapshots) - len(base.QuarterSnapshots),
-		SettingsChanged: base.Owner != target.Owner ||
-			base.Settings.Language != target.Settings.Language ||
-			base.Settings.Theme != target.Settings.Theme ||
-			base.Settings.WeightProfile != target.Settings.WeightProfile ||
-			base.Settings.Threshold3 != target.Settings.Threshold3 ||
-			base.Settings.Threshold4 != target.Settings.Threshold4 ||
-			base.Settings.Threshold5 != target.Settings.Threshold5 ||
-			base.Settings.NotificationsEnabled() != target.Settings.NotificationsEnabled(),
+		SnapshotsDelta:  len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
+		YearsDelta:      len(target.Years) - len(base.Years),
+		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings,
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
@@ -186,9 +187,11 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 			!homeworksEqual(base.Homeworks, target.Homeworks) ||
 			!examsEqual(base.Exams, target.Exams) ||
 			!slices.Equal(base.Schedule, target.Schedule) ||
+			!slices.Equal(base.BellSchedule, target.BellSchedule) ||
 			!notesEqual(base.Notes, target.Notes) ||
 			!sessionsEqual(base.StudySessions, target.StudySessions) ||
-			!snapshotsEqual(base.QuarterSnapshots, target.QuarterSnapshots)
+			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots) ||
+			!slices.Equal(base.Years, target.Years)
 	}
 	return diff
 }

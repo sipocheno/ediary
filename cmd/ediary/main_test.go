@@ -7,10 +7,11 @@ import (
 	"ediary/internal/domain"
 )
 
-func TestParseQuickGradeColonsCategoriesAndFlags(t *testing.T) {
+func TestParseQuickGradeScalesColonsCategoriesAndFlags(t *testing.T) {
 	tests := []struct {
 		name      string
 		spec      string
+		scale     string
 		wantSubj  string
 		wantVal   int
 		wantW     float64
@@ -23,53 +24,68 @@ func TestParseQuickGradeColonsCategoriesAndFlags(t *testing.T) {
 		{
 			name:     "comment with time colon",
 			spec:     "Math:5:1:Time 12:30",
+			scale:    domain.Scale5,
 			wantSubj: "Math", wantVal: 5, wantW: 1.0, wantComm: "Time 12:30",
 		},
 		{
 			name:     "comment with time colon and draft flag",
 			spec:     "Math:5:1.5:Time 12:30:draft",
+			scale:    domain.Scale5,
 			wantSubj: "Math", wantVal: 5, wantW: 1.5, wantComm: "Time 12:30", wantDraft: true,
 		},
 		{
 			name:     "category auto-weight when weight blank",
 			spec:     "Math:5::@test Unit 12:30:draft",
+			scale:    domain.Scale5,
 			wantSubj: "Math", wantVal: 5, wantW: 2.0, wantCat: domain.GradeCatTest, wantComm: "Unit 12:30", wantDraft: true,
 		},
 		{
-			name:     "explicit weight overrides category default",
-			spec:     "Physics:4:1.5:@кр Mechanics",
-			wantSubj: "Physics", wantVal: 4, wantW: 1.5, wantCat: domain.GradeCatTest, wantComm: "Mechanics",
+			name:     "100-point scale with percentage sign",
+			spec:     "CS:95%::@exam Final",
+			scale:    domain.Scale100,
+			wantSubj: "CS", wantVal: 95, wantW: 3.0, wantCat: domain.GradeCatExam, wantComm: "Final",
+		},
+		{
+			name:     "GPA4 letter grade",
+			spec:     "Physics:A:2:Midterm",
+			scale:    domain.ScaleGPA4,
+			wantSubj: "Physics", wantVal: 4, wantW: 2.0, wantComm: "Midterm",
 		},
 		{
 			name:     "comment with ratio colon not misread as draft 1",
 			spec:     "Physics:4:1:Ratio 2:1",
+			scale:    domain.Scale5,
 			wantSubj: "Physics", wantVal: 4, wantW: 1.0, wantComm: "Ratio 2:1",
 		},
 		{
 			name:     "empty comment with numeric draft flag",
 			spec:     "Physics:5:2::1",
+			scale:    domain.Scale5,
 			wantSubj: "Physics", wantVal: 5, wantW: 2.0, wantComm: "", wantDraft: true,
 		},
 		{
 			name:     "remark preserves colons",
 			spec:     "Physics:!:Late at 08:45: bring signed note",
+			scale:    domain.Scale5,
 			wantSubj: "Physics", wantVal: 0, wantW: 1.0, wantComm: "Late at 08:45: bring signed note", wantRem: true,
 		},
 		{
 			name:    "remark without text fails",
 			spec:    "Physics:!:",
+			scale:   domain.Scale5,
 			wantErr: true,
 		},
 		{
-			name:    "invalid grade fails",
+			name:    "invalid grade on 5-point scale fails",
 			spec:    "Math:7:1",
+			scale:   domain.Scale5,
 			wantErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			subj, val, w, cat, comm, draft, isRem, err := parseQuickGrade(tc.spec)
+			subj, val, w, cat, comm, draft, isRem, err := parseQuickGrade(tc.spec, tc.scale)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for %q, got nil", tc.spec)
@@ -120,8 +136,10 @@ func TestGenerateCompletionShells(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generateCompletion(%q) failed: %v", sh, err)
 		}
-		if !strings.Contains(out, "ediary") || !strings.Contains(out, "log-attendance") || !strings.Contains(out, "completion") {
-			t.Fatalf("completion script for %q missing expected commands:\n%s", sh, out)
+		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "log-attendance", "completion"} {
+			if !strings.Contains(out, flagName) {
+				t.Fatalf("completion script for %q missing %q:\n%s", sh, flagName, out)
+			}
 		}
 	}
 	if _, err := generateCompletion("tcsh"); err == nil {

@@ -285,7 +285,7 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 }
 
 func (m Model) notifyCmd(title, body string) tea.Cmd {
-	if !m.diary.Settings.NotificationsEnabled() || m.notifyFn == nil {
+	if !m.diary.Settings.Notifications || m.notifyFn == nil {
 		return nil
 	}
 	fn := m.notifyFn
@@ -410,7 +410,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	}
 
 	notifyBadge := m.theme.Muted.Render(m.tr.FocusNotifyOff)
-	if m.diary.Settings.NotificationsEnabled() && m.notifyFn != nil {
+	if m.diary.Settings.Notifications && m.notifyFn != nil {
 		notifyBadge = m.theme.StatusOK.Render(m.tr.FocusNotifyOn)
 	}
 

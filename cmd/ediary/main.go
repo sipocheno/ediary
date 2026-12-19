@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -61,9 +62,9 @@ func extractCommentCategory(comment string) (cat, cleaned string) {
 	return norm, rest
 }
 
-// parseQuickGrade parses "Subject:Value[:Weight[:[@cat ]Comment[:draft]]]" or "Subject:!:Remark text" for CLI logging.
-// Comments may safely contain colons (e.g. "Math:5:1:Time 12:30" or "Math:5::@test Unit 12:30:draft").
-func parseQuickGrade(spec string) (subject string, value int, weight float64, category, comment string, draft, isRemark bool, err error) {
+// parseQuickGrade parses "Subject:Value[:Weight[:[@cat ]Comment[:draft]]]" or "Subject:!:Remark text"
+// validated against gradingScale. Comments may safely contain colons (e.g. "Math:5:1:Time 12:30").
+func parseQuickGrade(spec, gradingScale string) (subject string, value int, weight float64, category, comment string, draft, isRemark bool, err error) {
 	parts := strings.SplitN(spec, ":", 4)
 	if len(parts) < 2 {
 		return "", 0, 0, "", "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
@@ -82,9 +83,12 @@ func parseQuickGrade(spec string) (subject string, value int, weight float64, ca
 		return subject, 0, 1.0, domain.GradeCatNone, strings.TrimSpace(rest[2]), false, true, nil
 	}
 
-	value, err = strconv.Atoi(valToken)
-	if err != nil || value < 1 || value > 5 {
-		return "", 0, 0, "", "", false, false, fmt.Errorf("grade value must be 1–5 or '!' for remark")
+	var okVal bool
+	value, okVal = domain.ParseGradeValue(valToken, gradingScale)
+	if !okVal {
+		scaleSpec := domain.GetScaleSpec(gradingScale)
+		return "", 0, 0, "", "", false, false, fmt.Errorf("grade value %q is outside active scale %s (%d–%d) or '!' for remark",
+			valToken, scaleSpec.ID, scaleSpec.Min, scaleSpec.Max)
 	}
 
 	weight = 1.0
@@ -184,7 +188,7 @@ _ediary_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="-file -lang -export -import-csv -quarter -freeze-quarter -include-drafts -no-notify -quick-grade -log-study -log-attendance -backup -restore -summary -completion -version"
+    opts="-file -lang -year -period -freeze-period -export -import-csv -skip-duplicates -include-drafts -no-notify -quick-grade -log-study -log-attendance -backup -restore -summary -completion -version"
 
     case "${prev}" in
         -lang)
@@ -195,7 +199,7 @@ _ediary_completions() {
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             return 0
             ;;
-        -quarter|-freeze-quarter)
+        -period|-freeze-period)
             COMPREPLY=( $(compgen -W "1 2 3 4" -- "${cur}") )
             return 0
             ;;
@@ -218,10 +222,12 @@ _ediary() {
     _arguments \
         '-file[path to diary storage file (.db/.sqlite or .json)]:file:_files' \
         '-lang[UI/report language override]:lang:(en ru)' \
+        '-year[academic year override (e.g. 2026/2027)]:year:' \
+        '-period[period filter (0 = all, 1-4)]:period:(0 1 2 3 4)' \
+        '-freeze-period[freeze a closed academic period snapshot (1-4)]:period:(1 2 3 4)' \
         '-export[export report/bundle (.json, .md, .html, .csv, .ics, .zip)]:file:_files' \
-        '-import-csv[append grades and remarks from CSV]:file:_files' \
-        '-quarter[quarter filter (0 = all, 1-4)]:quarter:(0 1 2 3 4)' \
-        '-freeze-quarter[freeze a closed quarter snapshot (1-4)]:quarter:(1 2 3 4)' \
+        '-import-csv[append grades and remarks from portal CSV]:file:_files' \
+        '-skip-duplicates[skip duplicate rows during -import-csv (default true)]' \
         '-include-drafts[include draft/forecast grades in stats and exports]' \
         '-no-notify[disable OS desktop notifications for Pomodoro]' \
         '-quick-grade[log grade or remark from CLI]:spec:' \
@@ -240,10 +246,12 @@ compdef _ediary ediary
 		return `# fish completion for ediary
 complete -c ediary -o file -r -d 'Path to diary storage file (.db/.sqlite or .json)'
 complete -c ediary -o lang -xa 'en ru' -d 'UI/report language override'
+complete -c ediary -o year -x -d 'Academic year override (e.g. 2026/2027)'
+complete -c ediary -o period -xa '0 1 2 3 4' -d 'Period filter (0 = all, 1-4)'
+complete -c ediary -o freeze-period -xa '1 2 3 4' -d 'Freeze a closed academic period snapshot (1-4)'
 complete -c ediary -o export -r -d 'Export report/bundle (.json, .md, .html, .csv, .ics, .zip)'
-complete -c ediary -o import-csv -r -d 'Append grades and remarks from CSV'
-complete -c ediary -o quarter -xa '0 1 2 3 4' -d 'Quarter filter (0 = all, 1-4)'
-complete -c ediary -o freeze-quarter -xa '1 2 3 4' -d 'Freeze a closed quarter snapshot (1-4)'
+complete -c ediary -o import-csv -r -d 'Append grades and remarks from portal CSV'
+complete -c ediary -o skip-duplicates -d 'Skip duplicate rows during -import-csv (default true)'
 complete -c ediary -o include-drafts -d 'Include draft/forecast grades in stats and exports'
 complete -c ediary -o no-notify -d 'Disable OS desktop notifications for Pomodoro'
 complete -c ediary -o quick-grade -x -d 'Log grade or remark: Subject:Value[:Weight[:Comment[:draft]]]'
@@ -261,13 +269,74 @@ complete -c ediary -o version -d 'Print application version and exit'
 	}
 }
 
+func runOnboardingWizard(path, initialLang string) (*domain.Diary, bool, error) {
+	wiz := tui.NewOnboardingModel(path, initialLang)
+	finalModel, err := tea.NewProgram(wiz).Run()
+	if err != nil {
+		return nil, false, err
+	}
+	out, ok := finalModel.(tui.OnboardingModel)
+	if !ok {
+		return nil, false, nil
+	}
+	d, done := out.Result()
+	return d, done, nil
+}
+
+func runRecoveryFlow(path string, openErr error, initialLang string) (storage.Store, *domain.Diary, string, bool, error) {
+	rec := tui.NewRecoveryModel(path, openErr, initialLang)
+	finalModel, err := tea.NewProgram(rec).Run()
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	out, ok := finalModel.(tui.RecoveryModel)
+	if !ok {
+		return nil, nil, "", false, nil
+	}
+	action, restoredDiary, note := out.Result()
+
+	switch action {
+	case tui.RecoveryRestored:
+		st, err := storage.Open(path, restoredDiary.Settings.Language)
+		if err != nil {
+			return nil, nil, "", false, err
+		}
+		d, err := st.Load()
+		if err != nil {
+			_ = st.Close()
+			return nil, nil, "", false, err
+		}
+		return st, d, note, true, nil
+
+	case tui.RecoveryStartFresh:
+		d, done, err := runOnboardingWizard(path, initialLang)
+		if err != nil || !done || d == nil {
+			return nil, nil, "", false, err
+		}
+		st, err := storage.Open(path, d.Settings.Language)
+		if err != nil {
+			return nil, nil, "", false, err
+		}
+		if err := st.Save(d); err != nil {
+			_ = st.Close()
+			return nil, nil, "", false, err
+		}
+		return st, d, "", true, nil
+
+	default:
+		return nil, nil, "", false, nil
+	}
+}
+
 func main() {
 	dataPath := flag.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := flag.String("lang", "", "UI/report language override: en (default) or ru")
+	yearFlag := flag.String("year", "", "academic year override (e.g. 2026/2027)")
 	exportPath := flag.String("export", "", "export report/bundle without launching TUI (.json, .md, .html, .csv, .ics, .zip)")
 	importCSV := flag.String("import-csv", "", "append grades and remarks (!) from a CSV file without launching TUI")
-	quarter := flag.Int("quarter", 0, "quarter filter for CLI export/summary/quick-grade/log-attendance (0 = all / auto)")
-	freezeQuarter := flag.Int("freeze-quarter", 0, "freeze a closed quarter snapshot (1–4) into archive and exit")
+	skipDuplicates := flag.Bool("skip-duplicates", true, "skip duplicate grades and remarks when running -import-csv")
+	period := flag.Int("period", 0, "period filter for CLI export/summary/quick-grade/log-attendance (0 = all / auto)")
+	freezePeriod := flag.Int("freeze-period", 0, "freeze a closed academic period snapshot (1–N) into archive and exit")
 	includeDrafts := flag.Bool("include-drafts", false, "include draft/forecast grades in statistics, summary, export, and TUI")
 	noNotify := flag.Bool("no-notify", false, "disable OS desktop notifications for Pomodoro timer in this session")
 	quickGrade := flag.String("quick-grade", "", "log a grade or remark (!) from CLI: \"Subject:Value[:Weight[:[@cat ]Comment[:draft]]]\" or \"Subject:!:Text\"")
@@ -300,17 +369,75 @@ func main() {
 		initialLang = i18n.NormalizeLang(*langFlag)
 	}
 
-	store, err := storage.Open(*dataPath, initialLang)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to open storage: %v\n", err)
-		os.Exit(1)
+	isHeadless := strings.TrimSpace(*restorePath) != "" ||
+		*freezePeriod != 0 ||
+		strings.TrimSpace(*importCSV) != "" ||
+		strings.TrimSpace(*quickGrade) != "" ||
+		strings.TrimSpace(*logStudy) != "" ||
+		strings.TrimSpace(*logAttendance) != "" ||
+		*runBackup ||
+		strings.TrimSpace(*exportPath) != "" ||
+		*showSummary
+
+	var (
+		store         storage.Store
+		diary         *domain.Diary
+		startupStatus string
+		err           error
+	)
+
+	// Interactive first-launch onboarding wizard when the storage file does not exist yet.
+	if !isHeadless && *dataPath != ":memory:" && !storage.FileExists(*dataPath) {
+		var completed bool
+		diary, completed, err = runOnboardingWizard(*dataPath, initialLang)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Setup wizard error: %v\n", err)
+			os.Exit(1)
+		}
+		if !completed || diary == nil {
+			return
+		}
+		store, err = storage.Open(*dataPath, diary.Settings.Language)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to initialize storage: %v\n", err)
+			os.Exit(1)
+		}
+		if err := store.Save(diary); err != nil {
+			_ = store.Close()
+			fmt.Fprintf(os.Stderr, "Failed to save initial diary: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		store, err = storage.Open(*dataPath, initialLang)
+		if err != nil {
+			if !isHeadless && errors.Is(err, storage.ErrDatabaseCorrupted) {
+				var ok bool
+				store, diary, startupStatus, ok, err = runRecoveryFlow(*dataPath, err, initialLang)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Recovery failed: %v\n", err)
+					os.Exit(1)
+				}
+				if !ok {
+					os.Exit(1)
+				}
+			} else {
+				fmt.Fprintf(os.Stderr, "Failed to open storage: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		if diary == nil {
+			diary, err = store.Load()
+			if err != nil {
+				_ = store.Close()
+				fmt.Fprintf(os.Stderr, "Failed to load diary: %v\n", err)
+				os.Exit(1)
+			}
+		}
 	}
 	defer store.Close()
 
-	diary, err := store.Load()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load diary: %v\n", err)
-		os.Exit(1)
+	if strings.TrimSpace(*yearFlag) != "" {
+		diary.SetActiveYear(*yearFlag)
 	}
 
 	effectiveLang := diary.Settings.Language
@@ -320,7 +447,12 @@ func main() {
 	tr := i18n.Get(effectiveLang)
 
 	if strings.TrimSpace(*restorePath) != "" {
-		_, _ = store.Backup()
+		if storage.FileExists(store.Path()) {
+			if _, err := store.Backup(); err != nil {
+				fmt.Fprintf(os.Stderr, "Restore aborted: safety backup failed: %v\n", err)
+				os.Exit(1)
+			}
+		}
 		restored, err := storage.LoadBackup(*restorePath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Restore failed: %v\n", err)
@@ -334,34 +466,42 @@ func main() {
 		return
 	}
 
-	if *freezeQuarter != 0 {
-		if *freezeQuarter < 1 || *freezeQuarter > 4 {
-			fmt.Fprintf(os.Stderr, "Invalid -freeze-quarter: must be between 1 and 4\n")
+	if *freezePeriod != 0 {
+		maxP := diary.Settings.PeriodCount()
+		if *freezePeriod < 1 || *freezePeriod > maxP {
+			fmt.Fprintf(os.Stderr, "Invalid -freeze-period: must be between 1 and %d for %s mode\n", maxP, diary.Settings.PeriodMode)
 			os.Exit(1)
 		}
-		if _, ok := diary.FreezeQuarter(*freezeQuarter, time.Now()); !ok {
-			fmt.Fprintf(os.Stderr, "%s\n", fmt.Sprintf(tr.StatusQuarterNoData, *freezeQuarter))
+		pLabel := tr.PeriodLabel(*freezePeriod, diary.Settings.PeriodMode)
+		if _, ok := diary.FreezePeriod(*freezePeriod, time.Now()); !ok {
+			fmt.Fprintf(os.Stderr, "%s\n", fmt.Sprintf(tr.StatusPeriodNoData, pLabel))
 			os.Exit(1)
 		}
 		if err := store.Save(diary); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to save quarter snapshot: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Failed to save period snapshot: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusQuarterFrozen, *freezeQuarter))
+		fmt.Printf("%s\n", fmt.Sprintf(tr.StatusPeriodFrozen, pLabel))
 		return
 	}
 
 	if strings.TrimSpace(*importCSV) != "" {
-		grades, remarks, skipped, err := storage.ImportGradesCSV(*importCSV)
+		res, err := storage.ImportGradesCSVDetailed(*importCSV, diary.Settings.GradingScale, diary.Settings.PeriodMode)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "CSV import failed: %v\n", err)
 			os.Exit(1)
 		}
+		grades := res.Grades
+		remarks := res.Remarks
+		skippedDups := 0
+		if *skipDuplicates {
+			grades, remarks, skippedDups = storage.DeduplicateAgainstDiary(diary, grades, remarks)
+		}
 		for _, g := range grades {
-			diary.AddGradeWithCategory(g.Subject, g.Value, g.Weight, g.Quarter, g.Category, g.Comment, g.Date, g.Draft)
+			diary.AddGradeWithCategory(g.Subject, g.Value, g.Weight, g.Period, g.Category, g.Comment, g.Date, g.Draft)
 		}
 		for _, r := range remarks {
-			id := diary.AddRemark(r.Subject, r.Quarter, r.Text, r.Date)
+			id := diary.AddRemark(r.Subject, r.Period, r.Text, r.Date)
 			if r.Resolved {
 				diary.ToggleRemarkResolvedByID(id)
 			}
@@ -371,28 +511,32 @@ func main() {
 			os.Exit(1)
 		}
 		total := len(grades) + len(remarks)
-		if skipped > 0 {
-			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportSkip, total, skipped))
-		} else {
+		switch {
+		case skippedDups > 0:
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportDups, total, skippedDups, res.SkippedRows))
+		case res.SkippedRows > 0:
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImportSkip, total, res.SkippedRows))
+		default:
 			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusCSVImported, total))
 		}
 		return
 	}
 
 	if strings.TrimSpace(*quickGrade) != "" {
-		subj, val, weight, cat, comm, draft, isRemark, err := parseQuickGrade(*quickGrade)
+		subj, val, weight, cat, comm, draft, isRemark, err := parseQuickGrade(*quickGrade, diary.Settings.GradingScale)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Invalid -quick-grade: %v\n", err)
 			os.Exit(1)
 		}
-		q := *quarter
-		if q < 1 || q > 4 {
-			q = domain.DefaultQuarter(time.Now())
+		p := *period
+		maxP := diary.Settings.PeriodCount()
+		if p < 1 || p > maxP {
+			p = domain.DefaultPeriod(time.Now(), diary.Settings.PeriodMode)
 		}
 		if isRemark {
-			diary.AddRemark(subj, q, comm, time.Now())
+			diary.AddRemark(subj, p, comm, time.Now())
 		} else {
-			diary.AddGradeWithCategory(subj, val, weight, q, cat, comm, time.Now(), draft)
+			diary.AddGradeWithCategory(subj, val, weight, p, cat, comm, time.Now(), draft)
 		}
 		if err := store.Save(diary); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to save entry: %v\n", err)
@@ -401,7 +545,7 @@ func main() {
 		if isRemark {
 			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusRemarkAdded, subj))
 		} else {
-			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, val, domain.FormatWeight(weight), subj))
+			fmt.Printf("%s\n", fmt.Sprintf(tr.StatusGradeAdded, domain.FormatGradeValue(val, diary.Settings.GradingScale), domain.FormatWeight(weight), subj))
 		}
 		return
 	}
@@ -427,11 +571,12 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Invalid -log-attendance: %v\n", err)
 			os.Exit(1)
 		}
-		q := *quarter
-		if q < 1 || q > 4 {
-			q = domain.DefaultQuarter(time.Now())
+		p := *period
+		maxP := diary.Settings.PeriodCount()
+		if p < 1 || p > maxP {
+			p = domain.DefaultPeriod(time.Now(), diary.Settings.PeriodMode)
 		}
-		diary.AddAttendance(subj, kind, lessons, q, reason, time.Now())
+		diary.AddAttendance(subj, kind, lessons, p, reason, time.Now())
 		if err := store.Save(diary); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to save attendance record: %v\n", err)
 			os.Exit(1)
@@ -451,7 +596,7 @@ func main() {
 	}
 
 	if *exportPath != "" {
-		out, err := storage.Export(diary, *quarter, *exportPath, *includeDrafts, tr)
+		out, err := storage.Export(diary, *period, *exportPath, *includeDrafts, tr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Export failed: %v\n", err)
 			os.Exit(1)
@@ -461,12 +606,19 @@ func main() {
 	}
 
 	if *showSummary {
-		fmt.Print(storage.FormatConsoleSummary(diary, *quarter, time.Now(), *includeDrafts, tr))
+		fmt.Print(storage.FormatConsoleSummary(diary, *period, time.Now(), *includeDrafts, tr))
 		return
 	}
 
+	needSave := false
 	if strings.TrimSpace(*langFlag) != "" && diary.Settings.Language != effectiveLang {
 		diary.Settings.Language = effectiveLang
+		needSave = true
+	}
+	if strings.TrimSpace(*yearFlag) != "" {
+		needSave = true
+	}
+	if needSave {
 		_ = store.Save(diary)
 	}
 
@@ -476,6 +628,9 @@ func main() {
 	}
 	if *noNotify {
 		model.SetNotifyFunc(nil)
+	}
+	if startupStatus != "" {
+		model.SetInitialStatus(startupStatus)
 	}
 	p := tea.NewProgram(model)
 	if _, err := p.Run(); err != nil {

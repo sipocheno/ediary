@@ -8,21 +8,27 @@ import (
 )
 
 // diaryStamp uniquely identifies the logical version of a Diary aggregate so
-// cached analytics invalidate immediately on any mutation or replacement.
+// cached analytics invalidate immediately on any mutation, scale/year/period switch, or bell edit.
 type diaryStamp struct {
-	ptr        *domain.Diary
-	rev        uint64
-	updatedAt  int64
-	grades     int
-	remarks    int
-	attendance int
-	hws        int
-	exams      int
-	schedule   int
-	notes      int
-	sessions   int
-	snapshots  int
-	t3, t4, t5 float64
+	ptr          *domain.Diary
+	rev          uint64
+	updatedAt    int64
+	activeYear   string
+	periodMode   string
+	gradingScale string
+	lessonDurMin int
+	grades       int
+	remarks      int
+	attendance   int
+	hws          int
+	exams        int
+	schedule     int
+	bells        int
+	notes        int
+	sessions     int
+	snapshots    int
+	years        int
+	t1, t2, t3   float64
 }
 
 func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
@@ -30,32 +36,38 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		return diaryStamp{rev: rev}
 	}
 	return diaryStamp{
-		ptr:        d,
-		rev:        rev,
-		updatedAt:  d.UpdatedAt.UnixNano(),
-		grades:     len(d.Grades),
-		remarks:    len(d.Remarks),
-		attendance: len(d.Attendance),
-		hws:        len(d.Homeworks),
-		exams:      len(d.Exams),
-		schedule:   len(d.Schedule),
-		notes:      len(d.Notes),
-		sessions:   len(d.StudySessions),
-		snapshots:  len(d.QuarterSnapshots),
-		t3:         d.Settings.Threshold3,
-		t4:         d.Settings.Threshold4,
-		t5:         d.Settings.Threshold5,
+		ptr:          d,
+		rev:          rev,
+		updatedAt:    d.UpdatedAt.UnixNano(),
+		activeYear:   d.Settings.ActiveYear,
+		periodMode:   d.Settings.PeriodMode,
+		gradingScale: d.Settings.GradingScale,
+		lessonDurMin: d.Settings.LessonDurationMin,
+		grades:       len(d.Grades),
+		remarks:      len(d.Remarks),
+		attendance:   len(d.Attendance),
+		hws:          len(d.Homeworks),
+		exams:        len(d.Exams),
+		schedule:     len(d.Schedule),
+		bells:        len(d.BellSchedule),
+		notes:        len(d.Notes),
+		sessions:     len(d.StudySessions),
+		snapshots:    len(d.PeriodSnapshots),
+		years:        len(d.Years),
+		t1:           d.Settings.Thresholds[0],
+		t2:           d.Settings.Thresholds[1],
+		t3:           d.Settings.Thresholds[2],
 	}
 }
 
 type dashCacheKey struct {
-	quarter       int
+	period        int
 	includeDrafts bool
 	minuteKey     string
 }
 
 type statsCacheKey struct {
-	quarter       int
+	period        int
 	query         string
 	includeDrafts bool
 	minuteKey     string
@@ -67,18 +79,18 @@ type matrixCacheKey struct {
 }
 
 type avgCacheKey struct {
-	quarter       int
+	period        int
 	includeDrafts bool
 }
 
 type categoryCacheKey struct {
-	quarter       int
+	period        int
 	subject       string
 	includeDrafts bool
 }
 
 type weeklyCacheKey struct {
-	quarter       int
+	period        int
 	subject       string
 	maxWeeks      int
 	includeDrafts bool
@@ -97,7 +109,6 @@ type calendarCacheKey struct {
 }
 
 // viewCache memoizes expensive domain aggregations across 1-second Pomodoro View() ticks.
-// Held by pointer inside Model so value-receiver View() methods populate and share it safely.
 type viewCache struct {
 	mu    sync.Mutex
 	rev   uint64
@@ -115,6 +126,8 @@ type viewCache struct {
 	calendars     map[calendarCacheKey]domain.MonthCalendarData
 	attendance    map[int]domain.AttendanceSummary
 	overloads     map[string][]domain.DayLoad
+	liveLessons   map[string]domain.LiveLessonInfo
+	yearSummaries map[bool][]domain.YearSummary
 	conflicts     []domain.ScheduleConflict
 	conflictsInit bool
 
@@ -141,6 +154,8 @@ func (c *viewCache) resetMapsLocked() {
 	c.calendars = make(map[calendarCacheKey]domain.MonthCalendarData)
 	c.attendance = make(map[int]domain.AttendanceSummary)
 	c.overloads = make(map[string][]domain.DayLoad)
+	c.liveLessons = make(map[string]domain.LiveLessonInfo)
+	c.yearSummaries = make(map[bool][]domain.YearSummary)
 	c.conflicts = nil
 	c.conflictsInit = false
 }
@@ -177,11 +192,11 @@ func (c *viewCache) Metrics() (hits, misses uint64) {
 	return c.hits, c.misses
 }
 
-func (c *viewCache) Dashboard(d *domain.Diary, quarter int, now time.Time, includeDrafts bool) domain.DashboardSummary {
+func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includeDrafts bool) domain.DashboardSummary {
 	if c == nil {
-		return d.Dashboard(quarter, now, includeDrafts)
+		return d.Dashboard(period, now, includeDrafts)
 	}
-	key := dashCacheKey{quarter: quarter, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.dashboards[key]; ok {
@@ -192,7 +207,7 @@ func (c *viewCache) Dashboard(d *domain.Diary, quarter int, now time.Time, inclu
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.Dashboard(quarter, now, includeDrafts)
+	v := d.Dashboard(period, now, includeDrafts)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.dashboards[key] = v
@@ -201,11 +216,11 @@ func (c *viewCache) Dashboard(d *domain.Diary, quarter int, now time.Time, inclu
 	return v
 }
 
-func (c *viewCache) SubjectStats(d *domain.Diary, quarter int, query string, includeDrafts bool, now time.Time) []domain.SubjectStat {
+func (c *viewCache) SubjectStats(d *domain.Diary, period int, query string, includeDrafts bool, now time.Time) []domain.SubjectStat {
 	if c == nil {
-		return d.SubjectStats(quarter, query, includeDrafts, now)
+		return d.SubjectStats(period, query, includeDrafts, now)
 	}
-	key := statsCacheKey{quarter: quarter, query: query, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	key := statsCacheKey{period: period, query: query, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.stats[key]; ok {
@@ -216,7 +231,7 @@ func (c *viewCache) SubjectStats(d *domain.Diary, quarter int, query string, inc
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.SubjectStats(quarter, query, includeDrafts, now)
+	v := d.SubjectStats(period, query, includeDrafts, now)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.stats[key] = v
@@ -225,11 +240,11 @@ func (c *viewCache) SubjectStats(d *domain.Diary, quarter int, query string, inc
 	return v
 }
 
-func (c *viewCache) CategoryStats(d *domain.Diary, quarter int, subject string, includeDrafts bool) []domain.CategoryStat {
+func (c *viewCache) CategoryStats(d *domain.Diary, period int, subject string, includeDrafts bool) []domain.CategoryStat {
 	if c == nil {
-		return d.CategoryStats(quarter, subject, includeDrafts)
+		return d.CategoryStats(period, subject, includeDrafts)
 	}
-	key := categoryCacheKey{quarter: quarter, subject: subject, includeDrafts: includeDrafts}
+	key := categoryCacheKey{period: period, subject: subject, includeDrafts: includeDrafts}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.categories[key]; ok {
@@ -240,7 +255,7 @@ func (c *viewCache) CategoryStats(d *domain.Diary, quarter int, subject string, 
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.CategoryStats(quarter, subject, includeDrafts)
+	v := d.CategoryStats(period, subject, includeDrafts)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.categories[key] = v
@@ -273,11 +288,11 @@ func (c *viewCache) AnnualMatrix(d *domain.Diary, query string, includeDrafts bo
 	return v
 }
 
-func (c *viewCache) SmartQueue(d *domain.Diary, quarter int, includeDrafts bool, now time.Time) []domain.ActionItem {
+func (c *viewCache) SmartQueue(d *domain.Diary, period int, includeDrafts bool, now time.Time) []domain.ActionItem {
 	if c == nil {
-		return d.SmartQueue(quarter, includeDrafts, now)
+		return d.SmartQueue(period, includeDrafts, now)
 	}
-	key := dashCacheKey{quarter: quarter, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.queues[key]; ok {
@@ -288,7 +303,7 @@ func (c *viewCache) SmartQueue(d *domain.Diary, quarter int, includeDrafts bool,
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.SmartQueue(quarter, includeDrafts, now)
+	v := d.SmartQueue(period, includeDrafts, now)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.queues[key] = v
@@ -321,11 +336,11 @@ func (c *viewCache) StudyAnalytics(d *domain.Diary, now time.Time) domain.StudyS
 	return v
 }
 
-func (c *viewCache) OverallAverage(d *domain.Diary, quarter int, includeDrafts bool) float64 {
+func (c *viewCache) OverallAverage(d *domain.Diary, period int, includeDrafts bool) float64 {
 	if c == nil {
-		return d.OverallAverage(quarter, includeDrafts)
+		return d.OverallAverage(period, includeDrafts)
 	}
-	key := avgCacheKey{quarter: quarter, includeDrafts: includeDrafts}
+	key := avgCacheKey{period: period, includeDrafts: includeDrafts}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.averages[key]; ok {
@@ -336,7 +351,7 @@ func (c *viewCache) OverallAverage(d *domain.Diary, quarter int, includeDrafts b
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.OverallAverage(quarter, includeDrafts)
+	v := d.OverallAverage(period, includeDrafts)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.averages[key] = v
@@ -345,11 +360,11 @@ func (c *viewCache) OverallAverage(d *domain.Diary, quarter int, includeDrafts b
 	return v
 }
 
-func (c *viewCache) WeeklyAverages(d *domain.Diary, quarter int, subject string, maxWeeks int, includeDrafts bool) []domain.WeeklyPoint {
+func (c *viewCache) WeeklyAverages(d *domain.Diary, period int, subject string, maxWeeks int, includeDrafts bool) []domain.WeeklyPoint {
 	if c == nil {
-		return d.WeeklyAverages(quarter, subject, maxWeeks, includeDrafts)
+		return d.WeeklyAverages(period, subject, maxWeeks, includeDrafts)
 	}
-	key := weeklyCacheKey{quarter: quarter, subject: subject, maxWeeks: maxWeeks, includeDrafts: includeDrafts}
+	key := weeklyCacheKey{period: period, subject: subject, maxWeeks: maxWeeks, includeDrafts: includeDrafts}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	if v, ok := c.weeklies[key]; ok {
@@ -360,7 +375,7 @@ func (c *viewCache) WeeklyAverages(d *domain.Diary, quarter int, subject string,
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.WeeklyAverages(quarter, subject, maxWeeks, includeDrafts)
+	v := d.WeeklyAverages(period, subject, maxWeeks, includeDrafts)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.weeklies[key] = v
@@ -417,13 +432,13 @@ func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, n
 	return v
 }
 
-func (c *viewCache) AttendanceAnalytics(d *domain.Diary, quarter int) domain.AttendanceSummary {
+func (c *viewCache) AttendanceAnalytics(d *domain.Diary, period int) domain.AttendanceSummary {
 	if c == nil {
-		return d.AttendanceAnalytics(quarter)
+		return d.AttendanceAnalytics(period)
 	}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
-	if v, ok := c.attendance[quarter]; ok {
+	if v, ok := c.attendance[period]; ok {
 		c.hits++
 		c.mu.Unlock()
 		return v
@@ -431,10 +446,10 @@ func (c *viewCache) AttendanceAnalytics(d *domain.Diary, quarter int) domain.Att
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.AttendanceAnalytics(quarter)
+	v := d.AttendanceAnalytics(period)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
-		c.attendance[quarter] = v
+		c.attendance[period] = v
 	}
 	c.mu.Unlock()
 	return v
@@ -465,14 +480,14 @@ func (c *viewCache) ScheduleConflicts(d *domain.Diary) []domain.ScheduleConflict
 	return v
 }
 
-func (c *viewCache) OverloadedDays(d *domain.Diary, now time.Time) []domain.DayLoad {
+func (c *viewCache) LiveLessonStatus(d *domain.Diary, now time.Time) domain.LiveLessonInfo {
 	if c == nil {
-		return d.OverloadedDays(now)
+		return d.LiveLessonStatus(now)
 	}
 	key := cacheMinuteKey(now)
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
-	if v, ok := c.overloads[key]; ok {
+	if v, ok := c.liveLessons[key]; ok {
 		c.hits++
 		c.mu.Unlock()
 		return v
@@ -480,10 +495,33 @@ func (c *viewCache) OverloadedDays(d *domain.Diary, now time.Time) []domain.DayL
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.OverloadedDays(now)
+	v := d.LiveLessonStatus(now)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
-		c.overloads[key] = v
+		c.liveLessons[key] = v
+	}
+	c.mu.Unlock()
+	return v
+}
+
+func (c *viewCache) YearSummaries(d *domain.Diary, includeDrafts bool) []domain.YearSummary {
+	if c == nil {
+		return d.YearSummaries(includeDrafts)
+	}
+	c.mu.Lock()
+	c.ensureFreshLocked(d)
+	if v, ok := c.yearSummaries[includeDrafts]; ok {
+		c.hits++
+		c.mu.Unlock()
+		return v
+	}
+	c.misses++
+	c.mu.Unlock()
+
+	v := d.YearSummaries(includeDrafts)
+	c.mu.Lock()
+	if c.stamp == makeDiaryStamp(d, c.rev) {
+		c.yearSummaries[includeDrafts] = v
 	}
 	c.mu.Unlock()
 	return v

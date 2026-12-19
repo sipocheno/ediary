@@ -10,13 +10,13 @@ import (
 	"ediary/internal/i18n"
 )
 
-func gradeHexColor(grade int) string {
+func tierHexColor(tier int) string {
 	switch {
-	case grade >= 5:
+	case tier >= 3:
 		return "#059669"
-	case grade == 4:
+	case tier == 2:
 		return "#0284c7"
-	case grade == 3:
+	case tier == 1:
 		return "#d97706"
 	default:
 		return "#dc2626"
@@ -35,7 +35,7 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, cfg domain.Settings) string 
 	const (
 		width    = 680
 		leftPad  = 160
-		rightPad = 70
+		rightPad = 86
 		rowH     = 28
 		topPad   = 22
 		botPad   = 22
@@ -51,12 +51,13 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, cfg domain.Settings) string 
 		color string
 		label string
 	}{
-		{cfg.Threshold3, "#d97706", fmt.Sprintf("%.2f", cfg.Threshold3)},
-		{cfg.Threshold4, "#0284c7", fmt.Sprintf("%.2f", cfg.Threshold4)},
-		{cfg.Threshold5, "#059669", fmt.Sprintf("%.2f", cfg.Threshold5)},
+		{cfg.Thresholds[0], "#d97706", fmt.Sprintf("%.2f", cfg.Thresholds[0])},
+		{cfg.Thresholds[1], "#0284c7", fmt.Sprintf("%.2f", cfg.Thresholds[1])},
+		{cfg.Thresholds[2], "#059669", fmt.Sprintf("%.2f", cfg.Thresholds[2])},
 	}
 	for _, th := range thresholds {
-		x := leftPad + int((th.val/5.0)*float64(barMaxW))
+		ratio := domain.ScaleNormRatio(th.val, cfg.GradingScale)
+		x := leftPad + int(ratio*float64(barMaxW))
 		fmt.Fprintf(&b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1" stroke-dasharray="3,3" opacity="0.65"/>`,
 			x, topPad-4, x, height-botPad+4, th.color)
 		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="10" fill="%s" text-anchor="middle">%s</text>`,
@@ -65,51 +66,50 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, cfg domain.Settings) string 
 
 	for i, s := range stats {
 		y := topPad + i*rowH
-		bw := max(4, int((s.Average/5.0)*float64(barMaxW)))
-		color := gradeHexColor(s.QuarterGrade)
+		ratio := domain.ScaleNormRatio(s.Average, cfg.GradingScale)
+		bw := max(4, int(ratio*float64(barMaxW)))
+		color := tierHexColor(s.Tier)
 		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="12" fill="#1f2937" text-anchor="end">%s</text>`,
 			leftPad-10, y+15, html.EscapeString(s.Subject))
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="#f3f4f6"/>`,
 			leftPad, y+3, barMaxW)
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="%s"/>`,
 			leftPad, y+3, bw, color)
-		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" font-weight="600" fill="%s">%.2f (%d)</text>`,
-			leftPad+barMaxW+8, y+15, color, s.Average, s.QuarterGrade)
+		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" font-weight="600" fill="%s">%s (%s)</text>`,
+			leftPad+barMaxW+8, y+15, color,
+			html.EscapeString(domain.FormatAverage(s.Average, cfg.GradingScale)),
+			html.EscapeString(domain.FormatGradeValue(s.PeriodGrade, cfg.GradingScale)),
+		)
 	}
 	b.WriteString(`</svg>`)
 	return b.String()
 }
 
-func buildDistributionSVG(dist [6]int, total int) string {
-	if total == 0 {
+func buildDistributionSVG(buckets []domain.GradeBucket, total int) string {
+	if total == 0 || len(buckets) == 0 {
 		return ""
 	}
 	const (
-		width  = 340
-		height = 148
-		left   = 36
-		barMax = 210
+		width  = 360
+		left   = 58
+		barMax = 200
 	)
+	height := 16 + len(buckets)*26 + 8
+
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg viewBox="0 0 %d %d" width="100%%" style="max-width:%dpx;height:auto" role="img" aria-label="Grade distribution">`, width, height, width)
-	row := 0
-	for val := 5; val >= 1; val-- {
-		if val == 1 && dist[1] == 0 {
-			continue
-		}
+	for row, bk := range buckets {
 		y := 12 + row*26
-		cnt := dist[val]
-		pct := (cnt * 100) / total
-		bw := (cnt * barMax) / total
-		color := gradeHexColor(val)
-		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="12" font-weight="700" fill="%s" text-anchor="end">%d</text>`,
-			left-8, y+14, color, val)
+		pct := (bk.Count * 100) / total
+		bw := (bk.Count * barMax) / total
+		color := tierHexColor(bk.Tier)
+		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" font-weight="700" fill="%s" text-anchor="end">%s</text>`,
+			left-8, y+14, color, html.EscapeString(bk.Label))
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="#f3f4f6"/>`, left, y+2, barMax)
 		if bw > 0 {
 			fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="%s"/>`, left, y+2, bw, color)
 		}
-		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" fill="#4b5563">%d (%d%%)</text>`, left+barMax+8, y+14, cnt, pct)
-		row++
+		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" fill="#4b5563">%d (%d%%)</text>`, left+barMax+8, y+14, bk.Count, pct)
 	}
 	b.WriteString(`</svg>`)
 	return b.String()
@@ -163,28 +163,31 @@ func buildHeatmapSVG(hm domain.StudyHeatmap, tr i18n.Catalog) string {
 }
 
 // buildHTMLBytes produces a standalone zero-JS HTML report with embedded SVG charts and print-to-PDF styling.
-func buildHTMLBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
+func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	stats := d.SubjectStats(quarter, "", includeDrafts, now)
-	cats := d.CategoryStats(quarter, "", includeDrafts)
-	att := d.AttendanceAnalytics(quarter)
+	scale := d.Settings.GradingScale
+	pMode := d.Settings.PeriodMode
+	pCount := d.Settings.PeriodCount()
+	stats := d.SubjectStats(period, "", includeDrafts, now)
+	cats := d.CategoryStats(period, "", includeDrafts)
+	att := d.AttendanceAnalytics(period)
 	study := d.StudyAnalytics(now)
 	hm := d.StudyHeatmap(now, 12, "")
-	dist := d.GradeDistribution(quarter, includeDrafts)
+	buckets := d.GradeBuckets(period, includeDrafts)
 
-	wSum, wTotal := d.OverallWeightedTotals(quarter, includeDrafts)
+	wSum, wTotal := d.OverallWeightedTotals(period, includeDrafts)
 	overall := 0.0
 	overallColor := "#64748b"
 	if wTotal > 0 {
 		overall = float64(wSum) / float64(wTotal)
-		overallColor = gradeHexColor(domain.QuarterGrade(wSum, wTotal, d.Settings))
+		overallColor = tierHexColor(domain.ScaleTierFromWeighted(wSum, wTotal, d.Settings))
 	}
 
 	totalGrades := 0
-	for v := 1; v <= 5; v++ {
-		totalGrades += dist[v]
+	for _, bk := range buckets {
+		totalGrades += bk.Count
 	}
 
 	draftsState := tr.ReportDraftsExcl
@@ -195,7 +198,11 @@ func buildHTMLBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.T
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html>\n<html lang=\"" + html.EscapeString(tr.LangCode) + "\">\n<head>\n")
 	b.WriteString("<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n")
-	fmt.Fprintf(&b, "<title>ediary — %s (%s)</title>\n", html.EscapeString(d.Owner), html.EscapeString(tr.QuarterLabel(quarter)))
+	fmt.Fprintf(&b, "<title>ediary — %s (%s • %s)</title>\n",
+		html.EscapeString(d.Owner),
+		html.EscapeString(d.ActiveYear()),
+		html.EscapeString(tr.PeriodLabel(period, pMode)),
+	)
 	b.WriteString(`<style>
 :root{--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--muted:#64748b;--border:#e2e8f0;--accent:#4338ca;--ok:#059669;--warn:#d97706;--err:#dc2626}
 *{box-sizing:border-box}
@@ -224,22 +231,24 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 <div class="wrap">
 `)
 
-	fmt.Fprintf(&b, "<header><h1>%s — %s</h1><div class=\"meta\">%s: %s • %s: %.2f/%.2f/%.2f • %s: %s • %s: %s</div></header>\n",
+	fmt.Fprintf(&b, "<header><h1>%s — %s</h1><div class=\"meta\">%s: %s • %s: %s • %s: %s • %s: %.2f/%.2f/%.2f • %s: %s • %s: %s</div></header>\n",
 		html.EscapeString(tr.AppTitle), html.EscapeString(d.Owner),
-		html.EscapeString(tr.PeriodLabel), html.EscapeString(tr.QuarterLabel(quarter)),
-		html.EscapeString(tr.ReportThresholds), d.Settings.Threshold3, d.Settings.Threshold4, d.Settings.Threshold5,
+		html.EscapeString(tr.AcademicYearWord), html.EscapeString(d.ActiveYear()),
+		html.EscapeString(tr.PeriodLabelWord), html.EscapeString(tr.PeriodLabel(period, pMode)),
+		html.EscapeString(tr.ReportScaleLabel), html.EscapeString(tr.GradingScaleLabel(scale)),
+		html.EscapeString(tr.ReportThresholds), d.Settings.Thresholds[0], d.Settings.Thresholds[1], d.Settings.Thresholds[2],
 		html.EscapeString(tr.ReportDraftsMode), html.EscapeString(draftsState),
 		html.EscapeString(tr.GeneratedLabel), html.EscapeString(now.Format("2006-01-02 15:04")),
 	)
 
 	// KPI summary cards.
 	b.WriteString(`<div class="cards">`)
-	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%.2f</div></div>`,
-		html.EscapeString(tr.ReportOverallAvg), overallColor, overall)
+	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s</div></div>`,
+		html.EscapeString(tr.ReportOverallAvg), overallColor, html.EscapeString(domain.FormatAverage(overall, scale)))
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d</div></div>`,
 		html.EscapeString(tr.ColGrade), totalGrades)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--err)">%d / %d</div></div>`,
-		html.EscapeString(tr.RemarkWord), d.ActiveRemarkCount(quarter), d.RemarkCount(quarter))
+		html.EscapeString(tr.RemarkWord), d.ActiveRemarkCount(period), d.RemarkCount(period))
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d (%d)</div></div>`,
 		html.EscapeString(tr.ModalAttendance), att.TotalLessons, att.AbsentLessons)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--ok)">%s</div></div>`,
@@ -258,7 +267,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	if totalGrades > 0 {
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(tr.DashDistribution))
-		b.WriteString(buildDistributionSVG(dist, totalGrades))
+		b.WriteString(buildDistributionSVG(buckets, totalGrades))
 		b.WriteString("</section>")
 	}
 	b.WriteString("<section>")
@@ -275,19 +284,22 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.ReportStatsSec, "# \n"))),
 			html.EscapeString(tr.ColSubject), html.EscapeString(tr.ColGrade), html.EscapeString(tr.ColAvg),
 			html.EscapeString(tr.ColFinal), html.EscapeString(tr.ColDrift),
-			html.EscapeString(fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold4)),
-			html.EscapeString(fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold5)),
+			html.EscapeString(fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[1])),
+			html.EscapeString(fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[2])),
 		)
 		for _, s := range stats {
 			driftStr := "—"
 			if s.HasDrift {
 				driftStr = fmt.Sprintf("%+.2f", s.Drift30d)
 			}
-			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td class=\"num\">%.2f</td><td class=\"num\" style=\"font-weight:700;color:%s\">%d</td><td class=\"num\">%s</td><td>%s</td><td>%s</td></tr>\n",
-				html.EscapeString(s.Subject), s.Count, s.Average, gradeHexColor(s.QuarterGrade), s.QuarterGrade,
+			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td class=\"num\">%s</td><td class=\"num\" style=\"font-weight:700;color:%s\">%s</td><td class=\"num\">%s</td><td>%s</td><td>%s</td></tr>\n",
+				html.EscapeString(s.Subject), s.Count,
+				html.EscapeString(domain.FormatAverage(s.Average, scale)),
+				tierHexColor(s.Tier),
+				html.EscapeString(domain.FormatGradeValue(s.PeriodGrade, scale)),
 				html.EscapeString(driftStr),
-				html.EscapeString(formatMDTarget(s.Targets[1], tr)),
-				html.EscapeString(formatMDTarget(s.Targets[2], tr)),
+				html.EscapeString(formatMDTarget(s.Targets[1], scale, tr)),
+				html.EscapeString(formatMDTarget(s.Targets[2], scale, tr)),
 			)
 		}
 		b.WriteString("</tbody></table></section>\n")
@@ -302,34 +314,36 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 			html.EscapeString(tr.ColAvg), html.EscapeString(tr.ReportShareCol),
 		)
 		for _, c := range cats {
-			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td class=\"num\">%.2f</td><td class=\"num\">%d%%</td></tr>\n",
-				html.EscapeString(tr.FormatGradeCategory(c.Category)), c.Count, c.Average, c.WeightSharePct)
+			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td class=\"num\">%s</td><td class=\"num\">%d%%</td></tr>\n",
+				html.EscapeString(tr.FormatGradeCategory(c.Category)), c.Count,
+				html.EscapeString(domain.FormatAverage(c.Average, scale)), c.WeightSharePct)
 		}
 		b.WriteString("</tbody></table></section>\n")
 	}
 
-	// Q1-Q4 annual matrix when exporting all quarters.
-	if quarter == 0 {
+	// Dynamic period matrix when exporting all periods.
+	if period == 0 {
 		matrix := d.AnnualMatrix("", includeDrafts)
 		if len(matrix) > 0 {
 			b.WriteString("<section>")
-			fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th class=\"num\">%s</th><th class=\"num\">%s</th></tr></thead><tbody>\n",
+			fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th>",
 				html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.ReportAnnualSec, "# \n"))),
 				html.EscapeString(tr.ColSubject),
-				html.EscapeString(fmt.Sprintf(tr.QuarterShortFmt, 1)),
-				html.EscapeString(fmt.Sprintf(tr.QuarterShortFmt, 2)),
-				html.EscapeString(fmt.Sprintf(tr.QuarterShortFmt, 3)),
-				html.EscapeString(fmt.Sprintf(tr.QuarterShortFmt, 4)),
-				html.EscapeString(tr.ColYearAvg), html.EscapeString(tr.ColAnnual),
 			)
+			for i := range pCount {
+				fmt.Fprintf(&b, "<th>%s</th>", html.EscapeString(tr.PeriodShort(i+1, pMode)))
+			}
+			fmt.Fprintf(&b, "<th class=\"num\">%s</th><th class=\"num\">%s</th></tr></thead><tbody>\n",
+				html.EscapeString(tr.ColYearAvg), html.EscapeString(tr.ColAnnual))
 			for _, r := range matrix {
-				fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=\"num\">%.2f</td><td class=\"num\" style=\"font-weight:700;color:%s\">%d</td></tr>\n",
-					html.EscapeString(r.Subject),
-					html.EscapeString(formatMDQuarterCell(r.Quarters[0])),
-					html.EscapeString(formatMDQuarterCell(r.Quarters[1])),
-					html.EscapeString(formatMDQuarterCell(r.Quarters[2])),
-					html.EscapeString(formatMDQuarterCell(r.Quarters[3])),
-					r.YearWeighted, gradeHexColor(r.AnnualGrade), r.AnnualGrade,
+				fmt.Fprintf(&b, "<tr><td>%s</td>", html.EscapeString(r.Subject))
+				for i := range pCount {
+					fmt.Fprintf(&b, "<td>%s</td>", html.EscapeString(formatMDPeriodCell(r.Periods[i], scale)))
+				}
+				fmt.Fprintf(&b, "<td class=\"num\">%s</td><td class=\"num\" style=\"font-weight:700;color:%s\">%s</td></tr>\n",
+					html.EscapeString(domain.FormatAverage(r.YearWeighted, scale)),
+					tierHexColor(r.AnnualTier),
+					html.EscapeString(domain.FormatGradeValue(r.AnnualGrade, scale)),
 				)
 			}
 			b.WriteString("</tbody></table></section>\n")
@@ -337,12 +351,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	}
 
 	// Attendance table.
-	attList := d.FilterAttendance(quarter, "")
+	attList := d.FilterAttendance(period, "")
 	if len(attList) > 0 {
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th class=\"num\">%s</th><th>%s</th><th>%s</th><th class=\"num\">%s</th><th>%s</th></tr></thead><tbody>\n",
 			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.ReportAttSec, "# \n"))),
-			html.EscapeString(tr.ColDate), html.EscapeString(tr.ColQuarter), html.EscapeString(tr.ColSubject),
+			html.EscapeString(tr.ColDate), html.EscapeString(tr.ColPeriod), html.EscapeString(tr.ColSubject),
 			html.EscapeString(tr.ColStatus), html.EscapeString(tr.ColLessons), html.EscapeString(tr.ColReason),
 		)
 		for _, a := range attList {
@@ -356,7 +370,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 				badgeCls = "b-ok"
 			}
 			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td>%s</td><td><span class=\"badge %s\">%s</span></td><td class=\"num\">%d</td><td>%s</td></tr>\n",
-				html.EscapeString(a.Date.Format("2006-01-02")), a.Quarter, html.EscapeString(a.Subject),
+				html.EscapeString(a.Date.Format("2006-01-02")), a.Period, html.EscapeString(a.Subject),
 				badgeCls, html.EscapeString(tr.FormatAttendanceKind(a.Kind)), a.Lessons, html.EscapeString(a.Reason),
 			)
 		}
@@ -364,12 +378,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	}
 
 	// Remarks table.
-	remarks := d.FilterRemarks(quarter, "")
+	remarks := d.FilterRemarks(period, "")
 	if len(remarks) > 0 {
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th class=\"num\">%s</th><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>\n",
 			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.ReportRemarksSec, "# \n"))),
-			html.EscapeString(tr.ColDate), html.EscapeString(tr.ColQuarter), html.EscapeString(tr.ColSubject),
+			html.EscapeString(tr.ColDate), html.EscapeString(tr.ColPeriod), html.EscapeString(tr.ColSubject),
 			html.EscapeString(tr.ColStatus), html.EscapeString(tr.ColComment),
 		)
 		for _, r := range remarks {
@@ -378,7 +392,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 				badge = fmt.Sprintf(`<span class="badge b-ok">%s</span>`, html.EscapeString(tr.RemarkResolvedTag))
 			}
 			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
-				html.EscapeString(r.Date.Format("2006-01-02")), r.Quarter, html.EscapeString(r.Subject), badge, html.EscapeString(r.Text))
+				html.EscapeString(r.Date.Format("2006-01-02")), r.Period, html.EscapeString(r.Subject), badge, html.EscapeString(r.Text))
 		}
 		b.WriteString("</tbody></table></section>\n")
 	}

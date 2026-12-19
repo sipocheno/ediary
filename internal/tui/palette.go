@@ -8,6 +8,8 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"ediary/internal/domain"
 )
 
 type paletteItemKind int
@@ -40,7 +42,7 @@ func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
 
 	ti := textinput.New()
 	ti.Placeholder = m.tr.PhPalette
-	ti.CharLimit = 120
+	ti.CharLimit = 140
 	ti.SetWidth(max(20, m.boxWidth(84)-10))
 	ti.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	cmd := ti.Focus()
@@ -49,7 +51,8 @@ func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) buildPaletteItems(now time.Time) []paletteItem {
-	items := make([]paletteItem, 0, 64)
+	items := make([]paletteItem, 0, 72)
+	scale := m.diary.Settings.GradingScale
 
 	// 1. Navigation tabs.
 	for i, name := range m.tr.Tabs {
@@ -66,6 +69,9 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 	actions := []struct {
 		id, title, hint string
 	}{
+		{"years", m.tr.PalActYears, "Y"},
+		{"bells", m.tr.PalActBells, "7 + g"},
+		{"scale", m.tr.PalActScale, "S"},
 		{"calendar", m.tr.PalActCalendar, "K"},
 		{"attendance", m.tr.PalActAttendance, "A"},
 		{"remarks", m.tr.PalActRemarks, "M"},
@@ -98,7 +104,7 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 		})
 	}
 
-	// 3. Quick hot filters (switches tab + toggles filter).
+	// 3. Quick hot filters.
 	filters := []struct {
 		id, title, hint string
 	}{
@@ -120,12 +126,12 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 	}
 
 	// 4. Subjects -> jump directly into calculator for that subject.
-	for _, st := range m.cachedSubjectStatsFor(m.quarterFilter, "", m.includeDrafts, now) {
+	for _, st := range m.cachedSubjectStatsFor(m.periodFilter, "", m.includeDrafts, now) {
 		items = append(items, paletteItem{
 			kind:     palKindSubject,
 			cat:      m.tr.PalCatSubject,
 			title:    st.Subject,
-			subtitle: fmt.Sprintf("%.2f («%d») • %s", st.Average, st.QuarterGrade, fmt.Sprintf(m.tr.PalSubjOpenFmt, st.Subject)),
+			subtitle: fmt.Sprintf("%s («%s») • %s", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale), fmt.Sprintf(m.tr.PalSubjOpenFmt, st.Subject)),
 			subject:  st.Subject,
 		})
 	}
@@ -249,6 +255,12 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 
 	case palKindAction:
 		switch it.actionID {
+		case "years":
+			return m.openYearsModal()
+		case "bells":
+			return m.openBellsModal()
+		case "scale":
+			m.cycleGradingScale()
 		case "calendar":
 			return m.openCalendarModal()
 		case "attendance":

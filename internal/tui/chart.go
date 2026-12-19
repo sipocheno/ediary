@@ -7,11 +7,25 @@ import (
 	"ediary/internal/domain"
 )
 
-// renderWeeklyChart draws a multi-row half-block bar chart of weekly average progression (2.0..5.0).
+func formatChartYLabel(val float64, scale string, maxVal float64) string {
+	switch {
+	case scale == domain.Scale100:
+		return fmt.Sprintf("%3.0f │", val)
+	case maxVal >= 10:
+		return fmt.Sprintf("%4.1f│", val)
+	default:
+		return fmt.Sprintf("%3.1f │", val)
+	}
+}
+
+// renderWeeklyChart draws a scale-aware multi-row half-block bar chart of weekly average progression.
 func (m Model) renderWeeklyChart(selectedSubject string) string {
 	boxW := m.boxWidth(92)
 	const colWidth = 7
 	maxWeeks := max(3, (boxW-12)/colWidth)
+
+	scale := m.diary.Settings.GradingScale
+	spec := m.diary.Settings.ScaleSpec()
 
 	scopeSubject := selectedSubject
 	scopeLabel := selectedSubject
@@ -51,27 +65,28 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		return m.theme.Box.Width(boxW).Render(b.String())
 	}
 
-	// Seven rows spanning 2.0 to 5.0 in 0.5 steps, with 0.25 half-block resolution.
-	const chartRows = 7
+	// Dynamic Y-axis driven by the active grading scale specification.
+	chartRows := max(3, spec.ChartRows)
+	step := spec.ChartStep
 	for r := chartRows - 1; r >= 0; r-- {
-		topVal := 2.0 + float64(r)*0.5
-		lowVal := topVal - 0.5
+		topVal := spec.ChartMin + float64(r)*step
+		lowVal := topVal - step
 
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf("%3.1f │", topVal)))
+		b.WriteString(m.theme.Muted.Render(formatChartYLabel(topVal, scale, spec.ChartMax)))
 		for _, pt := range points {
 			val := chartPointValue(pt, m.chartCumulative)
 			sum, weight := pt.CumSum, pt.CumWeight
 			if !m.chartCumulative {
 				sum, weight = pt.WeekSum, pt.WeekWeight
 			}
-			qGrade := domain.QuarterGrade(sum, weight, m.diary.Settings)
-			barStyle := m.theme.GradeStyle(qGrade)
+			tier := domain.ScaleTierFromWeighted(sum, weight, m.diary.Settings)
+			barStyle := m.theme.TierStyle(tier)
 
 			b.WriteString("  ")
 			switch {
-			case val >= topVal-0.125:
+			case val >= topVal-step*0.25:
 				b.WriteString(barStyle.Render("███"))
-			case val >= lowVal+0.125:
+			case val >= lowVal+step*0.25:
 				b.WriteString(barStyle.Render("▄▄▄"))
 			default:
 				b.WriteString("   ")
@@ -89,7 +104,7 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 	// Week start dates (DD.MM).
 	b.WriteString("     ")
 	for _, pt := range points {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(" %-5s ", pt.Label)))
+		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(" %-6s", pt.Label)))
 	}
 	b.WriteByte('\n')
 
@@ -101,8 +116,9 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		if !m.chartCumulative {
 			sum, weight = pt.WeekSum, pt.WeekWeight
 		}
-		qGrade := domain.QuarterGrade(sum, weight, m.diary.Settings)
-		b.WriteString(m.theme.GradeStyle(qGrade).Render(fmt.Sprintf(" %4.2f  ", val)))
+		tier := domain.ScaleTierFromWeighted(sum, weight, m.diary.Settings)
+		valStr := truncate(domain.FormatAverage(val, scale), 6)
+		b.WriteString(m.theme.TierStyle(tier).Render(fmt.Sprintf(" %-6s", valStr)))
 	}
 	b.WriteString("\n\n")
 	b.WriteString(m.theme.Muted.Render(m.tr.ChartHint))

@@ -36,12 +36,7 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 		}
 		return nil, err
 	}
-
-	d, err := decodeDiaryJSON(raw)
-	if err != nil {
-		return nil, err
-	}
-	return d, nil
+	return decodeDiaryJSON(raw)
 }
 
 func (s *JSONStore) Save(d *domain.Diary) error {
@@ -70,7 +65,7 @@ func (s *JSONStore) Backup() (string, error) {
 	return target, nil
 }
 
-// ImportJSON reads either a raw Diary JSON file or an ExportPayload JSON wrapper and upgrades it to current schema.
+// ImportJSON reads either a raw Diary JSON file or an ExportPayload JSON wrapper.
 func ImportJSON(filename string) (*domain.Diary, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
@@ -94,7 +89,6 @@ func decodeDiaryJSON(raw []byte) (*domain.Diary, error) {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 
-	// Support both ExportPayload (nested under "diary") and raw Diary documents.
 	payload := raw
 	if nested, ok := probe["diary"]; ok && len(nested) > 0 {
 		payload = nested

@@ -32,7 +32,7 @@ func (m Model) openAttendanceModal() (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) selectAttendanceByID(id int) {
-	for i, a := range m.diary.FilterAttendance(m.quarterFilter, m.searchQuery) {
+	for i, a := range m.diary.FilterAttendance(m.periodFilter, m.searchQuery) {
 		if a.ID == id {
 			m.attendanceCursor = i
 			return
@@ -45,11 +45,12 @@ func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, 
 	now := m.now()
 	m.focusIndex = 0
 	w, dark := m.inputWidth(), m.theme.IsDark
+	maxP := m.diary.Settings.PeriodCount()
 
 	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
 	kind := newTextInput(m.tr.PhAttKind, 16, w, dark)
 	lessons := newTextInput(m.tr.PhAttLessons, 2, w, dark)
-	quarter := newTextInput(m.tr.PhQuarter, 1, w, dark)
+	period := newTextInput(fmt.Sprintf(m.tr.PhPeriodFmt, maxP), 1, w, dark)
 	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
 	reason := newTextInput(m.tr.PhAttReason, 120, w, dark)
 
@@ -59,7 +60,7 @@ func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, 
 		subj.SetValue(existing.Subject)
 		kind.SetValue(existing.Kind)
 		lessons.SetValue(strconv.Itoa(existing.Lessons))
-		quarter.SetValue(strconv.Itoa(existing.Quarter))
+		period.SetValue(strconv.Itoa(existing.Period))
 		dateIn.SetValue(existing.Date.Format("2006-01-02"))
 		reason.SetValue(existing.Reason)
 	} else {
@@ -70,21 +71,21 @@ func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, 
 		}
 		kind.SetValue(domain.AttendAbsent)
 		lessons.SetValue("1")
-		q := m.quarterFilter
-		if q == 0 {
-			q = domain.DefaultQuarter(now)
+		p := m.periodFilter
+		if p < 1 || p > maxP {
+			p = domain.DefaultPeriod(now, m.diary.Settings.PeriodMode)
 		}
-		quarter.SetValue(strconv.Itoa(q))
+		period.SetValue(strconv.Itoa(p))
 		dateIn.SetValue(now.Format("2006-01-02"))
 	}
 
 	cmd := subj.Focus()
-	m.inputs = []textinput.Model{subj, kind, lessons, quarter, dateIn, reason}
+	m.inputs = []textinput.Model{subj, kind, lessons, period, dateIn, reason}
 	return m, cmd
 }
 
 func (m Model) updateAttendance(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	items := m.diary.FilterAttendance(m.quarterFilter, m.searchQuery)
+	items := m.diary.FilterAttendance(m.periodFilter, m.searchQuery)
 
 	switch msg.String() {
 	case "esc", "q", "A":
@@ -152,8 +153,9 @@ func (m Model) attendanceKindStyle(kind string) lipgloss.Style {
 }
 
 func (m Model) renderAttendance() string {
-	items := m.diary.FilterAttendance(m.quarterFilter, m.searchQuery)
+	items := m.diary.FilterAttendance(m.periodFilter, m.searchQuery)
 	summary := m.cachedAttendanceAnalytics()
+	pMode := m.diary.Settings.PeriodMode
 
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
@@ -163,7 +165,7 @@ func (m Model) renderAttendance() string {
 	b.WriteByte('\n')
 	header := fmt.Sprintf(
 		m.tr.AttendanceHeaderFmt,
-		m.tr.QuarterLabel(m.quarterFilter),
+		m.tr.PeriodLabel(m.periodFilter, pMode),
 		summary.TotalLessons, summary.AbsentLessons,
 		summary.SickLessons, summary.ExcusedLessons, summary.LateCount,
 	)
@@ -208,7 +210,7 @@ func (m Model) renderAttendance() string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(11, sel, nil).Render(a.Date.Format("2006-01-02")),
-			m.theme.Cell(5, sel, nil).Render(fmt.Sprintf(m.tr.QuarterShortFmt, a.Quarter)),
+			m.theme.Cell(5, sel, nil).Render(m.tr.PeriodShort(a.Period, pMode)),
 			m.theme.Cell(5, sel, &kindStyle).Render(badge),
 			m.theme.Cell(5, sel, nil).Render(fmt.Sprintf("×%d", a.Lessons)),
 			m.theme.Cell(subjW, sel, nil).Render(truncate(a.Subject, subjW-2)),

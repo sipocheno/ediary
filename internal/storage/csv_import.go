@@ -17,24 +17,142 @@ import (
 const (
 	ImportKindJSON = "json"
 	ImportKindCSV  = "csv"
+
+	PortalEdiary       = "ediary"
+	PortalDnevnikRu    = "dnevnik_ru"
+	PortalMesh         = "mesh"
+	PortalEljur        = "eljur"
+	PortalNetCity      = "netcity"
+	PortalGoogleSheets = "google_sheets"
+	PortalGeneric      = "generic"
 )
 
-// ImportPreview summarizes all changes that applying a JSON or CSV import would make
-// so the user can inspect new subjects, counts, skipped rows, and threshold conflicts first.
+// CSVImportResult holds all parsed entries plus the auto-detected portal profile.
+type CSVImportResult struct {
+	PortalProfile string
+	Grades        []domain.Grade
+	Remarks       []domain.Remark
+	SkippedRows   int
+}
+
+// ImportPreview summarizes all changes that applying a JSON or CSV import would make,
+// including detected portal profile, duplicate count, and toggleable duplicate skipping.
 type ImportPreview struct {
 	Path              string
 	Kind              string // ImportKindJSON or ImportKindCSV
+	PortalProfile     string
 	ImportedDiary     *domain.Diary
 	CSVGrades         []domain.Grade
 	CSVRemarks        []domain.Remark
-	GradesToAdd       int
-	RemarksToAdd      int
+	UniqueGrades      []domain.Grade
+	UniqueRemarks     []domain.Remark
+	DuplicateCount    int
+	SkipDuplicates    bool
 	SkippedRows       int
 	Diff              domain.DiaryDiff
 	NewSubjects       []string
 	ThresholdsChanged bool
 	OldThresholds     [3]float64
 	NewThresholds     [3]float64
+}
+
+// EffectiveGrades returns the grades that will be appended given the current SkipDuplicates toggle.
+func (p *ImportPreview) EffectiveGrades() []domain.Grade {
+	if p == nil {
+		return nil
+	}
+	if p.SkipDuplicates {
+		return p.UniqueGrades
+	}
+	return p.CSVGrades
+}
+
+// EffectiveRemarks returns the remarks that will be appended given the current SkipDuplicates toggle.
+func (p *ImportPreview) EffectiveRemarks() []domain.Remark {
+	if p == nil {
+		return nil
+	}
+	if p.SkipDuplicates {
+		return p.UniqueRemarks
+	}
+	return p.CSVRemarks
+}
+
+type gradeDupKey struct {
+	date      string
+	subject   string
+	value     int
+	weight100 int
+	comment   string
+}
+
+type remarkDupKey struct {
+	date    string
+	subject string
+	text    string
+}
+
+func makeGradeDupKey(g domain.Grade) gradeDupKey {
+	return gradeDupKey{
+		date:      g.Date.In(time.Local).Format("2006-01-02"),
+		subject:   strings.ToLower(strings.TrimSpace(g.Subject)),
+		value:     g.Value,
+		weight100: domain.WeightHundredths(g.Weight),
+		comment:   strings.TrimSpace(g.Comment),
+	}
+}
+
+func makeRemarkDupKey(r domain.Remark) remarkDupKey {
+	return remarkDupKey{
+		date:    r.Date.In(time.Local).Format("2006-01-02"),
+		subject: strings.ToLower(strings.TrimSpace(r.Subject)),
+		text:    strings.TrimSpace(r.Text),
+	}
+}
+
+// DeduplicateAgainstDiary performs count-based duplicate filtering against active-year records.
+// Repeated imports skip already-present rows, while two genuine identical grades on the same day
+// inside a fresh CSV remain intact.
+func DeduplicateAgainstDiary(d *domain.Diary, incomingGrades []domain.Grade, incomingRemarks []domain.Remark) (uniqueGrades []domain.Grade, uniqueRemarks []domain.Remark, duplicateCount int) {
+	gradeBudget := make(map[gradeDupKey]int)
+	remarkBudget := make(map[remarkDupKey]int)
+
+	if d != nil {
+		year := d.ActiveYear()
+		for _, g := range d.Grades {
+			if g.AcademicYear == year {
+				gradeBudget[makeGradeDupKey(g)]++
+			}
+		}
+		for _, r := range d.Remarks {
+			if r.AcademicYear == year {
+				remarkBudget[makeRemarkDupKey(r)]++
+			}
+		}
+	}
+
+	uniqueGrades = make([]domain.Grade, 0, len(incomingGrades))
+	for _, g := range incomingGrades {
+		k := makeGradeDupKey(g)
+		if gradeBudget[k] > 0 {
+			gradeBudget[k]--
+			duplicateCount++
+			continue
+		}
+		uniqueGrades = append(uniqueGrades, g)
+	}
+
+	uniqueRemarks = make([]domain.Remark, 0, len(incomingRemarks))
+	for _, r := range incomingRemarks {
+		k := makeRemarkDupKey(r)
+		if remarkBudget[k] > 0 {
+			remarkBudget[k]--
+			duplicateCount++
+			continue
+		}
+		uniqueRemarks = append(uniqueRemarks, r)
+	}
+	return uniqueGrades, uniqueRemarks, duplicateCount
 }
 
 // PreviewImport parses filename (.json or .csv) without mutating current and computes a detailed diff preview.
@@ -45,25 +163,31 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 	}
 
 	existingSubj := make(map[string]struct{})
+	scale := domain.Scale5
+	periodMode := domain.PeriodModeQuarters
 	if current != nil {
+		scale = current.Settings.GradingScale
+		periodMode = current.Settings.PeriodMode
 		for _, s := range current.UniqueSubjects() {
 			existingSubj[s] = struct{}{}
 		}
 	}
 
 	if strings.EqualFold(filepath.Ext(filename), ".csv") {
-		grades, remarks, skipped, err := ImportGradesCSV(filename)
+		res, err := ImportGradesCSVDetailed(filename, scale, periodMode)
 		if err != nil {
 			return nil, err
 		}
 
+		uniqGrades, uniqRemarks, dups := DeduplicateAgainstDiary(current, res.Grades, res.Remarks)
+
 		newSubjSet := make(map[string]struct{})
-		for _, g := range grades {
+		for _, g := range res.Grades {
 			if _, ok := existingSubj[g.Subject]; !ok && g.Subject != "" {
 				newSubjSet[g.Subject] = struct{}{}
 			}
 		}
-		for _, r := range remarks {
+		for _, r := range res.Remarks {
 			if _, ok := existingSubj[r.Subject]; !ok && r.Subject != "" {
 				newSubjSet[r.Subject] = struct{}{}
 			}
@@ -75,16 +199,19 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 		slices.Sort(newSubjects)
 
 		return &ImportPreview{
-			Path:         filename,
-			Kind:         ImportKindCSV,
-			CSVGrades:    grades,
-			CSVRemarks:   remarks,
-			GradesToAdd:  len(grades),
-			RemarksToAdd: len(remarks),
-			SkippedRows:  skipped,
+			Path:           filename,
+			Kind:           ImportKindCSV,
+			PortalProfile:  res.PortalProfile,
+			CSVGrades:      res.Grades,
+			CSVRemarks:     res.Remarks,
+			UniqueGrades:   uniqGrades,
+			UniqueRemarks:  uniqRemarks,
+			DuplicateCount: dups,
+			SkipDuplicates: true,
+			SkippedRows:    res.SkippedRows,
 			Diff: domain.DiaryDiff{
-				GradesDelta:  len(grades),
-				RemarksDelta: len(remarks),
+				GradesDelta:  len(uniqGrades),
+				RemarksDelta: len(uniqRemarks),
 			},
 			NewSubjects: newSubjects,
 		}, nil
@@ -105,8 +232,8 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 	var oldT, newT [3]float64
 	threshChanged := false
 	if current != nil {
-		oldT = [3]float64{current.Settings.Threshold3, current.Settings.Threshold4, current.Settings.Threshold5}
-		newT = [3]float64{imported.Settings.Threshold3, imported.Settings.Threshold4, imported.Settings.Threshold5}
+		oldT = current.Settings.Thresholds
+		newT = imported.Settings.Thresholds
 		threshChanged = oldT != newT
 	}
 
@@ -124,7 +251,7 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 
 type csvColMap struct {
 	date     int
-	quarter  int
+	period   int
 	subject  int
 	value    int
 	weight   int
@@ -133,43 +260,44 @@ type csvColMap struct {
 	category int
 }
 
-// ImportGradesCSV parses numeric grades and standalone remarks (!) from a CSV file supporting UTF-8 BOM,
-// comma or semicolon delimiters, fractional weights (0.1..10.0), categories, draft/resolved flags, and EN/RU headers.
-func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, error) {
+// ImportGradesCSVDetailed parses numeric grades (validated against gradingScale) and remarks (!)
+// from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files.
+func ImportGradesCSVDetailed(filename, gradingScale, periodMode string) (CSVImportResult, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
-		return nil, nil, 0, fmt.Errorf("CSV file path is required")
+		return CSVImportResult{}, fmt.Errorf("CSV file path is required")
 	}
 
 	raw, err := os.ReadFile(filename)
 	if err != nil {
-		return nil, nil, 0, err
+		return CSVImportResult{}, err
 	}
-	// Strip UTF-8 BOM written by Excel, Numbers, or ediary's own CSV exporter.
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 
-	comma := detectCSVDelimiter(raw)
+	delim := detectCSVDelimiter(raw)
 	reader := csv.NewReader(bytes.NewReader(raw))
-	reader.Comma = comma
+	reader.Comma = delim
 	reader.FieldsPerRecord = -1
 	reader.TrimLeadingSpace = true
 
 	records, err := reader.ReadAll()
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("invalid CSV: %w", err)
+		return CSVImportResult{}, fmt.Errorf("invalid CSV: %w", err)
 	}
 	if len(records) == 0 {
-		return nil, nil, 0, fmt.Errorf("CSV file is empty")
+		return CSVImportResult{}, fmt.Errorf("CSV file is empty")
 	}
 
-	cols, hasHeader := detectCSVHeader(records[0])
+	cols, portal, hasHeader := detectCSVHeaderAndPortal(records[0], delim)
 	startRow := 0
 	if hasHeader {
 		startRow = 1
 	} else {
 		cols = inferHeaderlessColumns(records[0])
+		portal = PortalGeneric
 	}
 
+	maxPeriod := domain.PeriodCount(periodMode)
 	now := time.Now()
 	grades := make([]domain.Grade, 0, len(records)-startRow)
 	remarks := make([]domain.Remark, 0)
@@ -197,22 +325,21 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 			gradeDate = parsed
 		}
 
-		quarter := domain.DefaultQuarter(gradeDate)
-		if qStr := cellAt(row, cols.quarter); qStr != "" {
-			cleaned := strings.TrimLeft(qStr, "QqЧч ")
-			q, errQ := strconv.Atoi(strings.TrimSpace(cleaned))
-			if errQ != nil || q < 1 || q > 4 {
+		period := domain.DefaultPeriod(gradeDate, periodMode)
+		if pStr := cellAt(row, cols.period); pStr != "" {
+			parsedP, okP := parseFlexiblePeriod(pStr, maxPeriod)
+			if !okP {
 				skipped++
 				continue
 			}
-			quarter = q
+			period = parsedP
 		}
 
 		if isCSVRemarkToken(valStr) {
 			resolved := parseCSVResolved(cellAt(row, cols.draft))
 			remarks = append(remarks, domain.Remark{
 				Subject:  subj,
-				Quarter:  quarter,
+				Period:   period,
 				Text:     cellAt(row, cols.comment),
 				Resolved: resolved,
 				Date:     gradeDate,
@@ -220,12 +347,13 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 			continue
 		}
 
-		val, errVal := strconv.Atoi(valStr)
-		if errVal != nil || val < 1 || val > 5 {
+		val, okVal := domain.ParseGradeValue(valStr, gradingScale)
+		if !okVal {
 			skipped++
 			continue
 		}
 
+		cat := domain.NormalizeGradeCategory(cellAt(row, cols.category))
 		weight := 1.0
 		if wStr := cellAt(row, cols.weight); wStr != "" {
 			w, ok := parseCSVWeight(wStr)
@@ -234,6 +362,10 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 				continue
 			}
 			weight = w
+		} else if cat != domain.GradeCatNone {
+			if defW := domain.DefaultWeightForCategory(cat); defW > 0 {
+				weight = defW
+			}
 		}
 
 		draft := false
@@ -245,8 +377,8 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 			Subject:  subj,
 			Value:    val,
 			Weight:   domain.NormalizeWeight(weight),
-			Quarter:  quarter,
-			Category: domain.NormalizeGradeCategory(cellAt(row, cols.category)),
+			Period:   period,
+			Category: cat,
 			Comment:  cellAt(row, cols.comment),
 			Draft:    draft,
 			Date:     gradeDate,
@@ -254,9 +386,14 @@ func ImportGradesCSV(filename string) ([]domain.Grade, []domain.Remark, int, err
 	}
 
 	if len(grades) == 0 && len(remarks) == 0 {
-		return nil, nil, skipped, fmt.Errorf("no valid grades or remarks found in CSV (skipped %d rows)", skipped)
+		return CSVImportResult{}, fmt.Errorf("no valid grades or remarks found in CSV (skipped %d rows)", skipped)
 	}
-	return grades, remarks, skipped, nil
+	return CSVImportResult{
+		PortalProfile: portal,
+		Grades:        grades,
+		Remarks:       remarks,
+		SkippedRows:   skipped,
+	}, nil
 }
 
 func isCSVRemarkToken(s string) bool {
@@ -284,7 +421,13 @@ func detectCSVDelimiter(data []byte) rune {
 		if len(trimmed) == 0 {
 			continue
 		}
-		if bytes.Count(trimmed, []byte(";")) > bytes.Count(trimmed, []byte(",")) {
+		tabs := bytes.Count(trimmed, []byte("\t"))
+		semis := bytes.Count(trimmed, []byte(";"))
+		commas := bytes.Count(trimmed, []byte(","))
+		if tabs >= semis && tabs >= commas && tabs > 0 {
+			return '\t'
+		}
+		if semis > commas {
 			return ';'
 		}
 		return ','
@@ -292,42 +435,102 @@ func detectCSVDelimiter(data []byte) rune {
 	return ','
 }
 
-func detectCSVHeader(row []string) (csvColMap, bool) {
-	m := csvColMap{date: -1, quarter: -1, subject: -1, value: -1, weight: -1, comment: -1, draft: -1, category: -1}
+func detectCSVHeaderAndPortal(row []string, delim rune) (csvColMap, string, bool) {
+	m := csvColMap{date: -1, period: -1, subject: -1, value: -1, weight: -1, comment: -1, draft: -1, category: -1}
+	normalized := make([]string, len(row))
 	for i, cell := range row {
 		key := strings.ToLower(strings.TrimSpace(cell))
+		normalized[i] = key
 		switch key {
-		case "date", "дата":
+		case "date", "дата", "дата урока", "дата выставления", "date of lesson":
 			m.date = i
-		case "quarter", "qtr", "четверть", "четв":
-			m.quarter = i
-		case "subject", "предмет":
+		case "period", "per", "quarter", "qtr", "term", "trimester", "semester",
+			"период", "пер.", "четверть", "четв", "триместр", "семестр", "учебный период":
+			m.period = i
+		case "subject", "course", "discipline", "предмет", "дисциплина", "учебный предмет":
 			m.subject = i
-		case "grade", "value", "mark", "оценка", "балл":
+		case "grade", "value", "mark", "score", "оценка", "балл", "отметка":
 			m.value = i
-		case "weight", "вес", "×":
+		case "weight", "coef", "coefficient", "вес", "вес оценки", "коэффициент", "×":
 			m.weight = i
-		case "comment", "comments", "note", "notes", "комментарий", "заметка":
+		case "comment", "comments", "note", "notes", "topic", "комментарий", "комментарий к оценке", "заметка", "тема урока", "тема":
 			m.comment = i
 		case "draft", "forecast", "status", "черновик", "прогноз", "статус":
 			m.draft = i
-		case "category", "cat", "type", "work", "категория", "тип":
+		case "category", "cat", "type", "work", "work type", "форма контроля", "вид работы", "тип работы", "категория", "тип":
 			m.category = i
 		}
 	}
-	if m.subject >= 0 && m.value >= 0 {
-		return m, true
+
+	if m.subject < 0 || m.value < 0 {
+		return m, PortalGeneric, false
 	}
-	return m, false
+
+	joined := strings.Join(normalized, "|")
+	portal := PortalGeneric
+	switch {
+	case strings.Contains(joined, "форма контроля") || strings.Contains(joined, "комментарий к оценке"):
+		portal = PortalMesh
+	case strings.Contains(joined, "дата выставления") || strings.Contains(joined, "коэффициент"):
+		portal = PortalEljur
+	case strings.Contains(joined, "учебный предмет") || strings.Contains(joined, "учебный период"):
+		portal = PortalNetCity
+	case strings.Contains(joined, "вид работы") || strings.Contains(joined, "отметка") || strings.Contains(joined, "вес оценки"):
+		portal = PortalDnevnikRu
+	case m.draft >= 0 && m.category >= 0:
+		portal = PortalEdiary
+	case delim == '\t' || strings.Contains(joined, "score") || strings.Contains(joined, "course"):
+		portal = PortalGoogleSheets
+	}
+	return m, portal, true
 }
 
 func inferHeaderlessColumns(firstRow []string) csvColMap {
 	if len(firstRow) >= 4 {
 		if _, ok := parseFlexibleDate(cellAt(firstRow, 0)); ok {
-			return csvColMap{date: 0, quarter: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6, category: 7}
+			return csvColMap{date: 0, period: 1, subject: 2, value: 3, weight: 4, comment: 5, draft: 6, category: 7}
 		}
 	}
-	return csvColMap{date: -1, quarter: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4, category: 5}
+	return csvColMap{date: -1, period: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4, category: 5}
+}
+
+// parseFlexiblePeriod accepts digits ("1".."4"), prefixes ("Q2", "T1", "S2", "Ч3"),
+// Roman numerals ("I".."IV"), or phrases like "1 триместр" / "2 четверть".
+func parseFlexiblePeriod(raw string, maxPeriod int) (int, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, false
+	}
+	// Strip known textual wrappers.
+	for _, word := range []string{"четверть", "триместр", "семестр", "четв", "quarter", "trimester", "semester", "term", "period", "ч", "т", "с", "q", "t", "s", "p"} {
+		s = strings.ReplaceAll(s, word, " ")
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return 0, false
+	}
+	tok := strings.Trim(fields[0], ".-#№")
+	var p int
+	switch tok {
+	case "i":
+		p = 1
+	case "ii":
+		p = 2
+	case "iii":
+		p = 3
+	case "iv":
+		p = 4
+	default:
+		n, err := strconv.Atoi(tok)
+		if err != nil {
+			return 0, false
+		}
+		p = n
+	}
+	if p < 1 || p > maxPeriod {
+		return 0, false
+	}
+	return p, true
 }
 
 func parseCSVWeight(s string) (float64, bool) {
@@ -354,6 +557,7 @@ func parseFlexibleDate(s string) (time.Time, bool) {
 	layouts := []string{
 		"2006-01-02",
 		"02.01.2006",
+		"2.1.2006",
 		"2006/01/02",
 		"02/01/2006",
 		time.RFC3339,

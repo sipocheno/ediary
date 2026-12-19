@@ -26,15 +26,18 @@ func stripANSI(s string) string {
 
 func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.Time) {
 	t.Helper()
+	SetCustomThemes(nil)
 	fixedNow := time.Date(2026, 12, 19, 10, 30, 0, 0, time.Local)
 	cfg := domain.DefaultSettings()
 	cfg.Theme = "dark"
 	cfg.Language = "en"
+	cfg.ActiveYear = "2026/2027"
 
 	d := &domain.Diary{
 		SchemaVersion:    domain.CurrentSchemaVersion,
 		Owner:            "Alex",
 		Settings:         cfg,
+		Years:            []string{"2026/2027"},
 		UpdatedAt:        fixedNow,
 		NextGradeID:      6,
 		NextRemarkID:     2,
@@ -43,22 +46,27 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 		NextLessonID:     4,
 		NextExamID:       2,
 		NextSessionID:    3,
+		BellSchedule:     domain.DefaultBellSchedule(),
 		Grades: []domain.Grade{
-			{ID: 1, Subject: "Mathematics", Value: 5, Weight: 2.0, Quarter: 2, Category: domain.GradeCatTest, Comment: "Unit test", Date: fixedNow.AddDate(0, 0, -9)},
-			{ID: 2, Subject: "Mathematics", Value: 4, Weight: 1.0, Quarter: 2, Category: domain.GradeCatQuiz, Comment: "Quiz", Date: fixedNow.AddDate(0, 0, -2)},
-			{ID: 3, Subject: "Physics", Value: 3, Weight: 1.5, Quarter: 2, Category: domain.GradeCatQuiz, Comment: "Oral quiz", Date: fixedNow.AddDate(0, 0, -14)},
-			{ID: 4, Subject: "Physics", Value: 5, Weight: 1.0, Quarter: 1, Category: domain.GradeCatClasswork, Comment: "Mechanics", Date: fixedNow.AddDate(0, 0, -45)},
-			{ID: 5, Subject: "Physics", Value: 5, Weight: 2.0, Quarter: 2, Category: domain.GradeCatExam, Comment: "Forecast", Draft: true, Date: fixedNow},
+			{ID: 1, AcademicYear: "2026/2027", Subject: "Mathematics", Value: 5, Weight: 2.0, Period: 2, Category: domain.GradeCatTest, Comment: "Unit test", Date: fixedNow.AddDate(0, 0, -9)},
+			{ID: 2, AcademicYear: "2026/2027", Subject: "Mathematics", Value: 4, Weight: 1.0, Period: 2, Category: domain.GradeCatQuiz, Comment: "Quiz", Date: fixedNow.AddDate(0, 0, -2)},
+			{ID: 3, AcademicYear: "2026/2027", Subject: "Physics", Value: 3, Weight: 1.5, Period: 2, Category: domain.GradeCatQuiz, Comment: "Oral quiz", Date: fixedNow.AddDate(0, 0, -14)},
+			{ID: 4, AcademicYear: "2026/2027", Subject: "Physics", Value: 5, Weight: 1.0, Period: 1, Category: domain.GradeCatClasswork, Comment: "Mechanics", Date: fixedNow.AddDate(0, 0, -45)},
+			{ID: 5, AcademicYear: "2026/2027", Subject: "Physics", Value: 5, Weight: 2.0, Period: 2, Category: domain.GradeCatExam, Comment: "Forecast", Draft: true, Date: fixedNow},
 		},
 		Remarks: []domain.Remark{
-			{ID: 1, Subject: "Physics", Quarter: 2, Text: "Forgot lab notebook", Date: fixedNow.AddDate(0, 0, -1)},
+			{ID: 1, AcademicYear: "2026/2027", Subject: "Physics", Period: 2, Text: "Forgot lab notebook", Date: fixedNow.AddDate(0, 0, -1)},
 		},
 		Attendance: []domain.Attendance{
-			{ID: 1, Subject: "Physics", Quarter: 2, Kind: domain.AttendSick, Lessons: 2, Reason: "Medical note", Date: fixedNow.AddDate(0, 0, -4)},
-			{ID: 2, Subject: "History", Quarter: 2, Kind: domain.AttendLate, Lessons: 1, Reason: "Traffic", Date: fixedNow.AddDate(0, 0, -1)},
+			{ID: 1, AcademicYear: "2026/2027", Subject: "Physics", Period: 2, Kind: domain.AttendSick, Lessons: 2, Reason: "Medical note", Date: fixedNow.AddDate(0, 0, -4)},
+			{ID: 2, AcademicYear: "2026/2027", Subject: "History", Period: 2, Kind: domain.AttendLate, Lessons: 1, Reason: "Traffic", Date: fixedNow.AddDate(0, 0, -1)},
 		},
 		Homeworks: []domain.Homework{
-			{ID: 1, Subject: "Mathematics", Task: "Solve problems #12-18", DueDate: "2026-12-19", Priority: true, Done: false, Created: fixedNow},
+			{
+				ID: 1, Subject: "Mathematics", Task: "Solve problems #12-18", DueDate: "2026-12-19", Priority: true, Done: false, Recurrence: domain.RecurrenceWeekly,
+				Subtasks: []domain.Subtask{{ID: 1, Title: "Part 1", Done: true}, {ID: 2, Title: "Part 2", Done: false}},
+				Created:  fixedNow,
+			},
 			{ID: 2, Subject: "Physics", Task: "Lab report draft", DueDate: "2026-12-20", Priority: false, Done: false, Created: fixedNow},
 		},
 		Schedule: []domain.Lesson{
@@ -139,14 +147,14 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			if dash1 != dash2 {
 				t.Fatalf("Dashboard render is not deterministic across repeated View() calls")
 			}
-			for _, token := range []string{"Alex", "2026-12-19", "Mathematics", "Physics"} {
+			for _, token := range []string{"Alex", "2026/2027", "Mathematics", "Physics"} {
 				if !strings.Contains(dash1, token) {
 					t.Fatalf("Dashboard (%s) missing expected token %q", sz.label, token)
 				}
 			}
 			assertGoldenOrUpdate(t, "dashboard_"+sz.label, dash1)
 
-			// 2. Grades: verify tableFirstRowRowY() lands on the exact rendered first entry line ("▸ ").
+			// 2. Grades: verify tableFirstRowRowY() lands on the first entry line ("▸ ").
 			m.tab = tabGrades
 			gradesFrame := stripANSI(m.View().Content)
 			gradesLines := strings.Split(gradesFrame, "\n")
@@ -173,7 +181,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "schedule_"+sz.label, schedFrame)
 
-			// 4. Focus: verify focusHeatmapOrigin() lands directly on the first heatmap square "■" on the "Mon" row.
+			// 4. Focus: verify focusHeatmapOrigin() lands on first square "■" on "Mon" row.
 			m.tab = tabFocus
 			focusFrame := stripANSI(m.View().Content)
 			focusLines := strings.Split(focusFrame, "\n")
@@ -192,26 +200,26 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "focus_"+sz.label, focusFrame)
 
-			// 5. Verify tabBarRowY() points to the actual rendered tab bar row.
+			// 5. Verify tabBarRowY() points to the rendered tab bar row.
 			tabY := m.tabBarRowY()
 			if tabY < 0 || tabY >= len(focusLines) || !strings.Contains(focusLines[tabY], "1") {
 				t.Fatalf("tabBarRowY=%d (%s) does not match rendered tab bar; line=%q",
 					tabY, sz.label, safeLine(focusLines, tabY))
 			}
 
-			// 6. Verify Calendar overlay grid coordinates align with the first rendered calendar week row.
+			// 6. Calendar overlay grid alignment.
 			m = pressKey(m, "K")
 			calFrame := stripANSI(m.View().Content)
 			calLines := strings.Split(calFrame, "\n")
 			_, calGridY := m.calendarGridOrigin()
 			if calGridY < 0 || calGridY >= len(calLines) || !strings.Contains(calLines[calGridY], "30") {
-				t.Fatalf("Calendar (%s) calGridY=%d does not point to first week row (Nov 30 / Dec 1); line=%q",
+				t.Fatalf("Calendar (%s) calGridY=%d does not point to first week row; line=%q",
 					sz.label, calGridY, safeLine(calLines, calGridY))
 			}
 			assertGoldenOrUpdate(t, "calendar_"+sz.label, calFrame)
 			m = pressKey(m, "esc")
 
-			// 7. Verify Attendance overlay first row coordinate aligns with selected row ("▸ ").
+			// 7. Attendance overlay first row alignment.
 			m = pressKey(m, "A")
 			attFrame := stripANSI(m.View().Content)
 			attLines := strings.Split(attFrame, "\n")
@@ -223,7 +231,42 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			assertGoldenOrUpdate(t, "attendance_"+sz.label, attFrame)
 			m = pressKey(m, "esc")
 
-			// 8. Verify Calculator renders cleanly without panics or empty frame.
+			// 8. Years overlay first row alignment.
+			m = pressKey(m, "Y")
+			yrFrame := stripANSI(m.View().Content)
+			yrLines := strings.Split(yrFrame, "\n")
+			yrRowY := m.yearsFirstRowY()
+			if yrRowY < 0 || yrRowY >= len(yrLines) || !strings.Contains(yrLines[yrRowY], "▸ ") {
+				t.Fatalf("Years (%s) yearsFirstRowY=%d does not match selected row; line=%q",
+					sz.label, yrRowY, safeLine(yrLines, yrRowY))
+			}
+			m = pressKey(m, "esc")
+
+			// 9. Bells overlay first row alignment.
+			m.tab = tabSchedule
+			m = pressKey(m, "g")
+			bellFrame := stripANSI(m.View().Content)
+			bellLines := strings.Split(bellFrame, "\n")
+			bellRowY := m.bellsFirstRowY()
+			if bellRowY < 0 || bellRowY >= len(bellLines) || !strings.Contains(bellLines[bellRowY], "▸ ") {
+				t.Fatalf("Bells (%s) bellsFirstRowY=%d does not match selected row; line=%q",
+					sz.label, bellRowY, safeLine(bellLines, bellRowY))
+			}
+			m = pressKey(m, "esc")
+
+			// 10. Subtasks overlay first row alignment.
+			m.tab = tabHomework
+			m = pressKey(m, "s")
+			subFrame := stripANSI(m.View().Content)
+			subLines := strings.Split(subFrame, "\n")
+			subRowY := m.subtasksFirstRowY()
+			if subRowY < 0 || subRowY >= len(subLines) || !strings.Contains(subLines[subRowY], "▸ ") {
+				t.Fatalf("Subtasks (%s) subtasksFirstRowY=%d does not match selected row; line=%q",
+					sz.label, subRowY, safeLine(subLines, subRowY))
+			}
+			m = pressKey(m, "esc")
+
+			// 11. Calculator check.
 			m.tab = tabStats
 			m = pressKey(m, "c")
 			calcFrame := stripANSI(m.View().Content)
@@ -243,7 +286,6 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 
 func TestGoldenScheduleConflictBanner(t *testing.T) {
 	m, _ := newDeterministicGoldenModel(t, 112, 40)
-	// Add a WeekAll lesson colliding with Monday 09:25 Odd/Even lessons.
 	m.diary.AddLesson(0, "09:25", "History", "205", domain.WeekAll)
 	m.cache.Invalidate()
 

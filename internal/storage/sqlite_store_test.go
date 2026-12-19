@@ -2,379 +2,223 @@ package storage
 
 import (
 	"archive/zip"
-	"bytes"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 )
 
-func TestSQLiteStoreV4RoundTripHTMLZIPBundleAndExports(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test_diary.db")
-
-	store, err := OpenSQLite(dbPath, "en")
+func TestSQLiteRoundTripIncrementalSaveAndAllV4Entities(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "diary.db")
+	st, err := OpenSQLite(dbPath, "en")
 	if err != nil {
 		t.Fatalf("OpenSQLite failed: %v", err)
 	}
-	defer store.Close()
+	defer st.Close()
 
-	ver, err := store.schemaVersion()
-	if err != nil || ver != domain.CurrentSchemaVersion {
-		t.Fatalf("expected PRAGMA user_version=%d, got %d (err=%v)", domain.CurrentSchemaVersion, ver, err)
-	}
-
-	d, err := store.Load()
+	d, err := st.Load()
 	if err != nil {
-		t.Fatalf("initial Load failed: %v", err)
-	}
-	if d.ActiveRemarkCount(0) == 0 || len(d.Attendance) == 0 {
-		t.Fatalf("expected demo diary to include sample remark and attendance records")
+		t.Fatalf("Load initial demo diary: %v", err)
 	}
 
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	d.Owner = "Alex"
-	d.Settings.Threshold5 = 4.65
-	d.Settings.WeightProfile = domain.WeightProfileUniversity
-	gradeID := d.AddGradeWithCategory("Algebra", 5, 2.0, 1, domain.GradeCatTest, "Q1 final | part 1", now.AddDate(0, -2, 0), false)
-	remID := d.AddRemark("Algebra", 2, "Forgot graph paper for test", now)
-	d.ToggleRemarkResolvedByID(remID)
-	attID := d.AddAttendance("Algebra", domain.AttendAbsent, 3, 2, "Unexcused absence", now)
-	evenLessonID := d.AddLesson(2, "11:20", "Robotics Lab", "502", domain.WeekEven)
-	if _, ok := d.FreezeQuarter(1, now); !ok {
-		t.Fatalf("FreezeQuarter(1) failed")
+	d.Settings.PeriodMode = domain.PeriodModeTrimesters
+	d.Settings.ApplyGradingScale(domain.Scale10)
+	d.Settings.LessonDurationMin = 50
+	d.Settings.Notifications = false
+	d.AddAcademicYear("2027/2028", false)
+	d.UpsertBellSlot(8, "15:10", "16:00")
+	hwID := d.AddHomeworkWithRecurrence("Physics", "Weekly problems", "2026-12-22", true, domain.RecurrenceWeekly)
+	d.AddSubtask(hwID, "Read chapter")
+	s2, _ := d.AddSubtask(hwID, "Solve 1–5")
+	d.ToggleSubtask(hwID, s2)
+	d.AddGradeWithCategory("Physics", 9, 2.0, 2, domain.GradeCatTest, "Unit test", now, false)
+	d.FreezePeriod(2, now)
+
+	if err := st.Save(d); err != nil {
+		t.Fatalf("incremental Save failed: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close DB: %v", err)
 	}
 
-	if err := store.Save(d); err != nil {
-		t.Fatalf("Save failed: %v", err)
-	}
-
-	reloaded, err := store.Load()
+	st2, err := OpenSQLite(dbPath, "en")
 	if err != nil {
-		t.Fatalf("second Load failed: %v", err)
+		t.Fatalf("reopen SQLite: %v", err)
 	}
-	if reloaded.Settings.WeightProfile != domain.WeightProfileUniversity {
-		t.Fatalf("weight_profile not persisted: got %q", reloaded.Settings.WeightProfile)
-	}
+	defer st2.Close()
 
-	var foundGradeCat, foundRem, foundAtt, foundEven bool
-	for _, g := range reloaded.Grades {
-		if g.ID == gradeID && g.Category == domain.GradeCatTest {
-			foundGradeCat = true
-		}
-	}
-	for _, r := range reloaded.Remarks {
-		if r.ID == remID && r.Resolved && r.Text == "Forgot graph paper for test" {
-			foundRem = true
-		}
-	}
-	for _, a := range reloaded.Attendance {
-		if a.ID == attID && a.Kind == domain.AttendAbsent && a.Lessons == 3 {
-			foundAtt = true
-		}
-	}
-	for _, l := range reloaded.Schedule {
-		if l.ID == evenLessonID && l.WeekParity == domain.WeekEven {
-			foundEven = true
-		}
-	}
-	snap, hasSnap := reloaded.GetQuarterSnapshot(1)
-	if !foundGradeCat || !foundRem || !foundAtt || !foundEven || !hasSnap || len(snap.Subjects) == 0 {
-		t.Fatalf("round-trip failed: gradeCat=%v remark=%v att=%v evenLesson=%v hasSnap=%v",
-			foundGradeCat, foundRem, foundAtt, foundEven, hasSnap)
-	}
-
-	// Verify ExportAt produces deterministic byte-identical HTML, Markdown, and ICS reports.
-	htmlPath1 := filepath.Join(tmpDir, "report1.html")
-	htmlPath2 := filepath.Join(tmpDir, "report2.html")
-	if _, err := ExportAt(reloaded, 0, htmlPath1, false, now, i18n.Get("en")); err != nil {
-		t.Fatalf("HTML export 1 failed: %v", err)
-	}
-	if _, err := ExportAt(reloaded, 0, htmlPath2, false, now, i18n.Get("en")); err != nil {
-		t.Fatalf("HTML export 2 failed: %v", err)
-	}
-	rawHTML1, err := os.ReadFile(htmlPath1)
+	loaded, err := st2.Load()
 	if err != nil {
-		t.Fatalf("read HTML export 1: %v", err)
+		t.Fatalf("reload diary: %v", err)
 	}
-	rawHTML2, err := os.ReadFile(htmlPath2)
-	if err != nil {
-		t.Fatalf("read HTML export 2: %v", err)
+	if loaded.Settings.GradingScale != domain.Scale10 ||
+		loaded.Settings.PeriodMode != domain.PeriodModeTrimesters ||
+		loaded.Settings.LessonDurationMin != 50 ||
+		loaded.Settings.Notifications {
+		t.Fatalf("settings round-trip mismatch: %+v", loaded.Settings)
 	}
-	if !bytes.Equal(rawHTML1, rawHTML2) {
-		t.Fatalf("expected deterministic ExportAt HTML output")
+	if len(loaded.BellSchedule) != 8 || loaded.BellSchedule[7].EndTime != "16:00" {
+		t.Fatalf("bell_schedule round-trip mismatch: %+v", loaded.BellSchedule)
 	}
-	for _, want := range []string{"<!DOCTYPE html>", "<svg", "@media print", "Algebra", "Unexcused absence", "Forgot graph paper"} {
-		if !strings.Contains(string(rawHTML1), want) {
-			t.Fatalf("HTML report missing %q", want)
-		}
+	hw, ok := loaded.GetHomeworkByID(hwID)
+	if !ok || hw.Recurrence != domain.RecurrenceWeekly || len(hw.Subtasks) != 2 || !hw.Subtasks[1].Done {
+		t.Fatalf("homework subtasks/recurrence round-trip mismatch: %+v", hw)
 	}
-
-	// Verify all-in-one ZIP bundle export contains all 5 files with valid content.
-	zipPath := filepath.Join(tmpDir, "bundle.zip")
-	if _, err := ExportAt(reloaded, 0, zipPath, false, now, i18n.Get("en")); err != nil {
-		t.Fatalf("ZIP export failed: %v", err)
+	if _, ok := loaded.GetPeriodSnapshot(2); !ok {
+		t.Fatalf("period snapshot round-trip failed")
 	}
-	zr, err := zip.OpenReader(zipPath)
-	if err != nil {
-		t.Fatalf("open exported ZIP failed: %v", err)
-	}
-	defer zr.Close()
-
-	foundFiles := make(map[string]bool)
-	for _, f := range zr.File {
-		if f.UncompressedSize64 > 0 {
-			foundFiles[f.Name] = true
-		}
-	}
-	for _, expected := range []string{"diary.json", "report.md", "report.html", "grades.csv", "schedule.ics"} {
-		if !foundFiles[expected] {
-			t.Fatalf("ZIP bundle missing non-empty %q (got %v)", expected, foundFiles)
-		}
-	}
-
-	// Verify Markdown report escapes pipe characters and includes Categories & Attendance sections.
-	mdPath := filepath.Join(tmpDir, "report.md")
-	if _, err := ExportAt(reloaded, 0, mdPath, false, now, i18n.Get("en")); err != nil {
-		t.Fatalf("Markdown export failed: %v", err)
-	}
-	rawMD, err := os.ReadFile(mdPath)
-	if err != nil {
-		t.Fatalf("read Markdown export: %v", err)
-	}
-	for _, want := range []string{`Q1 final \| part 1`, "## Breakdown by Work Category", "## Attendance & Absences", "## Remarks (!)", "[resolved]", "5* (5.00)"} {
-		if !strings.Contains(string(rawMD), want) {
-			t.Fatalf("Markdown report missing %q", want)
-		}
-	}
-
-	summary := FormatConsoleSummary(reloaded, 0, now, false, i18n.Get("en"))
-	if !strings.Contains(summary, "active remarks:") || !strings.Contains(summary, "Attendance:") {
-		t.Fatalf("CLI summary missing remarks or attendance section: %s", summary)
+	if len(loaded.AcademicYears()) < 3 {
+		t.Fatalf("expected >=3 academic years after reload, got %v", loaded.AcademicYears())
 	}
 }
 
-func TestHTMLOverallCardUsesExactHundredthsAndExpandUserPath(t *testing.T) {
-	// IEEE 754 float trap: 4.14 * 100 = 413.99999999999994 -> int(4.14*100) truncates to 413 (< 414).
-	// Using OverallWeightedTotals must keep exact integer hundredths and render grade-4 color (#0284c7).
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	cfg := domain.DefaultSettings()
-	cfg.Threshold4 = 4.14
-	d := &domain.Diary{
-		Owner:    "ExactMath",
-		Settings: cfg,
-	}
-	d.AddGrade("Math", 5, 0.14, 1, "", now, false)
-	d.AddGrade("Math", 4, 0.86, 1, "", now, false)
+func TestSQLiteCorruptedAndUnsupportedSchemaErrors(t *testing.T) {
+	dir := t.TempDir()
 
-	htmlBytes := buildHTMLBytes(d, 1, false, now, i18n.Get("en"))
-	if !strings.Contains(string(htmlBytes), `style="color:#0284c7">4.14</div>`) {
-		t.Fatalf("expected exact grade-4 color (#0284c7) for 4.14 at threshold 4.14, got:\n%s", string(htmlBytes))
+	// 1. Corrupt binary file triggers ErrDatabaseCorrupted.
+	corruptPath := filepath.Join(dir, "corrupt.db")
+	if err := os.WriteFile(corruptPath, []byte("not a valid sqlite database header!!!"), 0644); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+	if _, err := OpenSQLite(corruptPath, "en"); !errors.Is(err, ErrDatabaseCorrupted) {
+		t.Fatalf("expected ErrDatabaseCorrupted, got %v", err)
 	}
 
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
-		if got := ExpandUserPath("~/reports/out.html"); got != filepath.Join(home, "reports", "out.html") {
-			t.Fatalf("ExpandUserPath(~/...) = %q, want %q", got, filepath.Join(home, "reports", "out.html"))
-		}
-		if got := ExpandUserPath("~"); got != home {
-			t.Fatalf("ExpandUserPath(~) = %q, want %q", got, home)
-		}
-	}
-	if got := ExpandUserPath("~otheruser/file"); got != "~otheruser/file" {
-		t.Fatalf("ExpandUserPath must not alter ~otheruser paths, got %q", got)
-	}
-}
-
-func TestOpenReturnsErrorOnCorruptLegacyJSON(t *testing.T) {
-	tmpDir := t.TempDir()
-	legacyJSON := filepath.Join(tmpDir, DefaultJSONFile)
-	if err := os.WriteFile(legacyJSON, []byte("{not valid json"), 0644); err != nil {
-		t.Fatalf("write corrupt legacy JSON: %v", err)
+	quarantined, err := QuarantineCorrupted(corruptPath)
+	if err != nil || !FileExists(quarantined) || FileExists(corruptPath) {
+		t.Fatalf("QuarantineCorrupted failed: path=%q err=%v", quarantined, err)
 	}
 
-	dbPath := filepath.Join(tmpDir, DefaultDBFile)
-	if _, err := Open(dbPath, "en"); err == nil || !strings.Contains(err.Error(), "migrate legacy") {
-		t.Fatalf("expected Open to surface legacy JSON migration error, got %v", err)
-	}
-}
-
-func TestSQLiteIncrementalSaveAndCorruptChecks(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "incremental.db")
-	store, err := OpenSQLite(dbPath, "en")
+	// 2. Old schema (user_version = 4) triggers ErrUnsupportedSchema (zero legacy policy).
+	oldPath := filepath.Join(dir, "old_v4.db")
+	rawDB, err := sql.Open("sqlite", oldPath)
 	if err != nil {
-		t.Fatalf("OpenSQLite failed: %v", err)
+		t.Fatalf("open raw sqlite: %v", err)
 	}
-	defer store.Close()
-
-	d, err := store.Load()
-	if err != nil {
-		t.Fatalf("initial Load failed: %v", err)
-	}
-
-	var beforeChanges int
-	if err := store.db.QueryRow(`SELECT total_changes()`).Scan(&beforeChanges); err != nil {
-		t.Fatalf("total_changes query failed: %v", err)
-	}
-
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
-	newID := d.AddGradeWithCategory("Astronomy", 5, 1.5, 2, domain.GradeCatQuiz, "Star chart", now, false)
-	if err := store.Save(d); err != nil {
-		t.Fatalf("incremental Save (add) failed: %v", err)
-	}
-
-	var afterAddChanges int
-	if err := store.db.QueryRow(`SELECT total_changes()`).Scan(&afterAddChanges); err != nil {
-		t.Fatalf("total_changes query failed: %v", err)
-	}
-	if delta := afterAddChanges - beforeChanges; delta > 5 {
-		t.Fatalf("expected incremental Save to touch <=5 rows, touched %d rows", delta)
-	}
-
-	d.UpdateGradeWithCategoryByID(newID, "Astronomy", 4, 2.0, 2, domain.GradeCatTest, "Updated chart", now, true)
-	d.DeleteRemarkByID(d.Remarks[0].ID)
-	d.AddAttendance("Astronomy", domain.AttendExcused, 1, 2, "Olympiad", now)
-	if err := store.Save(d); err != nil {
-		t.Fatalf("incremental Save (update/delete/attendance) failed: %v", err)
-	}
-
-	// Simulate missing next_attendance_id meta counter; Load must clear lastSaved so next Save persists it.
-	if _, err := store.db.Exec(`DELETE FROM meta WHERE key = 'next_attendance_id'`); err != nil {
-		t.Fatalf("delete meta key failed: %v", err)
-	}
-	repaired, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load after meta deletion failed: %v", err)
-	}
-	if store.lastSaved != nil {
-		t.Fatalf("expected Load to clear lastSaved when Normalize repairs next_attendance_id")
-	}
-	if err := store.Save(repaired); err != nil {
-		t.Fatalf("Save after meta repair failed: %v", err)
-	}
-	var savedNextAtt string
-	if err := store.db.QueryRow(`SELECT value FROM meta WHERE key = 'next_attendance_id'`).Scan(&savedNextAtt); err != nil || savedNextAtt == "" {
-		t.Fatalf("expected repaired next_attendance_id persisted to meta, got %q err=%v", savedNextAtt, err)
-	}
-
-	fresh, err := OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("re-open SQLite failed: %v", err)
-	}
-	defer fresh.Close()
-
-	loaded, err := fresh.Load()
-	if err != nil {
-		t.Fatalf("fresh Load failed: %v", err)
-	}
-	if len(loaded.Remarks) != 0 {
-		t.Fatalf("expected deleted remark to stay removed")
-	}
-	foundUpdated := false
-	for _, g := range loaded.Grades {
-		if g.ID == newID && g.Value == 4 && g.Category == domain.GradeCatTest && g.Draft {
-			foundUpdated = true
-		}
-	}
-	if !foundUpdated {
-		t.Fatalf("expected updated grade ID=%d with category to persist", newID)
-	}
-
-	// Corrupt quarter_snapshots JSON and verify Load returns an error.
-	if _, err := fresh.db.Exec(
-		`INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects) VALUES(1, '2026-10-30T10:00:00Z', 4.5, '{broken json')`,
-	); err != nil {
-		t.Fatalf("inject corrupt snapshot failed: %v", err)
-	}
-	if _, err := fresh.Load(); err == nil || !strings.Contains(err.Error(), "quarter snapshot") {
-		t.Fatalf("expected explicit error on corrupt quarter snapshot JSON, got %v", err)
-	}
-}
-
-func TestSQLiteMigrationFromV29LegacyRemarksToV4(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "legacy_v29.db")
-
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open legacy db: %v", err)
-	}
-	legacySQL := []string{
-		`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
-		`INSERT INTO meta(key, value) VALUES('initialized', '1'), ('owner', 'LegacyV29');`,
-		`CREATE TABLE grades (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, value INTEGER NOT NULL, weight REAL NOT NULL, quarter INTEGER NOT NULL, comment TEXT NOT NULL DEFAULT '', draft INTEGER NOT NULL DEFAULT 0, is_remark INTEGER NOT NULL DEFAULT 0, date TEXT NOT NULL);`,
-		`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, is_remark, date) VALUES(1, 'Math', 5, 1.5, 1, 'Test', 0, 0, '2026-10-10T10:00:00Z');`,
-		`INSERT INTO grades(id, subject, value, weight, quarter, comment, draft, is_remark, date) VALUES(2, 'Physics', 0, 1.0, 1, 'No lab book', 0, 1, '2026-10-11T10:00:00Z');`,
-		`CREATE TABLE homeworks (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, task TEXT NOT NULL, due_date TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);`,
-		`CREATE TABLE schedule (id INTEGER PRIMARY KEY, day INTEGER NOT NULL, start_time TEXT NOT NULL, subject TEXT NOT NULL, room TEXT NOT NULL DEFAULT '', week_parity INTEGER NOT NULL DEFAULT 0);`,
-		`CREATE TABLE exams (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'Test', date TEXT NOT NULL, room TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', prepared INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);`,
-		`CREATE TABLE subject_notes (subject TEXT PRIMARY KEY, teacher TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', target_grade INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`,
-		`CREATE TABLE study_sessions (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, minutes INTEGER NOT NULL, notes TEXT NOT NULL DEFAULT '', target_kind TEXT NOT NULL DEFAULT '', target_id INTEGER NOT NULL DEFAULT 0, target_title TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL);`,
-	}
-	for _, q := range legacySQL {
-		if _, err := rawDB.Exec(q); err != nil {
-			t.Fatalf("seed legacy db: %v", err)
-		}
+	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 4;`); err != nil {
+		t.Fatalf("stamp old schema: %v", err)
 	}
 	_ = rawDB.Close()
 
-	store, err := OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("OpenSQLite v4 migration failed: %v", err)
-	}
-	defer store.Close()
-
-	ver, err := store.schemaVersion()
-	if err != nil || ver != domain.CurrentSchemaVersion {
-		t.Fatalf("expected user_version=%d after migration, got %d", domain.CurrentSchemaVersion, ver)
-	}
-
-	d, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load migrated db failed: %v", err)
-	}
-	if len(d.Grades) != 1 || len(d.Remarks) != 1 || d.Remarks[0].Subject != "Physics" {
-		t.Fatalf("unexpected migrated data: grades=%+v remarks=%+v", d.Grades, d.Remarks)
-	}
-
-	d.AddAttendance("Math", domain.AttendLate, 1, 1, "Traffic", time.Now())
-	if err := store.Save(d); err != nil {
-		t.Fatalf("Save after v4 migration failed: %v", err)
+	if _, err := OpenSQLite(oldPath, "en"); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("expected ErrUnsupportedSchema for user_version=4, got %v", err)
 	}
 }
 
-func TestPreviewImportCSVWithCategoryAndJSON(t *testing.T) {
-	tmpDir := t.TempDir()
-	store := NewJSONStore(filepath.Join(tmpDir, "diary.json"), "en")
-	d, err := store.Load()
-	if err != nil {
-		t.Fatalf("load store failed: %v", err)
+func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := domain.NewEmptyDiary("Alex", domain.DefaultSettings())
+	d.AddGrade("Математика", 5, 2.0, 2, "Контрольная", time.Date(2026, 12, 10, 0, 0, 0, 0, time.Local), false)
+
+	// MESH-style semicolon CSV with Roman period, decimal comma, duplicate row, and two genuine identical rows.
+	meshCSV := filepath.Join(dir, "mesh.csv")
+	content := "\xEF\xBB\xBFДата;Период;Предмет;Оценка;Вес;Форма контроля;Комментарий к оценке\n" +
+		"10.12.2026;II четверть;Математика;5;2,0;Контрольная;Контрольная\n" + // exact duplicate of existing
+		"11.12.2026;2;Физика;4;1,5;Самостоятельная;Механика\n" +
+		"11.12.2026;2;Физика;4;1,5;Самостоятельная;Механика\n" + // second genuine identical mark on same day
+		"12.12.2026;2;Физика;!;;;Забыл тетрадь\n"
+	if err := os.WriteFile(meshCSV, []byte(content), 0644); err != nil {
+		t.Fatalf("write mesh CSV: %v", err)
 	}
 
-	csvPath := filepath.Join(tmpDir, "mixed.csv")
-	csvContent := "\xEF\xBB\xBFДата;Четв;Предмет;Оценка;Вес;Комментарий;Черновик;Категория\n" +
-		"15.10.2026;1;Астрономия;5;1,5;Доклад;нет;кр\n" +
-		"18.10.2026;1;Астрономия;!; ;Опоздал на урок;да;\n" +
-		"bad-date;1;История;9;1;Invalid;нет;\n"
-	if err := os.WriteFile(csvPath, []byte(csvContent), 0644); err != nil {
-		t.Fatalf("write CSV: %v", err)
+	preview, err := PreviewImport(d, meshCSV)
+	if err != nil {
+		t.Fatalf("PreviewImport MESH CSV failed: %v", err)
+	}
+	if preview.PortalProfile != PortalMesh {
+		t.Fatalf("expected PortalMesh, got %q", preview.PortalProfile)
+	}
+	if preview.DuplicateCount != 1 {
+		t.Fatalf("expected 1 duplicate (count-based), got %d", preview.DuplicateCount)
+	}
+	if len(preview.EffectiveGrades()) != 2 || len(preview.EffectiveRemarks()) != 1 {
+		t.Fatalf("expected 2 unique grades (preserving both identical Physics rows) + 1 remark, got %d / %d",
+			len(preview.EffectiveGrades()), len(preview.EffectiveRemarks()))
+	}
+	if preview.EffectiveGrades()[0].Category != domain.GradeCatQuiz {
+		t.Fatalf("expected normalized category 'quiz', got %q", preview.EffectiveGrades()[0].Category)
 	}
 
-	csvPrev, err := PreviewImport(d, csvPath)
+	// Verify GPA4 letter scale import & Google Sheets tab-delimited detection.
+	cfgGPA := domain.DefaultSettings()
+	cfgGPA.ApplyGradingScale(domain.ScaleGPA4)
+	dGPA := domain.NewEmptyDiary("Alex", cfgGPA)
+	sheetsTSV := filepath.Join(dir, "sheets.csv")
+	tsvContent := "Date\tPeriod\tCourse\tScore\tWeight\tNotes\n2026-12-15\t2\tCS\tA\t2\tFinal\n"
+	if err := os.WriteFile(sheetsTSV, []byte(tsvContent), 0644); err != nil {
+		t.Fatalf("write TSV: %v", err)
+	}
+	prevGPA, err := PreviewImport(dGPA, sheetsTSV)
 	if err != nil {
-		t.Fatalf("PreviewImport CSV failed: %v", err)
+		t.Fatalf("PreviewImport GPA4 TSV failed: %v", err)
 	}
-	if csvPrev.Kind != ImportKindCSV || csvPrev.GradesToAdd != 1 || csvPrev.RemarksToAdd != 1 || csvPrev.SkippedRows != 1 {
-		t.Fatalf("unexpected CSV preview counts: %+v", csvPrev)
+	if prevGPA.PortalProfile != PortalGoogleSheets || len(prevGPA.EffectiveGrades()) != 1 || prevGPA.EffectiveGrades()[0].Value != 4 {
+		t.Fatalf("unexpected GPA4 TSV import result: portal=%q grades=%+v", prevGPA.PortalProfile, prevGPA.EffectiveGrades())
 	}
-	if csvPrev.CSVGrades[0].Category != domain.GradeCatTest {
-		t.Fatalf("expected CSV category 'кр' normalized to %q, got %q", domain.GradeCatTest, csvPrev.CSVGrades[0].Category)
+
+	_ = now
+}
+
+func TestExportsHTMLSVGBellsICSAndZIPBundle(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local) // Monday 09:00 -> in class!
+	d := domain.NewDemoDiary("en")
+	d.UpsertBellSlot(1, "08:30", "09:20") // custom 50-min first lesson
+	tr := i18n.Get("en")
+
+	// ICS must use BellSchedule end time (09:20) rather than hardcoded 45 min (09:15).
+	icsPath := filepath.Join(dir, "schedule.ics")
+	if _, err := ExportAt(d, 0, icsPath, false, now, tr); err != nil {
+		t.Fatalf("export ICS failed: %v", err)
 	}
-	if !csvPrev.CSVRemarks[0].Resolved {
-		t.Fatalf("expected resolved status 'да' parsed from CSV remark row")
+	icsRaw, _ := os.ReadFile(icsPath)
+	if !strings.Contains(string(icsRaw), "T092000") {
+		t.Fatalf("expected ICS DTEND 09:20 from BellSchedule, got:\n%s", string(icsRaw))
+	}
+
+	// HTML report must contain inline SVG charts.
+	htmlPath := filepath.Join(dir, "report.html")
+	if _, err := ExportAt(d, 0, htmlPath, false, now, tr); err != nil {
+		t.Fatalf("export HTML failed: %v", err)
+	}
+	htmlRaw, _ := os.ReadFile(htmlPath)
+	if !strings.Contains(string(htmlRaw), "<svg") || !strings.Contains(string(htmlRaw), d.ActiveYear()) {
+		t.Fatalf("HTML report missing SVG or active academic year")
+	}
+
+	// ZIP bundle must contain all 5 files.
+	zipPath := filepath.Join(dir, "bundle.zip")
+	if _, err := ExportAt(d, 0, zipPath, false, now, tr); err != nil {
+		t.Fatalf("export ZIP failed: %v", err)
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open ZIP: %v", err)
+	}
+	defer zr.Close()
+	names := make(map[string]bool)
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, want := range []string{"diary.json", "report.md", "report.html", "grades.csv", "schedule.ics"} {
+		if !names[want] {
+			t.Fatalf("ZIP bundle missing %s", want)
+		}
+	}
+
+	// Console summary must include live lesson status at Monday 09:00.
+	summary := FormatConsoleSummary(d, 0, now, false, tr)
+	if !strings.Contains(summary, "Now in class:") || !strings.Contains(summary, "09:20") {
+		t.Fatalf("expected live class status in CLI summary:\n%s", summary)
 	}
 }

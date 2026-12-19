@@ -1,11 +1,11 @@
-APP          := ediary
-CMD          := ./cmd/ediary
-BIN_DIR      := bin
-DIST_DIR     := dist
-LDFLAGS      := -s -w
-VERSION      := $(shell awk -F'"' '/^const Version = / {print $$2}' internal/tui/app.go)
-CONTEXT_CORE := ediary_part1_core.txt
-CONTEXT_TUI  := ediary_part2_tui.txt
+APP               := ediary
+CMD               := ./cmd/ediary
+BIN_DIR           := bin
+DIST_DIR          := dist
+LDFLAGS           := -s -w
+VERSION           := $(shell awk -F'"' '/^const Version = / {print $$2}' internal/tui/app.go)
+CONTEXT_PREFIX    := ediary_part
+CONTEXT_MAX_LINES ?= 2200
 
 PLATFORMS := \
 	linux/amd64 \
@@ -68,18 +68,20 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (grades, !, attendance, archive, summary, .html/.zip, completion, backup)
+smoke: build ## Run headless CLI smoke test (v4.0: period, year, dedup CSV, archive, summary, .html/.zip, completion, backup)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	./$(BIN_DIR)/$(APP) -version; \
 	./$(BIN_DIR)/$(APP) -completion zsh | grep -q "_ediary"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -quick-grade "Physics:!:Make test remark"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -quarter 1 -log-attendance "Physics:sick:2:Make smoke note"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Physics:!:Make test remark"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -log-attendance "Physics:sick:2:Make smoke note"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -freeze-quarter 1; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -summary > "$$tmp/summary.txt"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -freeze-period 1; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/grades.csv"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
 	grep -q "Attendance:" "$$tmp/summary.txt"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/report.html"; \
@@ -142,33 +144,45 @@ release-check: check ## Verify clean git tree and binary version before tagging 
 	fi; \
 	echo "Release v$(VERSION) ready to tag: git tag -a v$(VERSION) -m 'ediary v$(VERSION)'"
 
-context: ## Bundle source files into 2 parts for chat handoff without truncation
+context: ## Bundle source files into balanced chunks (override CONTEXT_MAX_LINES=2200)
 	@set -e; \
-	{ \
-		for f in go.mod Makefile README.md LICENSE .gitignore; do \
-			[ -f "$$f" ] || continue; \
-			printf '===== FILE: %s =====\n' "$$f"; \
-			cat "$$f"; \
-			printf '\n\n'; \
-		done; \
-		for dir in .github cmd internal/clipboard internal/domain internal/i18n internal/notify internal/storage; do \
-			[ -d "$$dir" ] || continue; \
-			find "$$dir" -type f \( -name '*.go' -o -name '*.yml' -o -name '*.yaml' \); \
-		done | LC_ALL=C sort | while IFS= read -r f; do \
-			printf '===== FILE: %s =====\n' "$$f"; \
-			cat "$$f"; \
-			printf '\n\n'; \
-		done; \
-	} > $(CONTEXT_CORE); \
-	{ \
-		find internal/tui -type f -name '*.go' | LC_ALL=C sort | while IFS= read -r f; do \
-			printf '===== FILE: %s =====\n' "$$f"; \
-			cat "$$f"; \
-			printf '\n\n'; \
-		done; \
-	} > $(CONTEXT_TUI); \
-	echo "Part 1: $$(grep -c '^===== FILE: ' $(CONTEXT_CORE)) files, $$(wc -l < $(CONTEXT_CORE) | tr -d ' ') lines -> $(CONTEXT_CORE)"; \
-	echo "Part 2: $$(grep -c '^===== FILE: ' $(CONTEXT_TUI)) files, $$(wc -l < $(CONTEXT_TUI) | tr -d ' ') lines -> $(CONTEXT_TUI)"
+	rm -f $(CONTEXT_PREFIX)*.txt ediary_codebase.txt; \
+	tmp=$$(mktemp); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	for f in go.mod Makefile README.md LICENSE .gitignore; do \
+		[ -f "$$f" ] && printf '%s\n' "$$f" >> "$$tmp"; \
+	done; \
+	for dir in .github cmd internal; do \
+		[ -d "$$dir" ] && find "$$dir" -type f \( -name '*.go' -o -name '*.yml' -o -name '*.yaml' \); \
+	done | LC_ALL=C sort >> "$$tmp"; \
+	part=1; lines=0; files=0; total_files=0; total_lines=0; \
+	out=$$(printf '%s%02d.txt' "$(CONTEXT_PREFIX)" "$$part"); \
+	: > "$$out"; \
+	while IFS= read -r f; do \
+		[ -n "$$f" ] || continue; \
+		flines=$$(wc -l < "$$f" | tr -d ' '); \
+		if [ "$$files" -gt 0 ] && [ "$$((lines + flines + 3))" -gt "$(CONTEXT_MAX_LINES)" ]; then \
+			printf "  %-18s %2d files, %5d lines\n" "$$out" "$$files" "$$lines"; \
+			part=$$((part + 1)); \
+			lines=0; files=0; \
+			out=$$(printf '%s%02d.txt' "$(CONTEXT_PREFIX)" "$$part"); \
+			: > "$$out"; \
+		fi; \
+		printf '===== FILE: %s =====\n' "$$f" >> "$$out"; \
+		cat "$$f" >> "$$out"; \
+		printf '\n\n' >> "$$out"; \
+		lines=$$((lines + flines + 3)); \
+		files=$$((files + 1)); \
+		total_files=$$((total_files + 1)); \
+		total_lines=$$((total_lines + flines + 3)); \
+	done < "$$tmp"; \
+	if [ "$$files" -gt 0 ]; then \
+		printf "  %-18s %2d files, %5d lines\n" "$$out" "$$files" "$$lines"; \
+	else \
+		rm -f "$$out"; \
+		part=$$((part - 1)); \
+	fi; \
+	printf "Total: %d parts, %d files, %d lines (limit: %d lines/part)\n" "$$part" "$$total_files" "$$total_lines" "$(CONTEXT_MAX_LINES)"
 
 clean: ## Remove build artifacts, coverage, and context bundles
-	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out $(APP) $(CONTEXT_CORE) $(CONTEXT_TUI) ediary_codebase.txt
+	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out $(APP) $(CONTEXT_PREFIX)*.txt ediary_codebase.txt

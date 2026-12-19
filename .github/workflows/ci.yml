@@ -144,12 +144,16 @@ jobs:
 
           "$bin" -version
           "$bin" -completion zsh | grep -q "_ediary"
-          "$bin" -file "$tmp/diary.db" -quarter 1 -quick-grade "Mathematics:5:1.5:@test CI Quiz 12:30"
-          "$bin" -file "$tmp/diary.db" -quarter 1 -quick-grade "Physics:!:CI test remark"
-          "$bin" -file "$tmp/diary.db" -quarter 1 -log-attendance "Physics:sick:2:CI smoke note"
+          "$bin" -file "$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Mathematics:5:1.5:@test CI Quiz 12:30"
+          "$bin" -file "$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Physics:!:CI test remark"
+          "$bin" -file "$tmp/diary.db" -year "2026/2027" -period 1 -log-attendance "Physics:sick:2:CI smoke note"
           "$bin" -file "$tmp/diary.db" -log-study "Mathematics:30:CI focus"
-          "$bin" -file "$tmp/diary.db" -freeze-quarter 1
-          "$bin" -file "$tmp/diary.db" -summary > "$tmp/summary.txt"
+          "$bin" -file "$tmp/diary.db" -year "2026/2027" -freeze-period 1
+
+          "$bin" -file "$tmp/diary.db" -export "$tmp/grades.csv"
+          "$bin" -file "$tmp/diary.db" -import-csv "$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"
+
+          "$bin" -file "$tmp/diary.db" -year "2026/2027" -summary > "$tmp/summary.txt"
           grep -q "active remarks:" "$tmp/summary.txt"
           grep -q "Attendance:" "$tmp/summary.txt"
 

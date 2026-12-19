@@ -16,14 +16,13 @@ import (
 )
 
 // Export atomically writes a localized report using the current wall-clock time.
-func Export(d *domain.Diary, quarter int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
-	return ExportAt(d, quarter, filename, includeDrafts, time.Now(), tr)
+func Export(d *domain.Diary, period int, filename string, includeDrafts bool, tr i18n.Catalog) (string, error) {
+	return ExportAt(d, period, filename, includeDrafts, time.Now(), tr)
 }
 
 // ExportAt atomically writes a localized report in JSON (.json), Markdown (.md),
-// HTML (.html), CSV (.csv), iCalendar (.ics), or a complete all-in-one ZIP archive (.zip)
-// evaluated deterministically at timestamp now.
-func ExportAt(d *domain.Diary, quarter int, filename string, includeDrafts bool, now time.Time, tr i18n.Catalog) (string, error) {
+// HTML (.html), CSV (.csv), iCalendar (.ics), or a complete 5-file ZIP archive (.zip).
+func ExportAt(d *domain.Diary, period int, filename string, includeDrafts bool, now time.Time, tr i18n.Catalog) (string, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -39,22 +38,22 @@ func ExportAt(d *domain.Diary, quarter int, filename string, includeDrafts bool,
 
 	switch ext {
 	case ".json":
-		data, err := buildJSONBytes(d, quarter, includeDrafts, now, tr)
+		data, err := buildJSONBytes(d, period, includeDrafts, now, tr)
 		if err != nil {
 			return "", err
 		}
 		return filename, writeFileAtomic(filename, data)
 
 	case ".md":
-		data := buildMarkdownBytes(d, quarter, includeDrafts, now, tr)
+		data := buildMarkdownBytes(d, period, includeDrafts, now, tr)
 		return filename, writeFileAtomic(filename, data)
 
 	case ".html", ".htm":
-		data := buildHTMLBytes(d, quarter, includeDrafts, now, tr)
+		data := buildHTMLBytes(d, period, includeDrafts, now, tr)
 		return filename, writeFileAtomic(filename, data)
 
 	case ".csv":
-		data, err := buildCSVBytes(d, quarter, tr)
+		data, err := buildCSVBytes(d, period, tr)
 		if err != nil {
 			return "", err
 		}
@@ -65,7 +64,7 @@ func ExportAt(d *domain.Diary, quarter int, filename string, includeDrafts bool,
 		return filename, writeFileAtomic(filename, data)
 
 	case ".zip":
-		data, err := buildZIPBundleBytes(d, quarter, includeDrafts, now, tr)
+		data, err := buildZIPBundleBytes(d, period, includeDrafts, now, tr)
 		if err != nil {
 			return "", err
 		}
@@ -76,17 +75,17 @@ func ExportAt(d *domain.Diary, quarter int, filename string, includeDrafts bool,
 	}
 }
 
-func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
-	jsonBytes, err := buildJSONBytes(d, quarter, includeDrafts, now, tr)
+func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
+	jsonBytes, err := buildJSONBytes(d, period, includeDrafts, now, tr)
 	if err != nil {
 		return nil, err
 	}
-	csvBytes, err := buildCSVBytes(d, quarter, tr)
+	csvBytes, err := buildCSVBytes(d, period, tr)
 	if err != nil {
 		return nil, err
 	}
-	mdBytes := buildMarkdownBytes(d, quarter, includeDrafts, now, tr)
-	htmlBytes := buildHTMLBytes(d, quarter, includeDrafts, now, tr)
+	mdBytes := buildMarkdownBytes(d, period, includeDrafts, now, tr)
+	htmlBytes := buildHTMLBytes(d, period, includeDrafts, now, tr)
 	icsBytes := buildICSBytes(d, now, tr)
 
 	var buf bytes.Buffer
@@ -125,16 +124,19 @@ func buildZIPBundleBytes(d *domain.Diary, quarter int, includeDrafts bool, now t
 	return buf.Bytes(), nil
 }
 
-func buildJSONBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
+func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
-		Period:        tr.QuarterLabel(quarter),
+		AcademicYear:  d.ActiveYear(),
+		Period:        tr.PeriodLabel(period, d.Settings.PeriodMode),
+		GradingScale:  d.Settings.GradingScale,
+		PeriodMode:    d.Settings.PeriodMode,
 		IncludeDrafts: includeDrafts,
-		OverallAvg:    d.OverallAverage(quarter, includeDrafts),
-		Stats:         d.SubjectStats(quarter, "", includeDrafts, now),
-		Categories:    d.CategoryStats(quarter, "", includeDrafts),
+		OverallAvg:    d.OverallAverage(period, includeDrafts),
+		Stats:         d.SubjectStats(period, "", includeDrafts, now),
+		Categories:    d.CategoryStats(period, "", includeDrafts),
 		Annual:        d.AnnualMatrix("", includeDrafts),
-		Attendance:    d.AttendanceAnalytics(quarter),
+		Attendance:    d.AttendanceAnalytics(period),
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
 	}
@@ -152,28 +154,33 @@ func escapeMDCell(s string) string {
 	return mdCellEscaper.Replace(strings.TrimSpace(s))
 }
 
-func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
+func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
 	var b strings.Builder
-	stats := d.SubjectStats(quarter, "", includeDrafts, now)
+	scale := d.Settings.GradingScale
+	spec := d.Settings.ScaleSpec()
+	pMode := d.Settings.PeriodMode
+	pCount := d.Settings.PeriodCount()
+	stats := d.SubjectStats(period, "", includeDrafts, now)
 
 	draftsState := tr.ReportDraftsExcl
 	if includeDrafts {
 		draftsState = tr.ReportDraftsIncl
 	}
 
-	fmt.Fprintf(&b, tr.ReportTitleFmt, d.Owner)
-	fmt.Fprintf(&b, "- **%s:** %s\n", tr.PeriodLabel, tr.QuarterLabel(quarter))
-	fmt.Fprintf(&b, "- **%s:** %.2f\n", tr.ReportOverallAvg, d.OverallAverage(quarter, includeDrafts))
-	fmt.Fprintf(&b, "- **%s:** %.2f / %.2f / %.2f\n", tr.ReportThresholds, d.Settings.Threshold3, d.Settings.Threshold4, d.Settings.Threshold5)
+	fmt.Fprintf(&b, tr.ReportTitleFmt, d.Owner, d.ActiveYear())
+	fmt.Fprintf(&b, "- **%s:** %s\n", tr.PeriodLabelWord, tr.PeriodLabel(period, pMode))
+	fmt.Fprintf(&b, "- **%s:** %s\n", tr.ReportScaleLabel, tr.GradingScaleLabel(scale))
+	fmt.Fprintf(&b, "- **%s:** %s\n", tr.ReportOverallAvg, domain.FormatAverage(d.OverallAverage(period, includeDrafts), scale))
+	fmt.Fprintf(&b, "- **%s:** %.2f / %.2f / %.2f\n", tr.ReportThresholds, d.Settings.Thresholds[0], d.Settings.Thresholds[1], d.Settings.Thresholds[2])
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.ReportDraftsMode, draftsState)
 	fmt.Fprintf(&b, "- **%s:** %s\n\n", tr.GeneratedLabel, now.Format("2006-01-02 15:04"))
 
 	b.WriteString(tr.ReportStatsSec)
 	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
 		tr.ColSubject, tr.ColGrade, tr.ColAvg, tr.ColFinal, tr.ColDrift,
-		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold3),
-		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold4),
-		fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold5),
+		fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[0]),
+		fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[1]),
+		fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[2]),
 	)
 	b.WriteString("|---|---:|---:|---:|---:|---|---|---|\n")
 
@@ -182,46 +189,53 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 		if s.HasDrift {
 			driftStr = fmt.Sprintf("%+.2f", s.Drift30d)
 		}
-		fmt.Fprintf(&b, "| %s | %d | %.2f | %d | %s | %s | %s | %s |\n",
-			escapeMDCell(s.Subject), s.Count, s.Average, s.QuarterGrade, driftStr,
-			formatMDTarget(s.Targets[0], tr), formatMDTarget(s.Targets[1], tr), formatMDTarget(s.Targets[2], tr),
+		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s | %s |\n",
+			escapeMDCell(s.Subject), s.Count,
+			domain.FormatAverage(s.Average, scale),
+			domain.FormatGradeValue(s.PeriodGrade, scale),
+			driftStr,
+			formatMDTarget(s.Targets[0], scale, tr),
+			formatMDTarget(s.Targets[1], scale, tr),
+			formatMDTarget(s.Targets[2], scale, tr),
 		)
 	}
 
-	cats := d.CategoryStats(quarter, "", includeDrafts)
+	cats := d.CategoryStats(period, "", includeDrafts)
 	if len(cats) > 0 {
 		b.WriteString(tr.ReportCatSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.ColCategory, tr.ColGrade, tr.ColAvg, tr.ReportShareCol)
 		b.WriteString("|---|---:|---:|---:|\n")
 		for _, c := range cats {
-			fmt.Fprintf(&b, "| %s | %d | %.2f | %d%% |\n",
-				escapeMDCell(tr.FormatGradeCategory(c.Category)), c.Count, c.Average, c.WeightSharePct)
+			fmt.Fprintf(&b, "| %s | %d | %s | %d%% |\n",
+				escapeMDCell(tr.FormatGradeCategory(c.Category)), c.Count,
+				domain.FormatAverage(c.Average, scale), c.WeightSharePct)
 		}
 	}
 
-	if quarter == 0 {
+	if period == 0 {
 		matrix := d.AnnualMatrix("", includeDrafts)
 		if len(matrix) > 0 {
 			b.WriteString(tr.ReportAnnualSec)
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
-				tr.ColSubject,
-				fmt.Sprintf(tr.QuarterShortFmt, 1),
-				fmt.Sprintf(tr.QuarterShortFmt, 2),
-				fmt.Sprintf(tr.QuarterShortFmt, 3),
-				fmt.Sprintf(tr.QuarterShortFmt, 4),
-				tr.ColYearAvg,
-				tr.ColAnnual,
-			)
-			b.WriteString("|---|---|---|---|---|---:|---:|\n")
+			fmt.Fprintf(&b, "| %s |", tr.ColSubject)
+			for i := range pCount {
+				fmt.Fprintf(&b, " %s |", tr.PeriodShort(i+1, pMode))
+			}
+			fmt.Fprintf(&b, " %s | %s |\n", tr.ColYearAvg, tr.ColAnnual)
+
+			b.WriteString("|---|")
+			for range pCount {
+				b.WriteString("---|")
+			}
+			b.WriteString("---:|---:|\n")
+
 			for _, r := range matrix {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.2f | %d |\n",
-					escapeMDCell(r.Subject),
-					formatMDQuarterCell(r.Quarters[0]),
-					formatMDQuarterCell(r.Quarters[1]),
-					formatMDQuarterCell(r.Quarters[2]),
-					formatMDQuarterCell(r.Quarters[3]),
-					r.YearWeighted,
-					r.AnnualGrade,
+				fmt.Fprintf(&b, "| %s |", escapeMDCell(r.Subject))
+				for i := range pCount {
+					fmt.Fprintf(&b, " %s |", formatMDPeriodCell(r.Periods[i], scale))
+				}
+				fmt.Fprintf(&b, " %s | %s |\n",
+					domain.FormatAverage(r.YearWeighted, scale),
+					domain.FormatGradeValue(r.AnnualGrade, scale),
 				)
 			}
 		}
@@ -229,7 +243,7 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 
 	var flagged []domain.SubjectStat
 	for _, s := range stats {
-		if (s.HasDrift && (s.Drift30d <= -0.30 || s.Drift30d >= 0.30)) || len(s.Anomalies) > 0 {
+		if (s.HasDrift && (s.Drift30d <= -spec.DriftThreshold || s.Drift30d >= spec.DriftThreshold)) || len(s.Anomalies) > 0 {
 			flagged = append(flagged, s)
 		}
 	}
@@ -238,11 +252,20 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 		for _, s := range flagged {
 			var details []string
 			if s.HasDrift {
-				details = append(details, fmt.Sprintf(tr.WeightProfileFmt, s.Drift30d, s.Recent30dAvg, s.PriorAvg))
+				details = append(details, fmt.Sprintf(tr.WeightProfileFmt,
+					s.Drift30d,
+					domain.FormatAverage(s.Recent30dAvg, scale),
+					domain.FormatAverage(s.PriorAvg, scale),
+				))
 			}
 			if len(s.Anomalies) > 0 {
 				worst := s.Anomalies[0]
-				details = append(details, fmt.Sprintf(tr.AnomalyTagFmt, len(s.Anomalies), worst.Value, domain.FormatWeight(worst.Weight), worst.Date, worst.Impact))
+				details = append(details, fmt.Sprintf(tr.AnomalyTagFmt,
+					len(s.Anomalies),
+					domain.FormatGradeValue(worst.Value, scale),
+					domain.FormatWeight(worst.Weight),
+					worst.Date, worst.Impact,
+				))
 			}
 			fmt.Fprintf(&b, "- **%s:** %s\n", escapeMDCell(s.Subject), strings.Join(details, " • "))
 		}
@@ -251,14 +274,14 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 	b.WriteString(tr.ReportFormulaSec)
 	b.WriteString(tr.ReportFormulaIntro)
 	b.WriteString(tr.ReportFormulaAvg)
-	fmt.Fprintf(&b, tr.ReportFormulaRound, d.Settings.Threshold5, d.Settings.Threshold4, d.Settings.Threshold3)
+	fmt.Fprintf(&b, tr.ReportFormulaRound, d.Settings.Thresholds[0], d.Settings.Thresholds[1], d.Settings.Thresholds[2], tr.GradingScaleLabel(scale))
 	b.WriteString(tr.ReportFormulaNeeded)
 
-	numericGrades := d.FilterGrades(quarter, "", domain.SortByDateDesc)
+	numericGrades := d.FilterGrades(period, "", domain.SortByDateDesc)
 	if len(numericGrades) > 0 {
 		b.WriteString(tr.ReportGradesSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColCategory, tr.ColDraft, tr.ColComment)
+			tr.ColDate, tr.ColPeriod, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColCategory, tr.ColDraft, tr.ColComment)
 		b.WriteString("|---|---:|---|---:|---:|---|---|---|\n")
 		for _, g := range numericGrades {
 			draftMark := tr.NoWord
@@ -269,17 +292,19 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 			if g.Category != "" {
 				catStr = tr.FormatGradeCategoryShort(g.Category)
 			}
-			fmt.Fprintf(&b, "| %s | %d | %s | %d | ×%s | %s | %s | %s |\n",
-				g.Date.Format("2006-01-02"), g.Quarter, escapeMDCell(g.Subject), g.Value, domain.FormatWeight(g.Weight),
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | ×%s | %s | %s | %s |\n",
+				g.Date.Format("2006-01-02"), g.Period, escapeMDCell(g.Subject),
+				domain.FormatGradeValue(g.Value, scale),
+				domain.FormatWeight(g.Weight),
 				escapeMDCell(catStr), draftMark, escapeMDCell(g.Comment))
 		}
 	}
 
-	remarks := d.FilterRemarks(quarter, "")
+	remarks := d.FilterRemarks(period, "")
 	if len(remarks) > 0 {
 		b.WriteString(tr.ReportRemarksSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColStatus, tr.ColComment)
+			tr.ColDate, tr.ColPeriod, tr.ColSubject, tr.ColStatus, tr.ColComment)
 		b.WriteString("|---|---:|---|---|---|\n")
 		for _, r := range remarks {
 			st := "!"
@@ -287,19 +312,19 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 				st = tr.RemarkResolvedTag
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s |\n",
-				r.Date.Format("2006-01-02"), r.Quarter, escapeMDCell(r.Subject), st, escapeMDCell(r.Text))
+				r.Date.Format("2006-01-02"), r.Period, escapeMDCell(r.Subject), st, escapeMDCell(r.Text))
 		}
 	}
 
-	attList := d.FilterAttendance(quarter, "")
+	attList := d.FilterAttendance(period, "")
 	if len(attList) > 0 {
 		b.WriteString(tr.ReportAttSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
-			tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColStatus, tr.ColLessons, tr.ColReason)
+			tr.ColDate, tr.ColPeriod, tr.ColSubject, tr.ColStatus, tr.ColLessons, tr.ColReason)
 		b.WriteString("|---|---:|---|---|---:|---|\n")
 		for _, a := range attList {
 			fmt.Fprintf(&b, "| %s | %d | %s | %s | %d | %s |\n",
-				a.Date.Format("2006-01-02"), a.Quarter, escapeMDCell(a.Subject),
+				a.Date.Format("2006-01-02"), a.Period, escapeMDCell(a.Subject),
 				escapeMDCell(tr.FormatAttendanceKind(a.Kind)), a.Lessons, escapeMDCell(a.Reason))
 		}
 	}
@@ -326,8 +351,8 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 		b.WriteString("|---|---|---:|---|\n")
 		for _, n := range d.Notes {
 			goal := "—"
-			if n.TargetGrade >= 3 {
-				goal = strconv.Itoa(n.TargetGrade)
+			if n.TargetGrade >= spec.MinGoal {
+				goal = domain.FormatGradeValue(n.TargetGrade, scale)
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeMDCell(n.Subject), escapeMDCell(n.Teacher), goal, escapeMDCell(n.Notes))
 		}
@@ -364,36 +389,38 @@ func buildMarkdownBytes(d *domain.Diary, quarter int, includeDrafts bool, now ti
 	return []byte(b.String())
 }
 
-func formatMDQuarterCell(c domain.QuarterCell) string {
-	if c.Count == 0 && !c.Frozen {
+func formatMDPeriodCell(c domain.PeriodCell, scale string) string {
+	if !c.HasData && !c.Frozen {
 		return "—"
 	}
+	mark := domain.FormatGradeValue(c.PeriodGrade, scale)
+	avg := domain.FormatAverage(c.Average, scale)
 	if c.Frozen {
-		return fmt.Sprintf("%d* (%.2f)", c.QuarterGrade, c.Average)
+		return fmt.Sprintf("%s* (%s)", mark, avg)
 	}
-	return fmt.Sprintf("%d (%.2f)", c.QuarterGrade, c.Average)
+	return fmt.Sprintf("%s (%s)", mark, avg)
 }
 
-func formatMDTarget(req domain.TargetRequirement, tr i18n.Catalog) string {
+func formatMDTarget(req domain.TargetRequirement, scale string, tr i18n.Catalog) string {
 	if req.Reached {
 		return tr.ReportReached
 	}
-	if req.NeedBy5 > 0 {
-		return fmt.Sprintf("+%d×«5»", req.NeedBy5)
+	if req.NeedCounts[0] > 0 {
+		return fmt.Sprintf("+%d×«%s»", req.NeedCounts[0], domain.FormatGradeValue(req.NeedMarks[0], scale))
 	}
 	return "—"
 }
 
-func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error) {
+func buildCSVBytes(d *domain.Diary, period int, tr i18n.Catalog) ([]byte, error) {
 	var buf bytes.Buffer
-	// Write UTF-8 BOM so Excel and Numbers detect Unicode encoding automatically.
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{tr.ColDate, tr.ColQuarter, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft, tr.ColCategory}); err != nil {
+	if err := w.Write([]string{tr.ColDate, tr.ColPeriod, tr.ColSubject, tr.ColGrade, tr.ColWeight, tr.ColComment, tr.ColDraft, tr.ColCategory}); err != nil {
 		return nil, err
 	}
-	for _, entry := range d.FilterGradesAndRemarks(quarter, "", domain.SortByDateDesc) {
+	scale := d.Settings.GradingScale
+	for _, entry := range d.FilterGradesAndRemarks(period, "", domain.SortByDateDesc) {
 		var row []string
 		if entry.IsRemark {
 			r := entry.Remark
@@ -403,7 +430,7 @@ func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error
 			}
 			row = []string{
 				r.Date.Format("2006-01-02"),
-				strconv.Itoa(r.Quarter),
+				strconv.Itoa(r.Period),
 				r.Subject,
 				"!",
 				"",
@@ -419,9 +446,9 @@ func buildCSVBytes(d *domain.Diary, quarter int, tr i18n.Catalog) ([]byte, error
 			}
 			row = []string{
 				g.Date.Format("2006-01-02"),
-				strconv.Itoa(g.Quarter),
+				strconv.Itoa(g.Period),
 				g.Subject,
-				strconv.Itoa(g.Value),
+				domain.FormatGradeValue(g.Value, scale),
 				domain.FormatWeight(g.Weight),
 				g.Comment,
 				draftStr,
@@ -457,8 +484,8 @@ func writeICSLine(b *strings.Builder, line string) {
 	b.WriteString("\r\n")
 }
 
-// buildICSBytes builds an RFC 5545 iCalendar payload containing weekly and bi-weekly (INTERVAL=2)
-// lessons, upcoming exams, and active homework deadlines with 1-day VALARM reminders.
+// buildICSBytes builds an RFC 5545 iCalendar payload using BellSchedule / Settings.LessonDurationMin
+// for exact lesson end times, bi-weekly RRULEs, exams, and active homework deadlines with VALARM.
 func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
@@ -481,7 +508,7 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	for day := range domain.WeekdayCount {
 		dayDate := weekMonday.AddDate(0, 0, day)
 		for _, l := range d.LessonsForDay(day) {
-			parsed, err := time.Parse("15:04", l.StartTime)
+			parsedStart, err := time.Parse("15:04", l.StartTime)
 			if err != nil {
 				continue
 			}
@@ -497,8 +524,16 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 				summary = fmt.Sprintf("%s (%s)", l.Subject, tr.WeekParityShort[l.WeekParity])
 			}
 
-			start := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsed.Hour(), parsed.Minute(), 0, 0, time.Local)
-			end := start.Add(45 * time.Minute)
+			start := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedStart.Hour(), parsedStart.Minute(), 0, 0, time.Local)
+			end := start.Add(time.Duration(d.Settings.LessonDurationMin) * time.Minute)
+			if endStr := d.LessonEndTime(l.StartTime); endStr != "" {
+				if parsedEnd, err := time.Parse("15:04", endStr); err == nil {
+					cand := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedEnd.Hour(), parsedEnd.Minute(), 0, 0, time.Local)
+					if cand.After(start) {
+						end = cand
+					}
+				}
+			}
 
 			writeICSLine(&b, "BEGIN:VEVENT")
 			writeICSLine(&b, fmt.Sprintf("UID:ediary-lesson-%d@ediary.local", l.ID))
@@ -565,15 +600,33 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 }
 
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
-func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDrafts bool, tr i18n.Catalog) string {
+func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDrafts bool, tr i18n.Catalog) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
+	scale := d.Settings.GradingScale
 	var b strings.Builder
-	dash := d.Dashboard(quarter, now, includeDrafts)
+	dash := d.Dashboard(period, now, includeDrafts)
 
-	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, tr.QuarterLabel(quarter))
-	fmt.Fprintf(&b, tr.SummaryMetrics, dash.OverallAvg, dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW)
+	fmt.Fprintf(&b, tr.SummaryHeaderFmt, d.Owner, d.ActiveYear(), tr.PeriodLabel(period, d.Settings.PeriodMode))
+	fmt.Fprintf(&b, tr.SummaryMetrics,
+		domain.FormatAverage(dash.OverallAvg, scale),
+		dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW,
+	)
+
+	switch dash.LiveLesson.State {
+	case domain.LiveLessonInClass:
+		line := fmt.Sprintf(tr.LiveInClassDashFmt, dash.LiveLesson.CurrentLesson.Subject, dash.LiveLesson.CurrentEndTime, dash.LiveLesson.MinutesLeft)
+		if dash.LiveLesson.NextLesson != nil {
+			line += fmt.Sprintf(tr.LiveInClassNextSuffix, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+		}
+		b.WriteString(line + "\n")
+	case domain.LiveLessonBreak:
+		fmt.Fprintf(&b, tr.LiveBreakDashFmt+"\n", dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+	case domain.LiveLessonUpcoming:
+		fmt.Fprintf(&b, tr.LiveUpcomingDashFmt+"\n", dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+	}
+
 	if dash.Attendance.TotalRecords > 0 {
 		fmt.Fprintf(&b, tr.SummaryAttLine,
 			dash.Attendance.TotalLessons, dash.Attendance.AbsentLessons,
@@ -641,7 +694,11 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDr
 			if l.WeekParity != domain.WeekAll {
 				paritySuffix = fmt.Sprintf(" [%s]", tr.WeekParityShort[l.WeekParity])
 			}
-			fmt.Fprintf(&b, "  %d. %s  %s%s (%s %s)\n", i+1, l.StartTime, l.Subject, paritySuffix, tr.RoomShort, room)
+			timeRange := l.StartTime
+			if endStr := d.LessonEndTime(l.StartTime); endStr != "" {
+				timeRange = fmt.Sprintf("%s–%s", l.StartTime, endStr)
+			}
+			fmt.Fprintf(&b, "  %d. %s  %s%s (%s %s)\n", i+1, timeRange, l.Subject, paritySuffix, tr.RoomShort, room)
 		}
 		b.WriteByte('\n')
 	}
@@ -651,25 +708,36 @@ func FormatConsoleSummary(d *domain.Diary, quarter int, now time.Time, includeDr
 		for _, st := range dash.DriftAlerts {
 			var parts []string
 			if st.HasDrift {
-				parts = append(parts, fmt.Sprintf(tr.WeightProfileFmt, st.Drift30d, st.Recent30dAvg, st.PriorAvg))
+				parts = append(parts, fmt.Sprintf(tr.WeightProfileFmt,
+					st.Drift30d,
+					domain.FormatAverage(st.Recent30dAvg, scale),
+					domain.FormatAverage(st.PriorAvg, scale),
+				))
 			}
 			if len(st.Anomalies) > 0 {
 				w := st.Anomalies[0]
-				parts = append(parts, fmt.Sprintf(tr.AnomalyTagFmt, len(st.Anomalies), w.Value, domain.FormatWeight(w.Weight), w.Date, w.Impact))
+				parts = append(parts, fmt.Sprintf(tr.AnomalyTagFmt,
+					len(st.Anomalies),
+					domain.FormatGradeValue(w.Value, scale),
+					domain.FormatWeight(w.Weight),
+					w.Date, w.Impact,
+				))
 			}
 			fmt.Fprintf(&b, "  ! %-16s  %s\n", st.Subject, strings.Join(parts, " • "))
 		}
 		b.WriteByte('\n')
 	}
 
-	stats := d.SubjectStats(quarter, "", includeDrafts, now)
+	stats := d.SubjectStats(period, "", includeDrafts, now)
 	if len(stats) > 0 {
 		b.WriteString(tr.SummaryStats)
 		for _, s := range stats {
-			fmt.Fprintf(&b, "  %-18s  %.2f («%d»)  %s: %s\n",
-				s.Subject, s.Average, s.QuarterGrade,
-				fmt.Sprintf(tr.ColToFmt, d.Settings.Threshold5),
-				formatMDTarget(s.Targets[2], tr))
+			fmt.Fprintf(&b, "  %-18s  %s («%s»)  %s: %s\n",
+				s.Subject,
+				domain.FormatAverage(s.Average, scale),
+				domain.FormatGradeValue(s.PeriodGrade, scale),
+				fmt.Sprintf(tr.ColToFmt, d.Settings.Thresholds[2]),
+				formatMDTarget(s.Targets[2], scale, tr))
 		}
 	}
 

@@ -66,7 +66,7 @@ func (m Model) updateHistory(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
-	parts := make([]string, 0, 9)
+	parts := make([]string, 0, 12)
 	add := func(delta int, name string) {
 		if delta != 0 {
 			parts = append(parts, fmt.Sprintf("%+d %s", delta, name))
@@ -78,9 +78,11 @@ func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
 	add(diff.HWDelta, m.tr.DiffHW)
 	add(diff.ExamsDelta, m.tr.DiffExams)
 	add(diff.LessonsDelta, m.tr.DiffLessons)
+	add(diff.BellsDelta, m.tr.DiffBells)
 	add(diff.NotesDelta, m.tr.DiffNotes)
 	add(diff.SessionsDelta, m.tr.DiffSessions)
 	add(diff.SnapshotsDelta, m.tr.DiffSnapshots)
+	add(diff.YearsDelta, m.tr.DiffYears)
 	if diff.SettingsChanged {
 		parts = append(parts, m.tr.DiffSettings)
 	}

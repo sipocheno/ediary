@@ -17,8 +17,8 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a normalized SQLite database using WAL mode,
-// PRAGMA quick_check integrity checks, explicit PRAGMA user_version migrations, and incremental Save diffs.
+// SQLiteStore persists diary data in a clean v4.0 SQLite database (PRAGMA user_version = 5)
+// using WAL mode, PRAGMA quick_check integrity checks, and incremental per-table Save diffs.
 type SQLiteStore struct {
 	db          *sql.DB
 	path        string
@@ -48,7 +48,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := s.initAndMigrate(); err != nil {
+	if err := s.initSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -62,10 +62,10 @@ func (s *SQLiteStore) Close() error { return s.db.Close() }
 func (s *SQLiteStore) quickCheck() error {
 	var result string
 	if err := s.db.QueryRow(`PRAGMA quick_check(1);`).Scan(&result); err != nil {
-		return fmt.Errorf("database integrity check failed (try -restore from .ediary_backups/): %w", err)
+		return fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
-		return fmt.Errorf("database integrity check failed: %s (try -restore from .ediary_backups/)", result)
+		return fmt.Errorf("%w: %s", ErrDatabaseCorrupted, result)
 	}
 	return nil
 }
@@ -73,18 +73,22 @@ func (s *SQLiteStore) quickCheck() error {
 func (s *SQLiteStore) schemaVersion() (int, error) {
 	var ver int
 	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&ver); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
 	}
 	return ver, nil
 }
 
-func (s *SQLiteStore) setSchemaVersion(ver int) error {
-	_, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, ver))
-	return err
-}
+func (s *SQLiteStore) initSchema() error {
+	ver, err := s.schemaVersion()
+	if err != nil {
+		return err
+	}
+	if ver != 0 && ver != domain.CurrentSchemaVersion {
+		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.0 backup)",
+			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
+	}
 
-func (s *SQLiteStore) initAndMigrate() error {
-	baseStmts := []string{
+	stmts := []string{
 		`PRAGMA journal_mode = WAL;`,
 		`PRAGMA busy_timeout = 5000;`,
 		`PRAGMA synchronous = NORMAL;`,
@@ -93,42 +97,50 @@ func (s *SQLiteStore) initAndMigrate() error {
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS academic_years (
+			year TEXT PRIMARY KEY
+		);`,
 		`CREATE TABLE IF NOT EXISTS grades (
-			id       INTEGER PRIMARY KEY,
-			subject  TEXT NOT NULL,
-			value    INTEGER NOT NULL,
-			weight   REAL NOT NULL DEFAULT 1.0,
-			quarter  INTEGER NOT NULL,
-			category TEXT NOT NULL DEFAULT '',
-			comment  TEXT NOT NULL DEFAULT '',
-			draft    INTEGER NOT NULL DEFAULT 0,
-			date     TEXT NOT NULL
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			subject       TEXT NOT NULL,
+			value         INTEGER NOT NULL,
+			weight        REAL NOT NULL DEFAULT 1.0,
+			period        INTEGER NOT NULL,
+			category      TEXT NOT NULL DEFAULT '',
+			comment       TEXT NOT NULL DEFAULT '',
+			draft         INTEGER NOT NULL DEFAULT 0,
+			date          TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS remarks (
-			id       INTEGER PRIMARY KEY,
-			subject  TEXT NOT NULL,
-			quarter  INTEGER NOT NULL,
-			text     TEXT NOT NULL DEFAULT '',
-			resolved INTEGER NOT NULL DEFAULT 0,
-			date     TEXT NOT NULL
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			subject       TEXT NOT NULL,
+			period        INTEGER NOT NULL,
+			text          TEXT NOT NULL DEFAULT '',
+			resolved      INTEGER NOT NULL DEFAULT 0,
+			date          TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS attendance (
-			id      INTEGER PRIMARY KEY,
-			subject TEXT NOT NULL,
-			quarter INTEGER NOT NULL,
-			kind    TEXT NOT NULL DEFAULT 'absent',
-			lessons INTEGER NOT NULL DEFAULT 1,
-			reason  TEXT NOT NULL DEFAULT '',
-			date    TEXT NOT NULL
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			subject       TEXT NOT NULL,
+			period        INTEGER NOT NULL,
+			kind          TEXT NOT NULL DEFAULT 'absent',
+			lessons       INTEGER NOT NULL DEFAULT 1,
+			reason        TEXT NOT NULL DEFAULT '',
+			date          TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
-			id       INTEGER PRIMARY KEY,
-			subject  TEXT NOT NULL,
-			task     TEXT NOT NULL,
-			due_date TEXT NOT NULL,
-			priority INTEGER NOT NULL DEFAULT 0,
-			done     INTEGER NOT NULL DEFAULT 0,
-			created  TEXT NOT NULL
+			id         INTEGER PRIMARY KEY,
+			subject    TEXT NOT NULL,
+			task       TEXT NOT NULL,
+			due_date   TEXT NOT NULL,
+			priority   INTEGER NOT NULL DEFAULT 0,
+			done       INTEGER NOT NULL DEFAULT 0,
+			recurrence TEXT NOT NULL DEFAULT '',
+			subtasks   TEXT NOT NULL DEFAULT '[]',
+			created    TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS schedule (
 			id          INTEGER PRIMARY KEY,
@@ -137,6 +149,11 @@ func (s *SQLiteStore) initAndMigrate() error {
 			subject     TEXT NOT NULL,
 			room        TEXT NOT NULL DEFAULT '',
 			week_parity INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS bell_schedule (
+			lesson_number INTEGER PRIMARY KEY,
+			start_time    TEXT NOT NULL,
+			end_time      TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS exams (
 			id       INTEGER PRIMARY KEY,
@@ -166,195 +183,34 @@ func (s *SQLiteStore) initAndMigrate() error {
 			target_title TEXT NOT NULL DEFAULT '',
 			completed_at TEXT NOT NULL
 		);`,
-		`CREATE TABLE IF NOT EXISTS quarter_snapshots (
-			quarter     INTEGER PRIMARY KEY,
-			frozen_at   TEXT NOT NULL,
-			overall_avg REAL NOT NULL DEFAULT 0,
-			subjects    TEXT NOT NULL DEFAULT '[]'
+		`CREATE TABLE IF NOT EXISTS period_snapshots (
+			academic_year TEXT NOT NULL,
+			period        INTEGER NOT NULL,
+			frozen_at     TEXT NOT NULL,
+			overall_avg   REAL NOT NULL DEFAULT 0,
+			subjects      TEXT NOT NULL DEFAULT '[]',
+			PRIMARY KEY (academic_year, period)
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_grades_quarter_date ON grades(quarter, date);`,
-		`CREATE INDEX IF NOT EXISTS idx_remarks_quarter_date ON remarks(quarter, date);`,
-		`CREATE INDEX IF NOT EXISTS idx_attendance_quarter_date ON attendance(quarter, date);`,
+		`CREATE INDEX IF NOT EXISTS idx_grades_year_period_date ON grades(academic_year, period, date);`,
+		`CREATE INDEX IF NOT EXISTS idx_remarks_year_period_date ON remarks(academic_year, period, date);`,
+		`CREATE INDEX IF NOT EXISTS idx_attendance_year_period_date ON attendance(academic_year, period, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_schedule_day_time ON schedule(day, start_time);`,
 		`CREATE INDEX IF NOT EXISTS idx_exams_date ON exams(date);`,
 		`CREATE INDEX IF NOT EXISTS idx_study_sessions_date ON study_sessions(completed_at);`,
 	}
 
-	for _, q := range baseStmts {
+	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
 
-	ver, err := s.schemaVersion()
-	if err != nil {
-		return err
-	}
-
-	// Migration v0/v1 -> v2: ensure all v2.x columns exist on legacy databases.
-	if ver < 2 {
-		v2Cols := []struct {
-			table, column, def string
-		}{
-			{"subject_notes", "target_grade", "INTEGER NOT NULL DEFAULT 0"},
-			{"grades", "draft", "INTEGER NOT NULL DEFAULT 0"},
-			{"schedule", "week_parity", "INTEGER NOT NULL DEFAULT 0"},
-			{"study_sessions", "target_kind", "TEXT NOT NULL DEFAULT ''"},
-			{"study_sessions", "target_id", "INTEGER NOT NULL DEFAULT 0"},
-			{"study_sessions", "target_title", "TEXT NOT NULL DEFAULT ''"},
-		}
-		for _, col := range v2Cols {
-			if err := s.ensureColumn(col.table, col.column, col.def); err != nil {
-				return fmt.Errorf("migrate v2 (%s.%s): %w", col.table, col.column, err)
-			}
-		}
-		if err := s.setSchemaVersion(2); err != nil {
-			return err
-		}
-		ver = 2
-	}
-
-	// Migration v2 -> v3: move legacy v2.9 remarks stored in grades(is_remark=1 or value=0)
-	// into the dedicated remarks table.
-	if ver < 3 {
-		if err := s.migrateLegacyRemarksToV3(); err != nil {
-			return fmt.Errorf("migrate v3 remarks: %w", err)
-		}
-		if err := s.setSchemaVersion(3); err != nil {
-			return err
-		}
-		ver = 3
-	}
-
-	// Migration v3 -> v4: add grades.category column and stamp PRAGMA user_version = 4.
-	if ver < domain.CurrentSchemaVersion {
-		if err := s.ensureColumn("grades", "category", "TEXT NOT NULL DEFAULT ''"); err != nil {
-			return fmt.Errorf("migrate v4 (grades.category): %w", err)
-		}
-		if err := s.setSchemaVersion(domain.CurrentSchemaVersion); err != nil {
+	if ver == 0 {
+		if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
 			return err
 		}
 	}
-
 	return nil
-}
-
-func (s *SQLiteStore) migrateLegacyRemarksToV3() error {
-	hasIsRemark, err := s.hasColumn("grades", "is_remark")
-	if err != nil {
-		return err
-	}
-
-	whereClause := `value = 0`
-	if hasIsRemark {
-		whereClause = `is_remark != 0 OR value = 0`
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var maxRemarkID int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM remarks`).Scan(&maxRemarkID); err != nil {
-		return err
-	}
-
-	rows, err := tx.Query(`SELECT id, subject, quarter, comment, date FROM grades WHERE ` + whereClause + ` ORDER BY id ASC`)
-	if err != nil {
-		return err
-	}
-	type legacyRem struct {
-		gradeID int
-		subject string
-		quarter int
-		text    string
-		date    string
-	}
-	var toMove []legacyRem
-	for rows.Next() {
-		var r legacyRem
-		if err := rows.Scan(&r.gradeID, &r.subject, &r.quarter, &r.text, &r.date); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		toMove = append(toMove, r)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
-
-	if len(toMove) > 0 {
-		insStmt, err := tx.Prepare(`INSERT INTO remarks(id, subject, quarter, text, resolved, date) VALUES(?, ?, ?, ?, 0, ?)`)
-		if err != nil {
-			return err
-		}
-		defer insStmt.Close()
-
-		delStmt, err := tx.Prepare(`DELETE FROM grades WHERE id = ?`)
-		if err != nil {
-			return err
-		}
-		defer delStmt.Close()
-
-		nextID := maxRemarkID + 1
-		for _, r := range toMove {
-			if _, err := insStmt.Exec(nextID, r.subject, r.quarter, r.text, r.date); err != nil {
-				return err
-			}
-			if _, err := delStmt.Exec(r.gradeID); err != nil {
-				return err
-			}
-			nextID++
-		}
-
-		if _, err := tx.Exec(
-			`INSERT INTO meta(key, value) VALUES('next_remark_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			strconv.Itoa(nextID),
-		); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit()
-}
-
-func (s *SQLiteStore) hasColumn(table, column string) (bool, error) {
-	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			colType   string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
-			return false, err
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-func (s *SQLiteStore) ensureColumn(table, column, definition string) error {
-	exists, err := s.hasColumn(table, column)
-	if err != nil || exists {
-		return err
-	}
-	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
-	return err
 }
 
 // Backup creates a consistent standalone SQLite snapshot using VACUUM INTO
@@ -410,21 +266,31 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 			d.Settings.Language = v
 		case "theme":
 			d.Settings.Theme = v
+		case "grading_scale":
+			d.Settings.GradingScale = v
+		case "period_mode":
+			d.Settings.PeriodMode = v
+		case "active_year":
+			d.Settings.ActiveYear = v
 		case "weight_profile":
 			d.Settings.WeightProfile = v
+		case "lesson_duration_min":
+			if n, err := strconv.Atoi(v); err == nil {
+				d.Settings.LessonDurationMin = n
+			}
 		case "notifications":
-			d.Settings.SetNotifications(v != "0" && v != "false")
+			d.Settings.Notifications = v != "0" && v != "false"
+		case "threshold_1":
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				d.Settings.Thresholds[0] = f
+			}
+		case "threshold_2":
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				d.Settings.Thresholds[1] = f
+			}
 		case "threshold_3":
 			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				d.Settings.Threshold3 = f
-			}
-		case "threshold_4":
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				d.Settings.Threshold4 = f
-			}
-		case "threshold_5":
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				d.Settings.Threshold5 = f
+				d.Settings.Thresholds[2] = f
 			}
 		case "updated_at":
 			if t, err := parseStoredTime(v); err == nil {
@@ -464,7 +330,23 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	gRows, err := s.db.Query(`SELECT id, subject, value, weight, quarter, category, comment, draft, date FROM grades ORDER BY id ASC`)
+	yRows, err := s.db.Query(`SELECT year FROM academic_years ORDER BY year ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer yRows.Close()
+	for yRows.Next() {
+		var y string
+		if err := yRows.Scan(&y); err != nil {
+			return nil, err
+		}
+		d.Years = append(d.Years, y)
+	}
+	if err := yRows.Err(); err != nil {
+		return nil, err
+	}
+
+	gRows, err := s.db.Query(`SELECT id, academic_year, subject, value, weight, period, category, comment, draft, date FROM grades ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +355,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var g domain.Grade
 		var draft int
 		var dateStr string
-		if err := gRows.Scan(&g.ID, &g.Subject, &g.Value, &g.Weight, &g.Quarter, &g.Category, &g.Comment, &draft, &dateStr); err != nil {
+		if err := gRows.Scan(&g.ID, &g.AcademicYear, &g.Subject, &g.Value, &g.Weight, &g.Period, &g.Category, &g.Comment, &draft, &dateStr); err != nil {
 			return nil, err
 		}
 		g.Draft = draft != 0
@@ -486,7 +368,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	rRows, err := s.db.Query(`SELECT id, subject, quarter, text, resolved, date FROM remarks ORDER BY id ASC`)
+	rRows, err := s.db.Query(`SELECT id, academic_year, subject, period, text, resolved, date FROM remarks ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +377,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var r domain.Remark
 		var resolved int
 		var dateStr string
-		if err := rRows.Scan(&r.ID, &r.Subject, &r.Quarter, &r.Text, &resolved, &dateStr); err != nil {
+		if err := rRows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr); err != nil {
 			return nil, err
 		}
 		r.Resolved = resolved != 0
@@ -508,7 +390,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	aRows, err := s.db.Query(`SELECT id, subject, quarter, kind, lessons, reason, date FROM attendance ORDER BY id ASC`)
+	aRows, err := s.db.Query(`SELECT id, academic_year, subject, period, kind, lessons, reason, date FROM attendance ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +398,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	for aRows.Next() {
 		var a domain.Attendance
 		var dateStr string
-		if err := aRows.Scan(&a.ID, &a.Subject, &a.Quarter, &a.Kind, &a.Lessons, &a.Reason, &dateStr); err != nil {
+		if err := aRows.Scan(&a.ID, &a.AcademicYear, &a.Subject, &a.Period, &a.Kind, &a.Lessons, &a.Reason, &dateStr); err != nil {
 			return nil, err
 		}
 		if t, err := parseStoredTime(dateStr); err == nil {
@@ -528,7 +410,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	hRows, err := s.db.Query(`SELECT id, subject, task, due_date, priority, done, created FROM homeworks ORDER BY id ASC`)
+	hRows, err := s.db.Query(`SELECT id, subject, task, due_date, priority, done, recurrence, subtasks, created FROM homeworks ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -536,12 +418,17 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	for hRows.Next() {
 		var h domain.Homework
 		var prio, done int
-		var createdStr string
-		if err := hRows.Scan(&h.ID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &createdStr); err != nil {
+		var subJSON, createdStr string
+		if err := hRows.Scan(&h.ID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &subJSON, &createdStr); err != nil {
 			return nil, err
 		}
 		h.Priority = prio != 0
 		h.Done = done != 0
+		if subJSON != "" && subJSON != "[]" {
+			if err := json.Unmarshal([]byte(subJSON), &h.Subtasks); err != nil {
+				return nil, fmt.Errorf("decode homework #%d subtasks: %w", h.ID, err)
+			}
+		}
 		if t, err := parseStoredTime(createdStr); err == nil {
 			h.Created = t
 		}
@@ -564,6 +451,22 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Schedule = append(d.Schedule, l)
 	}
 	if err := lRows.Err(); err != nil {
+		return nil, err
+	}
+
+	bRows, err := s.db.Query(`SELECT lesson_number, start_time, end_time FROM bell_schedule ORDER BY lesson_number ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer bRows.Close()
+	for bRows.Next() {
+		var bs domain.BellSlot
+		if err := bRows.Scan(&bs.LessonNumber, &bs.StartTime, &bs.EndTime); err != nil {
+			return nil, err
+		}
+		d.BellSchedule = append(d.BellSchedule, bs)
+	}
+	if err := bRows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -629,15 +532,15 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, err
 	}
 
-	qRows, err := s.db.Query(`SELECT quarter, frozen_at, overall_avg, subjects FROM quarter_snapshots ORDER BY quarter ASC`)
+	pRows, err := s.db.Query(`SELECT academic_year, period, frozen_at, overall_avg, subjects FROM period_snapshots ORDER BY academic_year ASC, period ASC`)
 	if err != nil {
 		return nil, err
 	}
-	defer qRows.Close()
-	for qRows.Next() {
-		var snap domain.QuarterSnapshot
+	defer pRows.Close()
+	for pRows.Next() {
+		var snap domain.PeriodSnapshot
 		var frozenStr, subjectsJSON string
-		if err := qRows.Scan(&snap.Quarter, &frozenStr, &snap.OverallAvg, &subjectsJSON); err != nil {
+		if err := pRows.Scan(&snap.AcademicYear, &snap.Period, &frozenStr, &snap.OverallAvg, &subjectsJSON); err != nil {
 			return nil, err
 		}
 		if t, err := parseStoredTime(frozenStr); err == nil {
@@ -645,12 +548,12 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		}
 		if subjectsJSON != "" {
 			if err := json.Unmarshal([]byte(subjectsJSON), &snap.Subjects); err != nil {
-				return nil, fmt.Errorf("decode quarter snapshot Q%d subjects: %w", snap.Quarter, err)
+				return nil, fmt.Errorf("decode period snapshot %s P%d subjects: %w", snap.AcademicYear, snap.Period, err)
 			}
 		}
-		d.QuarterSnapshots = append(d.QuarterSnapshots, snap)
+		d.PeriodSnapshots = append(d.PeriodSnapshots, snap)
 	}
-	if err := qRows.Err(); err != nil {
+	if err := pRows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -662,7 +565,6 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		recordTimestampsEqual(beforeNorm, d) {
 		s.lastSaved = d.Clone()
 	} else {
-		// Normalization repaired counters, IDs, or missing timestamps; force full sync on next Save.
 		s.lastSaved = nil
 	}
 	return d, nil
@@ -692,24 +594,28 @@ func recordTimestampsEqual(a, b *domain.Diary) bool {
 
 func buildMetaMap(d *domain.Diary) map[string]string {
 	return map[string]string{
-		"initialized":        "1",
-		"schema_version":     strconv.Itoa(domain.CurrentSchemaVersion),
-		"owner":              d.Owner,
-		"language":           d.Settings.Language,
-		"theme":              d.Settings.Theme,
-		"weight_profile":     d.Settings.WeightProfile,
-		"notifications":      strconv.Itoa(boolToInt(d.Settings.NotificationsEnabled())),
-		"threshold_3":        strconv.FormatFloat(d.Settings.Threshold3, 'f', 2, 64),
-		"threshold_4":        strconv.FormatFloat(d.Settings.Threshold4, 'f', 2, 64),
-		"threshold_5":        strconv.FormatFloat(d.Settings.Threshold5, 'f', 2, 64),
-		"updated_at":         d.UpdatedAt.Format(time.RFC3339Nano),
-		"next_grade_id":      strconv.Itoa(d.NextGradeID),
-		"next_remark_id":     strconv.Itoa(d.NextRemarkID),
-		"next_attendance_id": strconv.Itoa(d.NextAttendanceID),
-		"next_hw_id":         strconv.Itoa(d.NextHWID),
-		"next_lesson_id":     strconv.Itoa(d.NextLessonID),
-		"next_exam_id":       strconv.Itoa(d.NextExamID),
-		"next_session_id":    strconv.Itoa(d.NextSessionID),
+		"initialized":         "1",
+		"schema_version":      strconv.Itoa(domain.CurrentSchemaVersion),
+		"owner":               d.Owner,
+		"language":            d.Settings.Language,
+		"theme":               d.Settings.Theme,
+		"grading_scale":       d.Settings.GradingScale,
+		"period_mode":         d.Settings.PeriodMode,
+		"active_year":         d.Settings.ActiveYear,
+		"weight_profile":      d.Settings.WeightProfile,
+		"lesson_duration_min": strconv.Itoa(d.Settings.LessonDurationMin),
+		"notifications":       strconv.Itoa(boolToInt(d.Settings.Notifications)),
+		"threshold_1":         strconv.FormatFloat(d.Settings.Thresholds[0], 'f', 2, 64),
+		"threshold_2":         strconv.FormatFloat(d.Settings.Thresholds[1], 'f', 2, 64),
+		"threshold_3":         strconv.FormatFloat(d.Settings.Thresholds[2], 'f', 2, 64),
+		"updated_at":          d.UpdatedAt.Format(time.RFC3339Nano),
+		"next_grade_id":       strconv.Itoa(d.NextGradeID),
+		"next_remark_id":      strconv.Itoa(d.NextRemarkID),
+		"next_attendance_id":  strconv.Itoa(d.NextAttendanceID),
+		"next_hw_id":          strconv.Itoa(d.NextHWID),
+		"next_lesson_id":      strconv.Itoa(d.NextLessonID),
+		"next_exam_id":        strconv.Itoa(d.NextExamID),
+		"next_session_id":     strconv.Itoa(d.NextSessionID),
 	}
 }
 
@@ -752,12 +658,18 @@ func (s *SQLiteStore) saveFullTx(tx *sql.Tx, d *domain.Diary) error {
 		}
 	}
 
-	for _, table := range []string{"grades", "remarks", "attendance", "homeworks", "schedule", "exams", "subject_notes", "study_sessions", "quarter_snapshots"} {
+	for _, table := range []string{
+		"academic_years", "grades", "remarks", "attendance", "homeworks",
+		"schedule", "bell_schedule", "exams", "subject_notes", "study_sessions", "period_snapshots",
+	} {
 		if _, err := tx.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
 	}
 
+	if err := syncYearsTx(tx, nil, d.AcademicYears()); err != nil {
+		return err
+	}
 	if err := syncGradesTx(tx, nil, d.Grades); err != nil {
 		return err
 	}
@@ -773,6 +685,9 @@ func (s *SQLiteStore) saveFullTx(tx *sql.Tx, d *domain.Diary) error {
 	if err := syncScheduleTx(tx, nil, d.Schedule); err != nil {
 		return err
 	}
+	if err := syncBellsTx(tx, nil, d.BellSchedule); err != nil {
+		return err
+	}
 	if err := syncExamsTx(tx, nil, d.Exams); err != nil {
 		return err
 	}
@@ -782,7 +697,7 @@ func (s *SQLiteStore) saveFullTx(tx *sql.Tx, d *domain.Diary) error {
 	if err := syncStudySessionsTx(tx, nil, d.StudySessions); err != nil {
 		return err
 	}
-	return syncSnapshotsTx(tx, nil, d.QuarterSnapshots)
+	return syncSnapshotsTx(tx, nil, d.PeriodSnapshots)
 }
 
 func (s *SQLiteStore) saveIncrementalTx(tx *sql.Tx, prev, cur *domain.Diary) error {
@@ -807,6 +722,9 @@ func (s *SQLiteStore) saveIncrementalTx(tx *sql.Tx, prev, cur *domain.Diary) err
 		}
 	}
 
+	if err := syncYearsTx(tx, prev.AcademicYears(), cur.AcademicYears()); err != nil {
+		return err
+	}
 	if err := syncGradesTx(tx, prev.Grades, cur.Grades); err != nil {
 		return err
 	}
@@ -822,6 +740,9 @@ func (s *SQLiteStore) saveIncrementalTx(tx *sql.Tx, prev, cur *domain.Diary) err
 	if err := syncScheduleTx(tx, prev.Schedule, cur.Schedule); err != nil {
 		return err
 	}
+	if err := syncBellsTx(tx, prev.BellSchedule, cur.BellSchedule); err != nil {
+		return err
+	}
 	if err := syncExamsTx(tx, prev.Exams, cur.Exams); err != nil {
 		return err
 	}
@@ -831,13 +752,43 @@ func (s *SQLiteStore) saveIncrementalTx(tx *sql.Tx, prev, cur *domain.Diary) err
 	if err := syncStudySessionsTx(tx, prev.StudySessions, cur.StudySessions); err != nil {
 		return err
 	}
-	return syncSnapshotsTx(tx, prev.QuarterSnapshots, cur.QuarterSnapshots)
+	return syncSnapshotsTx(tx, prev.PeriodSnapshots, cur.PeriodSnapshots)
+}
+
+func syncYearsTx(tx *sql.Tx, prev, cur []string) error {
+	if slices.Equal(prev, cur) {
+		return nil
+	}
+	prevSet := make(map[string]struct{}, len(prev))
+	for _, y := range prev {
+		prevSet[y] = struct{}{}
+	}
+	curSet := make(map[string]struct{}, len(cur))
+	for _, y := range cur {
+		curSet[y] = struct{}{}
+	}
+	for _, y := range prev {
+		if _, ok := curSet[y]; !ok {
+			if _, err := tx.Exec(`DELETE FROM academic_years WHERE year = ?`, y); err != nil {
+				return err
+			}
+		}
+	}
+	for _, y := range cur {
+		if _, ok := prevSet[y]; !ok {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO academic_years(year) VALUES(?)`, y); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func gradeRowEqual(a, b domain.Grade) bool {
-	return a.ID == b.ID && a.Subject == b.Subject && a.Value == b.Value &&
+	return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+		a.Subject == b.Subject && a.Value == b.Value &&
 		domain.NormalizeWeight(a.Weight) == domain.NormalizeWeight(b.Weight) &&
-		a.Quarter == b.Quarter && a.Category == b.Category &&
+		a.Period == b.Period && a.Category == b.Category &&
 		a.Comment == b.Comment && a.Draft == b.Draft &&
 		a.Date.Equal(b.Date)
 }
@@ -890,24 +841,29 @@ func syncGradesTx(tx *sql.Tx, prev, cur []domain.Grade) error {
 		if upsertStmt == nil {
 			var err error
 			upsertStmt, err = tx.Prepare(`
-				INSERT INTO grades(id, subject, value, weight, quarter, category, comment, draft, date)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO grades(id, academic_year, subject, value, weight, period, category, comment, draft, date)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
-					subject  = excluded.subject,
-					value    = excluded.value,
-					weight   = excluded.weight,
-					quarter  = excluded.quarter,
-					category = excluded.category,
-					comment  = excluded.comment,
-					draft    = excluded.draft,
-					date     = excluded.date
+					academic_year = excluded.academic_year,
+					subject       = excluded.subject,
+					value         = excluded.value,
+					weight        = excluded.weight,
+					period        = excluded.period,
+					category      = excluded.category,
+					comment       = excluded.comment,
+					draft         = excluded.draft,
+					date          = excluded.date
 			`)
 			if err != nil {
 				return err
 			}
 			defer upsertStmt.Close()
 		}
-		if _, err := upsertStmt.Exec(g.ID, g.Subject, g.Value, domain.NormalizeWeight(g.Weight), g.Quarter, domain.NormalizeGradeCategory(g.Category), g.Comment, boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano)); err != nil {
+		if _, err := upsertStmt.Exec(
+			g.ID, g.AcademicYear, g.Subject, g.Value, domain.NormalizeWeight(g.Weight),
+			g.Period, domain.NormalizeGradeCategory(g.Category), g.Comment,
+			boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano),
+		); err != nil {
 			return err
 		}
 	}
@@ -915,7 +871,8 @@ func syncGradesTx(tx *sql.Tx, prev, cur []domain.Grade) error {
 }
 
 func remarkRowEqual(a, b domain.Remark) bool {
-	return a.ID == b.ID && a.Subject == b.Subject && a.Quarter == b.Quarter &&
+	return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+		a.Subject == b.Subject && a.Period == b.Period &&
 		a.Text == b.Text && a.Resolved == b.Resolved && a.Date.Equal(b.Date)
 }
 
@@ -967,21 +924,22 @@ func syncRemarksTx(tx *sql.Tx, prev, cur []domain.Remark) error {
 		if upsertStmt == nil {
 			var err error
 			upsertStmt, err = tx.Prepare(`
-				INSERT INTO remarks(id, subject, quarter, text, resolved, date)
-				VALUES(?, ?, ?, ?, ?, ?)
+				INSERT INTO remarks(id, academic_year, subject, period, text, resolved, date)
+				VALUES(?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
-					subject  = excluded.subject,
-					quarter  = excluded.quarter,
-					text     = excluded.text,
-					resolved = excluded.resolved,
-					date     = excluded.date
+					academic_year = excluded.academic_year,
+					subject       = excluded.subject,
+					period        = excluded.period,
+					text          = excluded.text,
+					resolved      = excluded.resolved,
+					date          = excluded.date
 			`)
 			if err != nil {
 				return err
 			}
 			defer upsertStmt.Close()
 		}
-		if _, err := upsertStmt.Exec(r.ID, r.Subject, r.Quarter, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano)); err != nil {
+		if _, err := upsertStmt.Exec(r.ID, r.AcademicYear, r.Subject, r.Period, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
@@ -989,9 +947,9 @@ func syncRemarksTx(tx *sql.Tx, prev, cur []domain.Remark) error {
 }
 
 func attendanceRowEqual(a, b domain.Attendance) bool {
-	return a.ID == b.ID && a.Subject == b.Subject && a.Quarter == b.Quarter &&
-		a.Kind == b.Kind && a.Lessons == b.Lessons && a.Reason == b.Reason &&
-		a.Date.Equal(b.Date)
+	return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+		a.Subject == b.Subject && a.Period == b.Period &&
+		a.Kind == b.Kind && a.Lessons == b.Lessons && a.Reason == b.Reason && a.Date.Equal(b.Date)
 }
 
 func syncAttendanceTx(tx *sql.Tx, prev, cur []domain.Attendance) error {
@@ -1042,22 +1000,23 @@ func syncAttendanceTx(tx *sql.Tx, prev, cur []domain.Attendance) error {
 		if upsertStmt == nil {
 			var err error
 			upsertStmt, err = tx.Prepare(`
-				INSERT INTO attendance(id, subject, quarter, kind, lessons, reason, date)
-				VALUES(?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO attendance(id, academic_year, subject, period, kind, lessons, reason, date)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
-					subject = excluded.subject,
-					quarter = excluded.quarter,
-					kind    = excluded.kind,
-					lessons = excluded.lessons,
-					reason  = excluded.reason,
-					date    = excluded.date
+					academic_year = excluded.academic_year,
+					subject       = excluded.subject,
+					period        = excluded.period,
+					kind          = excluded.kind,
+					lessons       = excluded.lessons,
+					reason        = excluded.reason,
+					date          = excluded.date
 			`)
 			if err != nil {
 				return err
 			}
 			defer upsertStmt.Close()
 		}
-		if _, err := upsertStmt.Exec(a.ID, a.Subject, a.Quarter, domain.NormalizeAttendanceKind(a.Kind), max(1, a.Lessons), a.Reason, a.Date.Format(time.RFC3339Nano)); err != nil {
+		if _, err := upsertStmt.Exec(a.ID, a.AcademicYear, a.Subject, a.Period, a.Kind, a.Lessons, a.Reason, a.Date.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
@@ -1067,6 +1026,7 @@ func syncAttendanceTx(tx *sql.Tx, prev, cur []domain.Attendance) error {
 func homeworkRowEqual(a, b domain.Homework) bool {
 	return a.ID == b.ID && a.Subject == b.Subject && a.Task == b.Task &&
 		a.DueDate == b.DueDate && a.Priority == b.Priority && a.Done == b.Done &&
+		a.Recurrence == b.Recurrence && slices.Equal(a.Subtasks, b.Subtasks) &&
 		a.Created.Equal(b.Created)
 }
 
@@ -1118,46 +1078,44 @@ func syncHomeworksTx(tx *sql.Tx, prev, cur []domain.Homework) error {
 		if upsertStmt == nil {
 			var err error
 			upsertStmt, err = tx.Prepare(`
-				INSERT INTO homeworks(id, subject, task, due_date, priority, done, created)
-				VALUES(?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO homeworks(id, subject, task, due_date, priority, done, recurrence, subtasks, created)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
-					subject  = excluded.subject,
-					task     = excluded.task,
-					due_date = excluded.due_date,
-					priority = excluded.priority,
-					done     = excluded.done,
-					created  = excluded.created
+					subject    = excluded.subject,
+					task       = excluded.task,
+					due_date   = excluded.due_date,
+					priority   = excluded.priority,
+					done       = excluded.done,
+					recurrence = excluded.recurrence,
+					subtasks   = excluded.subtasks,
+					created    = excluded.created
 			`)
 			if err != nil {
 				return err
 			}
 			defer upsertStmt.Close()
 		}
-		if _, err := upsertStmt.Exec(h.ID, h.Subject, h.Task, h.DueDate, boolToInt(h.Priority), boolToInt(h.Done), h.Created.Format(time.RFC3339Nano)); err != nil {
+		subJSON := "[]"
+		if len(h.Subtasks) > 0 {
+			raw, err := json.Marshal(h.Subtasks)
+			if err != nil {
+				return err
+			}
+			subJSON = string(raw)
+		}
+		if _, err := upsertStmt.Exec(
+			h.ID, h.Subject, h.Task, h.DueDate, boolToInt(h.Priority), boolToInt(h.Done),
+			domain.NormalizeRecurrence(h.Recurrence), subJSON, h.Created.Format(time.RFC3339Nano),
+		); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func lessonRowEqual(a, b domain.Lesson) bool {
-	return a.ID == b.ID && a.Day == b.Day && a.StartTime == b.StartTime &&
-		a.Subject == b.Subject && a.Room == b.Room &&
-		domain.NormalizeWeekParity(a.WeekParity) == domain.NormalizeWeekParity(b.WeekParity)
-}
-
 func syncScheduleTx(tx *sql.Tx, prev, cur []domain.Lesson) error {
-	if len(prev) == len(cur) {
-		same := true
-		for i := range cur {
-			if !lessonRowEqual(prev[i], cur[i]) {
-				same = false
-				break
-			}
-		}
-		if same {
-			return nil
-		}
+	if slices.Equal(prev, cur) {
+		return nil
 	}
 
 	prevByID := make(map[int]domain.Lesson, len(prev))
@@ -1188,7 +1146,7 @@ func syncScheduleTx(tx *sql.Tx, prev, cur []domain.Lesson) error {
 
 	var upsertStmt *sql.Stmt
 	for _, l := range cur {
-		if old, exists := prevByID[l.ID]; exists && lessonRowEqual(old, l) {
+		if old, exists := prevByID[l.ID]; exists && old == l {
 			continue
 		}
 		if upsertStmt == nil {
@@ -1209,6 +1167,63 @@ func syncScheduleTx(tx *sql.Tx, prev, cur []domain.Lesson) error {
 			defer upsertStmt.Close()
 		}
 		if _, err := upsertStmt.Exec(l.ID, l.Day, l.StartTime, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncBellsTx(tx *sql.Tx, prev, cur []domain.BellSlot) error {
+	if slices.Equal(prev, cur) {
+		return nil
+	}
+
+	prevByNum := make(map[int]domain.BellSlot, len(prev))
+	for _, bs := range prev {
+		prevByNum[bs.LessonNumber] = bs
+	}
+	curNums := make(map[int]struct{}, len(cur))
+	for _, bs := range cur {
+		curNums[bs.LessonNumber] = struct{}{}
+	}
+
+	var delStmt *sql.Stmt
+	for _, bs := range prev {
+		if _, exists := curNums[bs.LessonNumber]; !exists {
+			if delStmt == nil {
+				var err error
+				delStmt, err = tx.Prepare(`DELETE FROM bell_schedule WHERE lesson_number = ?`)
+				if err != nil {
+					return err
+				}
+				defer delStmt.Close()
+			}
+			if _, err := delStmt.Exec(bs.LessonNumber); err != nil {
+				return err
+			}
+		}
+	}
+
+	var upsertStmt *sql.Stmt
+	for _, bs := range cur {
+		if old, exists := prevByNum[bs.LessonNumber]; exists && old == bs {
+			continue
+		}
+		if upsertStmt == nil {
+			var err error
+			upsertStmt, err = tx.Prepare(`
+				INSERT INTO bell_schedule(lesson_number, start_time, end_time)
+				VALUES(?, ?, ?)
+				ON CONFLICT(lesson_number) DO UPDATE SET
+					start_time = excluded.start_time,
+					end_time   = excluded.end_time
+			`)
+			if err != nil {
+				return err
+			}
+			defer upsertStmt.Close()
+		}
+		if _, err := upsertStmt.Exec(bs.LessonNumber, bs.StartTime, bs.EndTime); err != nil {
 			return err
 		}
 	}
@@ -1388,17 +1403,17 @@ func syncStudySessionsTx(tx *sql.Tx, prev, cur []domain.StudySession) error {
 	}
 
 	prevByID := make(map[int]domain.StudySession, len(prev))
-	for _, sess := range prev {
-		prevByID[sess.ID] = sess
+	for _, s := range prev {
+		prevByID[s.ID] = s
 	}
 	curIDs := make(map[int]struct{}, len(cur))
-	for _, sess := range cur {
-		curIDs[sess.ID] = struct{}{}
+	for _, s := range cur {
+		curIDs[s.ID] = struct{}{}
 	}
 
 	var delStmt *sql.Stmt
-	for _, sess := range prev {
-		if _, exists := curIDs[sess.ID]; !exists {
+	for _, s := range prev {
+		if _, exists := curIDs[s.ID]; !exists {
 			if delStmt == nil {
 				var err error
 				delStmt, err = tx.Prepare(`DELETE FROM study_sessions WHERE id = ?`)
@@ -1407,15 +1422,15 @@ func syncStudySessionsTx(tx *sql.Tx, prev, cur []domain.StudySession) error {
 				}
 				defer delStmt.Close()
 			}
-			if _, err := delStmt.Exec(sess.ID); err != nil {
+			if _, err := delStmt.Exec(s.ID); err != nil {
 				return err
 			}
 		}
 	}
 
 	var upsertStmt *sql.Stmt
-	for _, sess := range cur {
-		if old, exists := prevByID[sess.ID]; exists && sessionRowEqual(old, sess) {
+	for _, s := range cur {
+		if old, exists := prevByID[s.ID]; exists && sessionRowEqual(old, s) {
 			continue
 		}
 		if upsertStmt == nil {
@@ -1437,19 +1452,25 @@ func syncStudySessionsTx(tx *sql.Tx, prev, cur []domain.StudySession) error {
 			}
 			defer upsertStmt.Close()
 		}
-		if _, err := upsertStmt.Exec(sess.ID, sess.Subject, sess.Minutes, sess.Notes, sess.TargetKind, sess.TargetID, sess.TargetTitle, sess.CompletedAt.Format(time.RFC3339Nano)); err != nil {
+		if _, err := upsertStmt.Exec(s.ID, s.Subject, s.Minutes, s.Notes, s.TargetKind, s.TargetID, s.TargetTitle, s.CompletedAt.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func snapshotRowEqual(a, b domain.QuarterSnapshot) bool {
-	return a.Quarter == b.Quarter && a.OverallAvg == b.OverallAvg &&
-		a.FrozenAt.Equal(b.FrozenAt) && slices.Equal(a.Subjects, b.Subjects)
+type snapCompositeKey struct {
+	year   string
+	period int
 }
 
-func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.QuarterSnapshot) error {
+func snapshotRowEqual(a, b domain.PeriodSnapshot) bool {
+	return a.AcademicYear == b.AcademicYear && a.Period == b.Period &&
+		a.OverallAvg == b.OverallAvg && a.FrozenAt.Equal(b.FrozenAt) &&
+		slices.Equal(a.Subjects, b.Subjects)
+}
+
+func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.PeriodSnapshot) error {
 	if len(prev) == len(cur) {
 		same := true
 		for i := range cur {
@@ -1463,27 +1484,28 @@ func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.QuarterSnapshot) error {
 		}
 	}
 
-	prevByQ := make(map[int]domain.QuarterSnapshot, len(prev))
+	prevByKey := make(map[snapCompositeKey]domain.PeriodSnapshot, len(prev))
 	for _, snap := range prev {
-		prevByQ[snap.Quarter] = snap
+		prevByKey[snapCompositeKey{year: snap.AcademicYear, period: snap.Period}] = snap
 	}
-	curQs := make(map[int]struct{}, len(cur))
+	curKeys := make(map[snapCompositeKey]struct{}, len(cur))
 	for _, snap := range cur {
-		curQs[snap.Quarter] = struct{}{}
+		curKeys[snapCompositeKey{year: snap.AcademicYear, period: snap.Period}] = struct{}{}
 	}
 
 	var delStmt *sql.Stmt
 	for _, snap := range prev {
-		if _, exists := curQs[snap.Quarter]; !exists {
+		k := snapCompositeKey{year: snap.AcademicYear, period: snap.Period}
+		if _, exists := curKeys[k]; !exists {
 			if delStmt == nil {
 				var err error
-				delStmt, err = tx.Prepare(`DELETE FROM quarter_snapshots WHERE quarter = ?`)
+				delStmt, err = tx.Prepare(`DELETE FROM period_snapshots WHERE academic_year = ? AND period = ?`)
 				if err != nil {
 					return err
 				}
 				defer delStmt.Close()
 			}
-			if _, err := delStmt.Exec(snap.Quarter); err != nil {
+			if _, err := delStmt.Exec(snap.AcademicYear, snap.Period); err != nil {
 				return err
 			}
 		}
@@ -1491,15 +1513,16 @@ func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.QuarterSnapshot) error {
 
 	var upsertStmt *sql.Stmt
 	for _, snap := range cur {
-		if old, exists := prevByQ[snap.Quarter]; exists && snapshotRowEqual(old, snap) {
+		k := snapCompositeKey{year: snap.AcademicYear, period: snap.Period}
+		if old, exists := prevByKey[k]; exists && snapshotRowEqual(old, snap) {
 			continue
 		}
 		if upsertStmt == nil {
 			var err error
 			upsertStmt, err = tx.Prepare(`
-				INSERT INTO quarter_snapshots(quarter, frozen_at, overall_avg, subjects)
-				VALUES(?, ?, ?, ?)
-				ON CONFLICT(quarter) DO UPDATE SET
+				INSERT INTO period_snapshots(academic_year, period, frozen_at, overall_avg, subjects)
+				VALUES(?, ?, ?, ?, ?)
+				ON CONFLICT(academic_year, period) DO UPDATE SET
 					frozen_at   = excluded.frozen_at,
 					overall_avg = excluded.overall_avg,
 					subjects    = excluded.subjects
@@ -1509,30 +1532,13 @@ func syncSnapshotsTx(tx *sql.Tx, prev, cur []domain.QuarterSnapshot) error {
 			}
 			defer upsertStmt.Close()
 		}
-		rawSubs, err := json.Marshal(snap.Subjects)
+		rawSubj, err := json.Marshal(snap.Subjects)
 		if err != nil {
 			return err
 		}
-		if _, err := upsertStmt.Exec(snap.Quarter, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubs)); err != nil {
+		if _, err := upsertStmt.Exec(snap.AcademicYear, snap.Period, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj)); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func boolToInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
-}
-
-func parseStoredTime(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	return time.ParseInLocation("2006-01-02", s, time.Local)
 }
