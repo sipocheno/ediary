@@ -197,7 +197,7 @@ func TestImportDiffPreviewConfirmAndZIPExportModal(t *testing.T) {
 	m.inputs[0].SetValue(csvPath)
 	m = pressKey(m, "enter")
 	if m.mode != modeImportPreview || m.pendingImport == nil {
-		t.Fatalf("expected modeImportPreview, got %v", m.mode)
+		t.Fatalf("expected modeImportPreview, got %v (status=%q)", m.mode, m.statusMsg)
 	}
 	if len(m.diary.Grades) != origGrades || len(m.diary.Remarks) != origRemarks {
 		t.Fatalf("diary must not change before confirming preview")

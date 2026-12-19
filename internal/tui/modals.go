@@ -315,7 +315,7 @@ func (m Model) openExportModal() (tea.Model, tea.Cmd) {
 	m.mode = modeExport
 	m.focusIndex = 0
 
-	f := newTextInput(m.tr.PhExport, 90, m.inputWidth(), m.theme.IsDark)
+	f := newTextInput(m.tr.PhExport, 1024, m.inputWidth(), m.theme.IsDark)
 	if m.tab == tabSchedule || m.tab == tabExams {
 		f.SetValue(fmt.Sprintf("ediary_calendar_%s.ics", time.Now().Format("2006-01-02")))
 	} else {
@@ -330,7 +330,7 @@ func (m Model) openImportModal() (tea.Model, tea.Cmd) {
 	m.mode = modeImport
 	m.focusIndex = 0
 
-	f := newTextInput(m.tr.PhImport, 120, m.inputWidth(), m.theme.IsDark)
+	f := newTextInput(m.tr.PhImport, 1024, m.inputWidth(), m.theme.IsDark)
 	cmd := f.Focus()
 	m.inputs = []textinput.Model{f}
 	return m, cmd
