@@ -16,7 +16,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "3.0.0"
+const Version = "3.0.1"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
