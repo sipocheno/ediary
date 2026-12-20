@@ -826,7 +826,7 @@ func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.Th
 
 func generateBotService(kind, dataPath string) (string, error) {
 	if storage.IsJSONPath(dataPath) {
-		return "", fmt.Errorf("Telegram bot service requires a SQLite database (.db/.sqlite), not JSON (%s)", dataPath)
+		return "", fmt.Errorf("telegram bot service requires a SQLite database (.db/.sqlite), not JSON (%s)", dataPath)
 	}
 
 	binPath, err := os.Executable()

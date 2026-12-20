@@ -44,7 +44,6 @@ type lessonWizardDraft struct {
 	day       int
 	startTime string
 	subject   string
-	room      string
 	parity    int
 }
 
