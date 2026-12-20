@@ -17,13 +17,15 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "4.3.0"
+const Version = "4.4.0"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
 	layoutLeftPad = 2
 	headerBarY    = 1
 	compactWidth  = 80
+
+	externalSyncInterval = 2 * time.Second
 )
 
 type activeTab int
@@ -146,6 +148,15 @@ func scheduleClockTick() tea.Cmd {
 	})
 }
 
+// syncTickMsg polls SQLite PRAGMA data_version every 2 seconds to detect external writes (Telegram bot / CLI).
+type syncTickMsg time.Time
+
+func scheduleSyncTick() tea.Cmd {
+	return tea.Tick(externalSyncInterval, func(t time.Time) tea.Msg {
+		return syncTickMsg(t)
+	})
+}
+
 // ModelOption configures NewModel cleanly without post-construction mutation boilerplate.
 type ModelOption func(*Model)
 
@@ -241,6 +252,9 @@ type Model struct {
 	copyFn       func(text string) error
 	nowFn        func() time.Time
 
+	lastDataVersion     int64
+	pendingExternalSync bool
+
 	savedActiveYear    string
 	overrideActiveYear bool
 	savedLanguage      string
@@ -321,6 +335,11 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		}
 	}
 	m.restorePersistedTimer()
+	if store != nil {
+		if dv, err := store.DataVersion(); err == nil {
+			m.lastDataVersion = dv
+		}
+	}
 
 	todayDay := int(m.now().In(time.Local).Weekday()) - 1
 	if todayDay < 0 || todayDay >= domain.WeekdayCount {
@@ -350,18 +369,107 @@ func (m Model) defaultWeightForCategory(cat string) float64 {
 	return m.appCfg.DefaultWeightForCategory(cat)
 }
 
+func (m Model) isEditingForm() bool {
+	_, ok := m.activeOverlay.(*formOverlay)
+	return ok
+}
+
 func (m *Model) openOverlay(ov overlay) {
 	m.activeOverlay = ov
+	if m.pendingExternalSync && !m.isEditingForm() {
+		m.syncFromExternalStore(true)
+	}
 }
 
 func (m *Model) closeOverlay() {
 	m.activeOverlay = nil
+	if m.pendingExternalSync {
+		m.syncFromExternalStore(true)
+	}
 }
 
-// Init queries the terminal background color, starts the 30-second clock ticker,
+// syncFromExternalStore reloads the latest diary snapshot written by an external process (Telegram bot or CLI),
+// preserving an active in-memory Pomodoro timer and any CLI session overrides.
+func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
+	if m.store == nil {
+		return false
+	}
+	reloaded, newDV, err := m.store.Reload()
+	if err != nil {
+		return false
+	}
+
+	sessionYear := m.diary.Settings.ActiveYear
+	sessionLang := m.diary.Settings.Language
+	localTimer := m.diary.ActiveTimer
+	if m.focus.running {
+		if localTimer != nil {
+			cp := *localTimer
+			reloaded.ActiveTimer = &cp
+		}
+	}
+
+	if m.overrideActiveYear && sessionYear != "" {
+		m.savedActiveYear = reloaded.Settings.ActiveYear
+		norm := reloaded.EnsureAcademicYear(sessionYear, m.now())
+		reloaded.Settings.ActiveYear = norm
+	}
+	if m.overrideLanguage && sessionLang != "" {
+		m.savedLanguage = reloaded.Settings.Language
+		reloaded.Settings.Language = i18n.NormalizeLang(sessionLang)
+	}
+
+	m.diary = reloaded
+	m.lastDataVersion = newDV
+	m.pendingExternalSync = false
+	m.clearSelections()
+	m.syncPreferences()
+	m.clampCursors()
+	if notifyStatus {
+		m.setStatus(m.tr.Status.SyncedExternal, false)
+	}
+	return true
+}
+
+// handleSyncTick performs a zero-allocation PRAGMA data_version check and reloads if another process wrote to SQLite.
+func (m *Model) handleSyncTick() {
+	if m.store == nil {
+		return
+	}
+	dv, err := m.store.DataVersion()
+	if err != nil || dv == m.lastDataVersion {
+		return
+	}
+	if m.isEditingForm() {
+		m.pendingExternalSync = true
+		return
+	}
+	m.syncFromExternalStore(true)
+}
+
+// refreshBeforeMutation pulls any external DB changes before applying a local TUI mutation
+// so concurrent Telegram/CLI additions are never clobbered by a stale in-memory snapshot.
+func (m *Model) refreshBeforeMutation() {
+	if m.store == nil {
+		return
+	}
+	dv, err := m.store.DataVersion()
+	if err != nil {
+		return
+	}
+	if dv != m.lastDataVersion || m.pendingExternalSync {
+		m.syncFromExternalStore(false)
+	}
+}
+
+// Init queries the terminal background color, starts the 30-second clock ticker and 2-second sync ticker,
 // and resumes Pomodoro ticking if a running timer was restored from disk.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.RequestBackgroundColor, scheduleClockTick()}
+	cmds := []tea.Cmd{
+		tea.RequestBackgroundColor,
+		scheduleClockTick(),
+		scheduleSyncTick(),
+	}
 	if m.focus.running {
 		cmds = append(cmds, scheduleFocusTick(m.focus.tickID))
 	}
@@ -1018,24 +1126,33 @@ func (m *Model) selectSessionByID(id int) {
 }
 
 func (m *Model) saveDiary() error {
+	var err error
 	if !m.overrideActiveYear && !m.overrideLanguage {
-		return m.store.Save(m.diary)
+		err = m.store.Save(m.diary)
+	} else {
+		toSave := m.diary.Clone()
+		if m.overrideActiveYear && m.savedActiveYear != "" {
+			toSave.Settings.ActiveYear = m.savedActiveYear
+		}
+		if m.overrideLanguage && m.savedLanguage != "" {
+			toSave.Settings.Language = m.savedLanguage
+		}
+		err = m.store.Save(toSave)
+		if err == nil {
+			m.diary.UpdatedAt = toSave.UpdatedAt
+		}
 	}
-	toSave := m.diary.Clone()
-	if m.overrideActiveYear && m.savedActiveYear != "" {
-		toSave.Settings.ActiveYear = m.savedActiveYear
-	}
-	if m.overrideLanguage && m.savedLanguage != "" {
-		toSave.Settings.Language = m.savedLanguage
-	}
-	err := m.store.Save(toSave)
-	if err == nil {
-		m.diary.UpdatedAt = toSave.UpdatedAt
+	if err == nil && m.store != nil {
+		if dv, dvErr := m.store.DataVersion(); dvErr == nil {
+			m.lastDataVersion = dv
+		}
+		m.pendingExternalSync = false
 	}
 	return err
 }
 
 func (m *Model) commitMutation(mutate func(), okMsg string) {
+	m.refreshBeforeMutation()
 	m.history.PushLabeled(m.diary, okMsg, m.now())
 	mutate()
 	if m.cache != nil {
@@ -1054,6 +1171,7 @@ func (m *Model) saveAndNotify(okMsg string) {
 }
 
 func (m *Model) cycleTheme() {
+	m.refreshBeforeMutation()
 	names := m.themeReg.Names()
 	idx := 0
 	for i, name := range names {
@@ -1069,6 +1187,7 @@ func (m *Model) cycleTheme() {
 }
 
 func (m *Model) toggleLanguage() {
+	m.refreshBeforeMutation()
 	next := i18n.NextLang(m.diary.Settings.Language)
 	m.overrideLanguage = false
 	m.diary.Settings.Language = next
@@ -1077,6 +1196,7 @@ func (m *Model) toggleLanguage() {
 }
 
 func (m *Model) toggleNotifications() {
+	m.refreshBeforeMutation()
 	next := !m.diary.Settings.Notifications
 	m.diary.Settings.Notifications = next
 	if next {
@@ -1106,6 +1226,7 @@ func (m *Model) createBackup() {
 }
 
 func (m *Model) toggleHomeworkComplete(id int) {
+	m.refreshBeforeMutation()
 	now := m.now()
 	snap := m.diary.Clone()
 	ok, spawned, spawnedID := m.diary.ToggleHomeworkByID(id, now)
@@ -1209,19 +1330,21 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 		live := m.cachedLiveLessonStatus(now)
 		switch live.State {
 		case domain.LiveLessonInClass:
-			lbl := fmt.Sprintf(m.tr.Bells.InClassHeaderFmt, truncate(live.CurrentLesson.Subject, 14), live.MinutesLeft)
+			lbl := m.tr.FormatInClassHeader(live.CurrentLessonNumber, truncate(live.CurrentLesson.Subject, 14), live.MinutesLeft)
 			secondaryItems = append(secondaryItems, headerSegment{
 				text:   m.theme.FilterBadge.Render(lbl),
 				action: headerLiveLesson,
 			})
 		case domain.LiveLessonBreak:
-			lbl := fmt.Sprintf(m.tr.Bells.BreakHeaderFmt, live.MinutesLeft, truncate(live.NextLesson.Subject, 12))
+			nextLbl := truncate(m.tr.FormatLessonShort(live.NextLessonNumber, live.NextLesson.Subject), 14)
+			lbl := fmt.Sprintf(m.tr.Bells.BreakHeaderFmt, live.MinutesLeft, nextLbl)
 			secondaryItems = append(secondaryItems, headerSegment{
 				text:   m.theme.PeriodBadge.Render(lbl),
 				action: headerLiveLesson,
 			})
 		case domain.LiveLessonUpcoming:
-			lbl := fmt.Sprintf(m.tr.Bells.UpcomingHeaderFmt, live.MinutesLeft, truncate(live.NextLesson.Subject, 12))
+			nextLbl := truncate(m.tr.FormatLessonShort(live.NextLessonNumber, live.NextLesson.Subject), 14)
+			lbl := fmt.Sprintf(m.tr.Bells.UpcomingHeaderFmt, live.MinutesLeft, nextLbl)
 			secondaryItems = append(secondaryItems, headerSegment{
 				text:   m.theme.PeriodBadge.Render(lbl),
 				action: headerLiveLesson,
@@ -1463,6 +1586,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clockTickMsg:
 		m.clampCursors()
 		return m, scheduleClockTick()
+
+	case syncTickMsg:
+		m.handleSyncTick()
+		return m, scheduleSyncTick()
 
 	case focusTickMsg:
 		cmd := m.handleFocusTick(msg)
@@ -2192,6 +2319,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "X":
 		if m.tab == tabHomework {
+			m.refreshBeforeMutation()
 			snap := m.diary.Clone()
 			removed := m.diary.ClearDoneHomeworks(now)
 			if removed == 0 {
@@ -2674,7 +2802,8 @@ func (m Model) View() tea.View {
 	case m.focus.running:
 		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", m.focus.formatClock(), Version, m.diary.Owner)
 	case m.diary.IsPrimaryYear() && live.State == domain.LiveLessonInClass:
-		badge := fmt.Sprintf(m.tr.Bells.TitleBadgeClassFmt, live.CurrentLesson.Subject, live.MinutesLeft)
+		subjLabel := m.tr.FormatLessonShort(live.CurrentLessonNumber, live.CurrentLesson.Subject)
+		badge := fmt.Sprintf(m.tr.Bells.TitleBadgeClassFmt, subjLabel, live.MinutesLeft)
 		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", badge, Version, m.diary.Owner)
 	case m.diary.IsPrimaryYear() && live.State == domain.LiveLessonBreak:
 		badge := fmt.Sprintf(m.tr.Bells.TitleBadgeBreakFmt, live.MinutesLeft)

@@ -21,12 +21,14 @@ const (
 
 // LiveLessonInfo describes real-time class/break status relative to BellSchedule and today's schedule.
 type LiveLessonInfo struct {
-	State          string  `json:"state"`
-	CurrentLesson  *Lesson `json:"current_lesson,omitempty"`
-	CurrentEndTime string  `json:"current_end_time,omitempty"`
-	NextLesson     *Lesson `json:"next_lesson,omitempty"`
-	NextEndTime    string  `json:"next_end_time,omitempty"`
-	MinutesLeft    int     `json:"minutes_left"`
+	State               string  `json:"state"`
+	CurrentLesson       *Lesson `json:"current_lesson,omitempty"`
+	CurrentLessonNumber int     `json:"current_lesson_number,omitempty"`
+	CurrentEndTime      string  `json:"current_end_time,omitempty"`
+	NextLesson          *Lesson `json:"next_lesson,omitempty"`
+	NextLessonNumber    int     `json:"next_lesson_number,omitempty"`
+	NextEndTime         string  `json:"next_end_time,omitempty"`
+	MinutesLeft         int     `json:"minutes_left"`
 }
 
 // ScheduleGap represents a free window between two consecutive lessons on the same day.
@@ -513,7 +515,6 @@ func PlanGlobalGPA(stats []SubjectStat, yc YearConfig, gradeWeight, targetAvg fl
 		useCredits = false
 	}
 
-	// Build working copy of relevant subjects.
 	type subjState struct {
 		subject string
 		wSum    int
@@ -578,7 +579,6 @@ func PlanGlobalGPA(stats []SubjectStat, yc YearConfig, gradeWeight, targetAvg fl
 
 	curAvg, curTier := evalMetric(active)
 	if targetAvg <= 0 {
-		// Default target: next higher tier threshold, or top threshold if already above tier 2.
 		switch {
 		case curAvg+1e-9 < yc.Thresholds[0]:
 			targetAvg = yc.Thresholds[0]
@@ -604,7 +604,6 @@ func PlanGlobalGPA(stats []SubjectStat, yc YearConfig, gradeWeight, targetAvg fl
 		return plan
 	}
 
-	// Evaluate 1-mark impact and solo-needed count per subject.
 	const maxSoloMarks = 20
 	items := make([]GPAImpactItem, 0, len(active))
 	for i, st := range active {
@@ -660,7 +659,6 @@ func PlanGlobalGPA(stats []SubjectStat, yc YearConfig, gradeWeight, targetAvg fl
 		return plan
 	}
 
-	// Greedy multi-subject simulation (up to 15 top marks total).
 	const maxGreedySteps = 15
 	sim := slices.Clone(active)
 	stepCounts := make(map[string]int)
@@ -784,7 +782,8 @@ func (d *Diary) EffectiveYearConfig(period int) YearConfig {
 	return yc
 }
 
-// LiveLessonStatus evaluates whether a class is currently running, on break, or starting within 60 minutes.
+// LiveLessonStatus evaluates whether a class is currently running, on break, or starting within 60 minutes,
+// populating lesson numbers from BellSchedule when the start time matches a configured BellSlot.
 func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 	localNow := resolveNow(now).In(time.Local)
 	dayIdx := int(localNow.Weekday()) - 1
@@ -800,6 +799,7 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 
 	type slot struct {
 		lesson Lesson
+		num    int
 		start  int
 		end    int
 		endStr string
@@ -812,7 +812,13 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 		if !okS || !okE || en <= st {
 			continue
 		}
-		slots = append(slots, slot{lesson: l, start: st, end: en, endStr: endStr})
+		slots = append(slots, slot{
+			lesson: l,
+			num:    d.LessonBellNumber(l.StartTime),
+			start:  st,
+			end:    en,
+			endStr: endStr,
+		})
 	}
 	if len(slots) == 0 {
 		return LiveLessonInfo{State: LiveLessonNone}
@@ -824,15 +830,17 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 		if nowMin >= s.start && nowMin < s.end {
 			cur := s.lesson
 			info := LiveLessonInfo{
-				State:          LiveLessonInClass,
-				CurrentLesson:  &cur,
-				CurrentEndTime: s.endStr,
-				MinutesLeft:    s.end - nowMin,
+				State:               LiveLessonInClass,
+				CurrentLesson:       &cur,
+				CurrentLessonNumber: s.num,
+				CurrentEndTime:      s.endStr,
+				MinutesLeft:         s.end - nowMin,
 			}
 			for j := i + 1; j < len(slots); j++ {
 				if slots[j].start >= s.end {
 					nxt := slots[j].lesson
 					info.NextLesson = &nxt
+					info.NextLessonNumber = slots[j].num
 					info.NextEndTime = slots[j].endStr
 					break
 				}
@@ -846,10 +854,11 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 		if diff <= 60 {
 			nxt := slots[0].lesson
 			return LiveLessonInfo{
-				State:       LiveLessonUpcoming,
-				NextLesson:  &nxt,
-				NextEndTime: slots[0].endStr,
-				MinutesLeft: diff,
+				State:            LiveLessonUpcoming,
+				NextLesson:       &nxt,
+				NextLessonNumber: slots[0].num,
+				NextEndTime:      slots[0].endStr,
+				MinutesLeft:      diff,
 			}
 		}
 		return LiveLessonInfo{State: LiveLessonNone}
@@ -859,10 +868,11 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 		if nowMin >= slots[i].end && nowMin < slots[i+1].start {
 			nxt := slots[i+1].lesson
 			return LiveLessonInfo{
-				State:       LiveLessonBreak,
-				NextLesson:  &nxt,
-				NextEndTime: slots[i+1].endStr,
-				MinutesLeft: slots[i+1].start - nowMin,
+				State:            LiveLessonBreak,
+				NextLesson:       &nxt,
+				NextLessonNumber: slots[i+1].num,
+				NextEndTime:      slots[i+1].endStr,
+				MinutesLeft:      slots[i+1].start - nowMin,
 			}
 		}
 	}

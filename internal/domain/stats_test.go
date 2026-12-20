@@ -73,7 +73,6 @@ func TestCreditWeightedGPAAnnualCreditsAndGlobalGPAPlanner(t *testing.T) {
 	yc.PeriodWeights = [4]float64{1.0, 2.0, 1.0, 1.0}
 
 	d := NewEmptyDiary("Alex", DefaultSettings(now), yc, now)
-	// Math: 4 (1 grade), 6 cr; History: 2 (1 grade), 2 cr; Art: 3 (1 grade), no credits.
 	d.AddGrade(GradeInput{Subject: "Math", Value: 4, Weight: 1, Period: 1, Date: now}, now)
 	d.AddGrade(GradeInput{Subject: "History", Value: 2, Weight: 1, Period: 1, Date: now}, now)
 	d.AddGrade(GradeInput{Subject: "Art", Value: 3, Weight: 1, Period: 1, Date: now}, now)
@@ -86,7 +85,6 @@ func TestCreditWeightedGPAAnnualCreditsAndGlobalGPAPlanner(t *testing.T) {
 		t.Fatalf("unexpected credit-weighted GPA summary: %+v", cg)
 	}
 
-	// Annual credit GPA with period weights.
 	d.AddGrade(GradeInput{Subject: "History", Value: 4, Weight: 1, Period: 2, Date: now}, now)
 	rows := d.AnnualMatrix("", false)
 	annCG := AnnualCreditGPA(rows, yc)
@@ -94,7 +92,6 @@ func TestCreditWeightedGPAAnnualCreditsAndGlobalGPAPlanner(t *testing.T) {
 		t.Fatalf("unexpected AnnualCreditGPA: %+v", annCG)
 	}
 
-	// Global GPA Planner: lift credit GPA from 3.75 toward 3.90 (History is below 4, Math is already 4).
 	stats := d.SubjectStats(0, "", false, now)
 	plan := PlanGlobalGPA(stats, yc, 1.0, 3.85, true)
 	if !plan.UseCredits || !plan.Reachable || len(plan.Items) != 2 || plan.Items[0].Subject != "History" || plan.Items[0].MetricDelta <= 0 {
@@ -104,7 +101,6 @@ func TestCreditWeightedGPAAnnualCreditsAndGlobalGPAPlanner(t *testing.T) {
 		t.Fatalf("expected History in greedy plan: %+v", plan.GreedyPlan)
 	}
 
-	// Standard (non-credit) GlobalGPAPlan ranks lowest-weight / lowest-avg subject for best lift.
 	stdPlan := PlanGlobalGPA(stats, yc, 1.0, 3.80, false)
 	if stdPlan.UseCredits || !stdPlan.Reachable || len(stdPlan.Items) != 3 {
 		t.Fatalf("unexpected standard GlobalGPAPlan: %+v", stdPlan)
@@ -115,8 +111,6 @@ func TestScheduleGapsCopyDayParityAndYearRenameDelete(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
 
-	// Monday: lesson 1 (08:30-09:15), lesson 2 (09:25-10:10 -> 10m break, NOT a gap),
-	// lesson 4 (11:25-12:10 -> 75m window gap!).
 	l1 := d.AddLesson(LessonInput{Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304"}, now)
 	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212"}, now)
 	d.AddLesson(LessonInput{Day: 0, StartTime: "11:25", Subject: "History", Room: "105"}, now)
@@ -126,13 +120,11 @@ func TestScheduleGapsCopyDayParityAndYearRenameDelete(t *testing.T) {
 		t.Fatalf("unexpected ScheduleGapsForDay: %+v", gaps)
 	}
 
-	// Cycle lesson parity.
 	nextP, ok := d.CycleLessonParityByID(l1, now)
 	if !ok || nextP != WeekOdd {
 		t.Fatalf("expected WeekOdd after first parity cycle, got %d ok=%v", nextP, ok)
 	}
 
-	// Copy Monday schedule to Wednesday (idempotent on second copy).
 	if added := d.CopyDaySchedule(0, 2, now); added != 3 {
 		t.Fatalf("expected 3 copied lessons, got %d", added)
 	}
@@ -140,7 +132,6 @@ func TestScheduleGapsCopyDayParityAndYearRenameDelete(t *testing.T) {
 		t.Fatalf("expected 0 duplicate lessons on second copy, got %d", added)
 	}
 
-	// Academic year rename & delete.
 	d.AddAcademicYear("2025/2026", false, now)
 	d.AddGrade(GradeInput{AcademicYear: "2025/2026", Subject: "Physics", Value: 5, Weight: 1, Period: 1, Date: now}, now)
 	renamed, ok := d.RenameAcademicYear("2025/2026", "2024-2025", now)
@@ -322,19 +313,33 @@ func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
 	if got := d.LessonEndTime("16:00"); got != "16:50" {
 		t.Fatalf("expected fallback LessonDurationMin end time 16:50, got %q", got)
 	}
+	if num := d.LessonBellNumber("08:30"); num != 1 {
+		t.Fatalf("expected LessonBellNumber('08:30') = 1, got %d", num)
+	}
+	if num := d.LessonBellNumber("16:00"); num != 0 {
+		t.Fatalf("expected LessonBellNumber('16:00') = 0, got %d", num)
+	}
 
 	mon := func(h, m int) time.Time {
 		return time.Date(2026, 12, 21, h, m, 0, 0, time.Local)
 	}
 
-	if st := d.LiveLessonStatus(mon(8, 0)); st.State != LiveLessonUpcoming || st.MinutesLeft != 30 || st.NextLesson.Subject != "Mathematics" {
+	if st := d.LiveLessonStatus(mon(8, 0)); st.State != LiveLessonUpcoming || st.MinutesLeft != 30 ||
+		st.NextLesson.Subject != "Mathematics" || st.NextLessonNumber != 1 || st.CurrentLessonNumber != 0 {
 		t.Fatalf("unexpected upcoming status: %+v", st)
 	}
-	if st := d.LiveLessonStatus(mon(8, 50)); st.State != LiveLessonInClass || st.CurrentLesson.Subject != "Mathematics" || st.MinutesLeft != 25 || st.NextLesson == nil || st.NextLesson.Subject != "Physics" {
+	if st := d.LiveLessonStatus(mon(8, 50)); st.State != LiveLessonInClass ||
+		st.CurrentLesson.Subject != "Mathematics" || st.CurrentLessonNumber != 1 || st.MinutesLeft != 25 ||
+		st.NextLesson == nil || st.NextLesson.Subject != "Physics" || st.NextLessonNumber != 2 {
 		t.Fatalf("unexpected in_class status: %+v", st)
 	}
-	if st := d.LiveLessonStatus(mon(9, 18)); st.State != LiveLessonBreak || st.MinutesLeft != 7 || st.NextLesson.Subject != "Physics" {
+	if st := d.LiveLessonStatus(mon(9, 18)); st.State != LiveLessonBreak || st.MinutesLeft != 7 ||
+		st.NextLesson.Subject != "Physics" || st.NextLessonNumber != 2 || st.CurrentLessonNumber != 0 {
 		t.Fatalf("unexpected break status: %+v", st)
+	}
+	if st := d.LiveLessonStatus(mon(16, 10)); st.State != LiveLessonInClass ||
+		st.CurrentLesson.Subject != "Club" || st.CurrentLessonNumber != 0 || st.NextLesson != nil || st.NextLessonNumber != 0 {
+		t.Fatalf("unexpected non-bell custom slot status: %+v", st)
 	}
 	sun := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
 	if st := d.LiveLessonStatus(sun); st.State != LiveLessonNone {

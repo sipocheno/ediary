@@ -15,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/quickcmd"
 	"ediary/internal/storage"
 )
 
@@ -442,19 +443,6 @@ func parseYesNo(s string) bool {
 func parseDecimal(s string) (float64, error) {
 	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
 	return strconv.ParseFloat(s, 64)
-}
-
-func parseWeekParityInput(s string) (int, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "0", "all", "every", "все", "обе":
-		return domain.WeekAll, true
-	case "1", "odd", "num", "numerator", "числ", "числитель", "неч", "нечетная":
-		return domain.WeekOdd, true
-	case "2", "even", "den", "denominator", "знам", "знаменатель", "чет", "четная":
-		return domain.WeekEven, true
-	default:
-		return domain.WeekAll, false
-	}
 }
 
 func formatPeriodWeights(yc domain.YearConfig) string {
@@ -1039,7 +1027,7 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 			now := m.now()
 			startStr := strings.TrimSpace(f.value("start"))
 			subject := strings.TrimSpace(f.value("subject"))
-			parityVal, okParity := parseWeekParityInput(f.value("parity"))
+			parityVal, okParity := quickcmd.ParseWeekParity(f.value("parity"))
 
 			if _, err := time.Parse("15:04", startStr); err != nil {
 				m.setStatus(m.tr.Errors.TimeFormat, true)
@@ -1094,11 +1082,12 @@ func (m *Model) openCopyDayForm(fromDay int) tea.Cmd {
 			{id: "day", label: m.tr.Schedule.LblTargetDay, input: targetIn},
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
-			toDay, ok := parseWeekdayToken(f.value("day"))
+			toDay, ok := quickcmd.ParseWeekday(f.value("day"))
 			if !ok || toDay == fromDay {
 				m.setStatus(m.tr.Schedule.ErrTargetDay, true)
 				return f.focusByID("day")
 			}
+			m.refreshBeforeMutation()
 			now := m.now()
 			snap := m.diary.Clone()
 			added := m.diary.CopyDaySchedule(fromDay, toDay, now)
@@ -1226,6 +1215,7 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 				credVal = domain.NormalizeCredits(c)
 			}
 
+			m.refreshBeforeMutation()
 			snap := m.diary.Clone()
 			changed, deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, credVal, now)
 			if !changed {
@@ -1276,6 +1266,7 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 				m.setStatus(m.tr.Errors.SameSubject, true)
 				return f.focusByID("name")
 			}
+			m.refreshBeforeMutation()
 			snap := m.diary.Clone()
 			count := m.diary.RenameSubject(oldName, newName, now)
 			if count == 0 {

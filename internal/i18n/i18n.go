@@ -187,32 +187,35 @@ type AttendanceStrings struct {
 }
 
 type BellStrings struct {
-	Modal              string
-	ModalAdd           string
-	ModalEdit          string
-	HeaderFmt          string
-	Empty              string
-	ColNum             string
-	LblNum             string
-	LblStart           string
-	LblEnd             string
-	PhNum              string
-	PhEnd              string
-	ErrNum             string
-	ErrOrder           string
-	StatusSaved        string
-	StatusDeleted      string
-	StatusReset        string
-	Footer             string
-	InClassHeaderFmt   string
-	BreakHeaderFmt     string
-	UpcomingHeaderFmt  string
-	InClassDashFmt     string
-	InClassNextSuffix  string
-	BreakDashFmt       string
-	UpcomingDashFmt    string
-	TitleBadgeClassFmt string
-	TitleBadgeBreakFmt string
+	Modal               string
+	ModalAdd            string
+	ModalEdit           string
+	HeaderFmt           string
+	Empty               string
+	ColNum              string
+	LblNum              string
+	LblStart            string
+	LblEnd              string
+	PhNum               string
+	PhEnd               string
+	ErrNum              string
+	ErrOrder            string
+	StatusSaved         string
+	StatusDeleted       string
+	StatusReset         string
+	Footer              string
+	InClassHeaderFmt    string
+	InClassHeaderNumFmt string
+	BreakHeaderFmt      string
+	UpcomingHeaderFmt   string
+	InClassDashFmt      string
+	InClassDashNumFmt   string
+	InClassNextSuffix   string
+	BreakDashFmt        string
+	UpcomingDashFmt     string
+	LessonNumShortFmt   string
+	TitleBadgeClassFmt  string
+	TitleBadgeBreakFmt  string
 }
 
 type HomeworkStrings struct {
@@ -829,6 +832,7 @@ type StatusStrings struct {
 	RestoreBackupErr string
 	Copied           string
 	CopyEmpty        string
+	SyncedExternal   string
 }
 
 type ErrorStrings struct {
@@ -915,7 +919,184 @@ type ReportStrings struct {
 	ICSReminderDesc    string
 }
 
-// Catalog holds all localized UI, CLI, and report strings grouped by domain section.
+// BotStrings holds all localized texts, buttons, command descriptions, and reminders for the local Telegram bot.
+type BotStrings struct {
+	CmdMenu   string
+	CmdNow    string
+	CmdToday  string
+	CmdAdd    string
+	CmdHW     string
+	CmdExam   string
+	CmdLesson string
+	CmdRem    string
+	CmdAtt    string
+	CmdStudy  string
+	CmdStats  string
+	CmdUnpair string
+	CmdCancel string
+
+	PairOK           string
+	PairAlready      string
+	PairInvalidFmt   string
+	PairLocked       string
+	PairExpired      string
+	PairUsage        string
+	UnpairPrompt     string
+	UnpairDone       string
+	BtnConfirmUnpair string
+
+	BtnHome     string
+	BtnBack     string
+	BtnRefresh  string
+	BtnCancel   string
+	BtnPrev     string
+	BtnNext     string
+	BtnAddGrade string
+	BtnHWFmt    string
+	BtnSchedule string
+	BtnStats    string
+	BtnExams    string
+	BtnRemAtt   string
+	BtnNow      string
+	BtnSettings string
+
+	HomeTitleFmt     string
+	NoLiveLesson     string
+	NextExamFmt      string
+	FocusTodayFmt    string
+	ActiveRemarksFmt string
+	NowTitle         string
+	TodayTitleFmt    string
+	QueueHeader      string
+	TodaySchedHeader string
+
+	GradesTitleFmt    string
+	GradesEmpty       string
+	GradeStepSubj     string
+	GradeStepValFmt   string
+	GradeStepOptsFmt  string
+	BtnOtherSubject   string
+	BtnCustomValue    string
+	BtnDraftFmt       string
+	BtnPeriodFmt      string
+	BtnComment        string
+	BtnSaveGrade      string
+	BtnUndoGrade      string
+	BtnMoreGradeFmt   string
+	AskSubjectName    string
+	AskCustomGradeFmt string
+	AskComment        string
+	GradeSavedFmt     string
+	GradeUndone       string
+	GradeUndoMissing  string
+
+	SchedTitleFmt          string
+	BtnWeekFmt             string
+	BtnAddLesson           string
+	LessonCardTitle        string
+	LessonDetailFmt        string
+	BtnCycleParity         string
+	BtnChangeTime          string
+	BtnChangeRoom          string
+	BtnChangeSubject       string
+	BtnDelete              string
+	BtnConfirmDelete       string
+	ConfirmDeleteLessonFmt string
+	LessonDeleted          string
+	AddLessonStepDay       string
+	AddLessonStepTime      string
+	AddLessonStepSubj      string
+	AddLessonStepRoom      string
+	BtnManualTime          string
+	BtnSkipRoom            string
+	AskTime                string
+	AskRoom                string
+	LessonAddedFmt         string
+	LessonUpdated          string
+
+	HWTitleFmt       string
+	HWEmpty          string
+	BtnAddHW         string
+	HWCardFmt        string
+	BtnMarkDone      string
+	BtnMarkUndone    string
+	BtnTogglePrio    string
+	BtnAddSubtask    string
+	HWSubtasksHeader string
+	HWStepSubj       string
+	HWStepDueFmt     string
+	BtnToday         string
+	BtnTomorrow      string
+	BtnPlus2d        string
+	BtnPlus7d        string
+	BtnManualDate    string
+	AskHWDate        string
+	AskHWTask        string
+	AskSubtaskTitle  string
+	HWStepOptsFmt    string
+	BtnPriorityFmt   string
+	BtnRecurrenceFmt string
+	BtnSaveHW        string
+	HWDeleted        string
+	HWCompletedFmt   string
+	HWSpawnedFmt     string
+	RecNoneLabel     string
+
+	ExamsTitleFmt  string
+	ExamsEmpty     string
+	BtnPreparedFmt string
+	ExamToggled    string
+	ExamDeleted    string
+
+	StatsTitleFmt       string
+	StatsEmpty          string
+	SubjectCardTitleFmt string
+	SubjectCardRecent   string
+	SubjectCardNoGrades string
+	SubjectCardGoalMet  string
+	SubjectCardGoalNeed string
+	SubjectCardCredits  string
+	BtnDeleteGradeFmt   string
+
+	RemAttTitleFmt    string
+	BtnAddRemark      string
+	BtnAddAttendance  string
+	BtnResolveRemark  string
+	RemEmpty          string
+	AskRemarkText     string
+	AttStepKindFmt    string
+	AttStepLessonsFmt string
+	AskAttReason      string
+	BtnSkipReason     string
+	AttAddedFmt       string
+
+	SettingsTitle   string
+	SettingsInfoFmt string
+	BtnLangFmt      string
+	BtnDraftsFmt    string
+	BtnRemindersFmt string
+	BtnUnpair       string
+	RemindersOn     string
+	RemindersOff    string
+
+	ActionCanceled  string
+	InvalidInputFmt string
+	ErrNotFound     string
+	SessionExpired  string
+	Refreshed       string
+	UnknownCmd      string
+
+	MorningTitleFmt     string
+	EveningTitleFmt     string
+	LessonAlertFmt      string
+	TomorrowSchedHeader string
+	TomorrowHWHeader    string
+	OverdueHWHeader     string
+	UpcomingExamsHeader string
+	OpenMenuBtn         string
+}
+
+// Catalog holds all localized UI, CLI, bot, and report strings grouped by domain section.
 type Catalog struct {
 	LangCode    string
 	LangName    string
@@ -946,6 +1127,7 @@ type Catalog struct {
 	Errors      ErrorStrings
 	Footers     FooterStrings
 	Report      ReportStrings
+	Bot         BotStrings
 }
 
 // Get returns the translation catalog for the given language code (defaults to English).
@@ -1046,6 +1228,30 @@ func (c Catalog) FormatStudySubject(subject string) string {
 		return c.Focus.GeneralSubj
 	}
 	return subject
+}
+
+// FormatLessonShort prefixes subject with its bell lesson number when lessonNum > 0.
+func (c Catalog) FormatLessonShort(lessonNum int, subject string) string {
+	if lessonNum > 0 {
+		return fmt.Sprintf(c.Bells.LessonNumShortFmt, lessonNum, subject)
+	}
+	return subject
+}
+
+// FormatInClassDash renders the active-lesson banner with or without the bell lesson number.
+func (c Catalog) FormatInClassDash(lessonNum int, subject, endTime string, minutesLeft int) string {
+	if lessonNum > 0 {
+		return fmt.Sprintf(c.Bells.InClassDashNumFmt, lessonNum, subject, endTime, minutesLeft)
+	}
+	return fmt.Sprintf(c.Bells.InClassDashFmt, subject, endTime, minutesLeft)
+}
+
+// FormatInClassHeader renders the compact top-bar live lesson badge with or without the lesson number.
+func (c Catalog) FormatInClassHeader(lessonNum int, subject string, minutesLeft int) string {
+	if lessonNum > 0 {
+		return fmt.Sprintf(c.Bells.InClassHeaderNumFmt, lessonNum, subject, minutesLeft)
+	}
+	return fmt.Sprintf(c.Bells.InClassHeaderFmt, subject, minutesLeft)
 }
 
 func (c Catalog) FormatGradeCategory(cat string) string {

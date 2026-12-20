@@ -29,6 +29,31 @@ func (s *JSONStore) Path() string { return s.path }
 func (s *JSONStore) Kind() string { return "JSON" }
 func (s *JSONStore) Close() error { return nil }
 
+// DataVersion derives a lightweight change token from file mtime and size.
+func (s *JSONStore) DataVersion() (int64, error) {
+	info, err := os.Stat(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return info.ModTime().UnixNano() ^ (info.Size() << 20), nil
+}
+
+// Reload re-reads the JSON file from disk and returns the current diary and version token.
+func (s *JSONStore) Reload() (*domain.Diary, int64, error) {
+	ver, err := s.DataVersion()
+	if err != nil {
+		return nil, 0, err
+	}
+	d, err := s.Load()
+	if err != nil {
+		return nil, 0, err
+	}
+	return d, ver, nil
+}
+
 func (s *JSONStore) Load() (*domain.Diary, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {

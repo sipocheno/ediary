@@ -33,14 +33,37 @@ var (
 	ErrUninitializedDB = errors.New("database is empty or uninitialized")
 )
 
-// Store defines the persistence contract implemented by SQLiteStore and JSONStore.
+// Store defines the persistence and cross-process synchronization contract
+// implemented by SQLiteStore and JSONStore.
 type Store interface {
 	Load() (*domain.Diary, error)
 	Save(*domain.Diary) error
+	DataVersion() (int64, error)
+	Reload() (*domain.Diary, int64, error)
 	Backup() (string, error)
 	Path() string
 	Kind() string
 	Close() error
+}
+
+// BotUser stores one paired Telegram user authorized to interact with the local bot.
+type BotUser struct {
+	UserID    int64     `json:"user_id"`
+	ChatID    int64     `json:"chat_id"`
+	Username  string    `json:"username"`
+	FirstName string    `json:"first_name"`
+	PairedAt  time.Time `json:"paired_at"`
+}
+
+// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v10
+// without touching domain.Diary or Undo/Redo history.
+type BotStore interface {
+	ListBotUsers() ([]BotUser, error)
+	UpsertBotUser(u BotUser) error
+	DeleteBotUser(userID int64) error
+	ClearBotUsers() error
+	GetBotState(key string) (string, error)
+	SetBotState(key, value string) error
 }
 
 // BackupInfo describes a single snapshot file stored in .ediary_backups/.
@@ -77,12 +100,17 @@ func FileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// IsJSONPath reports whether path targets a JSON storage backend.
+func IsJSONPath(path string) bool {
+	return strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".json")
+}
+
 // Open opens either a JSONStore (when path ends with .json) or a pure-Go SQLiteStore (read-write).
 func Open(path, defaultLang string) (Store, error) {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultDBFile
 	}
-	if strings.EqualFold(filepath.Ext(path), ".json") {
+	if IsJSONPath(path) {
 		return NewJSONStore(path, defaultLang), nil
 	}
 	return OpenSQLite(path, defaultLang)
@@ -100,7 +128,7 @@ func OpenReadOnly(path string) (Store, error) {
 	if !FileExists(expanded) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, expanded)
 	}
-	if strings.EqualFold(filepath.Ext(expanded), ".json") {
+	if IsJSONPath(expanded) {
 		return NewReadOnlyJSONStore(expanded), nil
 	}
 	return OpenSQLiteReadOnly(expanded)
@@ -181,7 +209,7 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("%w: backup file is empty", ErrDatabaseCorrupted)
 	}
-	if strings.EqualFold(filepath.Ext(backupPath), ".json") {
+	if IsJSONPath(backupPath) {
 		return ImportJSON(backupPath)
 	}
 	st, err := OpenSQLiteReadOnly(backupPath)

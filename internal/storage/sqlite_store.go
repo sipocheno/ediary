@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -17,14 +19,49 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a clean v4.3.0 SQLite database (PRAGMA user_version = 9)
-// using WAL mode, PRAGMA quick_check integrity checks, and generic incremental per-table Save diffs.
+var sqliteBusyRetries = [...]time.Duration{
+	20 * time.Millisecond,
+	40 * time.Millisecond,
+	75 * time.Millisecond,
+	110 * time.Millisecond,
+	150 * time.Millisecond,
+}
+
+// SQLiteStore persists diary data and Telegram bot metadata in a clean v4.4.0 SQLite database
+// (PRAGMA user_version = 10) using WAL mode, BEGIN IMMEDIATE write transactions with busy retries,
+// PRAGMA data_version change tracking, and generic incremental per-table Save diffs.
 type SQLiteStore struct {
-	db          *sql.DB
-	path        string
-	defaultLang string
-	readOnly    bool
-	lastSaved   *domain.Diary
+	mu              sync.Mutex
+	db              *sql.DB
+	path            string
+	defaultLang     string
+	readOnly        bool
+	lastSaved       *domain.Diary
+	lastDataVersion int64
+}
+
+// Compile-time interface assertions.
+var (
+	_ Store    = (*SQLiteStore)(nil)
+	_ BotStore = (*SQLiteStore)(nil)
+)
+
+// immTx wraps a dedicated *sql.Conn holding an active BEGIN IMMEDIATE transaction.
+type immTx struct {
+	ctx  context.Context
+	conn *sql.Conn
+}
+
+func (t *immTx) Exec(query string, args ...any) (sql.Result, error) {
+	return t.conn.ExecContext(t.ctx, query, args...)
+}
+
+func (t *immTx) Prepare(query string) (*sql.Stmt, error) {
+	return t.conn.PrepareContext(t.ctx, query)
+}
+
+func (t *immTx) QueryRow(query string, args ...any) *sql.Row {
+	return t.conn.QueryRowContext(t.ctx, query, args...)
 }
 
 func sqliteFileURI(path string, params url.Values) string {
@@ -51,7 +88,8 @@ func isSQLiteBusyErr(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "sqlite_busy") ||
 		strings.Contains(msg, "database is locked") ||
-		strings.Contains(msg, "sqlite_locked")
+		strings.Contains(msg, "sqlite_locked") ||
+		strings.Contains(msg, "database table is locked")
 }
 
 func classifySQLiteErr(err error) error {
@@ -77,6 +115,14 @@ func classifySQLiteErr(err error) error {
 	return err
 }
 
+func configureSQLitePool(db *sql.DB) {
+	// Keep a single persistent SQLite connection so PRAGMA data_version tracks external writes accurately.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+}
+
 func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	dsn := path
 	existed := false
@@ -98,7 +144,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	configureSQLitePool(db)
 
 	s := &SQLiteStore{db: db, path: path, defaultLang: defaultLang}
 	if err := s.quickCheck(); err != nil {
@@ -108,6 +154,9 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	if err := s.initSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if dv, err := s.dataVersionLocked(); err == nil {
+		s.lastDataVersion = dv
 	}
 	if path != ":memory:" && !existed {
 		_ = os.Chmod(path, privateFilePerm)
@@ -138,7 +187,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		if err != nil {
 			return nil, err
 		}
-		db.SetMaxOpenConns(1)
+		configureSQLitePool(db)
 		s := &SQLiteStore{db: db, path: path, readOnly: true}
 		if err := s.quickCheck(); err != nil {
 			_ = db.Close()
@@ -182,12 +231,47 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
+	if dv, err := s.dataVersionLocked(); err == nil {
+		s.lastDataVersion = dv
+	}
 	return s, nil
 }
 
 func (s *SQLiteStore) Path() string { return s.path }
 func (s *SQLiteStore) Kind() string { return "SQLite" }
-func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db.Close()
+}
+
+func (s *SQLiteStore) dataVersionLocked() (int64, error) {
+	var dv int64
+	if err := s.db.QueryRow(`PRAGMA data_version;`).Scan(&dv); err != nil {
+		return 0, classifySQLiteErr(err)
+	}
+	return dv, nil
+}
+
+// DataVersion queries PRAGMA data_version, which increments whenever another connection
+// commits a write transaction to this SQLite database.
+func (s *SQLiteStore) DataVersion() (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dataVersionLocked()
+}
+
+// Reload forces a fresh read of the diary from SQLite and updates internal sync state.
+func (s *SQLiteStore) Reload() (*domain.Diary, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.loadLocked()
+	if err != nil {
+		return nil, 0, err
+	}
+	return d, s.lastDataVersion, nil
+}
 
 func (s *SQLiteStore) quickCheck() error {
 	var result string
@@ -208,13 +292,58 @@ func (s *SQLiteStore) schemaVersion() (int, error) {
 	return ver, nil
 }
 
+func (s *SQLiteStore) execWithBusyRetry(execFn func() error) error {
+	var err error
+	for attempt := 0; attempt <= len(sqliteBusyRetries); attempt++ {
+		err = execFn()
+		if err == nil || !isSQLiteBusyErr(err) {
+			return err
+		}
+		if attempt < len(sqliteBusyRetries) {
+			time.Sleep(sqliteBusyRetries[attempt])
+		}
+	}
+	return err
+}
+
+func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *immTx) error) error {
+	ctx := context.Background()
+	return s.execWithBusyRetry(func() error {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+
+		if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+			return err
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_, _ = conn.ExecContext(context.Background(), `ROLLBACK;`)
+			}
+		}()
+
+		tx := &immTx{ctx: ctx, conn: conn}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `COMMIT;`); err != nil {
+			return err
+		}
+		committed = true
+		return nil
+	})
+}
+
 func (s *SQLiteStore) initSchema() error {
 	ver, err := s.schemaVersion()
 	if err != nil {
 		return err
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.3.0 backup)",
+		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.4.0 backup)",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
 
@@ -337,6 +466,17 @@ func (s *SQLiteStore) initSchema() error {
 			subjects      TEXT NOT NULL DEFAULT '[]',
 			PRIMARY KEY (academic_year, period)
 		);`,
+		`CREATE TABLE IF NOT EXISTS bot_users (
+			user_id    INTEGER PRIMARY KEY,
+			chat_id    INTEGER NOT NULL,
+			username   TEXT NOT NULL DEFAULT '',
+			first_name TEXT NOT NULL DEFAULT '',
+			paired_at  TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS bot_state (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
 		`CREATE INDEX IF NOT EXISTS idx_grades_year_period_date ON grades(academic_year, period, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_remarks_year_period_date ON remarks(academic_year, period, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_attendance_year_period_date ON attendance(academic_year, period, date);`,
@@ -346,13 +486,21 @@ func (s *SQLiteStore) initSchema() error {
 	}
 
 	for _, q := range stmts {
-		if _, err := s.db.Exec(q); err != nil {
+		err := s.execWithBusyRetry(func() error {
+			_, execErr := s.db.Exec(q)
+			return execErr
+		})
+		if err != nil {
 			return fmt.Errorf("init schema: %w", classifySQLiteErr(err))
 		}
 	}
 
 	if ver == 0 {
-		if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+		err := s.execWithBusyRetry(func() error {
+			_, execErr := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion))
+			return execErr
+		})
+		if err != nil {
 			return classifySQLiteErr(err)
 		}
 	}
@@ -361,6 +509,9 @@ func (s *SQLiteStore) initSchema() error {
 
 // Backup creates a consistent standalone SQLite snapshot using VACUUM INTO.
 func (s *SQLiteStore) Backup() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.path == ":memory:" {
 		return "", fmt.Errorf("cannot back up an in-memory SQLite database")
 	}
@@ -371,7 +522,11 @@ func (s *SQLiteStore) Backup() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.Exec(`VACUUM INTO ?`, target); err != nil {
+	err = s.execWithBusyRetry(func() error {
+		_, execErr := s.db.Exec(`VACUUM INTO ?`, target)
+		return execErr
+	})
+	if err != nil {
 		return "", classifySQLiteErr(err)
 	}
 	_ = os.Chmod(target, privateFilePerm)
@@ -380,9 +535,20 @@ func (s *SQLiteStore) Backup() (string, error) {
 }
 
 func (s *SQLiteStore) Load() (*domain.Diary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadLocked()
+}
+
+func (s *SQLiteStore) loadLocked() (*domain.Diary, error) {
 	now := time.Now()
+	dv, err := s.dataVersionLocked()
+	if err != nil {
+		return nil, err
+	}
+
 	var owner, settingsJSON, timerJSON, updatedStr string
-	err := s.db.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at FROM config WHERE id = 1`).Scan(
+	err = s.db.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at FROM config WHERE id = 1`).Scan(
 		&owner, &settingsJSON, &timerJSON, &updatedStr,
 	)
 	if err == sql.ErrNoRows {
@@ -390,7 +556,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 			return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, s.path)
 		}
 		d := domain.NewDemoDiary(s.defaultLang, now)
-		if saveErr := s.Save(d); saveErr != nil {
+		if saveErr := s.saveLocked(d); saveErr != nil {
 			return nil, saveErr
 		}
 		return d, nil
@@ -657,6 +823,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 
 	beforeNorm := d.Clone()
 	d.Normalize(now)
+	s.lastDataVersion = dv
 	if domain.DiffDiaries(beforeNorm, d).IsEmpty() {
 		s.lastSaved = d.Clone()
 	} else {
@@ -666,47 +833,185 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 }
 
 func (s *SQLiteStore) Save(d *domain.Diary) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(d)
+}
+
+func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 	if s.readOnly {
 		return fmt.Errorf("cannot save to read-only SQLite store")
 	}
 	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
 
-	tx, err := s.db.Begin()
+	var committedDV int64
+	err := s.withImmediateTxLocked(func(tx *immTx) error {
+		var curDV int64
+		if err := tx.QueryRow(`PRAGMA data_version;`).Scan(&curDV); err != nil {
+			return err
+		}
+
+		// If another connection wrote to the DB since our last Load/Save, invalidate
+		// the in-memory diff cache so we never miss external rows or deletions.
+		prev := s.lastSaved
+		if prev == nil || curDV != s.lastDataVersion {
+			for _, table := range []string{
+				"academic_years", "grades", "remarks", "attendance", "homeworks",
+				"schedule", "bell_schedule", "exams", "subject_notes", "study_sessions", "period_snapshots",
+			} {
+				if _, err := tx.Exec("DELETE FROM " + table); err != nil {
+					return err
+				}
+			}
+			prev = &domain.Diary{}
+		}
+
+		if err := saveConfigTx(tx, d); err != nil {
+			return err
+		}
+		if err := syncAllTablesTx(tx, prev, d); err != nil {
+			return err
+		}
+		committedDV = curDV
+		return nil
+	})
 	if err != nil {
 		return classifySQLiteErr(err)
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := saveConfigTx(tx, d); err != nil {
-		return classifySQLiteErr(err)
-	}
-
-	prev := s.lastSaved
-	if prev == nil {
-		for _, table := range []string{
-			"academic_years", "grades", "remarks", "attendance", "homeworks",
-			"schedule", "bell_schedule", "exams", "subject_notes", "study_sessions", "period_snapshots",
-		} {
-			if _, err := tx.Exec("DELETE FROM " + table); err != nil {
-				return classifySQLiteErr(err)
-			}
-		}
-		prev = &domain.Diary{}
-	}
-
-	if err := syncAllTablesTx(tx, prev, d); err != nil {
-		return classifySQLiteErr(err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return classifySQLiteErr(err)
-	}
 	s.lastSaved = d.Clone()
+	s.lastDataVersion = committedDV
 	return nil
 }
 
-func saveConfigTx(tx *sql.Tx, d *domain.Diary) error {
+// ── BotStore implementation (isolated from domain.Diary) ─────────────────────
+
+func (s *SQLiteStore) ListBotUsers() ([]BotUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`SELECT user_id, chat_id, username, first_name, paired_at FROM bot_users ORDER BY paired_at ASC, user_id ASC`)
+	if err != nil {
+		return nil, classifySQLiteErr(err)
+	}
+	defer rows.Close()
+
+	var users []BotUser
+	for rows.Next() {
+		var u BotUser
+		var pairedStr string
+		if err := rows.Scan(&u.UserID, &u.ChatID, &u.Username, &u.FirstName, &pairedStr); err != nil {
+			return nil, classifySQLiteErr(err)
+		}
+		if t, err := parseStoredTime(pairedStr); err == nil {
+			u.PairedAt = t
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifySQLiteErr(err)
+	}
+	return users, nil
+}
+
+func (s *SQLiteStore) UpsertBotUser(u BotUser) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.readOnly {
+		return fmt.Errorf("cannot write bot_users to read-only SQLite store")
+	}
+	if u.UserID <= 0 || u.ChatID == 0 {
+		return fmt.Errorf("invalid bot user: user_id=%d chat_id=%d", u.UserID, u.ChatID)
+	}
+	pairedAt := u.PairedAt
+	if pairedAt.IsZero() {
+		pairedAt = time.Now()
+	}
+
+	err := s.withImmediateTxLocked(func(tx *immTx) error {
+		_, execErr := tx.Exec(`
+			INSERT INTO bot_users(user_id, chat_id, username, first_name, paired_at)
+			VALUES(?, ?, ?, ?, ?)
+			ON CONFLICT(user_id) DO UPDATE SET
+				chat_id    = excluded.chat_id,
+				username   = excluded.username,
+				first_name = excluded.first_name,
+				paired_at  = excluded.paired_at
+		`, u.UserID, u.ChatID, strings.TrimSpace(u.Username), strings.TrimSpace(u.FirstName), pairedAt.Format(time.RFC3339Nano))
+		return execErr
+	})
+	return classifySQLiteErr(err)
+}
+
+func (s *SQLiteStore) DeleteBotUser(userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.readOnly {
+		return fmt.Errorf("cannot delete bot_users from read-only SQLite store")
+	}
+	err := s.withImmediateTxLocked(func(tx *immTx) error {
+		_, execErr := tx.Exec(`DELETE FROM bot_users WHERE user_id = ?`, userID)
+		return execErr
+	})
+	return classifySQLiteErr(err)
+}
+
+func (s *SQLiteStore) ClearBotUsers() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.readOnly {
+		return fmt.Errorf("cannot clear bot_users from read-only SQLite store")
+	}
+	err := s.withImmediateTxLocked(func(tx *immTx) error {
+		_, execErr := tx.Exec(`DELETE FROM bot_users`)
+		return execErr
+	})
+	return classifySQLiteErr(err)
+}
+
+func (s *SQLiteStore) GetBotState(key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM bot_state WHERE key = ?`, strings.TrimSpace(key)).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", classifySQLiteErr(err)
+	}
+	return val, nil
+}
+
+func (s *SQLiteStore) SetBotState(key, value string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.readOnly {
+		return fmt.Errorf("cannot write bot_state to read-only SQLite store")
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("bot state key cannot be empty")
+	}
+	err := s.withImmediateTxLocked(func(tx *immTx) error {
+		_, execErr := tx.Exec(`
+			INSERT INTO bot_state(key, value)
+			VALUES(?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		`, key, value)
+		return execErr
+	})
+	return classifySQLiteErr(err)
+}
+
+// ── Generic per-table sync helpers ───────────────────────────────────────────
+
+func saveConfigTx(tx *immTx, d *domain.Diary) error {
 	rawSettings, err := json.Marshal(d.Settings)
 	if err != nil {
 		return err
@@ -740,7 +1045,7 @@ type tableSyncSpec[T any, K comparable] struct {
 	upsertArgs func(T) ([]any, error)
 }
 
-func syncTableTx[T any, K comparable](tx *sql.Tx, prev, cur []T, spec tableSyncSpec[T, K]) error {
+func syncTableTx[T any, K comparable](tx *immTx, prev, cur []T, spec tableSyncSpec[T, K]) error {
 	if len(prev) == len(cur) {
 		same := true
 		for i := range cur {
@@ -824,7 +1129,7 @@ type snapCompositeKey struct {
 	period int
 }
 
-func syncAllTablesTx(tx *sql.Tx, prev, cur *domain.Diary) error {
+func syncAllTablesTx(tx *immTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Years, cur.Years, tableSyncSpec[domain.YearConfig, string]{
 		key:        func(y domain.YearConfig) string { return y.Year },
 		equal:      func(a, b domain.YearConfig) bool { return a == b },

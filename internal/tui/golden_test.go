@@ -325,6 +325,20 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 	}
 }
 
+func TestGoldenLiveLessonNumberDisplay(t *testing.T) {
+	// Monday 2026-12-21 at 08:50 -> Bell #1 (08:30-09:15) Mathematics is live, Bell #2 Physics Lab is next.
+	mondayLive := time.Date(2026, 12, 21, 8, 50, 0, 0, time.Local)
+	m, _ := newDeterministicGoldenModel(t, 112, 40)
+	m.nowFn = func() time.Time { return mondayLive }
+	m.cache.Invalidate()
+
+	frame := stripANSI(m.View().Content)
+	if !strings.Contains(frame, "#1 Mathematics") || !strings.Contains(frame, "Lesson 1: Mathematics until 09:15") || !strings.Contains(frame, "#2 Physics Lab") {
+		t.Fatalf("expected live lesson numbers in header and dashboard:\n%s", frame)
+	}
+	assertMaxWidth(t, "Dashboard live lesson", frame, 112)
+}
+
 func TestGoldenScheduleConflictBanner(t *testing.T) {
 	m, fixedNow := newDeterministicGoldenModel(t, 112, 40)
 	m.diary.AddLesson(domain.LessonInput{Day: 0, StartTime: "09:25", Subject: "History", Room: "205", WeekParity: domain.WeekAll}, fixedNow)

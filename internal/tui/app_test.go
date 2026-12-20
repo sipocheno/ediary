@@ -89,23 +89,114 @@ func pressKey(m Model, key string) Model {
 	return updated
 }
 
+func TestExternalSyncTickReloadsDiaryAndDefersDuringForm(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sync.db")
+	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
+
+	tuiStore, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite tuiStore: %v", err)
+	}
+	defer tuiStore.Close()
+
+	dInit := domain.NewEmptyDiary("Alex", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
+	dInit.AddGrade(domain.GradeInput{Subject: "Mathematics", Value: 5, Weight: 1, Period: 2, Comment: "Initial", Date: fixedNow}, fixedNow)
+	if err := tuiStore.Save(dInit); err != nil {
+		t.Fatalf("Save initial diary: %v", err)
+	}
+
+	m := NewModel(dInit, tuiStore,
+		WithThemeRegistry(NewEmptyThemeRegistry()),
+		WithAppConfig(config.Default()),
+		WithNowFunc(func() time.Time { return fixedNow }),
+		WithNotifyFunc(nil),
+	)
+
+	botStore, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite botStore: %v", err)
+	}
+	defer botStore.Close()
+
+	// 1. External write from botStore while TUI is idle -> picked up on syncTickMsg.
+	dBot, err := botStore.Load()
+	if err != nil {
+		t.Fatalf("botStore Load: %v", err)
+	}
+	dBot.AddGrade(domain.GradeInput{Subject: "Physics", Value: 4, Weight: 2, Period: 2, Comment: "From Telegram", Date: fixedNow}, fixedNow)
+	if err := botStore.Save(dBot); err != nil {
+		t.Fatalf("botStore Save #1: %v", err)
+	}
+
+	updated, _ := m.Update(syncTickMsg(fixedNow.Add(2 * time.Second)))
+	m = updated.(Model)
+	if len(m.diary.Grades) != 2 || m.statusMsg != m.tr.Status.SyncedExternal {
+		t.Fatalf("expected external sync to load 2 grades and set status, got count=%d status=%q", len(m.diary.Grades), m.statusMsg)
+	}
+
+	// 2. Open a formOverlay (editing grade input) -> external write must be deferred until form closes.
+	m = pressKey(m, "2")
+	m = pressKey(m, "a")
+	if !m.isEditingForm() {
+		t.Fatalf("expected active formOverlay")
+	}
+
+	dBot2, _, err := botStore.Reload()
+	if err != nil {
+		t.Fatalf("botStore Reload: %v", err)
+	}
+	dBot2.AddHomework(domain.HomeworkInput{Subject: "Chemistry", Task: "From Bot HW", DueDate: "2026-12-22"}, fixedNow)
+	if err := botStore.Save(dBot2); err != nil {
+		t.Fatalf("botStore Save #2: %v", err)
+	}
+
+	updated, _ = m.Update(syncTickMsg(fixedNow.Add(4 * time.Second)))
+	m = updated.(Model)
+	if !m.pendingExternalSync || len(m.diary.Homeworks) != 0 {
+		t.Fatalf("expected sync to defer while formOverlay is open: pending=%v hws=%d", m.pendingExternalSync, len(m.diary.Homeworks))
+	}
+
+	// Closing the form via Esc triggers deferred sync automatically.
+	m = pressKey(m, "esc")
+	if m.pendingExternalSync || len(m.diary.Homeworks) != 1 || m.diary.Homeworks[0].Task != "From Bot HW" {
+		t.Fatalf("expected deferred external sync on form close: pending=%v hws=%+v", m.pendingExternalSync, m.diary.Homeworks)
+	}
+
+	// 3. External write right before a local TUI mutation (before next syncTickMsg) must NOT be clobbered.
+	dBot3, _, _ := botStore.Reload()
+	dBot3.AddRemark(domain.RemarkInput{Subject: "History", Period: 2, Text: "Bot remark", Date: fixedNow}, fixedNow)
+	if err := botStore.Save(dBot3); err != nil {
+		t.Fatalf("botStore Save #3: %v", err)
+	}
+
+	m = pressKey(m, ":")
+	m.activeOverlay.(*paletteOverlay).input.SetValue("add Biology 5 TUI grade")
+	m = pressKey(m, "enter")
+
+	finalCheck, _, err := botStore.Reload()
+	if err != nil {
+		t.Fatalf("botStore final Reload: %v", err)
+	}
+	if len(finalCheck.Grades) != 3 || len(finalCheck.Remarks) != 1 || finalCheck.Remarks[0].Text != "Bot remark" {
+		t.Fatalf("local TUI mutation clobbered external remark: grades=%d remarks=%+v", len(finalCheck.Grades), finalCheck.Remarks)
+	}
+}
+
 func TestInteractiveDashboardAndGlobalGPAPlanner(t *testing.T) {
 	m := newTestModel(t)
 
-	// 1. Dashboard starts with interactive cursor at 0 (top Smart Queue HW item).
 	items := m.dashboardInteractiveItems(m.now())
 	if len(items) < 2 || items[0].kind != dashItemQueueHW {
 		t.Fatalf("expected Smart Queue HW as first interactive dashboard item, got %+v", items)
 	}
 	hwID := items[0].id
-	// Space marks selected Smart Queue HW complete directly from Dashboard.
 	m = pressKey(m, "space")
 	hw, ok := m.diary.GetHomeworkByID(hwID)
 	if !ok || !hw.Done {
 		t.Fatalf("expected Space on Dashboard to mark queue HW done")
 	}
 
-	// Move down to a risk subject and press Enter -> opens Subject Card directly.
 	items = m.dashboardInteractiveItems(m.now())
 	riskIdx := -1
 	for i, it := range items {
@@ -124,7 +215,6 @@ func TestInteractiveDashboardAndGlobalGPAPlanner(t *testing.T) {
 	}
 	m = pressKey(m, "esc")
 
-	// 2. Global GPA Planner ('G').
 	m.diary.UpsertSubjectNote("Physics", "Prof. Clark", "", 5, 5.0, m.now())
 	m.diary.UpsertSubjectNote("Mathematics", "Dr. Smith", "", 5, 4.0, m.now())
 	m.cache.Invalidate()
@@ -143,7 +233,6 @@ func TestInteractiveDashboardAndGlobalGPAPlanner(t *testing.T) {
 	if planOv.useCredits {
 		t.Fatalf("expected Tab to switch GPA Planner to Overall Avg mode")
 	}
-	// Enter opens per-subject calculator for top ranked subject.
 	m = pressKey(m, "enter")
 	if _, ok := m.activeOverlay.(*calcOverlay); !ok {
 		t.Fatalf("expected Enter in GPA Planner to open calcOverlay, got %T", m.activeOverlay)
@@ -153,7 +242,6 @@ func TestInteractiveDashboardAndGlobalGPAPlanner(t *testing.T) {
 func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
 	m := newTestModel(t)
 
-	// 1. Grades: 'f' filters by selected row's subject, second 'f' clears.
 	m = pressKey(m, "2")
 	firstSubj := m.visibleGrades()[0].Subject()
 	m = pressKey(m, "f")
@@ -165,7 +253,6 @@ func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
 		t.Fatalf("expected second 'f' to clear filter")
 	}
 
-	// 2. Grades multi-select: select 2 rows with 'v', move period with '>', bulk delete with 'd'.
 	m.gradeCursor = 0
 	m = pressKey(m, "v")
 	m = pressKey(m, "v")
@@ -183,7 +270,6 @@ func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
 		t.Fatalf("expected bulk move to succeed and clear selection: err=%v msg=%q", m.isError, m.statusMsg)
 	}
 
-	// Bulk delete 2 selected entries.
 	origTotal := len(m.diary.Grades) + len(m.diary.Remarks)
 	m.gradeCursor = 0
 	m = pressKey(m, "v")
@@ -193,7 +279,6 @@ func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
 		t.Fatalf("bulk delete failed: before=%d after=%d", origTotal, len(m.diary.Grades)+len(m.diary.Remarks))
 	}
 
-	// 3. Homework select-all 'V' and bulk complete 'Space'.
 	m = pressKey(m, "3")
 	m = pressKey(m, "V")
 	if len(m.selHW) == 0 {
@@ -208,7 +293,6 @@ func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
 func TestSubjectCardNavigationQuickHWRemarkAndYearsRenameDelete(t *testing.T) {
 	m := newTestModel(t)
 
-	// Open Subject Card via 'I' in Stats, switch subject with '→', add HW via 'H', add Remark via 'M'.
 	m = pressKey(m, "5")
 	m = pressKey(m, "I")
 	card := m.activeOverlay.(*subjectCardOverlay)
@@ -238,7 +322,6 @@ func TestSubjectCardNavigationQuickHWRemarkAndYearsRenameDelete(t *testing.T) {
 	}
 	m = pressKey(m, "esc")
 
-	// Academic Years: rename ('r') and delete ('d').
 	m = pressKey(m, "Y")
 	origYears := len(m.diary.Years)
 	yrOv := m.activeOverlay.(*yearsOverlay)
@@ -259,7 +342,6 @@ func TestScheduleParityCopyDayGapsAndFocusEditPersistRestore(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	m := newTestModel(t, WithNowFunc(func() time.Time { return fixedNow }))
 
-	// Schedule: cycle lesson parity ('p'), copy day ('C'), free window gap display.
 	m = pressKey(m, "7")
 	m.dayCursor = 0
 	m.lessonCursor = 0
@@ -282,13 +364,12 @@ func TestScheduleParityCopyDayGapsAndFocusEditPersistRestore(t *testing.T) {
 	}
 
 	m = pressKey(m, "C")
-	m.activeOverlay.(*formOverlay).setValue("day", "6") // Saturday
+	m.activeOverlay.(*formOverlay).setValue("day", "6")
 	m = pressKey(m, "enter")
 	if m.dayCursor != 5 || len(m.visibleLessons()) == 0 {
 		t.Fatalf("expected Copy Day to populate Saturday schedule")
 	}
 
-	// Focus: edit study session ('r'), click session row, persist & restore running Pomodoro timer.
 	m = pressKey(m, "6")
 	m = pressKey(m, "r")
 	sForm, ok := m.activeOverlay.(*formOverlay)
@@ -308,7 +389,6 @@ func TestScheduleParityCopyDayGapsAndFocusEditPersistRestore(t *testing.T) {
 		t.Fatalf("expected clicking 2nd focus session row to move cursor to 1, got %d", m.focus.sessionCursor)
 	}
 
-	// Start timer -> persisted into diary.ActiveTimer; simulate relaunch 5 min later -> restored running!
 	m = pressKey(m, "space")
 	if m.diary.ActiveTimer == nil || !m.diary.ActiveTimer.Running {
 		t.Fatalf("expected running Pomodoro timer persisted into diary.ActiveTimer")
@@ -328,7 +408,6 @@ func TestScheduleParityCopyDayGapsAndFocusEditPersistRestore(t *testing.T) {
 		t.Fatalf("expected restored running timer at 20:00, got running=%v clock=%s", m2.focus.running, m2.focus.formatClock())
 	}
 
-	// Simulate relaunch after deadline -> auto-logs session offline and enters break phase.
 	afterEnd := fixedNow.Add(30 * time.Minute)
 	origSessCount := len(reloaded.StudySessions)
 	m3 := NewModel(reloaded.Clone(), m.store,
@@ -347,7 +426,6 @@ func TestHelpClickInsideDoesNotCloseAndFormCompletionCyclingAndICSImport(t *test
 	m.diary.AddGrade(domain.GradeInput{Subject: "Physics Lab", Value: 5, Weight: 1, Period: 2, Date: m.now()}, m.now())
 	m.cache.Invalidate()
 
-	// 1. Help overlay: click inside keeps help open; click outside closes it.
 	m = pressKey(m, "?")
 	updated, _ := m.Update(tea.MouseClickMsg{X: layoutLeftPad + 10, Y: m.contentStartY() + 3, Button: tea.MouseLeft})
 	m = updated.(Model)
@@ -360,7 +438,6 @@ func TestHelpClickInsideDoesNotCloseAndFormCompletionCyclingAndICSImport(t *test
 		t.Fatalf("clicking outside help modal should close it")
 	}
 
-	// 2. Form multi-match subject autocomplete cycling ("Phys" -> "Physics" -> "Physics Lab").
 	m = pressKey(m, "2")
 	m = pressKey(m, "a")
 	form := m.activeOverlay.(*formOverlay)
@@ -374,7 +451,6 @@ func TestHelpClickInsideDoesNotCloseAndFormCompletionCyclingAndICSImport(t *test
 	}
 	m = pressKey(m, "esc")
 
-	// 3. Path Tab-completion in Import form & full ICS import flow.
 	tmpDir := t.TempDir()
 	icsPath := filepath.Join(tmpDir, "my_classes.ics")
 	if _, err := storage.Export(m.diary, storage.ExportOptions{Filename: icsPath, Now: m.now()}, i18n.Get("en")); err != nil {

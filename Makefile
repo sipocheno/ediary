@@ -5,7 +5,7 @@ DIST_DIR          := dist
 LDFLAGS           := -s -w
 VERSION           := $(shell awk -F'"' '/^const Version = / {print $$2}' internal/tui/app.go)
 CONTEXT_PREFIX    := ediary_part
-CONTEXT_PARTS     ?= 6
+CONTEXT_PARTS     ?= 9
 
 PLATFORMS := \
 	linux/amd64 \
@@ -68,13 +68,17 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (v4.3.0: read-only, JSON summary, ICS import/export, dedup CSV, restore, .html/.zip)
+smoke: build ## Run headless CLI smoke test (v4.4.0: read-only, JSON summary, ICS/CSV, bot-service, restore, .html/.zip)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	year="2026/2027"; \
 	./$(BIN_DIR)/$(APP) -version; \
 	./$(BIN_DIR)/$(APP) -completion zsh | grep -q "_ediary"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -bot-service launchd | grep -q "com.ediary.bot"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -bot-service systemd | grep -q "Restart=on-failure"; \
+	! ./$(BIN_DIR)/$(APP) -file "$$tmp/diary.json" -bot 2>/dev/null; \
+	! EDIARY_TG_TOKEN="" ./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -bot 2>/dev/null; \
 	! ./$(BIN_DIR)/$(APP) -file "$$tmp/missing.db" -summary 2>/dev/null; \
 	test ! -f "$$tmp/missing.db"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
@@ -158,7 +162,7 @@ release-check: check ## Verify clean git tree and binary version before tagging 
 	fi; \
 	echo "Release v$(VERSION) ready to tag: git tag -a v$(VERSION) -m 'ediary v$(VERSION)'"
 
-context: ## Bundle source files into <= CONTEXT_PARTS balanced chunks (default: 6)
+context: ## Bundle source files into <= CONTEXT_PARTS balanced chunks (default: 8)
 	@set -e; \
 	rm -f $(CONTEXT_PREFIX)*.txt ediary_codebase.txt; \
 	tmp=$$(mktemp); \

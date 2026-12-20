@@ -168,13 +168,19 @@ jobs:
             fi
           }
 
-          # Version & shell completions
+          # Version, shell completions & bot service generators
           expected_ver="$(awk -F'"' '/^const Version = / {print $2}' internal/tui/app.go)"
           actual_ver="$("$bin" -version)"
           test "$actual_ver" = "ediary v${expected_ver}"
           assert_contains "$("$bin" -completion bash)" "_ediary_completions"
           assert_contains "$("$bin" -completion zsh)" "_ediary"
           assert_contains "$("$bin" -completion fish)" "complete -c ediary"
+          assert_contains "$("$bin" -file "$tmp/diary.db" -bot-service launchd)" "com.ediary.bot"
+          assert_contains "$("$bin" -file "$tmp/diary.db" -bot-service systemd)" "Restart=on-failure"
+
+          # Bot mode must reject JSON storage and missing tokens
+          ! "$bin" -file "$tmp/diary.json" -bot 2>/dev/null
+          ! EDIARY_TG_TOKEN="" "$bin" -file "$tmp/diary.db" -bot 2>/dev/null
 
           # Read-only commands and standalone backup must never create missing DB files
           ! "$bin" -file "$tmp/missing.db" -summary 2>/dev/null

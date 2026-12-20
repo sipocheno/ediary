@@ -193,18 +193,18 @@ func (m Model) renderDashboard() string {
 	} else {
 		switch dash.LiveLesson.State {
 		case domain.LiveLessonInClass:
-			line := fmt.Sprintf(m.tr.Bells.InClassDashFmt, dash.LiveLesson.CurrentLesson.Subject, dash.LiveLesson.CurrentEndTime, dash.LiveLesson.MinutesLeft)
+			line := m.tr.FormatInClassDash(dash.LiveLesson.CurrentLessonNumber, dash.LiveLesson.CurrentLesson.Subject, dash.LiveLesson.CurrentEndTime, dash.LiveLesson.MinutesLeft)
 			if dash.LiveLesson.NextLesson != nil {
-				line += fmt.Sprintf(m.tr.Bells.InClassNextSuffix, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+				line += fmt.Sprintf(m.tr.Bells.InClassNextSuffix, m.tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 			}
 			top.WriteByte('\n')
 			top.WriteString(m.theme.StatusOK.Render("▶ " + truncate(line, max(16, innerW-2))))
 		case domain.LiveLessonBreak:
-			line := fmt.Sprintf(m.tr.Bells.BreakDashFmt, dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+			line := fmt.Sprintf(m.tr.Bells.BreakDashFmt, dash.LiveLesson.MinutesLeft, m.tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 			top.WriteByte('\n')
 			top.WriteString(m.theme.Soon.Render("☕ " + truncate(line, max(16, innerW-3))))
 		case domain.LiveLessonUpcoming:
-			line := fmt.Sprintf(m.tr.Bells.UpcomingDashFmt, dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+			line := fmt.Sprintf(m.tr.Bells.UpcomingDashFmt, dash.LiveLesson.MinutesLeft, m.tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 			top.WriteByte('\n')
 			top.WriteString(m.theme.TierStyle(2).Render("⏰ " + truncate(line, max(16, innerW-3))))
 		}

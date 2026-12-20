@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v4.3.0 SQLite/JSON schema (user_version = 9).
-	CurrentSchemaVersion = 9
+	// CurrentSchemaVersion identifies the clean v4.4.0 SQLite/JSON schema (user_version = 10).
+	CurrentSchemaVersion = 10
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -600,7 +600,7 @@ type Settings struct {
 	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
 }
 
-// DefaultSettings returns default v4.3.0 global settings.
+// DefaultSettings returns default v4.4.0 global settings.
 func DefaultSettings(now time.Time) Settings {
 	year := DefaultAcademicYear(now)
 	return Settings{
@@ -936,7 +936,7 @@ type PeriodSnapshot struct {
 }
 
 // YearConfig reconstructs the exact grading scale and thresholds captured when the period was frozen.
-func (s PeriodSnapshot) YearConfig(fallback PeriodModeCarrier) YearConfig {
+func (s PeriodSnapshot) YearConfig(fallback YearConfig) YearConfig {
 	scale := s.GradingScale
 	if strings.TrimSpace(scale) == "" {
 		scale = fallback.GradingScale
@@ -957,9 +957,6 @@ func (s PeriodSnapshot) YearConfig(fallback PeriodModeCarrier) YearConfig {
 	}
 	return yc
 }
-
-// PeriodModeCarrier is an alias for YearConfig used as a fallback when reconstructing snapshot configs.
-type PeriodModeCarrier = YearConfig
 
 type idCounters struct {
 	grade      int
@@ -1024,7 +1021,7 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	return d
 }
 
-// NewDemoDiary creates a starter v4.3.0 dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter v4.4.0 dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string, now time.Time) *Diary {
 	now = resolveNow(now)
 	cfg := DefaultSettings(now)
@@ -1082,7 +1079,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.3.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.4.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1167,7 +1164,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.3.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.4.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1350,7 +1347,7 @@ func (d *Diary) nextSessionID() int {
 	return id
 }
 
-// Normalize enforces non-destructive v4.3.0 data invariants: valid configs, unique positive IDs,
+// Normalize enforces non-destructive v4.4.0 data invariants: valid configs, unique positive IDs,
 // and consistent year registration — without clamping existing grade values or periods.
 func (d *Diary) Normalize(now time.Time) {
 	now = resolveNow(now)
@@ -1796,9 +1793,19 @@ func formatClockMinutes(totalMin int) string {
 	return fmt.Sprintf("%02d:%02d", totalMin/60, totalMin%60)
 }
 
-// ParseClockMinutes parses HH:MM into minutes since midnight.
-func ParseClockMinutes(hhmm string) (int, bool) {
-	return parseClockMinutes(hhmm)
+// LessonBellNumber returns the matching BellSlot.LessonNumber for startTime, or 0 if none matches.
+func (d *Diary) LessonBellNumber(startTime string) int {
+	startM, ok := parseClockMinutes(startTime)
+	if !ok {
+		return 0
+	}
+	canonicalStart := formatClockMinutes(startM)
+	for _, bs := range d.BellSchedule {
+		if bs.StartTime == canonicalStart {
+			return bs.LessonNumber
+		}
+	}
+	return 0
 }
 
 // LessonEndTime returns the end time (HH:MM) for a lesson starting at startTime.
@@ -2756,6 +2763,16 @@ func (d *Diary) RecentStudySessions(query string) []StudySession {
 	return res
 }
 
+// GetGradeByID retrieves a grade by its ID.
+func (d *Diary) GetGradeByID(id int) (Grade, bool) {
+	for _, g := range d.Grades {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return Grade{}, false
+}
+
 // AddGrade records a weighted numeric grade scoped to in.AcademicYear (or active year).
 func (d *Diary) AddGrade(in GradeInput, now time.Time) int {
 	now = resolveNow(now)
@@ -3273,6 +3290,16 @@ func (d *Diary) ClearDoneHomeworks(now time.Time) int {
 	return removed
 }
 
+// GetExamByID retrieves an exam by its ID.
+func (d *Diary) GetExamByID(id int) (Exam, bool) {
+	for _, ex := range d.Exams {
+		if ex.ID == id {
+			return ex, true
+		}
+	}
+	return Exam{}, false
+}
+
 func (d *Diary) AddExam(in ExamInput, now time.Time) int {
 	now = resolveNow(now)
 	kind := strings.TrimSpace(in.Kind)
@@ -3376,6 +3403,16 @@ func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return res
+}
+
+// GetLessonByID retrieves a lesson by its ID.
+func (d *Diary) GetLessonByID(id int) (Lesson, bool) {
+	for _, l := range d.Schedule {
+		if l.ID == id {
+			return l, true
+		}
+	}
+	return Lesson{}, false
 }
 
 func (d *Diary) AddLesson(in LessonInput, now time.Time) int {

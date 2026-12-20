@@ -13,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/quickcmd"
 )
 
 type paletteItemKind int
@@ -36,7 +37,7 @@ type paletteItem struct {
 	actionID string
 	subject  string
 	targetID int
-	quick    parsedQuickCmd
+	quick    quickcmd.Command
 }
 
 type paletteOverlay struct {
@@ -53,6 +54,54 @@ func (m *Model) openPaletteOverlay() tea.Cmd {
 	cmd := ti.Focus()
 	m.openOverlay(&paletteOverlay{input: ti})
 	return cmd
+}
+
+func (m Model) quickCmdOptions(now time.Time) quickcmd.Options {
+	return quickcmd.Options{
+		GradingScale:      m.diary.ActiveYearConfig().GradingScale,
+		Subjects:          m.diary.UniqueSubjects(),
+		DefaultExamKind:   m.tr.Nav.DefaultKind,
+		WeightForCategory: m.defaultWeightForCategory,
+		Now:               now,
+		Catalog:           m.tr,
+		AllowBareVerb:     false,
+	}
+}
+
+func (m *Model) executeQuickCmd(cmd quickcmd.Command, now time.Time) {
+	yc := m.diary.ActiveYearConfig()
+	statusMsg := quickcmd.FormatStatus(cmd, yc.GradingScale, m.tr)
+	var res quickcmd.ApplyResult
+
+	m.commitMutation(func() {
+		res = quickcmd.Apply(m.diary, cmd, quickcmd.ApplyOptions{
+			Period:  m.periodFilter,
+			Now:     now,
+			Catalog: m.tr,
+		})
+	}, statusMsg)
+
+	switch res.Kind {
+	case quickcmd.KindGrade:
+		m.tab = tabGrades
+		m.selectEntryByID(false, res.ID)
+	case quickcmd.KindRemark:
+		m.tab = tabGrades
+		m.selectEntryByID(true, res.ID)
+	case quickcmd.KindHW:
+		m.tab = tabHomework
+		m.selectHWByID(res.ID)
+	case quickcmd.KindExam:
+		m.tab = tabExams
+		m.selectExamByID(res.ID)
+	case quickcmd.KindLesson:
+		m.tab = tabSchedule
+		m.dayCursor = res.Day
+		m.selectLessonByID(res.ID)
+	case quickcmd.KindStudy:
+		m.tab = tabFocus
+		m.focus.sessionCursor = 0
+	}
 }
 
 func (o *paletteOverlay) Resize(m *Model) {
@@ -299,11 +348,11 @@ func (o *paletteOverlay) filteredItems(m Model, now time.Time) (matched []palett
 	}
 
 	matched = make([]paletteItem, 0, len(all)+1)
-	if qCmd, _, ok := m.parseQuickCommandDetailed(rawQuery, now); ok {
+	if qCmd, _, ok := quickcmd.Parse(rawQuery, m.quickCmdOptions(now)); ok {
 		matched = append(matched, paletteItem{
 			kind:     palKindQuick,
 			cat:      m.tr.Palette.CatQuick,
-			title:    qCmd.preview,
+			title:    qCmd.Preview,
 			subtitle: m.tr.Palette.QuickHint,
 			quick:    qCmd,
 		})
@@ -334,7 +383,7 @@ func (o *paletteOverlay) maxRows(m Model) int {
 }
 
 func (o *paletteOverlay) headerBlock(m Model, matchedCount, total int, innerW int, now time.Time) string {
-	_, quickHint, quickOK := m.parseQuickCommandDetailed(o.input.Value(), now)
+	_, quickHint, quickOK := quickcmd.Parse(o.input.Value(), m.quickCmdOptions(now))
 	cntText := fmt.Sprintf(m.tr.Palette.CountFmt, matchedCount, total)
 	titleMax := max(10, innerW-lipgloss.Width(cntText)-3)
 
@@ -364,7 +413,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 
 	switch it.kind {
 	case palKindQuick:
-		m.executeQuickCommand(it.quick, now)
+		m.executeQuickCmd(it.quick, now)
 		return nil
 
 	case palKindTab:
@@ -548,7 +597,7 @@ func (o *paletteOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 
 	case "enter":
 		if len(items) == 0 {
-			if _, hint, ok := m.parseQuickCommandDetailed(o.input.Value(), now); !ok && hint != "" {
+			if _, hint, ok := quickcmd.Parse(o.input.Value(), m.quickCmdOptions(now)); !ok && hint != "" {
 				m.setStatus(hint, true)
 				return nil
 			}

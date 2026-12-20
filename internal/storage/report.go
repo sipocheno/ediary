@@ -838,15 +838,15 @@ func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDra
 
 	switch dash.LiveLesson.State {
 	case domain.LiveLessonInClass:
-		line := fmt.Sprintf(tr.Bells.InClassDashFmt, dash.LiveLesson.CurrentLesson.Subject, dash.LiveLesson.CurrentEndTime, dash.LiveLesson.MinutesLeft)
+		line := tr.FormatInClassDash(dash.LiveLesson.CurrentLessonNumber, dash.LiveLesson.CurrentLesson.Subject, dash.LiveLesson.CurrentEndTime, dash.LiveLesson.MinutesLeft)
 		if dash.LiveLesson.NextLesson != nil {
-			line += fmt.Sprintf(tr.Bells.InClassNextSuffix, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+			line += fmt.Sprintf(tr.Bells.InClassNextSuffix, tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 		}
 		b.WriteString(line + "\n")
 	case domain.LiveLessonBreak:
-		fmt.Fprintf(&b, tr.Bells.BreakDashFmt+"\n", dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+		fmt.Fprintf(&b, tr.Bells.BreakDashFmt+"\n", dash.LiveLesson.MinutesLeft, tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 	case domain.LiveLessonUpcoming:
-		fmt.Fprintf(&b, tr.Bells.UpcomingDashFmt+"\n", dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
+		fmt.Fprintf(&b, tr.Bells.UpcomingDashFmt+"\n", dash.LiveLesson.MinutesLeft, tr.FormatLessonShort(dash.LiveLesson.NextLessonNumber, dash.LiveLesson.NextLesson.Subject), dash.LiveLesson.NextLesson.StartTime)
 	}
 
 	if dash.Attendance.TotalRecords > 0 {

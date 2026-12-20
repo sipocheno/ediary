@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -39,6 +41,201 @@ func encodeCP1251ForTest(s string) []byte {
 		}
 	}
 	return out
+}
+
+func TestSQLiteDataVersionAndConcurrentTwoStores(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
+
+	storeA, err := OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite storeA: %v", err)
+	}
+	defer storeA.Close()
+
+	dInit := domain.NewEmptyDiary("SyncOwner", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
+	if err := storeA.Save(dInit); err != nil {
+		t.Fatalf("storeA initial save: %v", err)
+	}
+
+	storeB, err := OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite storeB: %v", err)
+	}
+	defer storeB.Close()
+
+	dvA1, err := storeA.DataVersion()
+	if err != nil {
+		t.Fatalf("storeA DataVersion before external write: %v", err)
+	}
+
+	// Store B simulates the Telegram bot writing a new grade.
+	dB, err := storeB.Load()
+	if err != nil {
+		t.Fatalf("storeB Load: %v", err)
+	}
+	dB.AddGrade(domain.GradeInput{Subject: "Chemistry", Value: 5, Weight: 2, Period: 2, Comment: "From Bot", Date: now}, now)
+	if err := storeB.Save(dB); err != nil {
+		t.Fatalf("storeB Save: %v", err)
+	}
+
+	// Store A (simulating open TUI) must observe a changed PRAGMA data_version.
+	dvA2, err := storeA.DataVersion()
+	if err != nil {
+		t.Fatalf("storeA DataVersion after external write: %v", err)
+	}
+	if dvA2 == dvA1 {
+		t.Fatalf("expected storeA DataVersion to advance after storeB write (stayed %d)", dvA2)
+	}
+
+	// Reload in store A, add another grade, and save back — neither grade may be lost.
+	dA, dvReloaded, err := storeA.Reload()
+	if err != nil {
+		t.Fatalf("storeA Reload: %v", err)
+	}
+	if dvReloaded != dvA2 || len(dA.Grades) != 1 || dA.Grades[0].Subject != "Chemistry" {
+		t.Fatalf("unexpected storeA reload state: dv=%d grades=%+v", dvReloaded, dA.Grades)
+	}
+
+	dA.AddGrade(domain.GradeInput{Subject: "Biology", Value: 4, Weight: 1, Period: 2, Comment: "From TUI", Date: now}, now)
+	if err := storeA.Save(dA); err != nil {
+		t.Fatalf("storeA Save: %v", err)
+	}
+
+	dBCheck, _, err := storeB.Reload()
+	if err != nil {
+		t.Fatalf("storeB Reload check: %v", err)
+	}
+	if len(dBCheck.Grades) != 2 {
+		t.Fatalf("expected 2 grades after alternating writes, got %d: %+v", len(dBCheck.Grades), dBCheck.Grades)
+	}
+
+	// Concurrent stress across both stores under -race to verify BEGIN IMMEDIATE + busy retry.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	runWorker := func(st *SQLiteStore, label string) {
+		defer wg.Done()
+		for i := range 6 {
+			d, _, err := st.Reload()
+			if err != nil {
+				errCh <- fmt.Errorf("%s reload #%d: %w", label, i, err)
+				return
+			}
+			d.AddStudySession(domain.StudySessionInput{
+				Subject:     label,
+				Minutes:     15 + i,
+				Notes:       fmt.Sprintf("%s-%d", label, i),
+				CompletedAt: now,
+			}, now)
+			if err := st.Save(d); err != nil {
+				errCh <- fmt.Errorf("%s save #%d: %w", label, i, err)
+				return
+			}
+		}
+	}
+	wg.Add(2)
+	go runWorker(storeA, "TUI")
+	go runWorker(storeB, "Bot")
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent store error: %v", err)
+	}
+	if err := storeA.quickCheck(); err != nil {
+		t.Fatalf("integrity check failed after concurrent writes: %v", err)
+	}
+}
+
+func TestSQLiteBotUsersAndStateRoundTrip(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "bot_state.db")
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.Local)
+
+	st, err := OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	ver, err := st.schemaVersion()
+	if err != nil || ver != domain.CurrentSchemaVersion {
+		t.Fatalf("expected PRAGMA user_version == %d, got %d (err=%v)", domain.CurrentSchemaVersion, ver, err)
+	}
+
+	d, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// Bot users CRUD.
+	if err := st.UpsertBotUser(BotUser{
+		UserID:    1001,
+		ChatID:    1001,
+		Username:  "alex",
+		FirstName: "Alex",
+		PairedAt:  now,
+	}); err != nil {
+		t.Fatalf("UpsertBotUser #1: %v", err)
+	}
+	if err := st.UpsertBotUser(BotUser{
+		UserID:    2002,
+		ChatID:    2002,
+		Username:  "second",
+		FirstName: "Second",
+		PairedAt:  now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("UpsertBotUser #2: %v", err)
+	}
+	// Update existing user.
+	if err := st.UpsertBotUser(BotUser{
+		UserID:    1001,
+		ChatID:    1001,
+		Username:  "alex_updated",
+		FirstName: "Alex",
+		PairedAt:  now,
+	}); err != nil {
+		t.Fatalf("UpsertBotUser update: %v", err)
+	}
+
+	// Bot state CRUD.
+	if val, err := st.GetBotState("missing_key"); err != nil || val != "" {
+		t.Fatalf("expected empty value for missing bot_state key, got %q err=%v", val, err)
+	}
+	if err := st.SetBotState("update_offset", "42"); err != nil {
+		t.Fatalf("SetBotState: %v", err)
+	}
+	if err := st.SetBotState("last_morning_date", "2026-12-20"); err != nil {
+		t.Fatalf("SetBotState morning: %v", err)
+	}
+
+	// Saving domain.Diary must never overwrite or clear bot_users / bot_state.
+	d.Owner = "ModifiedOwner"
+	if err := st.Save(d); err != nil {
+		t.Fatalf("Save diary: %v", err)
+	}
+
+	users, err := st.ListBotUsers()
+	if err != nil || len(users) != 2 || users[0].Username != "alex_updated" || users[1].UserID != 2002 {
+		t.Fatalf("unexpected bot_users after diary Save: %+v err=%v", users, err)
+	}
+	if off, err := st.GetBotState("update_offset"); err != nil || off != "42" {
+		t.Fatalf("expected update_offset=42, got %q err=%v", off, err)
+	}
+
+	if err := st.DeleteBotUser(2002); err != nil {
+		t.Fatalf("DeleteBotUser: %v", err)
+	}
+	users, _ = st.ListBotUsers()
+	if len(users) != 1 || users[0].UserID != 1001 {
+		t.Fatalf("expected 1 user after delete, got %+v", users)
+	}
+	if err := st.ClearBotUsers(); err != nil {
+		t.Fatalf("ClearBotUsers: %v", err)
+	}
+	users, _ = st.ListBotUsers()
+	if len(users) != 0 {
+		t.Fatalf("expected 0 users after ClearBotUsers, got %+v", users)
+	}
 }
 
 func TestSQLiteRoundTripActiveTimerIncrementalSaveDeleteAndReadOnlyWAL(t *testing.T) {
@@ -256,6 +453,9 @@ func TestJSONStoreRoundTripReadOnlyAndCorruptPayloads(t *testing.T) {
 	if _, err := st.Backup(); err != nil {
 		t.Fatalf("JSONStore Backup failed: %v", err)
 	}
+	if _, _, err := st.Reload(); err != nil {
+		t.Fatalf("JSONStore Reload failed: %v", err)
+	}
 
 	ro, err := OpenReadOnly(jsonPath)
 	if err != nil {
@@ -331,18 +531,18 @@ func TestSQLiteCorruptedQuarantineCollisionAndUnsupportedSchemaErrors(t *testing
 		t.Fatalf("second QuarantineCorrupted collided with first: q1=%q q2=%q err=%v", q1, q2, err)
 	}
 
-	oldPath := filepath.Join(dir, "old_v8.db")
+	oldPath := filepath.Join(dir, "old_v9.db")
 	rawDB, err := sql.Open("sqlite", oldPath)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
 	}
-	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 8;`); err != nil {
+	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 9;`); err != nil {
 		t.Fatalf("stamp old schema: %v", err)
 	}
 	_ = rawDB.Close()
 
 	if _, err := OpenSQLite(oldPath, "en"); !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for user_version=8, got %v", err)
+		t.Fatalf("expected ErrUnsupportedSchema for user_version=9, got %v", err)
 	}
 }
 
@@ -356,7 +556,6 @@ func TestCSVExcelSepDirectiveTwoDigitDatesCP1251AndPortals(t *testing.T) {
 		Date: time.Date(2026, 12, 10, 0, 0, 0, 0, time.Local),
 	}, now)
 
-	// 1. Excel "sep=;" directive + 2-digit year dates + CP1251.
 	excelCSV := filepath.Join(dir, "excel_cp1251.csv")
 	excelText := "sep=;\r\n" +
 		"Дата;Период;Предмет;Отметка;Вес оценки;Вид работы;Комментарий\r\n" +
@@ -401,7 +600,6 @@ func TestICSRoundTripImportDeduplicationAndBellInference(t *testing.T) {
 		t.Fatalf("Export ICS: %v", err)
 	}
 
-	// Import into an empty diary (no bells, no schedule).
 	dst := domain.NewEmptyDiary("Clean", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
 	dst.BellSchedule = nil
 
@@ -414,7 +612,6 @@ func TestICSRoundTripImportDeduplicationAndBellInference(t *testing.T) {
 			len(prev.ICSLessons), len(prev.ICSBells), len(prev.ICSExams), len(prev.ICSHW))
 	}
 
-	// Verify bi-weekly parity and subtasks restoration.
 	foundOdd, foundEven := false, false
 	for _, l := range prev.ICSLessons {
 		if l.Subject == "Computer Science" && l.WeekParity == domain.WeekOdd && l.Room == "401" {
@@ -431,7 +628,6 @@ func TestICSRoundTripImportDeduplicationAndBellInference(t *testing.T) {
 		t.Fatalf("ICS import failed to restore HW recurrence/subtasks: %+v", prev.ICSHW[0])
 	}
 
-	// Preview against src must detect duplicates and propose 0 new items.
 	dupPrev, err := PreviewImport(src, icsPath, nil)
 	if err != nil {
 		t.Fatalf("PreviewImport ICS dedup failed: %v", err)
@@ -461,7 +657,6 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 	d.ToggleSubtask(hwID, s1, now)
 	tr := i18n.Get("en")
 
-	// 1. JSON summary for status-bar integrations.
 	jsonBytes, err := FormatConsoleSummaryJSON(d, 0, now, false, 3, tr)
 	if err != nil {
 		t.Fatalf("FormatConsoleSummaryJSON failed: %v", err)
@@ -470,11 +665,11 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
 		t.Fatalf("unmarshal ConsoleSummaryJSON failed: %v", err)
 	}
-	if parsed.Owner != d.Owner || parsed.CreditGPA == nil || !parsed.CreditGPA.Valid || parsed.LiveLesson.State != domain.LiveLessonInClass {
+	if parsed.Owner != d.Owner || parsed.CreditGPA == nil || !parsed.CreditGPA.Valid ||
+		parsed.LiveLesson.State != domain.LiveLessonInClass || parsed.LiveLesson.CurrentLessonNumber != 1 {
 		t.Fatalf("unexpected ConsoleSummaryJSON payload: %+v", parsed)
 	}
 
-	// 2. Markdown includes Period weights and Credit GPA coverage.
 	mdPath := filepath.Join(dir, "report.md")
 	if _, err := Export(d, ExportOptions{Filename: mdPath, IncludeDrafts: false, Now: now}, tr); err != nil {
 		t.Fatalf("export MD failed: %v", err)
@@ -485,7 +680,6 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 		t.Fatalf("Markdown report missing period weights or Active Homework")
 	}
 
-	// 3. HTML includes SVG, Period weights, Credit GPA coverage, and Active Homework.
 	htmlPath := filepath.Join(dir, "report.html")
 	if _, err := Export(d, ExportOptions{Filename: htmlPath, Now: now}, tr); err != nil {
 		t.Fatalf("export HTML failed: %v", err)
@@ -496,7 +690,6 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 		t.Fatalf("HTML report missing SVG, period weights, or Active Homework")
 	}
 
-	// 4. ICS line folding check.
 	icsPath := filepath.Join(dir, "schedule.ics")
 	if _, err := Export(d, ExportOptions{Filename: icsPath, Now: now}, tr); err != nil {
 		t.Fatalf("export ICS failed: %v", err)
@@ -508,7 +701,6 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 		}
 	}
 
-	// 5. ZIP bundle check.
 	zipPath := filepath.Join(dir, "bundle.zip")
 	if _, err := Export(d, ExportOptions{Filename: zipPath, Now: now}, tr); err != nil {
 		t.Fatalf("export ZIP failed: %v", err)
@@ -523,7 +715,7 @@ func TestExportsHTMLMDCSVSUMMARYJSONAndZIPBundle(t *testing.T) {
 	}
 
 	summary := FormatConsoleSummary(d, 0, now, false, 3, tr)
-	if !strings.Contains(summary, "Now in class:") || !strings.Contains(summary, "Credit GPA:") || !strings.Contains(summary, "subj)") {
-		t.Fatalf("expected live class status and Credit GPA coverage in CLI summary:\n%s", summary)
+	if !strings.Contains(summary, "Lesson 1: Mathematics") || !strings.Contains(summary, "Credit GPA:") || !strings.Contains(summary, "subj)") {
+		t.Fatalf("expected live class number and Credit GPA coverage in CLI summary:\n%s", summary)
 	}
 }

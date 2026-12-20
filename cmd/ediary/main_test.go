@@ -20,6 +20,7 @@ func newTestCLIApp(out, errBuf *bytes.Buffer, now time.Time) *cliApp {
 	app.cfg = config.Default()
 	app.cfgStatus = config.LoadStatus{}
 	app.now = func() time.Time { return now }
+	app.getenv = func(string) string { return "" }
 	return app
 }
 
@@ -110,7 +111,6 @@ func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 	app.cfg.FocusGoalWeeklyMin = 450
 	app.cfgStatus.Warning = "invalid config test warning"
 
-	// Run without explicit -file: uses config DefaultDB, applies config focus goals, prints config warning to stderr.
 	code := app.run([]string{
 		"-add-hw", "Mathematics:+3d:! @weekly Solve problems: ch. 4",
 		"-add-exam", "Physics:2026-12-25:Exam:room:212 Mechanics: final",
@@ -123,7 +123,6 @@ func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 		t.Fatalf("expected config warning on stderr, got: %q", errBuf.String())
 	}
 
-	// Verify -summary -format json output.
 	lines := strings.Split(out.String(), "\n")
 	jsonStart := -1
 	for i, l := range lines {
@@ -143,7 +142,6 @@ func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 		t.Fatalf("new CLI DB did not apply config focus goals: daily=%d weekly=%d", sum.FocusDailyGoalMin, sum.FocusWeeklyGoalMin)
 	}
 
-	// Export .ics and import into a second database via -import-ics.
 	icsPath := filepath.Join(dir, "cal.ics")
 	out.Reset()
 	errBuf.Reset()
@@ -173,10 +171,73 @@ func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 		t.Fatalf("unexpected -import-ics output: %s", out.String())
 	}
 
-	// Invalid -format must fail cleanly.
 	errBuf.Reset()
 	if code := app.run([]string{"-file", dbPath, "-summary", "-format", "yaml"}); code == 0 {
 		t.Fatalf("expected invalid -format yaml to fail")
+	}
+}
+
+func TestCLIBotFlagsValidationUnpairAndServiceGeneration(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "bot.db")
+	jsonPath := filepath.Join(dir, "diary.json")
+	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
+
+	var out, errBuf bytes.Buffer
+	app := newTestCLIApp(&out, &errBuf, fixedNow)
+
+	// 1. -bot must reject JSON storage.
+	if code := app.run([]string{"-file", jsonPath, "-bot"}); code == 0 || !strings.Contains(errBuf.String(), "SQLite") {
+		t.Fatalf("expected -bot on .json to fail with SQLite message, code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// 2. -bot without token must fail cleanly.
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-bot"}); code == 0 || !strings.Contains(errBuf.String(), "token is missing") {
+		t.Fatalf("expected -bot without token to fail, code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// 3. -bot-service launchd and systemd.
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-bot-service", "launchd"}); code != 0 ||
+		!strings.Contains(out.String(), "com.ediary.bot") || !strings.Contains(out.String(), "launchctl bootstrap") {
+		t.Fatalf("launchd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-bot-service", "systemd"}); code != 0 ||
+		!strings.Contains(out.String(), "[Service]") || !strings.Contains(out.String(), "Restart=on-failure") {
+		t.Fatalf("systemd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	errBuf.Reset()
+	if code := app.run([]string{"-file", jsonPath, "-bot-service", "launchd"}); code == 0 {
+		t.Fatalf("expected -bot-service on .json to fail")
+	}
+
+	// 4. -bot-unpair clears paired users in SQLite.
+	st, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	_ = st.UpsertBotUser(storage.BotUser{UserID: 42, ChatID: 42, FirstName: "Alex", PairedAt: fixedNow})
+	_ = st.Close()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-bot-unpair"}); code != 0 {
+		t.Fatalf("-bot-unpair failed: %s", errBuf.String())
+	}
+	st2, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("reopen SQLite: %v", err)
+	}
+	users, err := st2.ListBotUsers()
+	_ = st2.Close()
+	if err != nil || len(users) != 0 {
+		t.Fatalf("expected 0 paired users after -bot-unpair, got %+v err=%v", users, err)
 	}
 }
 
@@ -274,107 +335,17 @@ func TestCLISessionOverridesPassedCleanlyToInteractiveTUI(t *testing.T) {
 	}
 }
 
-func TestParseQuickGradeScalesColonsCategoriesAndFlags(t *testing.T) {
-	tests := []struct {
-		name      string
-		spec      string
-		scale     string
-		wantSubj  string
-		wantVal   int
-		wantW     float64
-		wantCat   string
-		wantComm  string
-		wantDraft bool
-		wantRem   bool
-		wantErr   bool
-	}{
-		{
-			name:     "comment with time colon",
-			spec:     "Math:5:1:Time 12:30",
-			scale:    domain.Scale5,
-			wantSubj: "Math", wantVal: 5, wantW: 1.0, wantComm: "Time 12:30",
-		},
-		{
-			name:     "category auto-weight when weight blank",
-			spec:     "Math:5::@test Unit 12:30:draft",
-			scale:    domain.Scale5,
-			wantSubj: "Math", wantVal: 5, wantW: 2.0, wantCat: domain.GradeCatTest, wantComm: "Unit 12:30", wantDraft: true,
-		},
-		{
-			name:     "100-point scale with percentage sign",
-			spec:     "CS:95%::@exam Final",
-			scale:    domain.Scale100,
-			wantSubj: "CS", wantVal: 95, wantW: 3.0, wantCat: domain.GradeCatExam, wantComm: "Final",
-		},
-		{
-			name:     "GPA4 letter grade",
-			spec:     "Physics:A:2:Midterm",
-			scale:    domain.ScaleGPA4,
-			wantSubj: "Physics", wantVal: 4, wantW: 2.0, wantComm: "Midterm",
-		},
-		{
-			name:     "comment with ratio colon not misread as draft 1",
-			spec:     "Physics:4:1:Ratio 2:1",
-			scale:    domain.Scale5,
-			wantSubj: "Physics", wantVal: 4, wantW: 1.0, wantComm: "Ratio 2:1",
-		},
-		{
-			name:     "remark preserves colons",
-			spec:     "Physics:!:Late at 08:45: bring signed note",
-			scale:    domain.Scale5,
-			wantSubj: "Physics", wantVal: 0, wantW: 1.0, wantComm: "Late at 08:45: bring signed note", wantRem: true,
-		},
-		{
-			name:    "remark without text fails",
-			spec:    "Physics:!:",
-			scale:   domain.Scale5,
-			wantErr: true,
-		},
-		{
-			name:    "invalid grade on 5-point scale fails",
-			spec:    "Math:7:1",
-			scale:   domain.Scale5,
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			subj, val, w, cat, comm, draft, isRem, err := parseQuickGrade(tc.spec, tc.scale, nil)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected error for %q, got nil", tc.spec)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error for %q: %v", tc.spec, err)
-			}
-			if subj != tc.wantSubj || val != tc.wantVal || w != tc.wantW || cat != tc.wantCat ||
-				comm != tc.wantComm || draft != tc.wantDraft || isRem != tc.wantRem {
-				t.Fatalf("parseQuickGrade(%q) mismatch", tc.spec)
-			}
-		})
-	}
-}
-
-func TestParseLogStudyAttendanceAndCompletion(t *testing.T) {
-	subj, mins, notes, err := parseLogStudy("Mathematics:45:Part 1: integrals")
-	if err != nil || subj != "Mathematics" || mins != 45 || notes != "Part 1: integrals" {
-		t.Fatalf("unexpected parseLogStudy result: %q %d %q err=%v", subj, mins, notes, err)
-	}
-
-	aSubj, kind, lessons, reason, err := parseLogAttendance("Physics:sick:2:Flu note 10:00")
-	if err != nil || aSubj != "Physics" || kind != domain.AttendSick || lessons != 2 || reason != "Flu note 10:00" {
-		t.Fatalf("unexpected parseLogAttendance result: %q %q %d %q err=%v", aSubj, kind, lessons, reason, err)
-	}
-
+func TestShellCompletionsIncludeAllFlags(t *testing.T) {
 	for _, sh := range []string{"bash", "zsh", "fish"} {
 		out, err := generateCompletion(sh)
 		if err != nil {
 			t.Fatalf("generateCompletion(%q) failed: %v", sh, err)
 		}
-		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "add-hw", "add-exam", "import-ics", "format", "log-attendance", "completion"} {
+		for _, flagName := range []string{
+			"ediary", "period", "freeze-period", "year", "skip-duplicates",
+			"add-hw", "add-exam", "import-ics", "format", "log-attendance",
+			"bot", "bot-pair", "bot-unpair", "bot-service", "completion",
+		} {
 			if !strings.Contains(out, flagName) {
 				t.Fatalf("completion script for %q missing %q", sh, flagName)
 			}

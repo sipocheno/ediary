@@ -1,19 +1,26 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
-	"strconv"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"ediary/internal/bot"
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/quickcmd"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
 )
@@ -24,6 +31,7 @@ type cliApp struct {
 	cfg       config.Config
 	cfgStatus config.LoadStatus
 	now       func() time.Time
+	getenv    func(string) string
 	launchTUI func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error
 }
 
@@ -35,6 +43,7 @@ func newCLIApp(stdout, stderr io.Writer) *cliApp {
 		cfg:       cfg,
 		cfgStatus: cfgStatus,
 		now:       time.Now,
+		getenv:    os.Getenv,
 		launchTUI: func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
 			allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg)}, opts...)
 			model := tui.NewModel(d, st, allOpts...)
@@ -89,7 +98,7 @@ func (a *cliApp) printSummary(diary *domain.Diary, period int, format string, no
 	}
 }
 
-// run parses args and executes headless or interactive commands, returning an exit code (0 = OK).
+// run parses args and executes headless, bot, or interactive TUI commands, returning an exit code (0 = OK).
 func (a *cliApp) run(args []string) int {
 	fs := flag.NewFlagSet("ediary", flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
@@ -114,6 +123,10 @@ func (a *cliApp) run(args []string) int {
 	showSummary := fs.Bool("summary", false, "print a concise summary to stdout and exit")
 	summaryFormat := fs.String("format", "text", "output format for -summary: text (default) or json")
 	runBackup := fs.Bool("backup", false, "create a timestamped backup of the storage file and exit")
+	runBot := fs.Bool("bot", false, "run local personal Telegram bot daemon in foreground (requires SQLite .db)")
+	botPair := fs.Bool("bot-pair", false, "with -bot, generate a fresh one-time /pair code even if an account is already linked")
+	botUnpair := fs.Bool("bot-unpair", false, "clear paired Telegram accounts (bot_users) in SQLite database and exit")
+	botService := fs.String("bot-service", "", "print autostart service config for launchd (macOS) or systemd (Linux) and exit")
 	completionShell := fs.String("completion", "", "print shell completion script for bash, zsh, or fish and exit")
 	showVersion := fs.Bool("version", false, "print application version and exit")
 
@@ -139,10 +152,28 @@ func (a *cliApp) run(args []string) int {
 		return 0
 	}
 
+	if strings.TrimSpace(*botService) != "" {
+		script, err := generateBotService(*botService, *dataPath)
+		if err != nil {
+			fmt.Fprintf(a.stderr, "Bot service error: %v\n", err)
+			return 1
+		}
+		fmt.Fprint(a.stdout, script)
+		return 0
+	}
+
 	now := a.currentTime()
 	initialLang := i18n.LangEN
 	if strings.TrimSpace(*langFlag) != "" {
 		initialLang = i18n.NormalizeLang(*langFlag)
+	}
+
+	if *botUnpair {
+		return a.runBotUnpair(*dataPath)
+	}
+
+	if *runBot {
+		return a.runBotDaemon(*dataPath, initialLang, *botPair)
 	}
 
 	hasRestore := strings.TrimSpace(*restorePath) != ""
@@ -268,6 +299,20 @@ func (a *cliApp) run(args []string) int {
 		}
 
 		mutated := !existedBefore
+		qcOpts := quickcmd.Options{
+			GradingScale:      yc.GradingScale,
+			Subjects:          diary.UniqueSubjects(),
+			DefaultExamKind:   tr.Nav.DefaultKind,
+			WeightForCategory: a.cfg.DefaultWeightForCategory,
+			Now:               now,
+			Catalog:           tr,
+		}
+		applyOpts := quickcmd.ApplyOptions{
+			AcademicYear: targetYear,
+			Period:       *period,
+			Now:          now,
+			Catalog:      tr,
+		}
 
 		if strings.TrimSpace(*importCSV) != "" {
 			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode, a.cfg.DefaultWeightForCategory)
@@ -363,100 +408,58 @@ func (a *cliApp) run(args []string) int {
 		}
 
 		if strings.TrimSpace(*quickGrade) != "" {
-			subj, val, weight, cat, comm, draft, isRemark, err := parseQuickGrade(*quickGrade, yc.GradingScale, a.cfg.DefaultWeightForCategory)
+			cmd, err := quickcmd.ParseCLIGrade(*quickGrade, qcOpts)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -quick-grade: %v\n", err)
 				return 1
 			}
-			p := *period
-			if p == 0 {
-				p = domain.DefaultPeriod(now, yc.PeriodMode)
-			}
-			if isRemark {
-				diary.AddRemark(domain.RemarkInput{
-					AcademicYear: targetYear,
-					Subject:      subj,
-					Period:       p,
-					Text:         comm,
-					Date:         now,
-				}, now)
-				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusRemarkAdded, subj))
-			} else {
-				diary.AddGrade(domain.GradeInput{
-					AcademicYear: targetYear,
-					Subject:      subj,
-					Value:        val,
-					Weight:       weight,
-					Period:       p,
-					Category:     cat,
-					Comment:      comm,
-					Draft:        draft,
-					Date:         now,
-				}, now)
-				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusAdded, domain.FormatGradeValue(val, yc.GradingScale), domain.FormatWeight(weight), subj))
-			}
+			res := quickcmd.Apply(diary, cmd, applyOpts)
+			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
 			mutated = true
 		}
 
 		if strings.TrimSpace(*addHW) != "" {
-			in, err := parseAddHW(*addHW, now)
+			cmd, err := quickcmd.ParseCLIHW(*addHW, qcOpts)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -add-hw: %v\n", err)
 				return 1
 			}
-			diary.AddHomework(in, now)
+			res := quickcmd.Apply(diary, cmd, applyOpts)
+			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
 			mutated = true
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Homework.StatusAdded, in.Subject))
 		}
 
 		if strings.TrimSpace(*addExam) != "" {
-			in, err := parseAddExam(*addExam, tr.Nav.DefaultKind, now)
+			cmd, err := quickcmd.ParseCLIExam(*addExam, qcOpts)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -add-exam: %v\n", err)
 				return 1
 			}
-			diary.AddExam(in, now)
+			res := quickcmd.Apply(diary, cmd, applyOpts)
+			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
 			mutated = true
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.ExamAdded, in.Title, in.Date))
 		}
 
 		if strings.TrimSpace(*logStudy) != "" {
-			subj, mins, notes, err := parseLogStudy(*logStudy)
+			cmd, err := quickcmd.ParseCLIStudy(*logStudy, qcOpts)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -log-study: %v\n", err)
 				return 1
 			}
-			diary.AddStudySession(domain.StudySessionInput{
-				Subject:     subj,
-				Minutes:     mins,
-				Notes:       notes,
-				CompletedAt: now,
-			}, now)
+			res := quickcmd.Apply(diary, cmd, applyOpts)
+			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
 			mutated = true
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Focus.StatusLogged, mins, tr.FormatStudySubject(subj)))
 		}
 
 		if strings.TrimSpace(*logAttendance) != "" {
-			subj, kind, lessons, reason, err := parseLogAttendance(*logAttendance)
+			cmd, err := quickcmd.ParseCLIAttendance(*logAttendance, qcOpts)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -log-attendance: %v\n", err)
 				return 1
 			}
-			p := *period
-			if p == 0 {
-				p = domain.DefaultPeriod(now, yc.PeriodMode)
-			}
-			diary.AddAttendance(domain.AttendanceInput{
-				AcademicYear: targetYear,
-				Subject:      subj,
-				Kind:         kind,
-				Lessons:      lessons,
-				Period:       p,
-				Reason:       reason,
-				Date:         now,
-			}, now)
+			res := quickcmd.Apply(diary, cmd, applyOpts)
+			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
 			mutated = true
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Attendance.StatusAdded, tr.FormatAttendanceKind(kind), lessons, subj))
 		}
 
 		if *freezePeriod != 0 {
@@ -593,6 +596,105 @@ func (a *cliApp) run(args []string) int {
 	return 0
 }
 
+func (a *cliApp) runBotUnpair(dataPath string) int {
+	if storage.IsJSONPath(dataPath) {
+		fmt.Fprintf(a.stderr, "Error: -bot-unpair requires a SQLite database (.db/.sqlite), not JSON (%s)\n", dataPath)
+		return 1
+	}
+	if dataPath != ":memory:" && !storage.FileExists(dataPath) {
+		fmt.Fprintf(a.stderr, "Failed to open storage: %v: %s\n", storage.ErrNotFound, storage.ExpandUserPath(dataPath))
+		return 1
+	}
+	st, err := storage.OpenSQLite(dataPath, i18n.LangEN)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Failed to open SQLite storage: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	if err := st.ClearBotUsers(); err != nil {
+		fmt.Fprintf(a.stderr, "Failed to clear paired Telegram accounts: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(a.stdout, "Cleared paired Telegram accounts in %s\n", st.Path())
+	return 0
+}
+
+func (a *cliApp) runBotDaemon(dataPath, initialLang string, forcePair bool) int {
+	if a.cfgStatus.Warning != "" {
+		fmt.Fprintf(a.stderr, "Warning: %s\n", a.cfgStatus.Warning)
+	}
+	if storage.IsJSONPath(dataPath) {
+		fmt.Fprintf(a.stderr, "Error: Telegram bot (-bot) requires SQLite storage (.db/.sqlite) for safe concurrent access with the TUI; JSON (%s) is not supported.\n", dataPath)
+		return 1
+	}
+
+	token, fromCfg := a.cfg.ResolveTelegramTokenWithEnv(a.getenv)
+	if token == "" {
+		fmt.Fprintf(a.stderr, "Error: Telegram bot token is missing. Set %s or add telegram.token in %s\n", config.EnvTelegramToken, a.configDisplayPath())
+		return 1
+	}
+	if fromCfg {
+		if warn := config.CheckConfigFilePermissions(a.cfgStatus.Path); warn != "" {
+			fmt.Fprintf(a.stderr, "Warning: %s\n", warn)
+		}
+	}
+
+	existedBefore := dataPath == ":memory:" || storage.FileExists(dataPath)
+	st, err := storage.OpenSQLite(dataPath, initialLang)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Failed to open SQLite storage: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	diary, err := st.Load()
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
+		return 1
+	}
+	if !existedBefore {
+		a.applyConfigDefaultsToNewDiary(diary)
+		if err := st.Save(diary); err != nil {
+			fmt.Fprintf(a.stderr, "Failed to initialize diary: %v\n", err)
+			return 1
+		}
+	}
+
+	b, err := bot.New(bot.Options{
+		Store:     st,
+		Config:    a.cfg,
+		Token:     token,
+		ForcePair: forcePair,
+		Stdout:    a.stdout,
+		Stderr:    a.stderr,
+		NowFn:     a.now,
+	})
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Failed to initialize Telegram bot: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := b.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(a.stderr, "Telegram bot error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func (a *cliApp) configDisplayPath() string {
+	if a.cfgStatus.Path != "" {
+		return a.cfgStatus.Path
+	}
+	if p := config.FilePath(); p != "" {
+		return p
+	}
+	return "~/.config/ediary/config.json"
+}
+
 func (a *cliApp) runRestore(targetPath, backupPath, langFlag string) int {
 	restored, err := storage.LoadBackup(backupPath)
 	if err != nil {
@@ -720,278 +822,83 @@ func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.Th
 	}
 }
 
-// ── CLI Parsers & Shell Completion ───────────────────────────────────────────
+// ── Autostart Service & Shell Completion Generators ──────────────────────────
 
-func parseCLIRelativeDate(raw string, defaultDays int, now time.Time) (string, error) {
-	localNow := now.In(time.Local)
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return localNow.AddDate(0, 0, defaultDays).Format("2006-01-02"), nil
-	}
-	switch s {
-	case "today", "сегодня":
-		return localNow.Format("2006-01-02"), nil
-	case "tomorrow", "tmrw", "завтра":
-		return localNow.AddDate(0, 0, 1).Format("2006-01-02"), nil
-	}
-	if strings.HasPrefix(s, "+") && (strings.HasSuffix(s, "d") || strings.HasSuffix(s, "д")) {
-		numStr := strings.TrimSuffix(strings.TrimSuffix(s[1:], "d"), "д")
-		if days, err := strconv.Atoi(numStr); err == nil && days >= 0 && days <= 365 {
-			return localNow.AddDate(0, 0, days).Format("2006-01-02"), nil
-		}
-	}
-	if _, err := time.Parse("2006-01-02", s); err == nil {
-		return s, nil
-	}
-	return "", fmt.Errorf("invalid date %q (use YYYY-MM-DD, +Nd, today, tomorrow, or blank)", raw)
-}
-
-func parseAddHW(spec string, now time.Time) (domain.HomeworkInput, error) {
-	parts := strings.SplitN(spec, ":", 3)
-	if len(parts) < 3 {
-		return domain.HomeworkInput{}, fmt.Errorf("expected format \"Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ]Task\"")
-	}
-	subject := strings.TrimSpace(parts[0])
-	if subject == "" {
-		return domain.HomeworkInput{}, fmt.Errorf("subject name cannot be empty")
-	}
-	dueStr, err := parseCLIRelativeDate(parts[1], 1, now)
-	if err != nil {
-		return domain.HomeworkInput{}, err
+func generateBotService(kind, dataPath string) (string, error) {
+	if storage.IsJSONPath(dataPath) {
+		return "", fmt.Errorf("Telegram bot service requires a SQLite database (.db/.sqlite), not JSON (%s)", dataPath)
 	}
 
-	rest := strings.TrimSpace(parts[2])
-	priority := false
-	recurrence := domain.RecurrenceNone
-	for {
-		fields := strings.Fields(rest)
-		if len(fields) == 0 {
-			break
-		}
-		tok := fields[0]
-		if !priority && tok == "!" {
-			priority = true
-			rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
-			continue
-		}
-		if recurrence == domain.RecurrenceNone && strings.HasPrefix(tok, "@") && len(tok) > 1 {
-			if rec := domain.NormalizeRecurrence(tok[1:]); rec != domain.RecurrenceNone {
-				recurrence = rec
-				rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
-				continue
-			}
-		}
-		break
-	}
-	if rest == "" {
-		return domain.HomeworkInput{}, fmt.Errorf("homework task description cannot be empty")
-	}
-	return domain.HomeworkInput{
-		Subject:    subject,
-		Task:       rest,
-		DueDate:    dueStr,
-		Priority:   priority,
-		Recurrence: recurrence,
-	}, nil
-}
-
-func parseAddExam(spec, defaultKind string, now time.Time) (domain.ExamInput, error) {
-	parts := strings.SplitN(spec, ":", 4)
-	if len(parts) < 4 {
-		return domain.ExamInput{}, fmt.Errorf("expected format \"Subject:[Date|+Nd|today|tomorrow]:[Kind]:[room:Room ]Title\"")
-	}
-	subject := strings.TrimSpace(parts[0])
-	if subject == "" {
-		return domain.ExamInput{}, fmt.Errorf("subject name cannot be empty")
-	}
-	dateStr, err := parseCLIRelativeDate(parts[1], 7, now)
-	if err != nil {
-		return domain.ExamInput{}, err
-	}
-	kind := strings.TrimSpace(parts[2])
-	if kind == "" {
-		kind = defaultKind
+	binPath, err := os.Executable()
+	if err != nil || strings.TrimSpace(binPath) == "" {
+		binPath = "ediary"
+	} else if resolved, rErr := filepath.EvalSymlinks(binPath); rErr == nil {
+		binPath = resolved
 	}
 
-	rest := strings.TrimSpace(parts[3])
-	room := ""
-	if fields := strings.Fields(rest); len(fields) > 0 {
-		first := fields[0]
-		low := strings.ToLower(first)
-		if strings.HasPrefix(low, "room:") && len(first) > 5 {
-			room = strings.TrimSpace(first[5:])
-			rest = strings.TrimSpace(strings.TrimPrefix(rest, first))
-		} else if strings.HasPrefix(low, "каб:") && len([]rune(first)) > 4 {
-			room = strings.TrimSpace(string([]rune(first)[4:]))
-			rest = strings.TrimSpace(strings.TrimPrefix(rest, first))
-		}
+	dbPath := storage.ExpandUserPath(dataPath)
+	if absDB, err := filepath.Abs(dbPath); err == nil {
+		dbPath = absDB
 	}
-	if rest == "" {
-		return domain.ExamInput{}, fmt.Errorf("exam title cannot be empty")
-	}
-	return domain.ExamInput{
-		Subject: subject,
-		Date:    dateStr,
-		Kind:    kind,
-		Room:    room,
-		Title:   rest,
-	}, nil
-}
 
-func parseDraftFlag(token string, emptyComment bool) (draft bool, matched bool) {
-	switch strings.ToLower(strings.TrimSpace(token)) {
-	case "draft", "true", "yes", "да", "черновик":
-		return true, true
-	case "false", "no", "нет":
-		return false, true
-	case "1":
-		if emptyComment {
-			return true, true
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "launchd":
+		logPath := "/tmp/ediary-bot.log"
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			logPath = filepath.Join(home, "Library", "Logs", "ediary-bot.log")
 		}
-		return false, false
-	case "0":
-		if emptyComment {
-			return false, true
-		}
-		return false, false
+		return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Save to: ~/Library/LaunchAgents/com.ediary.bot.plist
+  Load:    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ediary.bot.plist
+  Unload:  launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.ediary.bot.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ediary.bot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>%s</string>
+        <string>-file</string>
+        <string>%s</string>
+        <string>-bot</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>%s</string>
+    <key>StandardErrorPath</key>
+    <string>%s</string>
+</dict>
+</plist>
+`, html.EscapeString(binPath), html.EscapeString(dbPath), html.EscapeString(logPath), html.EscapeString(logPath)), nil
+
+	case "systemd":
+		return fmt.Sprintf(`# Save to: ~/.config/systemd/user/ediary-bot.service
+# Enable:  systemctl --user daemon-reload && systemctl --user enable --now ediary-bot.service
+# Logs:    journalctl --user -u ediary-bot.service -f
+[Unit]
+Description=ediary local Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%q -file %q -bot
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`, binPath, dbPath), nil
+
 	default:
-		return false, false
+		return "", fmt.Errorf("unsupported service target %q (available: launchd, systemd)", kind)
 	}
-}
-
-func extractCommentCategory(comment string) (cat, cleaned string) {
-	comment = strings.TrimSpace(comment)
-	if !strings.HasPrefix(comment, "@") {
-		return domain.GradeCatNone, comment
-	}
-	spaceIdx := strings.IndexAny(comment, " \t")
-	var tag, rest string
-	if spaceIdx < 0 {
-		tag = comment[1:]
-	} else {
-		tag = comment[1:spaceIdx]
-		rest = strings.TrimSpace(comment[spaceIdx+1:])
-	}
-	norm := domain.NormalizeGradeCategory(tag)
-	if norm == domain.GradeCatNone {
-		return domain.GradeCatNone, comment
-	}
-	return norm, rest
-}
-
-func parseQuickGrade(spec, gradingScale string, weightForCategory func(string) float64) (subject string, value int, weight float64, category, comment string, draft, isRemark bool, err error) {
-	if weightForCategory == nil {
-		weightForCategory = domain.DefaultWeightForCategory
-	}
-	parts := strings.SplitN(spec, ":", 4)
-	if len(parts) < 2 {
-		return "", 0, 0, "", "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
-	}
-	subject = strings.TrimSpace(parts[0])
-	if subject == "" {
-		return "", 0, 0, "", "", false, false, fmt.Errorf("subject name cannot be empty")
-	}
-
-	valToken := strings.TrimSpace(parts[1])
-	if valToken == "!" || strings.EqualFold(valToken, "remark") || strings.EqualFold(valToken, "замечание") {
-		rest := strings.SplitN(spec, ":", 3)
-		if len(rest) < 3 || strings.TrimSpace(rest[2]) == "" {
-			return "", 0, 0, "", "", false, false, fmt.Errorf("remark requires text: \"Subject:!:Remark text\"")
-		}
-		return subject, 0, 1.0, domain.GradeCatNone, strings.TrimSpace(rest[2]), false, true, nil
-	}
-
-	var okVal bool
-	value, okVal = domain.ParseGradeValue(valToken, gradingScale)
-	if !okVal {
-		scaleSpec := domain.GetScaleSpec(gradingScale)
-		return "", 0, 0, "", "", false, false, fmt.Errorf("grade value %q is outside active scale %s (%d–%d) or '!' for remark",
-			valToken, scaleSpec.ID, scaleSpec.Min, scaleSpec.Max)
-	}
-
-	weight = 1.0
-	explicitWeight := false
-	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-		wStr := strings.ReplaceAll(strings.TrimSpace(parts[2]), ",", ".")
-		w, parseErr := strconv.ParseFloat(wStr, 64)
-		if parseErr != nil || w < domain.MinWeight || w > domain.MaxWeight {
-			return "", 0, 0, "", "", false, false, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
-		}
-		weight = domain.NormalizeWeight(w)
-		explicitWeight = true
-	}
-
-	if len(parts) == 4 {
-		rest := parts[3]
-		if lastColon := strings.LastIndex(rest, ":"); lastColon >= 0 {
-			prefix := strings.TrimSpace(rest[:lastColon])
-			tail := rest[lastColon+1:]
-			if flagVal, ok := parseDraftFlag(tail, prefix == ""); ok {
-				comment = prefix
-				draft = flagVal
-			} else {
-				comment = strings.TrimSpace(rest)
-			}
-		} else {
-			comment = strings.TrimSpace(rest)
-		}
-	}
-
-	category, comment = extractCommentCategory(comment)
-	if !explicitWeight && category != domain.GradeCatNone {
-		if defW := weightForCategory(category); defW > 0 {
-			weight = defW
-		}
-	}
-
-	return subject, value, weight, category, comment, draft, false, nil
-}
-
-func parseLogStudy(spec string) (subject string, minutes int, notes string, err error) {
-	parts := strings.SplitN(spec, ":", 3)
-	if len(parts) < 2 {
-		return "", 0, "", fmt.Errorf("expected format \"Subject:Minutes[:Notes]\"")
-	}
-	subject = strings.TrimSpace(parts[0])
-	if subject == "" {
-		return "", 0, "", fmt.Errorf("subject name cannot be empty")
-	}
-	minutes, err = strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err != nil || minutes < 1 || minutes > 600 {
-		return "", 0, "", fmt.Errorf("minutes must be an integer from 1 to 600")
-	}
-	if len(parts) == 3 {
-		notes = strings.TrimSpace(parts[2])
-	}
-	return subject, minutes, notes, nil
-}
-
-func parseLogAttendance(spec string) (subject, kind string, lessons int, reason string, err error) {
-	parts := strings.SplitN(spec, ":", 4)
-	if len(parts) < 2 {
-		return "", "", 0, "", fmt.Errorf("expected format \"Subject:Kind[:Lessons[:Reason]]\" (kind: absent/excused/sick/late)")
-	}
-	subject = strings.TrimSpace(parts[0])
-	if subject == "" {
-		return "", "", 0, "", fmt.Errorf("subject name cannot be empty")
-	}
-	var ok bool
-	kind, ok = domain.ParseAttendanceKind(parts[1])
-	if !ok {
-		return "", "", 0, "", fmt.Errorf("unknown attendance kind %q (use absent, excused, sick, or late)", strings.TrimSpace(parts[1]))
-	}
-	lessons = 1
-	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-		n, parseErr := strconv.Atoi(strings.TrimSpace(parts[2]))
-		if parseErr != nil || n < 1 || n > 10 {
-			return "", "", 0, "", fmt.Errorf("lessons must be an integer from 1 to 10")
-		}
-		lessons = n
-	}
-	if len(parts) == 4 {
-		reason = strings.TrimSpace(parts[3])
-	}
-	return subject, kind, lessons, reason, nil
 }
 
 func generateCompletion(shell string) (string, error) {
@@ -1003,7 +910,7 @@ _ediary_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="-file -lang -year -period -freeze-period -export -import-csv -import-ics -skip-duplicates -include-drafts -no-notify -quick-grade -add-hw -add-exam -log-study -log-attendance -backup -restore -summary -format -completion -version"
+    opts="-file -lang -year -period -freeze-period -export -import-csv -import-ics -skip-duplicates -include-drafts -no-notify -quick-grade -add-hw -add-exam -log-study -log-attendance -backup -restore -summary -format -bot -bot-pair -bot-unpair -bot-service -completion -version"
 
     case "${prev}" in
         -lang)
@@ -1012,6 +919,10 @@ _ediary_completions() {
             ;;
         -format)
             COMPREPLY=( $(compgen -W "text json" -- "${cur}") )
+            return 0
+            ;;
+        -bot-service)
+            COMPREPLY=( $(compgen -W "launchd systemd" -- "${cur}") )
             return 0
             ;;
         -completion)
@@ -1059,6 +970,10 @@ _ediary() {
         '-restore[restore diary from backup snapshot]:file:_files' \
         '-summary[print academic summary to stdout and exit]' \
         '-format[output format for -summary]:format:(text json)' \
+        '-bot[run local Telegram bot daemon in foreground (SQLite only)]' \
+        '-bot-pair[with -bot, force generating a new one-time /pair code]' \
+        '-bot-unpair[clear paired Telegram accounts in SQLite DB and exit]' \
+        '-bot-service[print autostart service config]:target:(launchd systemd)' \
         '-completion[generate shell completion script]:shell:(bash zsh fish)' \
         '-version[print application version and exit]'
 }
@@ -1087,6 +1002,10 @@ complete -c ediary -o backup -d 'Create a timestamped backup and exit'
 complete -c ediary -o restore -r -d 'Restore diary from backup snapshot'
 complete -c ediary -o summary -d 'Print academic summary to stdout and exit'
 complete -c ediary -o format -xa 'text json' -d 'Output format for -summary'
+complete -c ediary -o bot -d 'Run local Telegram bot daemon in foreground (SQLite only)'
+complete -c ediary -o bot-pair -d 'Force generating a new /pair code when starting -bot'
+complete -c ediary -o bot-unpair -d 'Clear paired Telegram accounts in SQLite DB and exit'
+complete -c ediary -o bot-service -xa 'launchd systemd' -d 'Print launchd or systemd service config'
 complete -c ediary -o completion -xa 'bash zsh fish' -d 'Generate shell completion script'
 complete -c ediary -o version -d 'Print application version and exit'
 `, nil
