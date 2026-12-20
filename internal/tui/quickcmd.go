@@ -253,7 +253,9 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			badges.WriteString(" [!]")
 		}
 		if recurrence != domain.RecurrenceNone {
-			badges.WriteString(" [" + m.tr.RecurrenceShort(recurrence) + "]")
+			badges.WriteString(" [")
+			badges.WriteString(m.tr.RecurrenceShort(recurrence))
+			badges.WriteByte(']')
 		}
 		return parsedQuickCmd{
 			kind:       quickCmdHW,

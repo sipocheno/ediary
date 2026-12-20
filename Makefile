@@ -5,7 +5,7 @@ DIST_DIR          := dist
 LDFLAGS           := -s -w
 VERSION           := $(shell awk -F'"' '/^const Version = / {print $$2}' internal/tui/app.go)
 CONTEXT_PREFIX    := ediary_part
-CONTEXT_MAX_LINES ?= 2200
+CONTEXT_PARTS     ?= 6
 
 PLATFORMS := \
 	linux/amd64 \
@@ -146,7 +146,7 @@ release-check: check ## Verify clean git tree and binary version before tagging 
 	fi; \
 	echo "Release v$(VERSION) ready to tag: git tag -a v$(VERSION) -m 'ediary v$(VERSION)'"
 
-context: ## Bundle source files into balanced chunks (override CONTEXT_MAX_LINES=2200)
+context: ## Bundle source files into <= CONTEXT_PARTS balanced chunks (default: 6)
 	@set -e; \
 	rm -f $(CONTEXT_PREFIX)*.txt ediary_codebase.txt; \
 	tmp=$$(mktemp); \
@@ -157,13 +157,26 @@ context: ## Bundle source files into balanced chunks (override CONTEXT_MAX_LINES
 	for dir in .github cmd internal; do \
 		[ -d "$$dir" ] && find "$$dir" -type f \( -name '*.go' -o -name '*.yml' -o -name '*.yaml' \); \
 	done | LC_ALL=C sort >> "$$tmp"; \
-	part=1; lines=0; files=0; total_files=0; total_lines=0; \
+	max_parts=$(CONTEXT_PARTS); \
+	if [ "$$max_parts" -lt 1 ]; then max_parts=1; fi; \
+	total_lines=0; total_files=0; \
+	while IFS= read -r f; do \
+		[ -n "$$f" ] || continue; \
+		raw_lines=$$(wc -l < "$$f" | tr -d ' '); \
+		total_lines=$$((total_lines + raw_lines + 3)); \
+		total_files=$$((total_files + 1)); \
+	done < "$$tmp"; \
+	part=1; lines=0; files=0; remaining=$$total_lines; \
 	out=$$(printf '%s%02d.txt' "$(CONTEXT_PREFIX)" "$$part"); \
 	: > "$$out"; \
 	while IFS= read -r f; do \
 		[ -n "$$f" ] || continue; \
-		flines=$$(wc -l < "$$f" | tr -d ' '); \
-		if [ "$$files" -gt 0 ] && [ "$$((lines + flines + 3))" -gt "$(CONTEXT_MAX_LINES)" ]; then \
+		raw_lines=$$(wc -l < "$$f" | tr -d ' '); \
+		flines=$$((raw_lines + 3)); \
+		rem_parts=$$((max_parts - part + 1)); \
+		pool=$$((lines + remaining)); \
+		if [ "$$files" -gt 0 ] && [ "$$part" -lt "$$max_parts" ] && \
+		   [ "$$(( (2 * lines + flines) * rem_parts ))" -gt "$$(( 2 * pool ))" ]; then \
 			printf "  %-18s %2d files, %5d lines\n" "$$out" "$$files" "$$lines"; \
 			part=$$((part + 1)); \
 			lines=0; files=0; \
@@ -173,10 +186,9 @@ context: ## Bundle source files into balanced chunks (override CONTEXT_MAX_LINES
 		printf '===== FILE: %s =====\n' "$$f" >> "$$out"; \
 		cat "$$f" >> "$$out"; \
 		printf '\n\n' >> "$$out"; \
-		lines=$$((lines + flines + 3)); \
+		lines=$$((lines + flines)); \
+		remaining=$$((remaining - flines)); \
 		files=$$((files + 1)); \
-		total_files=$$((total_files + 1)); \
-		total_lines=$$((total_lines + flines + 3)); \
 	done < "$$tmp"; \
 	if [ "$$files" -gt 0 ]; then \
 		printf "  %-18s %2d files, %5d lines\n" "$$out" "$$files" "$$lines"; \
@@ -184,7 +196,8 @@ context: ## Bundle source files into balanced chunks (override CONTEXT_MAX_LINES
 		rm -f "$$out"; \
 		part=$$((part - 1)); \
 	fi; \
-	printf "Total: %d parts, %d files, %d lines (limit: %d lines/part)\n" "$$part" "$$total_files" "$$total_lines" "$(CONTEXT_MAX_LINES)"
+	printf "Total: %d/%d parts, %d files, %d lines\n" "$$part" "$$max_parts" "$$total_files" "$$total_lines"
+
 
 clean: ## Remove build artifacts, coverage, and context bundles
 	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out $(APP) $(CONTEXT_PREFIX)*.txt ediary_codebase.txt
