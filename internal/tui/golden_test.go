@@ -113,9 +113,11 @@ func assertGoldenOrUpdate(t *testing.T, name, actual string) {
 	if err != nil {
 		t.Fatalf("missing/unreadable golden snapshot %s (run `go test ./internal/tui -update` to generate): %v", goldenPath, err)
 	}
-	if string(wantBytes) != actual {
+	want := strings.ReplaceAll(string(wantBytes), "\r\n", "\n")
+	got := strings.ReplaceAll(actual, "\r\n", "\n")
+	if want != got {
 		t.Fatalf("golden mismatch for %s (run `go test ./internal/tui -update` to refresh):\n--- WANT ---\n%s\n--- GOT ---\n%s",
-			name, string(wantBytes), actual)
+			name, want, got)
 	}
 }
 

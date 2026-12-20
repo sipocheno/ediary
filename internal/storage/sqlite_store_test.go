@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +134,14 @@ func TestSQLiteRoundTripIncrementalSaveDeleteAndReadOnlyWAL(t *testing.T) {
 
 func TestSQLiteSpecialPathCharsBackupIsolationAndBusyClassification(t *testing.T) {
 	dir := t.TempDir()
-	specialPath := filepath.Join(dir, "my #1 diary? 2026.db")
+	dbName := "my #1 diary? %20 2026.db"
+	if runtime.GOOS == "windows" {
+		// '?' is illegal in Windows NTFS filenames; still test URI-sensitive '#', '%', and spaces on disk.
+		dbName = "my #1 diary %20 2026.db"
+	}
+	specialPath := filepath.Join(dir, dbName)
+	prefix := strings.TrimSuffix(dbName, ".db") + "_"
+
 	st, err := OpenSQLite(specialPath, "en")
 	if err != nil {
 		t.Fatalf("OpenSQLite with special path failed: %v", err)
@@ -168,7 +176,7 @@ func TestSQLiteSpecialPathCharsBackupIsolationAndBusyClassification(t *testing.T
 	_ = st2.Close()
 
 	bks1, err := ListBackups(specialPath)
-	if err != nil || len(bks1) != 1 || !strings.HasPrefix(bks1[0].Name, "my #1 diary? 2026_") {
+	if err != nil || len(bks1) != 1 || !strings.HasPrefix(bks1[0].Name, prefix) {
 		t.Fatalf("ListBackups failed prefix isolation for specialPath: %+v err=%v", bks1, err)
 	}
 	bks2, err := ListBackups(otherPath)
@@ -184,6 +192,12 @@ func TestSQLiteSpecialPathCharsBackupIsolationAndBusyClassification(t *testing.T
 	_ = ro.Close()
 	if err != nil || loaded.Owner != "SpecialPathUser" {
 		t.Fatalf("read-only reload on special path failed: owner=%q err=%v", loaded.Owner, err)
+	}
+
+	// Verify URI percent-encoding for '#', '?', and '%' on all platforms (including Windows).
+	uri := sqliteFileURI(filepath.Join(dir, "a#b?c%20.db"), nil)
+	if !strings.Contains(uri, "%23") || !strings.Contains(uri, "%3F") || !strings.Contains(uri, "%2520") {
+		t.Fatalf("sqliteFileURI failed to percent-encode special path chars: %q", uri)
 	}
 
 	// SQLITE_BUSY must NOT be classified as ErrDatabaseCorrupted.
