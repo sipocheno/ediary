@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 
@@ -78,7 +79,7 @@ func TestSQLiteRoundTripIncrementalSaveDeleteAndReadOnlyWAL(t *testing.T) {
 		t.Fatalf("close DB: %v", err)
 	}
 
-	// Verify OpenReadOnly succeeds on a live WAL-mode database and reflects deletes + per-year notes.
+	// Verify OpenReadOnly succeeds on a live WAL-mode database and reflects deletes + per-year notes + snapshot scale.
 	ro, err := OpenReadOnly(dbPath)
 	if err != nil {
 		t.Fatalf("OpenReadOnly on WAL-mode DB failed: %v", err)
@@ -115,14 +116,129 @@ func TestSQLiteRoundTripIncrementalSaveDeleteAndReadOnlyWAL(t *testing.T) {
 	if !ok || hw.Recurrence != domain.RecurrenceWeekly || len(hw.Subtasks) != 2 || !hw.Subtasks[1].Done {
 		t.Fatalf("homework subtasks/recurrence round-trip mismatch: %+v", hw)
 	}
-	if _, ok := loaded.GetPeriodSnapshotForYear(curYear, 2); !ok {
-		t.Fatalf("period snapshot round-trip failed")
+	snap, ok := loaded.GetPeriodSnapshotForYear(curYear, 2)
+	if !ok || snap.GradingScale != domain.Scale10 || snap.Thresholds[2] != 8.50 {
+		t.Fatalf("period snapshot scale/thresholds round-trip failed: ok=%v snap=%+v", ok, snap)
 	}
 	if len(loaded.Years) < 3 {
 		t.Fatalf("expected >=3 academic years after reload, got %v", loaded.Years)
 	}
 	if err := ro.Save(loaded); err == nil {
 		t.Fatalf("expected Save on read-only store to fail")
+	}
+	if _, err := ro.Backup(); err == nil {
+		t.Fatalf("expected Backup on read-only store to fail")
+	}
+}
+
+func TestSQLiteSpecialPathCharsBackupIsolationAndBusyClassification(t *testing.T) {
+	dir := t.TempDir()
+	specialPath := filepath.Join(dir, "my #1 diary? 2026.db")
+	st, err := OpenSQLite(specialPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite with special path failed: %v", err)
+	}
+	d, err := st.Load()
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("Load special path failed: %v", err)
+	}
+	d.Owner = "SpecialPathUser"
+	if err := st.Save(d); err != nil {
+		_ = st.Close()
+		t.Fatalf("Save special path failed: %v", err)
+	}
+	if _, err := st.Backup(); err != nil {
+		_ = st.Close()
+		t.Fatalf("Backup special path failed: %v", err)
+	}
+	_ = st.Close()
+
+	// Create a second DB in the same directory and back it up; ListBackups must isolate prefixes.
+	otherPath := filepath.Join(dir, "other.db")
+	st2, err := OpenSQLite(otherPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite other DB failed: %v", err)
+	}
+	_, _ = st2.Load()
+	if _, err := st2.Backup(); err != nil {
+		_ = st2.Close()
+		t.Fatalf("Backup other DB failed: %v", err)
+	}
+	_ = st2.Close()
+
+	bks1, err := ListBackups(specialPath)
+	if err != nil || len(bks1) != 1 || !strings.HasPrefix(bks1[0].Name, "my #1 diary? 2026_") {
+		t.Fatalf("ListBackups failed prefix isolation for specialPath: %+v err=%v", bks1, err)
+	}
+	bks2, err := ListBackups(otherPath)
+	if err != nil || len(bks2) != 1 || !strings.HasPrefix(bks2[0].Name, "other_") {
+		t.Fatalf("ListBackups failed prefix isolation for otherPath: %+v err=%v", bks2, err)
+	}
+
+	ro, err := OpenReadOnly(specialPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly on special path failed: %v", err)
+	}
+	loaded, err := ro.Load()
+	_ = ro.Close()
+	if err != nil || loaded.Owner != "SpecialPathUser" {
+		t.Fatalf("read-only reload on special path failed: owner=%q err=%v", loaded.Owner, err)
+	}
+
+	// SQLITE_BUSY must NOT be classified as ErrDatabaseCorrupted.
+	busyErr := classifySQLiteErr(errors.New("database is locked (5) (SQLITE_BUSY)"))
+	if errors.Is(busyErr, ErrDatabaseCorrupted) {
+		t.Fatalf("SQLITE_BUSY must never be misclassified as ErrDatabaseCorrupted: %v", busyErr)
+	}
+}
+
+func TestJSONStoreRoundTripReadOnlyAndCorruptPayloads(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "diary.json")
+
+	st := NewJSONStore(jsonPath, "en")
+	d, err := st.Load()
+	if err != nil {
+		t.Fatalf("JSONStore initial Load failed: %v", err)
+	}
+	d.Owner = "JSONOwner"
+	if err := st.Save(d); err != nil {
+		t.Fatalf("JSONStore Save failed: %v", err)
+	}
+	if _, err := st.Backup(); err != nil {
+		t.Fatalf("JSONStore Backup failed: %v", err)
+	}
+
+	ro, err := OpenReadOnly(jsonPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly JSON failed: %v", err)
+	}
+	loaded, err := ro.Load()
+	if err != nil || loaded.Owner != "JSONOwner" {
+		t.Fatalf("JSON read-only load failed: err=%v", err)
+	}
+	if err := ro.Save(loaded); err == nil {
+		t.Fatalf("expected Save on read-only JSONStore to fail")
+	}
+	if _, err := ro.Backup(); err == nil {
+		t.Fatalf("expected Backup on read-only JSONStore to fail")
+	}
+
+	// Malformed / null / empty wrapper payloads must return ErrDatabaseCorrupted.
+	for name, raw := range map[string]string{
+		"null_diary":  `{"diary": null}`,
+		"empty_diary": `{"diary": {}}`,
+		"empty_obj":   `{}`,
+		"bad_syntax":  `{"owner":`,
+	} {
+		p := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(p, []byte(raw), 0644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if _, err := ImportJSON(p); !errors.Is(err, ErrDatabaseCorrupted) {
+			t.Fatalf("expected ErrDatabaseCorrupted for %s (%s), got %v", name, raw, err)
+		}
 	}
 }
 
@@ -146,38 +262,46 @@ func TestReadOnlyBackupValidationDoesNotMutateEmptyFile(t *testing.T) {
 	}
 }
 
-func TestSQLiteCorruptedAndUnsupportedSchemaErrors(t *testing.T) {
+func TestSQLiteCorruptedQuarantineCollisionAndUnsupportedSchemaErrors(t *testing.T) {
 	dir := t.TempDir()
 
 	corruptPath := filepath.Join(dir, "corrupt.db")
+	journalPath := corruptPath + "-journal"
 	if err := os.WriteFile(corruptPath, []byte("not a valid sqlite database header!!!"), 0644); err != nil {
 		t.Fatalf("write corrupt file: %v", err)
 	}
+	_ = os.WriteFile(journalPath, []byte("stale"), 0644)
 	if _, err := OpenSQLite(corruptPath, "en"); !errors.Is(err, ErrDatabaseCorrupted) {
 		t.Fatalf("expected ErrDatabaseCorrupted, got %v", err)
 	}
 
-	quarantined, err := QuarantineCorrupted(corruptPath)
-	if err != nil || !FileExists(quarantined) || FileExists(corruptPath) {
-		t.Fatalf("QuarantineCorrupted failed: path=%q err=%v", quarantined, err)
+	q1, err := QuarantineCorrupted(corruptPath)
+	if err != nil || !FileExists(q1) || FileExists(corruptPath) || FileExists(journalPath) {
+		t.Fatalf("first QuarantineCorrupted failed: path=%q err=%v", q1, err)
+	}
+	// Second quarantine in the same second must not overwrite q1.
+	_ = os.WriteFile(corruptPath, []byte("second corrupt"), 0644)
+	q2, err := QuarantineCorrupted(corruptPath)
+	if err != nil || q2 == q1 || !FileExists(q1) || !FileExists(q2) {
+		t.Fatalf("second QuarantineCorrupted collided with first: q1=%q q2=%q err=%v", q1, q2, err)
 	}
 
-	oldPath := filepath.Join(dir, "old_v5.db")
+	oldPath := filepath.Join(dir, "old_v6.db")
 	rawDB, err := sql.Open("sqlite", oldPath)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
 	}
-	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 5;`); err != nil {
+	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 6;`); err != nil {
 		t.Fatalf("stamp old schema: %v", err)
 	}
 	_ = rawDB.Close()
 
 	if _, err := OpenSQLite(oldPath, "en"); !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for user_version=5, got %v", err)
+		t.Fatalf("expected ErrUnsupportedSchema for user_version=6, got %v", err)
 	}
 }
 
-func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
+func TestCSVPortalDetectionDeduplicationDraftsAndFlexibleFormats(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := domain.NewEmptyDiary("Alex", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
@@ -186,12 +310,18 @@ func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
 		Category: domain.GradeCatTest, Comment: "Контрольная",
 		Date: time.Date(2026, 12, 10, 0, 0, 0, 0, time.Local),
 	}, now)
+	// Existing draft grade must NOT mask importing an official grade with the same date/subject/value.
+	d.AddGrade(domain.GradeInput{
+		Subject: "Физика", Value: 4, Weight: 1.5, Period: 2,
+		Category: domain.GradeCatQuiz, Comment: "Механика", Draft: true,
+		Date: time.Date(2026, 12, 11, 0, 0, 0, 0, time.Local),
+	}, now)
 
 	meshCSV := filepath.Join(dir, "mesh.csv")
 	content := "\xEF\xBB\xBFДата;Период;Предмет;Оценка;Вес;Форма контроля;Комментарий к оценке\n" +
-		"10.12.2026;II четверть;Математика;5;2,0;Контрольная;Контрольная\n" +
-		"11.12.2026;2;Физика;4;1,5;Самостоятельная;Механика\n" +
-		"11.12.2026;2;Физика;4;1,5;Самостоятельная;Механика\n" +
+		"10.12.2026 14:30;II четверть;Математика;5;2,0;Контрольная;Контрольная\n" +
+		"11.12.2026;2nd quarter;Физика;4;1,5;Самостоятельная;Механика\n" +
+		"11.12.2026;2-е полугодие;Физика;4;1,5;Самостоятельная;Механика\n" +
 		"12.12.2026;2;Физика;!;;;Забыл тетрадь\n"
 	if err := os.WriteFile(meshCSV, []byte(content), 0644); err != nil {
 		t.Fatalf("write mesh CSV: %v", err)
@@ -205,7 +335,7 @@ func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
 		t.Fatalf("expected PortalMesh, got %q", preview.PortalProfile)
 	}
 	if preview.DuplicateCount != 1 {
-		t.Fatalf("expected 1 duplicate (count-based), got %d", preview.DuplicateCount)
+		t.Fatalf("expected 1 duplicate (draft must not shadow official), got %d", preview.DuplicateCount)
 	}
 	if len(preview.EffectiveGrades()) != 2 || len(preview.EffectiveRemarks()) != 1 {
 		t.Fatalf("expected 2 unique grades + 1 remark, got %d / %d",
@@ -216,7 +346,7 @@ func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
 	ycGPA.ApplyGradingScale(domain.ScaleGPA4)
 	dGPA := domain.NewEmptyDiary("Alex", domain.DefaultSettings(now), ycGPA, now)
 	sheetsTSV := filepath.Join(dir, "sheets.csv")
-	tsvContent := "Date\tPeriod\tCourse\tScore\tWeight\tNotes\n2026-12-15\t2\tCS\tA\t2\tFinal\n"
+	tsvContent := "Date\tPeriod\tCourse\tScore\tWeight\tNotes\n2026-12-15 09:00\t2nd\tCS\tA\t2\tFinal\n"
 	if err := os.WriteFile(sheetsTSV, []byte(tsvContent), 0644); err != nil {
 		t.Fatalf("write TSV: %v", err)
 	}
@@ -229,31 +359,78 @@ func TestCSVPortalDetectionDeduplicationAndScales(t *testing.T) {
 	}
 }
 
-func TestExportsHTMLSVGBellsICSAndZIPBundle(t *testing.T) {
+func TestExportsHTMLSVGMDDraftsICSFoldingRRULEAndZIPBundle(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
 	d := domain.NewDemoDiary("en", now)
 	d.UpsertBellSlot(1, "08:30", "09:20", now)
+	d.AddStudySession(domain.StudySessionInput{Subject: "", Minutes: 25, Notes: "General reading", CompletedAt: now}, now)
+	d.AddGrade(domain.GradeInput{
+		Subject: "Very Long Academic Subject Name Exceeding Twenty Characters",
+		Value:   5, Weight: 1.0, Period: 2, Comment: "Long subject test", Date: now,
+	}, now)
+	d.AddHomework(domain.HomeworkInput{
+		Subject:    "Mathematics",
+		Task:       "Очень длинное описание домашнего задания по тригонометрии и алгебре для проверки корректного сворачивания строк RFC 5545",
+		DueDate:    "2026-12-23",
+		Recurrence: domain.RecurrenceBiweekly,
+	}, now)
 	tr := i18n.Get("en")
 
+	// 1. ICS: bell end time, RRULE on recurring HW, and RFC 5545 <=75-octet UTF-8-safe folding.
 	icsPath := filepath.Join(dir, "schedule.ics")
 	if _, err := Export(d, ExportOptions{Filename: icsPath, Now: now}, tr); err != nil {
 		t.Fatalf("export ICS failed: %v", err)
 	}
 	icsRaw, _ := os.ReadFile(icsPath)
-	if !strings.Contains(string(icsRaw), "T092000") {
-		t.Fatalf("expected ICS DTEND 09:20 from BellSchedule, got:\n%s", string(icsRaw))
+	icsStr := string(icsRaw)
+	if !strings.Contains(icsStr, "T092000") {
+		t.Fatalf("expected ICS DTEND 09:20 from BellSchedule")
+	}
+	if !strings.Contains(icsStr, "RRULE:FREQ=WEEKLY;INTERVAL=2\r\n") {
+		t.Fatalf("expected RRULE for recurring biweekly homework in ICS")
+	}
+	for _, line := range strings.Split(icsStr, "\r\n") {
+		if len(line) > 75 {
+			t.Fatalf("ICS line exceeded 75 octets (%d bytes): %q", len(line), line)
+		}
+		if !utf8.ValidString(line) {
+			t.Fatalf("ICS line folding broke UTF-8 encoding: %q", line)
+		}
 	}
 
+	// 2. Markdown: excludes drafts when IncludeDrafts=false and localizes general study session.
+	mdPath := filepath.Join(dir, "report.md")
+	if _, err := Export(d, ExportOptions{Filename: mdPath, IncludeDrafts: false, Now: now}, tr); err != nil {
+		t.Fatalf("export MD failed: %v", err)
+	}
+	mdRaw, _ := os.ReadFile(mdPath)
+	mdStr := string(mdRaw)
+	if strings.Contains(mdStr, "Forecast exam") {
+		t.Fatalf("Markdown grades table must exclude draft grades when IncludeDrafts=false")
+	}
+	if !strings.Contains(mdStr, tr.Focus.GeneralSubj) {
+		t.Fatalf("Markdown focus summary must format empty-subject sessions as %q", tr.Focus.GeneralSubj)
+	}
+
+	// 3. HTML: SVG present, long subject truncated with title tooltip, attendance card includes late count.
 	htmlPath := filepath.Join(dir, "report.html")
 	if _, err := Export(d, ExportOptions{Filename: htmlPath, Now: now}, tr); err != nil {
 		t.Fatalf("export HTML failed: %v", err)
 	}
 	htmlRaw, _ := os.ReadFile(htmlPath)
-	if !strings.Contains(string(htmlRaw), "<svg") || !strings.Contains(string(htmlRaw), d.ActiveYear()) {
+	htmlStr := string(htmlRaw)
+	if !strings.Contains(htmlStr, "<svg") || !strings.Contains(htmlStr, d.ActiveYear()) {
 		t.Fatalf("HTML report missing SVG or active academic year")
 	}
+	if !strings.Contains(htmlStr, "<title>Very Long Academic Subject Name Exceeding Twenty Characters</title>") {
+		t.Fatalf("HTML SVG missing full subject tooltip")
+	}
+	if !strings.Contains(htmlStr, "L:1") {
+		t.Fatalf("HTML attendance card should reflect late count (L:1)")
+	}
 
+	// 4. ZIP bundle contains all 5 files.
 	zipPath := filepath.Join(dir, "bundle.zip")
 	if _, err := Export(d, ExportOptions{Filename: zipPath, Now: now}, tr); err != nil {
 		t.Fatalf("export ZIP failed: %v", err)

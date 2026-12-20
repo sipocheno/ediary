@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
@@ -46,33 +47,33 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 		if err != nil {
 			return "", err
 		}
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".md":
 		data := buildMarkdownBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".html", ".htm":
 		data := buildHTMLBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".csv":
 		data, err := buildCSVBytes(d, opts.Period, tr)
 		if err != nil {
 			return "", err
 		}
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".ics":
 		data := buildICSBytes(d, now, tr)
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".zip":
 		data, err := buildZIPBundleBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
 		if err != nil {
 			return "", err
 		}
-		return filename, writeFileAtomic(filename, data)
+		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	default:
 		return "", fmt.Errorf("unsupported export format %q (available: .json, .md, .html, .csv, .ics, .zip)", ext)
@@ -129,7 +130,7 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 }
 
 func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
-	yc := d.ActiveYearConfig()
+	yc := d.EffectiveYearConfig(period)
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
 		AcademicYear:  d.ActiveYear(),
@@ -161,7 +162,7 @@ func escapeMDCell(s string) string {
 
 func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
 	var b strings.Builder
-	yc := d.ActiveYearConfig()
+	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 	pMode := yc.PeriodMode
@@ -283,7 +284,14 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	fmt.Fprintf(&b, tr.Report.FormulaRound, yc.Thresholds[0], yc.Thresholds[1], yc.Thresholds[2], tr.GradingScaleLabel(scale))
 	b.WriteString(tr.Report.FormulaNeeded)
 
-	numericGrades := d.FilterGrades(period, "", domain.SortByDateDesc)
+	allGrades := d.FilterGrades(period, "", domain.SortByDateDesc)
+	numericGrades := make([]domain.Grade, 0, len(allGrades))
+	for _, g := range allGrades {
+		if g.Draft && !includeDrafts {
+			continue
+		}
+		numericGrades = append(numericGrades, g)
+	}
 	if len(numericGrades) > 0 {
 		b.WriteString(tr.Report.GradesSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
@@ -376,7 +384,7 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 		fmt.Fprintf(&b, "| %s | %s |\n", tr.Cols.Subject, tr.Cols.Minutes)
 		b.WriteString("|---|---:|\n")
 		for _, st := range study.BySubject {
-			fmt.Fprintf(&b, "| %s | %s |\n", escapeMDCell(st.Subject), tr.FormatDuration(st.Minutes))
+			fmt.Fprintf(&b, "| %s | %s |\n", escapeMDCell(tr.FormatStudySubject(st.Subject)), tr.FormatDuration(st.Minutes))
 		}
 
 		if len(study.ByTarget) > 0 {
@@ -388,7 +396,7 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 				if lt.TargetKind == domain.TargetKindExam {
 					tag = tr.Dash.QueueTagExam
 				}
-				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tag, escapeMDCell(lt.Subject), escapeMDCell(lt.TargetTitle), tr.FormatDuration(lt.Minutes))
+				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tag, escapeMDCell(tr.FormatStudySubject(lt.Subject)), escapeMDCell(lt.TargetTitle), tr.FormatDuration(lt.Minutes))
 			}
 		}
 	}
@@ -396,9 +404,13 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	return []byte(b.String())
 }
 
-func formatMDPeriodCell(c domain.PeriodCell, scale string) string {
+func formatMDPeriodCell(c domain.PeriodCell, fallbackScale string) string {
 	if !c.HasData && !c.Frozen {
 		return "—"
+	}
+	scale := c.GradingScale
+	if scale == "" {
+		scale = fallbackScale
 	}
 	mark := domain.FormatGradeValue(c.PeriodGrade, scale)
 	avg := domain.FormatAverage(c.Average, scale)
@@ -426,7 +438,7 @@ func buildCSVBytes(d *domain.Diary, period int, tr i18n.Catalog) ([]byte, error)
 	if err := w.Write([]string{tr.Cols.Date, tr.Cols.Period, tr.Cols.Subject, tr.Cols.Grade, tr.Cols.Weight, tr.Cols.Comment, tr.Cols.Draft, tr.Grades.ColCategory}); err != nil {
 		return nil, err
 	}
-	scale := d.ActiveYearConfig().GradingScale
+	scale := d.EffectiveYearConfig(period).GradingScale
 	for _, entry := range d.FilterGradesAndRemarks(period, "", domain.SortByDateDesc) {
 		var row []string
 		if entry.IsRemark {
@@ -486,9 +498,40 @@ func escapeICS(s string) string {
 	return replacer.Replace(strings.TrimSpace(s))
 }
 
+// writeICSLine writes an iCalendar content line folded to <= 75 UTF-8 octets per RFC 5545 §3.1.
 func writeICSLine(b *strings.Builder, line string) {
-	b.WriteString(line)
+	const maxOctets = 75
+	if len(line) <= maxOctets {
+		b.WriteString(line)
+		b.WriteString("\r\n")
+		return
+	}
+	limit := maxOctets
+	curLen := 0
+	for _, r := range line {
+		rLen := utf8.RuneLen(r)
+		if curLen > 0 && curLen+rLen > limit {
+			b.WriteString("\r\n ")
+			curLen = 0
+			limit = maxOctets - 1
+		}
+		b.WriteRune(r)
+		curLen += rLen
+	}
 	b.WriteString("\r\n")
+}
+
+func hwRecurrenceRRULE(rec string) string {
+	switch domain.NormalizeRecurrence(rec) {
+	case domain.RecurrenceWeekly:
+		return "RRULE:FREQ=WEEKLY"
+	case domain.RecurrenceBiweekly:
+		return "RRULE:FREQ=WEEKLY;INTERVAL=2"
+	case domain.RecurrenceWeekdays:
+		return "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+	default:
+		return ""
+	}
 }
 
 func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
@@ -591,6 +634,9 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 		writeICSLine(&b, fmt.Sprintf("DTSTAMP:%s", dtStamp))
 		writeICSLine(&b, fmt.Sprintf("DTSTART;VALUE=DATE:%s", dueDate.Format("20060102")))
 		writeICSLine(&b, fmt.Sprintf("DTEND;VALUE=DATE:%s", dueDate.AddDate(0, 0, 1).Format("20060102")))
+		if rr := hwRecurrenceRRULE(h.Recurrence); rr != "" {
+			writeICSLine(&b, rr)
+		}
 		writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
 		writeICSLine(&b, "BEGIN:VALARM")
 		writeICSLine(&b, "ACTION:DISPLAY")
@@ -609,7 +655,7 @@ func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDra
 	if now.IsZero() {
 		now = time.Now()
 	}
-	yc := d.ActiveYearConfig()
+	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	var b strings.Builder
 	dash := d.Dashboard(period, now, includeDrafts)

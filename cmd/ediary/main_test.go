@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/storage"
+	"ediary/internal/tui"
 )
 
 func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
@@ -61,30 +63,133 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 		t.Fatalf("-year flag mutated stored ActiveYear: got %q want 2026/2027", loaded.ActiveYear())
 	}
 
-	// 4. Read-only -summary with -year 2025/2026 renders History from 2025/2026 cleanly.
-	out.Reset()
+	// 4. Invalid -period must return non-zero exit code in both read-only and write modes.
 	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-summary"}); code != 0 {
-		t.Fatalf("-summary failed: %s", errBuf.String())
+	if code := app.run([]string{"-file", dbPath, "-period", "9", "-summary"}); code == 0 {
+		t.Fatalf("expected invalid -period 9 to fail in -summary")
 	}
-	if !strings.Contains(out.String(), "2025/2026") || !strings.Contains(out.String(), "History") {
-		t.Fatalf("unexpected -summary output for 2025/2026:\n%s", out.String())
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-period", "9", "-quick-grade", "Math:5"}); code == 0 {
+		t.Fatalf("expected invalid -period 9 to fail in -quick-grade")
 	}
 
-	// 5. Export CSV + re-import with -skip-duplicates skips existing entries.
+	// 5. Combined flags (-export + -summary, and -quick-grade + -summary + -backup) all execute.
 	csvPath := filepath.Join(dir, "export.csv")
 	out.Reset()
 	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-export", csvPath}); code != 0 {
-		t.Fatalf("-export failed: %s", errBuf.String())
+	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-export", csvPath, "-summary"}); code != 0 {
+		t.Fatalf("combined -export -summary failed: %s", errBuf.String())
 	}
+	if !storage.FileExists(csvPath) || !strings.Contains(out.String(), "History") {
+		t.Fatalf("combined -export -summary missed output: %s", out.String())
+	}
+
 	out.Reset()
 	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-import-csv", csvPath, "-skip-duplicates"}); code != 0 {
+	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-import-csv", csvPath, "-skip-duplicates"}); code != 0 {
 		t.Fatalf("-import-csv failed: %s", errBuf.String())
 	}
 	if !strings.Contains(out.String(), "Imported 0") || !strings.Contains(out.String(), "duplicates") {
 		t.Fatalf("expected 0 imported and duplicates skipped, got: %s", out.String())
+	}
+}
+
+func TestCLIRestoreCorruptedAndMissingDatabase(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "diary.db")
+
+	var out, errBuf bytes.Buffer
+	app := newCLIApp(&out, &errBuf)
+	app.now = func() time.Time { return time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local) }
+
+	// Seed a DB with a known owner & grade, then back it up.
+	st, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	d := domain.NewEmptyDiary("BackupOwner", domain.DefaultSettings(app.now()), domain.DefaultYearConfig("2026/2027"), app.now())
+	d.AddGrade(domain.GradeInput{Subject: "Biology", Value: 5, Weight: 1, Period: 2, Date: app.now()}, app.now())
+	if err := st.Save(d); err != nil {
+		_ = st.Close()
+		t.Fatalf("Save: %v", err)
+	}
+	bkPath, err := st.Backup()
+	_ = st.Close()
+	if err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+
+	// 1. Corrupt the live DB and restore via CLI -restore.
+	if err := os.WriteFile(dbPath, []byte("CORRUPTED_HEADER_BYTES"), 0600); err != nil {
+		t.Fatalf("corrupt db: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-restore", bkPath}); code != 0 {
+		t.Fatalf("-restore on corrupted DB failed: %s", errBuf.String())
+	}
+
+	ro, err := storage.OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly after restore: %v", err)
+	}
+	restored, err := ro.Load()
+	_ = ro.Close()
+	if err != nil || restored.Owner != "BackupOwner" || len(restored.Grades) != 1 {
+		t.Fatalf("unexpected restored diary: owner=%q grades=%d err=%v", restored.Owner, len(restored.Grades), err)
+	}
+
+	// 2. Restore into a brand-new missing path must NOT create a spurious backup of demo data.
+	freshPath := filepath.Join(dir, "fresh.db")
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", freshPath, "-restore", bkPath}); code != 0 {
+		t.Fatalf("-restore to missing path failed: %s", errBuf.String())
+	}
+	bks, _ := storage.ListBackups(freshPath)
+	if len(bks) != 0 {
+		t.Fatalf("expected 0 safety backups when restoring into missing file, got %d", len(bks))
+	}
+}
+
+func TestCLISessionOverridesPassedCleanlyToInteractiveTUI(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "diary.db")
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+
+	st, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	d := domain.NewEmptyDiary("Alex", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
+	d.AddAcademicYear("2025/2026", false, now)
+	if err := st.Save(d); err != nil {
+		_ = st.Close()
+		t.Fatalf("Save: %v", err)
+	}
+	_ = st.Close()
+
+	var out, errBuf bytes.Buffer
+	app := newCLIApp(&out, &errBuf)
+	app.now = func() time.Time { return now }
+	launched := false
+	app.launchTUI = func(loaded *domain.Diary, store storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
+		launched = true
+		// Stored diary loaded from DB must still hold "2026/2027" & "en" prior to session opts.
+		if loaded.Settings.ActiveYear != "2026/2027" || loaded.Settings.Language != "en" {
+			t.Fatalf("expected untouched stored preferences before TUI opts, got year=%q lang=%q",
+				loaded.Settings.ActiveYear, loaded.Settings.Language)
+		}
+		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
+		model := tui.NewModel(loaded, store, allOpts...)
+		if !strings.Contains(model.View().Content, "2025/2026") || !strings.Contains(model.View().Content, "RU") {
+			t.Fatalf("expected session -year/-lang overrides active inside TUI view")
+		}
+		return nil
+	}
+
+	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-lang", "ru"}); code != 0 || !launched {
+		t.Fatalf("interactive CLI launch failed: code=%d launched=%v stderr=%s", code, launched, errBuf.String())
 	}
 }
 

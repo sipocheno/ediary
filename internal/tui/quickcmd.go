@@ -83,17 +83,18 @@ func (m Model) resolveSubjectCasing(raw string) string {
 }
 
 func parseRelativeDueToken(tok string, now time.Time) (string, bool) {
+	localNow := now.In(time.Local)
 	low := strings.ToLower(strings.TrimSpace(tok))
 	switch low {
 	case "today", "сегодня":
-		return now.Format("2006-01-02"), true
+		return localNow.Format("2006-01-02"), true
 	case "tomorrow", "tmrw", "завтра":
-		return now.AddDate(0, 0, 1).Format("2006-01-02"), true
+		return localNow.AddDate(0, 0, 1).Format("2006-01-02"), true
 	}
 	if strings.HasPrefix(low, "+") && (strings.HasSuffix(low, "d") || strings.HasSuffix(low, "д")) {
 		numStr := strings.TrimSuffix(strings.TrimSuffix(low[1:], "d"), "д")
 		if days, err := strconv.Atoi(numStr); err == nil && days >= 0 && days <= 365 {
-			return now.AddDate(0, 0, days).Format("2006-01-02"), true
+			return localNow.AddDate(0, 0, days).Format("2006-01-02"), true
 		}
 	}
 	if _, err := time.Parse("2006-01-02", low); err == nil {
@@ -157,24 +158,26 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 		var commentParts []string
 
 		for _, tok := range tokens[3:] {
-			low := strings.ToLower(tok)
-			if strings.HasPrefix(low, "x") || strings.HasPrefix(low, "×") {
-				wStr := strings.ReplaceAll(strings.TrimLeft(low, "x×"), ",", ".")
-				if w, errW := strconv.ParseFloat(wStr, 64); errW == nil && w >= domain.MinWeight && w <= domain.MaxWeight {
-					weight = domain.NormalizeWeight(w)
-					explicitWeight = true
+			if len(commentParts) == 0 {
+				low := strings.ToLower(tok)
+				if !explicitWeight && (strings.HasPrefix(low, "x") || strings.HasPrefix(low, "×")) {
+					wStr := strings.ReplaceAll(strings.TrimLeft(low, "x×"), ",", ".")
+					if w, errW := strconv.ParseFloat(wStr, 64); errW == nil && w >= domain.MinWeight && w <= domain.MaxWeight {
+						weight = domain.NormalizeWeight(w)
+						explicitWeight = true
+						continue
+					}
+				}
+				if category == domain.GradeCatNone && strings.HasPrefix(low, "@") && len(low) > 1 {
+					if cat := domain.NormalizeGradeCategory(low[1:]); cat != domain.GradeCatNone {
+						category = cat
+						continue
+					}
+				}
+				if !draft && (low == "draft" || low == "~" || low == "черновик") {
+					draft = true
 					continue
 				}
-			}
-			if strings.HasPrefix(low, "@") && len(low) > 1 {
-				if cat := domain.NormalizeGradeCategory(low[1:]); cat != domain.GradeCatNone {
-					category = cat
-					continue
-				}
-			}
-			if low == "draft" || low == "~" || low == "черновик" {
-				draft = true
-				continue
 			}
 			commentParts = append(commentParts, tok)
 		}
@@ -219,26 +222,30 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 		if subj == "" {
 			return parsedQuickCmd{}, m.tr.Palette.HintHW, false
 		}
-		dueDate := now.AddDate(0, 0, 1).Format("2006-01-02")
+		dueDate := now.In(time.Local).AddDate(0, 0, 1).Format("2006-01-02")
+		dueExplicit := false
 		priority := false
 		recurrence := domain.RecurrenceNone
 		var taskParts []string
 
 		for _, tok := range tokens[2:] {
-			if tok == "!" {
-				priority = true
-				continue
-			}
-			if strings.HasPrefix(tok, "@") && len(tok) > 1 {
-				if rec := domain.NormalizeRecurrence(tok[1:]); rec != domain.RecurrenceNone {
-					recurrence = rec
+			if len(taskParts) == 0 {
+				if !priority && tok == "!" {
+					priority = true
 					continue
 				}
-			}
-			if len(taskParts) == 0 {
-				if parsedDate, ok := parseRelativeDueToken(tok, now); ok {
-					dueDate = parsedDate
-					continue
+				if recurrence == domain.RecurrenceNone && strings.HasPrefix(tok, "@") && len(tok) > 1 {
+					if rec := domain.NormalizeRecurrence(tok[1:]); rec != domain.RecurrenceNone {
+						recurrence = rec
+						continue
+					}
+				}
+				if !dueExplicit {
+					if parsedDate, ok := parseRelativeDueToken(tok, now); ok {
+						dueDate = parsedDate
+						dueExplicit = true
+						continue
+					}
 				}
 			}
 			taskParts = append(taskParts, tok)
@@ -341,11 +348,16 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 		if subj == "" || err != nil || mins < 1 || mins > 600 {
 			return parsedQuickCmd{}, m.tr.Errors.MinutesRange + " • " + m.tr.Palette.HintStudy, false
 		}
+		if strings.EqualFold(subj, m.tr.Focus.GeneralSubj) ||
+			strings.EqualFold(subj, "General Study") ||
+			strings.EqualFold(subj, "Общая учеба") {
+			subj = ""
+		}
 		notes := ""
 		if len(tokens) >= 4 {
 			notes = strings.TrimSpace(strings.Join(tokens[3:], " "))
 		}
-		preview := fmt.Sprintf("+ ⏱ %s %s", m.tr.FormatDuration(mins), subj)
+		preview := fmt.Sprintf("+ ⏱ %s %s", m.tr.FormatDuration(mins), m.tr.FormatStudySubject(subj))
 		if notes != "" {
 			preview += " — " + notes
 		}
@@ -416,7 +428,7 @@ func (m *Model) executeQuickCommand(cmd parsedQuickCmd, now time.Time) {
 			m.diary.AddStudySession(domain.StudySessionInput{
 				Subject: cmd.subject, Minutes: cmd.minutes, Notes: cmd.text, CompletedAt: now,
 			}, now)
-		}, fmt.Sprintf(m.tr.Focus.StatusLogged, cmd.minutes, cmd.subject))
+		}, fmt.Sprintf(m.tr.Focus.StatusLogged, cmd.minutes, m.tr.FormatStudySubject(cmd.subject)))
 		m.tab = tabFocus
 		m.focus.sessionCursor = 0
 	}

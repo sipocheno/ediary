@@ -191,8 +191,6 @@ type Theme struct {
 	Name   string
 	IsDark bool
 	SelBg  color.Color
-	SelFg  color.Color
-	Border color.Color
 
 	AppTitle     lipgloss.Style
 	Badge        lipgloss.Style
@@ -533,7 +531,7 @@ func applyCustomOverrides(base themePalette, ct CustomTheme) themePalette {
 
 // NewTheme builds a Theme using reg (or built-ins only when reg is nil).
 func NewTheme(name string, terminalDark bool, reg *ThemeRegistry) Theme {
-	resolvedName, pal, ok := builtinPalette(strings.TrimSpace(name), terminalDark)
+	resolvedName, pal, ok := builtinPalette(strings.ToLower(strings.TrimSpace(name)), terminalDark)
 	if !ok {
 		if ct, found := reg.findCustom(name); found {
 			baseKind := "light"
@@ -559,8 +557,6 @@ func NewTheme(name string, terminalDark bool, reg *ThemeRegistry) Theme {
 		Name:        resolvedName,
 		IsDark:      pal.isDark,
 		SelBg:       pal.cSelBg,
-		SelFg:       pal.cSelFg,
-		Border:      pal.cBorder,
 		AppTitle:    lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cAccentBg).Padding(0, 2),
 		Badge:       lipgloss.NewStyle().Bold(true).Foreground(pal.cBadgeFg).Padding(0, 1),
 		PeriodBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cPeriodFg).Background(pal.cPeriodBg).Padding(0, 1),

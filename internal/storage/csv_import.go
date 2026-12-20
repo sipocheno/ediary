@@ -77,14 +77,17 @@ func (p *ImportPreview) EffectiveRemarks() []domain.Remark {
 
 type gradeDupKey struct {
 	date      string
+	period    int
 	subject   string
 	value     int
 	weight100 int
+	draft     bool
 	comment   string
 }
 
 type remarkDupKey struct {
 	date    string
+	period  int
 	subject string
 	text    string
 }
@@ -92,9 +95,11 @@ type remarkDupKey struct {
 func makeGradeDupKey(g domain.Grade) gradeDupKey {
 	return gradeDupKey{
 		date:      g.Date.In(time.Local).Format("2006-01-02"),
+		period:    g.Period,
 		subject:   strings.ToLower(strings.TrimSpace(g.Subject)),
 		value:     g.Value,
 		weight100: domain.WeightHundredths(g.Weight),
+		draft:     g.Draft,
 		comment:   strings.TrimSpace(g.Comment),
 	}
 }
@@ -102,6 +107,7 @@ func makeGradeDupKey(g domain.Grade) gradeDupKey {
 func makeRemarkDupKey(r domain.Remark) remarkDupKey {
 	return remarkDupKey{
 		date:    r.Date.In(time.Local).Format("2006-01-02"),
+		period:  r.Period,
 		subject: strings.ToLower(strings.TrimSpace(r.Subject)),
 		text:    strings.TrimSpace(r.Text),
 	}
@@ -445,7 +451,7 @@ func detectCSVHeaderAndPortal(row []string, delim rune) (csvColMap, string, bool
 		case "date", "дата", "дата урока", "дата выставления", "date of lesson":
 			m.date = i
 		case "period", "per", "quarter", "qtr", "term", "trimester", "semester",
-			"период", "пер.", "четверть", "четв", "триместр", "семестр", "учебный период":
+			"период", "пер.", "четверть", "четв", "триместр", "семестр", "полугодие", "учебный период":
 			m.period = i
 		case "subject", "course", "discipline", "предмет", "дисциплина", "учебный предмет":
 			m.subject = i
@@ -499,35 +505,55 @@ func parseFlexiblePeriod(raw string, maxPeriod int) (int, bool) {
 	if s == "" {
 		return 0, false
 	}
-	for _, word := range []string{"четверть", "триместр", "семестр", "четв", "quarter", "trimester", "semester", "term", "period", "ч", "т", "с", "q", "t", "s", "p"} {
+	for _, word := range []string{
+		"полугодие", "полуг", "п/г",
+		"четверть", "триместр", "семестр", "четв",
+		"quarter", "trimester", "semester", "term", "period",
+	} {
 		s = strings.ReplaceAll(s, word, " ")
 	}
-	fields := strings.Fields(s)
-	if len(fields) == 0 {
-		return 0, false
-	}
-	tok := strings.Trim(fields[0], ".-#№")
-	var p int
-	switch tok {
-	case "i":
-		p = 1
-	case "ii":
-		p = 2
-	case "iii":
-		p = 3
-	case "iv":
-		p = 4
-	default:
-		n, err := strconv.Atoi(tok)
-		if err != nil {
-			return 0, false
+	for _, field := range strings.Fields(s) {
+		tok := strings.Trim(field, ".-#№")
+		for _, pref := range []string{"q", "t", "s", "p", "ч", "т", "с"} {
+			if strings.HasPrefix(tok, pref) && len(tok) > len(pref) {
+				tok = strings.TrimLeft(tok[len(pref):], ".-#№")
+				break
+			}
 		}
-		p = n
-	}
-	if p < 1 || p > maxPeriod {
+		for _, suf := range []string{"st", "nd", "rd", "th", "-ое", "-ая", "-я", "-й", "-е", "ое", "ая", "я", "й", "е"} {
+			if strings.HasSuffix(tok, suf) && len(tok) > len(suf) {
+				tok = strings.TrimSuffix(tok, suf)
+				break
+			}
+		}
+		tok = strings.Trim(tok, ".-#№")
+		if tok == "" {
+			continue
+		}
+
+		var p int
+		switch tok {
+		case "i":
+			p = 1
+		case "ii":
+			p = 2
+		case "iii":
+			p = 3
+		case "iv":
+			p = 4
+		default:
+			n, err := strconv.Atoi(tok)
+			if err != nil {
+				continue
+			}
+			p = n
+		}
+		if p >= 1 && p <= maxPeriod {
+			return p, true
+		}
 		return 0, false
 	}
-	return p, true
+	return 0, false
 }
 
 func parseCSVWeight(s string) (float64, bool) {
@@ -553,10 +579,17 @@ func parseFlexibleDate(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	layouts := []string{
 		"2006-01-02",
+		"2006-01-02 15:04",
+		"2006-01-02 15:04:05",
 		"02.01.2006",
+		"02.01.2006 15:04",
+		"02.01.2006 15:04:05",
 		"2.1.2006",
+		"2.1.2006 15:04",
 		"2006/01/02",
+		"2006/01/02 15:04",
 		"02/01/2006",
+		"02/01/2006 15:04",
 		time.RFC3339,
 	}
 	for _, layout := range layouts {

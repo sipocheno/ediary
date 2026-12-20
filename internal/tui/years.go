@@ -54,7 +54,7 @@ func (o *yearsOverlay) headerBlock(m Model, innerW int) string {
 		m.tr.PeriodModeLabel(yc.PeriodMode),
 		m.tr.GradingScaleLabel(yc.GradingScale),
 	)
-	return m.theme.SectionTitle.Render(m.tr.Periods.ModalYears) + "\n" +
+	return m.theme.SectionTitle.Render(truncate(m.tr.Periods.ModalYears, innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(sub, innerW))
 }
 
@@ -83,6 +83,7 @@ func (m *Model) openAddYearForm() tea.Cmd {
 				return f.focusByID("year")
 			}
 			normYear := domain.NormalizeAcademicYear(raw, now)
+			m.overrideActiveYear = false
 			m.commitMutation(func() {
 				_, _ = m.diary.AddAcademicYear(normYear, true, now)
 				m.periodFilter = 0
@@ -100,10 +101,20 @@ func (m *Model) activateAcademicYear(year string) {
 	if year == "" || year == m.diary.ActiveYear() {
 		return
 	}
+	m.overrideActiveYear = false
 	m.commitMutation(func() {
 		m.diary.SetActiveYear(year, m.now())
 		m.periodFilter = 0
 	}, fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year))
+}
+
+func (m *Model) setPrimaryAcademicYear(year string) {
+	if year == "" || year == m.diary.PrimaryYear() {
+		return
+	}
+	m.commitMutation(func() {
+		m.diary.SetPrimaryYear(year, m.now())
+	}, fmt.Sprintf(m.tr.Periods.StatusPrimaryYearSet, year))
 }
 
 func (m *Model) cyclePeriodMode() {
@@ -140,6 +151,10 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if len(summaries) > 0 {
 			m.activateAcademicYear(summaries[o.cursor].Year)
 			m.closeOverlay()
+		}
+	case "m":
+		if len(summaries) > 0 {
+			m.setPrimaryAcademicYear(summaries[o.cursor].Year)
 		}
 	case "a":
 		return m.openAddYearForm()
@@ -198,7 +213,8 @@ func (o *yearsOverlay) View(m Model) string {
 
 	cur := max(0, min(len(summaries)-1, o.cursor))
 	start, end := visibleWindow(len(summaries), cur, o.maxRows(m))
-	metaW := max(18, innerW-20)
+	yearW := 13
+	metaW := max(10, innerW-2-3-yearW)
 
 	var body strings.Builder
 	for i := start; i < end; i++ {
@@ -222,6 +238,9 @@ func (o *yearsOverlay) View(m Model) string {
 			m.tr.Periods.YearRowMetaFmt,
 			shortScaleBadge(ys.GradingScale), avgStr, ys.GradeCount, ys.RemarkCount, ys.AttendanceCount, ys.FrozenPeriods,
 		)
+		if ys.Primary {
+			meta = m.tr.Periods.PrimaryTag + " " + meta
+		}
 		tierStyle := m.theme.Muted
 		if ys.GradeCount > 0 {
 			tierStyle = m.theme.TierStyle(ys.OverallTier)
@@ -230,8 +249,8 @@ func (o *yearsOverlay) View(m Model) string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(3, sel, &markStyle).Render(mark),
-			m.theme.Cell(13, sel, nil).Render(ys.Year),
-			m.theme.Cell(metaW, sel, &tierStyle).Render(truncate(meta, max(10, metaW-1))),
+			m.theme.Cell(yearW, sel, nil).Render(truncate(ys.Year, yearW-1)),
+			m.theme.Cell(metaW, sel, &tierStyle).Render(truncate(meta, max(6, metaW-1))),
 		)
 		body.WriteString(row)
 		body.WriteByte('\n')

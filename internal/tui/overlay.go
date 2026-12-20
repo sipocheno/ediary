@@ -22,6 +22,11 @@ type overlay interface {
 	SyncTheme(m *Model)
 }
 
+// resizableOverlay is optionally implemented by overlays holding text inputs that adapt to viewport resize.
+type resizableOverlay interface {
+	Resize(m *Model)
+}
+
 // overlayBodyStartY computes the exact terminal Y coordinate of the first line of body
 // inside renderOverlayFrame using lipgloss.Height (no hardcoded row offsets).
 func (m Model) overlayBodyStartY(headerBlock string) int {
@@ -74,14 +79,18 @@ func (o *helpOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 
 func (o *helpOverlay) View(m Model) string {
 	boxW := m.boxWidth(88)
-	header := m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.Forms.HelpTitleFmt, Version))
+	innerW := max(24, boxW-6)
+	header := m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.Forms.HelpTitleFmt, Version), innerW))
+
+	keyW := min(32, max(14, innerW*38/100))
+	descW := max(10, innerW-keyW)
+	colKey := lipgloss.NewStyle().Width(keyW).Bold(true)
 
 	var body strings.Builder
-	colKey := lipgloss.NewStyle().Width(32).Bold(true)
 	for _, r := range m.tr.Forms.HelpRows {
 		body.WriteString(lipgloss.JoinHorizontal(lipgloss.Top,
-			colKey.Render(r.Key),
-			m.theme.RowNormal.Render(r.Desc),
+			colKey.Render(truncate(r.Key, max(6, keyW-1))),
+			m.theme.RowNormal.Render(truncate(r.Desc, descW)),
 		))
 		body.WriteByte('\n')
 	}
@@ -105,6 +114,10 @@ func (m *Model) openBackupsOverlay() tea.Cmd {
 	return nil
 }
 
+func (o *backupsOverlay) maxRows(m Model) int {
+	return max(5, min(12, m.height-18))
+}
+
 func (o *backupsOverlay) headerBlock(m Model) string {
 	return m.theme.SectionTitle.Render(m.tr.Forms.ModalBackups)
 }
@@ -123,9 +136,17 @@ func (o *backupsOverlay) restoreSelected(m *Model) {
 		m.setStatus(fmt.Sprintf(m.tr.Status.RestoreErr, err), true)
 		return
 	}
+	if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
+		if _, err := m.store.Backup(); err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.Status.RestoreBackupErr, err), true)
+			return
+		}
+	}
 	msg := fmt.Sprintf(m.tr.Status.Restored, target.Name)
 	m.history.PushLabeled(m.diary, msg, m.now())
 	m.diary = restored
+	m.overrideActiveYear = false
+	m.overrideLanguage = false
 	m.syncPreferences()
 	m.clampCursors()
 	m.saveAndNotify(msg)
@@ -178,38 +199,60 @@ func (o *backupsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
 	}
+	start, end := visibleWindow(len(o.backups), o.cursor, o.maxRows(*m))
 	relRow := msg.Y - o.firstRowY(*m)
-	if relRow >= 0 && relRow < len(o.backups) {
-		o.cursor = relRow
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		o.cursor = idx
 	}
 	return nil
 }
 
 func (o *backupsOverlay) View(m Model) string {
 	boxW := m.boxWidth(78)
+	innerW := max(24, boxW-6)
 	header := o.headerBlock(m)
 
 	if len(o.backups) == 0 {
-		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(m.tr.Stats.NoBackups))
+		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.Stats.NoBackups, innerW)))
 	}
 
 	cur := max(0, min(len(o.backups)-1, o.cursor))
+	start, end := visibleWindow(len(o.backups), cur, o.maxRows(m))
+
+	dateW := 18
+	sizeW := 11
+	nameW := max(12, innerW-2-dateW-sizeW)
+	if innerW < 46 {
+		dateW = 12
+		sizeW = 9
+		nameW = max(10, innerW-2-dateW-sizeW)
+	}
+
 	var body strings.Builder
-	for i, bk := range o.backups {
+	for i := start; i < end; i++ {
+		bk := o.backups[i]
 		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
 		}
 		sizeKB := float64(bk.Size) / 1024.0
+		tsFmt := "2006-01-02 15:04"
+		if dateW < 18 {
+			tsFmt = "01-02 15:04"
+		}
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(36, sel, nil).Render(truncate(bk.Name, 34)),
-			m.theme.Cell(18, sel, nil).Render(bk.ModTime.Format("2006-01-02 15:04")),
-			m.theme.Cell(12, sel, nil).Render(fmt.Sprintf("%.1f KB", sizeKB)),
+			m.theme.Cell(nameW, sel, nil).Render(truncate(bk.Name, max(6, nameW-2))),
+			m.theme.Cell(dateW, sel, nil).Render(bk.ModTime.Format(tsFmt)),
+			m.theme.Cell(sizeW, sel, nil).Render(fmt.Sprintf("%.1f KB", sizeKB)),
 		)
 		body.WriteString(row)
 		body.WriteByte('\n')
+	}
+
+	if end < len(o.backups) || start > 0 {
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(o.backups))))
 	}
 	return m.renderOverlayFrame(boxW, header, body.String())
 }

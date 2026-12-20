@@ -103,7 +103,13 @@ func (o *calcOverlay) subjectStats(m Model, now time.Time) []domain.SubjectStat 
 func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	now := m.now()
 	stats := o.subjectStats(*m, now)
-	spec := m.diary.ActiveYearConfig().ScaleSpec()
+	if len(stats) > 0 {
+		o.cursor = max(0, min(len(stats)-1, o.cursor))
+	} else {
+		o.cursor = 0
+	}
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
+	spec := yc.ScaleSpec()
 
 	switch msg.String() {
 	case "esc", "q", "c":
@@ -171,55 +177,54 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 
 	case "A":
-		if o.scenarios {
+		if o.scenarios || len(stats) == 0 {
 			return nil
 		}
 		if len(o.simGrades) == 0 {
 			m.setStatus(m.tr.Calc.StatusEmpty, true)
 			return nil
 		}
-		if o.cursor >= 0 && o.cursor < len(stats) {
-			subj := stats[o.cursor].Subject
-			yc := m.diary.ActiveYearConfig()
-			p := m.periodFilter
-			if p == 0 {
-				p = domain.DefaultPeriod(now, yc.PeriodMode)
+		idx := max(0, min(len(stats)-1, o.cursor))
+		subj := stats[idx].Subject
+		activeYC := m.diary.ActiveYearConfig()
+		p := m.periodFilter
+		if p == 0 {
+			p = domain.DefaultPeriod(now, activeYC.PeriodMode)
+		}
+		count := len(o.simGrades)
+		simCopy := append([]domain.SimulatedGrade(nil), o.simGrades...)
+		m.commitMutation(func() {
+			for _, sg := range simCopy {
+				m.diary.AddGrade(domain.GradeInput{
+					Subject: subj, Value: sg.Value, Weight: sg.Weight, Period: p, Date: now,
+				}, now)
 			}
-			count := len(o.simGrades)
-			simCopy := append([]domain.SimulatedGrade(nil), o.simGrades...)
-			m.commitMutation(func() {
-				for _, sg := range simCopy {
-					m.diary.AddGrade(domain.GradeInput{
-						Subject: subj, Value: sg.Value, Weight: sg.Weight, Period: p, Date: now,
-					}, now)
-				}
-			}, fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj))
-			o.simGrades = nil
+		}, fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj))
+		o.simGrades = nil
 
-			// Keep calculator pointed at subj even if it exited the risk filter.
-			if o.filtered && len(m.visibleSubjectStats(now)) == 0 {
-				o.filtered = false
+		// Keep calculator pointed at subj even if it exited the risk filter.
+		if o.filtered && len(m.visibleSubjectStats(now)) == 0 {
+			o.filtered = false
+		}
+		updatedStats := o.subjectStats(*m, now)
+		if len(updatedStats) == 0 {
+			m.closeOverlay()
+			return nil
+		}
+		found := false
+		for i, s := range updatedStats {
+			if s.Subject == subj {
+				o.cursor = i
+				found = true
+				break
 			}
-			updatedStats := o.subjectStats(*m, now)
-			if len(updatedStats) == 0 {
-				m.closeOverlay()
-				return nil
-			}
-			found := false
-			for i, s := range updatedStats {
+		}
+		if !found && o.filtered {
+			o.filtered = false
+			for i, s := range m.cachedSubjectStats(now) {
 				if s.Subject == subj {
 					o.cursor = i
-					found = true
 					break
-				}
-			}
-			if !found && o.filtered {
-				o.filtered = false
-				for i, s := range m.cachedSubjectStats(now) {
-					if s.Subject == subj {
-						o.cursor = i
-						break
-					}
 				}
 			}
 		}
@@ -236,6 +241,7 @@ func (o *calcOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	if len(stats) == 0 {
 		return nil
 	}
+	o.cursor = max(0, min(len(stats)-1, o.cursor))
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		o.cursor = (o.cursor + len(stats) - 1) % len(stats)
@@ -262,7 +268,7 @@ func (o *calcOverlay) View(m Model) string {
 	}
 	idx := max(0, min(len(stats)-1, o.cursor))
 	base := stats[idx]
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 	sim := domain.SimulateSubject(base, o.simGrades, yc)
@@ -311,9 +317,6 @@ func (o *calcOverlay) View(m Model) string {
 			case len(rep.Scenarios) == 0:
 				b.WriteString(m.theme.Muted.Render(m.tr.Calc.ScenNoMixes))
 				b.WriteByte('\n')
-			case rep.AlreadyReached:
-				first := rep.Scenarios[0]
-				b.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.Calc.ScenAlreadyNote, formatScenarioMix(first, scale), domain.FormatAverage(first.FinalAvg, scale))))
 			default:
 				limit := min(3, len(rep.Scenarios))
 				combos := make([]string, 0, limit)
@@ -321,8 +324,13 @@ func (o *calcOverlay) View(m Model) string {
 					sc := rep.Scenarios[i]
 					combos = append(combos, fmt.Sprintf("%s (→ %s)", formatScenarioMix(sc, scale), domain.FormatAverage(sc.FinalAvg, scale)))
 				}
-				b.WriteString(m.theme.RowNormal.Render(strings.Join(combos, m.tr.Calc.OrWord)))
-				b.WriteByte('\n')
+				joined := strings.Join(combos, m.tr.Calc.OrWord)
+				if rep.AlreadyReached {
+					b.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.Calc.ScenAlreadyNote, joined)))
+				} else {
+					b.WriteString(m.theme.RowNormal.Render(joined))
+					b.WriteByte('\n')
+				}
 			}
 		}
 
@@ -374,7 +382,7 @@ func (o *calcOverlay) View(m Model) string {
 		thr100 := yc.ThresholdHundredths(sp.Tier)
 		b.WriteString(m.theme.TierStyle(sp.Tier).Render(fmt.Sprintf(m.tr.Calc.GoalFmt, domain.FormatGradeValue(sp.TargetMark, scale), sp.Threshold)))
 
-		if sim.WeightedSum*100 >= thr100*sim.TotalWeight {
+		if int64(sim.WeightedSum)*100 >= int64(thr100)*int64(sim.TotalWeight) {
 			margin := domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.MarginMark, w100)
 			marginLbl := domain.FormatGradeValue(sp.MarginMark, scale)
 			b.WriteString(m.theme.StatusOK.Render(m.tr.Calc.Reached))

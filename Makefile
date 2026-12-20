@@ -68,35 +68,41 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (v4.1: read-only check, year isolation, dedup CSV, archive, .html/.zip, backup)
+smoke: build ## Run headless CLI smoke test (v4.1.1: read-only check, year isolation, dedup CSV, archive, restore, .html/.zip)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
+	year="2026/2027"; \
 	./$(BIN_DIR)/$(APP) -version; \
 	./$(BIN_DIR)/$(APP) -completion zsh | grep -q "_ediary"; \
 	! ./$(BIN_DIR)/$(APP) -file "$$tmp/missing.db" -summary 2>/dev/null; \
 	test ! -f "$$tmp/missing.db"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Physics:!:Make test remark"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -log-attendance "Physics:sick:2:Make smoke note"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -quick-grade "Physics:!:Make test remark"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -log-attendance "Physics:sick:2:Make smoke note"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -freeze-period 1; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/grades.csv"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -summary > "$$tmp/summary.txt"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -freeze-period 1; \
+	! ./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 9 -summary 2>/dev/null; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/grades.csv"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
 	grep -q "Attendance:" "$$tmp/summary.txt"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/report.html"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/report.html"; \
 	grep -q "<svg" "$$tmp/report.html"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/bundle.zip"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/bundle.zip"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "diary.json"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.md"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.html"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "grades.csv"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "schedule.ics"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -backup; \
-	test -d "$$tmp/.ediary_backups"; \
+	bk=$$(ls "$$tmp/.ediary_backups"/diary_*.db | head -n 1); \
+	printf "CORRUPTED" > "$$tmp/diary.db"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -restore "$$bk"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -summary | grep -q "Mathematics"; \
 	echo "Smoke test OK"
+
 
 build-all: ## Cross-compile 6 release archives into dist/ with SHA-256 checksums
 	@set -e; \

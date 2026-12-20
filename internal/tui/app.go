@@ -16,7 +16,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "4.1.0"
+const Version = "4.1.1"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -46,6 +46,7 @@ const (
 	headerNone headerAction = iota
 	headerYear
 	headerPeriod
+	headerSnapshots
 	headerLang
 	headerLiveLesson
 	headerRemarks
@@ -113,7 +114,7 @@ func (f *filterState) clearAll() {
 	f.clearQuick()
 }
 
-// clockTickMsg refreshes the live lesson/break status every 30 seconds.
+// clockTickMsg refreshes live lesson/break status and clamps date-dependent cursors every 30 seconds.
 type clockTickMsg time.Time
 
 func scheduleClockTick() tea.Cmd {
@@ -162,6 +163,36 @@ func WithInitialStatus(msg string) ModelOption {
 	}
 }
 
+// WithSessionYear overrides the viewed academic year for this session only without overwriting
+// the stored ActiveYear on disk unless the user explicitly switches years inside the TUI.
+func WithSessionYear(year string) ModelOption {
+	return func(m *Model) {
+		year = strings.TrimSpace(year)
+		if year == "" {
+			return
+		}
+		m.savedActiveYear = m.diary.Settings.ActiveYear
+		m.overrideActiveYear = true
+		norm := m.diary.EnsureAcademicYear(year, m.now())
+		m.diary.Settings.ActiveYear = norm
+	}
+}
+
+// WithSessionLang overrides the UI language for this session only without overwriting
+// the stored Language on disk unless the user explicitly toggles language inside the TUI.
+func WithSessionLang(lang string) ModelOption {
+	return func(m *Model) {
+		lang = strings.TrimSpace(lang)
+		if lang == "" {
+			return
+		}
+		m.savedLanguage = m.diary.Settings.Language
+		m.overrideLanguage = true
+		m.diary.Settings.Language = i18n.NormalizeLang(lang)
+		m.tr = i18n.Get(m.diary.Settings.Language)
+	}
+}
+
 // Model is the root Bubble Tea v2 application state.
 // Modal overlays and input forms are delegated polymorphically via activeOverlay.
 type Model struct {
@@ -176,6 +207,11 @@ type Model struct {
 	notifyFn     func(title, body string) error
 	copyFn       func(text string) error
 	nowFn        func() time.Time
+
+	savedActiveYear    string
+	overrideActiveYear bool
+	savedLanguage      string
+	overrideLanguage   bool
 
 	tab           activeTab
 	activeOverlay overlay
@@ -226,7 +262,6 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		hidePastExams:   true,
 		chartCumulative: true,
 		focus:           newFocusState(),
-		statusMsg:       fmt.Sprintf(tr.Status.Loaded, Version, store.Path(), store.Kind()),
 		width:           112,
 		height:          40,
 	}
@@ -234,6 +269,9 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		if opt != nil {
 			opt(&m)
 		}
+	}
+	if m.statusMsg == "" {
+		m.statusMsg = fmt.Sprintf(m.tr.Status.Loaded, Version, store.Path(), store.Kind())
 	}
 	todayDay := int(m.now().In(time.Local).Weekday()) - 1
 	if todayDay < 0 || todayDay >= domain.WeekdayCount {
@@ -420,7 +458,7 @@ func (m *Model) yankText(label, text string) tea.Cmd {
 
 func (m *Model) yankCurrentContext() tea.Cmd {
 	now := m.now()
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 
 	switch m.tab {
@@ -442,7 +480,7 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 
 	case tabGrades:
 		entries := m.visibleGrades()
-		if len(entries) == 0 || m.gradeCursor >= len(entries) {
+		if len(entries) == 0 || m.gradeCursor < 0 || m.gradeCursor >= len(entries) {
 			m.setStatus(m.tr.Status.CopyEmpty, true)
 			return nil
 		}
@@ -453,12 +491,13 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 			return m.yankText(r.Subject, text)
 		}
 		g := e.Grade
-		text := fmt.Sprintf("[%s] %s: %s (×%s) %s", g.Date.Format("2006-01-02"), g.Subject, domain.FormatGradeValue(g.Value, scale), domain.FormatWeight(g.Weight), g.Comment)
+		activeScale := m.diary.ActiveYearConfig().GradingScale
+		text := fmt.Sprintf("[%s] %s: %s (×%s) %s", g.Date.Format("2006-01-02"), g.Subject, domain.FormatGradeValue(g.Value, activeScale), domain.FormatWeight(g.Weight), g.Comment)
 		return m.yankText(g.Subject, strings.TrimSpace(text))
 
 	case tabHomework:
 		hws := m.visibleHomeworks(now)
-		if len(hws) == 0 || m.hwCursor >= len(hws) {
+		if len(hws) == 0 || m.hwCursor < 0 || m.hwCursor >= len(hws) {
 			m.setStatus(m.tr.Status.CopyEmpty, true)
 			return nil
 		}
@@ -467,7 +506,7 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 
 	case tabExams:
 		exams := m.visibleExams(now)
-		if len(exams) == 0 || m.examCursor >= len(exams) {
+		if len(exams) == 0 || m.examCursor < 0 || m.examCursor >= len(exams) {
 			m.setStatus(m.tr.Status.CopyEmpty, true)
 			return nil
 		}
@@ -481,15 +520,16 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 	case tabStats:
 		if m.statsMatrix {
 			rows := m.visibleAnnualMatrix()
-			if len(rows) == 0 || m.statCursor >= len(rows) {
+			if len(rows) == 0 || m.statCursor < 0 || m.statCursor >= len(rows) {
 				m.setStatus(m.tr.Status.CopyEmpty, true)
 				return nil
 			}
 			r := rows[m.statCursor]
-			return m.yankText(r.Subject, fmt.Sprintf("%s: Year %s («%s»)", r.Subject, domain.FormatAverage(r.YearWeighted, scale), domain.FormatGradeValue(r.AnnualGrade, scale)))
+			activeScale := m.diary.ActiveYearConfig().GradingScale
+			return m.yankText(r.Subject, fmt.Sprintf("%s: Year %s («%s»)", r.Subject, domain.FormatAverage(r.YearWeighted, activeScale), domain.FormatGradeValue(r.AnnualGrade, activeScale)))
 		}
 		stats := m.visibleSubjectStats(now)
-		if len(stats) == 0 || m.statCursor >= len(stats) {
+		if len(stats) == 0 || m.statCursor < 0 || m.statCursor >= len(stats) {
 			m.setStatus(m.tr.Status.CopyEmpty, true)
 			return nil
 		}
@@ -674,7 +714,7 @@ func (m Model) visibleSubjectStats(now time.Time) []domain.SubjectStat {
 	if !m.filters.onlyRiskStats {
 		return stats
 	}
-	spec := m.diary.ActiveYearConfig().ScaleSpec()
+	spec := m.diary.EffectiveYearConfig(m.periodFilter).ScaleSpec()
 	out := make([]domain.SubjectStat, 0, len(stats))
 	for _, s := range stats {
 		belowGoal := s.PersonalGoal >= spec.MinGoal && !s.GoalMet
@@ -713,32 +753,32 @@ func (m *Model) clampCursors() {
 	now := m.now()
 	if n := len(m.visibleGrades()); n == 0 {
 		m.gradeCursor = 0
-	} else if m.gradeCursor >= n {
-		m.gradeCursor = n - 1
+	} else {
+		m.gradeCursor = max(0, min(n-1, m.gradeCursor))
 	}
 
 	if n := len(m.visibleHomeworks(now)); n == 0 {
 		m.hwCursor = 0
-	} else if m.hwCursor >= n {
-		m.hwCursor = n - 1
+	} else {
+		m.hwCursor = max(0, min(n-1, m.hwCursor))
 	}
 
 	if n := len(m.visibleExams(now)); n == 0 {
 		m.examCursor = 0
-	} else if m.examCursor >= n {
-		m.examCursor = n - 1
+	} else {
+		m.examCursor = max(0, min(n-1, m.examCursor))
 	}
 
 	if n := m.statsItemCount(); n == 0 {
 		m.statCursor = 0
-	} else if m.statCursor >= n {
-		m.statCursor = n - 1
+	} else {
+		m.statCursor = max(0, min(n-1, m.statCursor))
 	}
 
 	if n := len(m.diary.RecentStudySessions(m.filters.searchQuery)); n == 0 {
 		m.focus.sessionCursor = 0
-	} else if m.focus.sessionCursor >= n {
-		m.focus.sessionCursor = n - 1
+	} else {
+		m.focus.sessionCursor = max(0, min(n-1, m.focus.sessionCursor))
 	}
 
 	m.syncFocusTarget()
@@ -748,8 +788,8 @@ func (m *Model) clampCursors() {
 
 	if n := len(m.visibleLessons()); n == 0 {
 		m.lessonCursor = 0
-	} else if m.lessonCursor >= n {
-		m.lessonCursor = n - 1
+	} else {
+		m.lessonCursor = max(0, min(n-1, m.lessonCursor))
 	}
 }
 
@@ -793,6 +833,24 @@ func (m *Model) selectLessonByID(id int) {
 	m.clampCursors()
 }
 
+func (m *Model) saveDiary() error {
+	if !m.overrideActiveYear && !m.overrideLanguage {
+		return m.store.Save(m.diary)
+	}
+	toSave := m.diary.Clone()
+	if m.overrideActiveYear && m.savedActiveYear != "" {
+		toSave.Settings.ActiveYear = m.savedActiveYear
+	}
+	if m.overrideLanguage && m.savedLanguage != "" {
+		toSave.Settings.Language = m.savedLanguage
+	}
+	err := m.store.Save(toSave)
+	if err == nil {
+		m.diary.UpdatedAt = toSave.UpdatedAt
+	}
+	return err
+}
+
 func (m *Model) commitMutation(mutate func(), okMsg string) {
 	m.history.PushLabeled(m.diary, okMsg, m.now())
 	mutate()
@@ -804,7 +862,7 @@ func (m *Model) commitMutation(mutate func(), okMsg string) {
 }
 
 func (m *Model) saveAndNotify(okMsg string) {
-	if err := m.store.Save(m.diary); err != nil {
+	if err := m.saveDiary(); err != nil {
 		m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
 		return
 	}
@@ -828,6 +886,7 @@ func (m *Model) cycleTheme() {
 
 func (m *Model) toggleLanguage() {
 	next := i18n.NextLang(m.diary.Settings.Language)
+	m.overrideLanguage = false
 	m.diary.Settings.Language = next
 	m.syncPreferences()
 	m.saveAndNotify(fmt.Sprintf(m.tr.Status.LangSet, m.tr.LangName))
@@ -924,7 +983,7 @@ func wrapHeaderSegments(segs []headerSegment, maxW int, spaceBetween bool) [][]h
 func (m Model) renderedHeaderRows() [][]headerSegment {
 	now := m.now()
 	availW := m.availableContentWidth()
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	pMode := yc.PeriodMode
 
@@ -956,8 +1015,8 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 		primInlineW += lipgloss.Width(s.text)
 	}
 
-	secondaryItems := make([]headerSegment, 0, 8)
-	if !m.diary.IsLatestYear() {
+	secondaryItems := make([]headerSegment, 0, 9)
+	if !m.diary.IsPrimaryYear() {
 		secondaryItems = append(secondaryItems, headerSegment{
 			text:   m.theme.Soon.Padding(0, 1).Render(m.tr.Nav.ArchiveYearBadge),
 			action: headerYear,
@@ -982,6 +1041,15 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 			secondaryItems = append(secondaryItems, headerSegment{
 				text:   m.theme.PeriodBadge.Render(lbl),
 				action: headerLiveLesson,
+			})
+		}
+	}
+
+	if m.periodFilter > 0 {
+		if _, frozen := m.diary.GetPeriodSnapshot(m.periodFilter); frozen {
+			secondaryItems = append(secondaryItems, headerSegment{
+				text:   m.theme.StatusOK.Padding(0, 1).Render(m.tr.Periods.FrozenBadge),
+				action: headerSnapshots,
 			})
 		}
 	}
@@ -1194,6 +1262,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if r, ok := m.activeOverlay.(resizableOverlay); ok {
+			r.Resize(&m)
+		}
 		return m, nil
 
 	case tea.BackgroundColorMsg:
@@ -1202,6 +1273,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clockTickMsg:
+		m.clampCursors()
 		return m, scheduleClockTick()
 
 	case focusTickMsg:
@@ -1267,6 +1339,9 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					m.clampCursors()
 					m.setStatus(fmt.Sprintf(m.tr.Status.PeriodSet, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)), false)
 					return m, nil
+				case headerSnapshots:
+					cmd := m.openSnapshotsOverlay()
+					return m, cmd
 				case headerLang:
 					m.toggleLanguage()
 					return m, nil
@@ -1473,6 +1548,8 @@ func (m *Model) moveCursor(delta int) {
 
 func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	now := m.now()
+	m.clampCursors()
+
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
@@ -1579,7 +1656,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "0":
 		if m.tab == tabSchedule {
-			todayDay := int(now.Weekday()) - 1
+			todayDay := int(now.In(time.Local).Weekday()) - 1
 			if todayDay < 0 || todayDay >= domain.WeekdayCount {
 				todayDay = 0
 			}
@@ -1650,6 +1727,10 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "F":
 		switch m.tab {
 		case tabDashboard:
+			if !m.diary.IsPrimaryYear() {
+				m.setStatus(m.tr.Focus.StatusNoItem, true)
+				return m, nil
+			}
 			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
@@ -1659,7 +1740,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) == 0 {
+			if len(hws) == 0 || m.hwCursor >= len(hws) {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
 			} else {
 				h := hws[m.hwCursor]
@@ -1667,7 +1748,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabExams:
 			exams := m.visibleExams(now)
-			if len(exams) == 0 {
+			if len(exams) == 0 || m.examCursor >= len(exams) {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
 			} else {
 				ex := exams[m.examCursor]
@@ -1678,7 +1759,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "D":
 		if m.tab == tabGrades {
 			entries := m.visibleGrades()
-			if len(entries) > 0 && !entries[m.gradeCursor].IsRemark {
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && !entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Grade.ID
 				m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id, now) }, m.tr.Grades.StatusDraftToggled)
 				m.selectEntryByID(false, id)
@@ -1692,7 +1773,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setStatus(fmt.Sprintf(m.tr.Status.SortSet, m.tr.Nav.SortLabels[m.sortMode]), false)
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 && m.hwCursor < len(hws) {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				cmd := m.openSubtasksOverlay(hws[m.hwCursor].ID, 0)
 				return m, cmd
 			}
@@ -1866,7 +1947,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabGrades:
 			entries := m.visibleGrades()
-			if len(entries) > 0 {
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
 				e := entries[m.gradeCursor]
 				if e.IsRemark {
 					r := e.Remark
@@ -1879,21 +1960,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				h := hws[m.hwCursor]
 				cmd := m.openHWForm(&h)
 				return m, cmd
 			}
 		case tabExams:
 			exams := m.visibleExams(now)
-			if len(exams) > 0 {
+			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				ex := exams[m.examCursor]
 				cmd := m.openExamForm(&ex)
 				return m, cmd
 			}
 		case tabSchedule:
 			lessons := m.visibleLessons()
-			if len(lessons) > 0 {
+			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
 				l := lessons[m.lessonCursor]
 				cmd := m.openLessonForm(&l)
 				return m, cmd
@@ -1907,7 +1988,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				id := hws[m.hwCursor].ID
 				m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id, now) }, m.tr.Homework.StatusPrioToggled)
 				m.selectHWByID(id)
@@ -1920,19 +2001,19 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabGrades:
 			entries := m.visibleGrades()
-			if len(entries) > 0 && entries[m.gradeCursor].IsRemark {
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Remark.ID
 				m.commitMutation(func() { m.diary.ToggleRemarkResolvedByID(id, now) }, m.tr.Grades.StatusRemarkRes)
 				m.selectEntryByID(true, id)
 			}
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				m.toggleHomeworkComplete(hws[m.hwCursor].ID)
 			}
 		case tabExams:
 			exams := m.visibleExams(now)
-			if len(exams) > 0 {
+			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
 				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id, now) }, m.tr.Status.ExamToggled)
 				m.selectExamByID(id)
@@ -1946,7 +2027,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabGrades:
 			entries := m.visibleGrades()
-			if len(entries) > 0 && entries[m.gradeCursor].IsRemark {
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && entries[m.gradeCursor].IsRemark {
 				r := entries[m.gradeCursor].Remark
 				m.setStatus(fmt.Sprintf(m.tr.Grades.RemarkPopupFmt, r.Subject, r.Date.Format("2006-01-02"), r.Text), false)
 				cmd := m.openRemarksOverlay(r.ID)
@@ -1954,12 +2035,12 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				m.toggleHomeworkComplete(hws[m.hwCursor].ID)
 			}
 		case tabExams:
 			exams := m.visibleExams(now)
-			if len(exams) > 0 {
+			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
 				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id, now) }, m.tr.Status.ExamToggled)
 				m.selectExamByID(id)
@@ -1987,7 +2068,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabGrades:
 			entries := m.visibleGrades()
-			if len(entries) > 0 {
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
 				e := entries[m.gradeCursor]
 				if e.IsRemark {
 					id := e.Remark.ID
@@ -1999,25 +2080,25 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabHomework:
 			hws := m.visibleHomeworks(now)
-			if len(hws) > 0 {
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				id := hws[m.hwCursor].ID
 				m.commitMutation(func() { m.diary.DeleteHomeworkByID(id, now) }, m.tr.Homework.StatusDeleted)
 			}
 		case tabExams:
 			exams := m.visibleExams(now)
-			if len(exams) > 0 {
+			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
 				m.commitMutation(func() { m.diary.DeleteExamByID(id, now) }, m.tr.Status.ExamDeleted)
 			}
 		case tabFocus:
 			sessions := m.diary.RecentStudySessions(m.filters.searchQuery)
-			if len(sessions) > 0 {
+			if m.focus.sessionCursor >= 0 && m.focus.sessionCursor < len(sessions) {
 				id := sessions[m.focus.sessionCursor].ID
 				m.commitMutation(func() { m.diary.DeleteStudySessionByID(id, now) }, m.tr.Focus.StatusDeleted)
 			}
 		case tabSchedule:
 			lessons := m.visibleLessons()
-			if len(lessons) > 0 {
+			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
 				id := lessons[m.lessonCursor].ID
 				m.commitMutation(func() { m.diary.DeleteLessonByID(id, now) }, m.tr.Schedule.StatusDeleted)
 			}
@@ -2129,10 +2210,10 @@ func (m Model) View() tea.View {
 	switch {
 	case m.focus.running:
 		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", m.focus.formatClock(), Version, m.diary.Owner)
-	case m.diary.IsLatestYear() && live.State == domain.LiveLessonInClass:
+	case m.diary.IsPrimaryYear() && live.State == domain.LiveLessonInClass:
 		badge := fmt.Sprintf(m.tr.Bells.TitleBadgeClassFmt, live.CurrentLesson.Subject, live.MinutesLeft)
 		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", badge, Version, m.diary.Owner)
-	case m.diary.IsLatestYear() && live.State == domain.LiveLessonBreak:
+	case m.diary.IsPrimaryYear() && live.State == domain.LiveLessonBreak:
 		badge := fmt.Sprintf(m.tr.Bells.TitleBadgeBreakFmt, live.MinutesLeft)
 		v.WindowTitle = fmt.Sprintf("[%s] ediary v%s — %s", badge, Version, m.diary.Owner)
 	default:

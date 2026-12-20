@@ -31,6 +31,7 @@ type YearSummary struct {
 	GradingScale    string  `json:"grading_scale"`
 	PeriodMode      string  `json:"period_mode"`
 	Active          bool    `json:"active"`
+	Primary         bool    `json:"primary"`
 	GradeCount      int     `json:"grade_count"`
 	RemarkCount     int     `json:"remark_count"`
 	AttendanceCount int     `json:"attendance_count"`
@@ -214,18 +215,20 @@ type SubjectStat struct {
 	PriorAvg       float64             `json:"prior_avg,omitempty"`
 	Drift30d       float64             `json:"drift_30d,omitempty"`
 	Anomalies      []GradeAnomaly      `json:"anomalies,omitempty"`
+	Frozen         bool                `json:"frozen,omitempty"`
 }
 
 // PeriodCell holds the aggregated weighted average and rounded mark for one subject in one period.
 type PeriodCell struct {
-	Count       int     `json:"count"`
-	WeightedSum int     `json:"weighted_sum_100"`
-	TotalWeight int     `json:"total_weight_100"`
-	Average     float64 `json:"average"`
-	PeriodGrade int     `json:"period_grade"`
-	Tier        int     `json:"tier"`
-	HasData     bool    `json:"has_data"`
-	Frozen      bool    `json:"frozen,omitempty"`
+	Count        int     `json:"count"`
+	WeightedSum  int     `json:"weighted_sum_100"`
+	TotalWeight  int     `json:"total_weight_100"`
+	Average      float64 `json:"average"`
+	PeriodGrade  int     `json:"period_grade"`
+	Tier         int     `json:"tier"`
+	GradingScale string  `json:"grading_scale,omitempty"`
+	HasData      bool    `json:"has_data"`
+	Frozen       bool    `json:"frozen,omitempty"`
 }
 
 // AnnualSubjectRow summarizes all active periods (2, 3, or 4) and the computed annual result for a subject.
@@ -253,7 +256,7 @@ type WeeklyPoint struct {
 	GradeCount    int     `json:"grade_count"`
 }
 
-// StudyStat aggregates focus time spent on a single subject.
+// StudyStat aggregates focus time spent on a single subject (empty Subject = general study).
 type StudyStat struct {
 	Subject  string `json:"subject"`
 	Sessions int    `json:"sessions"`
@@ -293,24 +296,19 @@ type StudyHeatmap struct {
 type DashboardSummary struct {
 	Now           time.Time
 	IsArchiveYear bool
+	PeriodFrozen  bool
 	DayIndex      int // 0..5, or -1 for Sunday
 	WeekParity    int
 	TodayLessons  []Lesson
 	LiveLesson    LiveLessonInfo
 	SmartQueue    []ActionItem
-	UrgentHWs     []Homework
 	UpcomingExams []Exam
 	ActiveHW      int
-	DoneHW        int
 	OverdueHW     int
-	OverallSum    int
-	OverallWeight int
 	OverallAvg    float64
 	OverallTier   int
 	TotalGrades   int
 	ActiveRemarks int
-	TotalRemarks  int
-	DraftGrades   int
 	Buckets       []GradeBucket
 	RiskSubjects  []SubjectStat
 	DriftAlerts   []SubjectStat
@@ -335,6 +333,18 @@ type ExportPayload struct {
 	Attendance    AttendanceSummary  `json:"attendance_summary"`
 	Study         StudySummary       `json:"study_summary"`
 	Diary         Diary              `json:"diary"`
+}
+
+// EffectiveYearConfig returns the grading scale and thresholds active for (ActiveYear, period).
+// When viewing a specific frozen period, the archived snapshot's scale and thresholds are returned.
+func (d *Diary) EffectiveYearConfig(period int) YearConfig {
+	yc := d.ActiveYearConfig()
+	if period > 0 {
+		if snap, ok := d.GetPeriodSnapshotForYear(yc.Year, period); ok {
+			return snap.YearConfig(yc)
+		}
+	}
+	return yc
 }
 
 // LiveLessonStatus evaluates whether a class is currently running, on break, or starting within 60 minutes.
@@ -426,6 +436,7 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 // YearSummaries computes per-academic-year stats across all stored years using each year's own YearConfig.
 func (d *Diary) YearSummaries(includeDrafts bool) []YearSummary {
 	active := d.ActiveYear()
+	primary := d.PrimaryYear()
 	out := make([]YearSummary, 0, len(d.Years))
 
 	for _, yc := range d.Years {
@@ -465,6 +476,7 @@ func (d *Diary) YearSummaries(includeDrafts bool) []YearSummary {
 			GradingScale:    yc.GradingScale,
 			PeriodMode:      yc.PeriodMode,
 			Active:          yc.Year == active,
+			Primary:         yc.Year == primary,
 			GradeCount:      gCnt,
 			RemarkCount:     rCnt,
 			AttendanceCount: aCnt,
@@ -682,6 +694,7 @@ func (d *Diary) OverloadedDays(now time.Time) []DayLoad {
 
 // MonthCalendar constructs a Monday–Sunday monthly grid populated with exams, homeworks,
 // active-year remarks, active-year attendance, study minutes, and overload markers.
+// Calendar week spans are computed in UTC date arithmetic so DST transitions never truncate the last week.
 func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCalendarData {
 	now = resolveNow(now)
 	activeYear := d.ActiveYear()
@@ -691,7 +704,10 @@ func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCa
 	lastDay := firstDay.AddDate(0, 1, -1)
 	gridStart := mondayOfWeek(firstDay)
 	gridEndMon := mondayOfWeek(lastDay)
-	totalWeeks := int(gridEndMon.Sub(gridStart).Hours()/(24*7)) + 1
+
+	gridStartUTC := time.Date(gridStart.Year(), gridStart.Month(), gridStart.Day(), 0, 0, 0, 0, time.UTC)
+	gridEndUTC := time.Date(gridEndMon.Year(), gridEndMon.Month(), gridEndMon.Day(), 0, 0, 0, 0, time.UTC)
+	totalWeeks := int(gridEndUTC.Sub(gridStartUTC).Hours()/(24*7)) + 1
 
 	examsByDate := make(map[string][]Exam)
 	for _, ex := range d.Exams {
@@ -772,13 +788,13 @@ func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCa
 	return cal
 }
 
-// FreezePeriod captures an immutable end-of-period snapshot from official grades in the active academic year.
+// FreezePeriod captures an immutable end-of-period snapshot from live official grades in the active year.
 func (d *Diary) FreezePeriod(period int, now time.Time) (PeriodSnapshot, bool) {
 	return d.FreezePeriodForYear(d.ActiveYear(), period, now)
 }
 
 // FreezePeriodForYear captures an immutable end-of-period snapshot for the specified academic year
-// without switching Settings.ActiveYear.
+// from live official grades without switching Settings.ActiveYear.
 func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (PeriodSnapshot, bool) {
 	now = resolveNow(now)
 	year = d.EnsureAcademicYear(year, now)
@@ -787,7 +803,7 @@ func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (Per
 		return PeriodSnapshot{}, false
 	}
 
-	stats := d.subjectStatsForYear(year, period, "", false, now)
+	stats := d.liveSubjectStatsForYear(year, period, "", false, now)
 	if len(stats) == 0 {
 		return PeriodSnapshot{}, false
 	}
@@ -807,7 +823,7 @@ func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (Per
 		return cmp.Compare(a.Subject, b.Subject)
 	})
 
-	sum100, w100 := d.overallWeightedTotalsForYear(year, period, false)
+	sum100, w100 := d.liveOverallWeightedTotalsForYear(year, period, false)
 	avg := 0.0
 	if w100 > 0 {
 		avg = float64(sum100) / float64(w100)
@@ -816,6 +832,8 @@ func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (Per
 	snap := PeriodSnapshot{
 		AcademicYear: year,
 		Period:       period,
+		GradingScale: yc.GradingScale,
+		Thresholds:   yc.Thresholds,
 		FrozenAt:     now,
 		OverallAvg:   avg,
 		Subjects:     subjects,
@@ -845,12 +863,11 @@ func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (Per
 // SmartQueue ranks incomplete homeworks and unprepared upcoming exams.
 func (d *Diary) SmartQueue(period int, includeDrafts bool, now time.Time) []ActionItem {
 	stats := d.SubjectStats(period, "", includeDrafts, now)
-	return d.smartQueueWithStats(stats, now)
+	return d.smartQueueWithStats(stats, d.EffectiveYearConfig(period), now)
 }
 
-func (d *Diary) smartQueueWithStats(statsList []SubjectStat, now time.Time) []ActionItem {
+func (d *Diary) smartQueueWithStats(statsList []SubjectStat, yc YearConfig, now time.Time) []ActionItem {
 	now = resolveNow(now)
-	yc := d.ActiveYearConfig()
 	spec := yc.ScaleSpec()
 
 	statsBySubj := make(map[string]SubjectStat, len(statsList))
@@ -990,7 +1007,7 @@ func (d *Diary) smartQueueWithStats(statsList []SubjectStat, now time.Time) []Ac
 	return items
 }
 
-// PeriodGrade computes the discrete final period mark using exact integer arithmetic.
+// PeriodGrade computes the discrete final period mark using exact 64-bit integer arithmetic.
 func PeriodGrade(weightedSum, totalWeight int, yc YearConfig) int {
 	if totalWeight <= 0 {
 		return 0
@@ -1017,13 +1034,13 @@ func PeriodGrade(weightedSum, totalWeight int, yc YearConfig) int {
 		case 1:
 			return 2
 		default:
-			if weightedSum*100 >= 50*totalWeight {
+			if int64(weightedSum)*100 >= 50*int64(totalWeight) {
 				return 1
 			}
 			return 0
 		}
 	default:
-		rounded := (2*weightedSum + totalWeight) / (2 * totalWeight)
+		rounded := int((2*int64(weightedSum) + int64(totalWeight)) / (2 * int64(totalWeight)))
 		return max(spec.Min, min(spec.Max, rounded))
 	}
 }
@@ -1040,15 +1057,15 @@ func GradesNeededFor(weightedSum100, totalWeight100, threshold100, incomingGrade
 		}
 		return -1
 	}
-	deficit := threshold100*totalWeight100 - weightedSum100*100
+	deficit := int64(threshold100)*int64(totalWeight100) - int64(weightedSum100)*100
 	if deficit <= 0 {
 		return 0
 	}
-	step := incomingWeight100 * (incomingGrade*100 - threshold100)
+	step := int64(incomingWeight100) * (int64(incomingGrade)*100 - int64(threshold100))
 	if step <= 0 {
 		return -1
 	}
-	return (deficit + step - 1) / step
+	return int((deficit + step - 1) / step)
 }
 
 // SafetyMarginFor computes how many lower marks (badGrade with badWeight100 in hundredths)
@@ -1060,15 +1077,15 @@ func SafetyMarginFor(weightedSum100, totalWeight100, threshold100, badGrade, bad
 	if badWeight100 <= 0 {
 		badWeight100 = 100
 	}
-	surplus := weightedSum100*100 - threshold100*totalWeight100
+	surplus := int64(weightedSum100)*100 - int64(threshold100)*int64(totalWeight100)
 	if surplus < 0 {
 		return 0
 	}
-	loss := badWeight100 * (threshold100 - badGrade*100)
+	loss := int64(badWeight100) * (int64(threshold100) - int64(badGrade)*100)
 	if loss <= 0 {
 		return -1
 	}
-	return surplus / loss
+	return int(surplus / loss)
 }
 
 // SolvePeriodScenarios computes realistic minimal combinations of the scale's 4 quick marks
@@ -1077,12 +1094,12 @@ func SolvePeriodScenarios(weightedSum100, totalWeight100, tier int, yc YearConfi
 	remainingLessons = max(1, min(20, remainingLessons))
 	spec := yc.ScaleSpec()
 	marks := spec.QuickMarks
-	thr100 := yc.ThresholdHundredths(tier)
+	thr100 := int64(yc.ThresholdHundredths(tier))
 	w := NormalizeWeight(gradeWeight)
-	w100 := WeightHundredths(w)
+	w100 := int64(WeightHundredths(w))
 
-	newTotalW := totalWeight100 + remainingLessons*w100
-	maxSum := weightedSum100 + remainingLessons*marks[3]*w100
+	newTotalW := int64(totalWeight100) + int64(remainingLessons)*w100
+	maxSum := int64(weightedSum100) + int64(remainingLessons)*int64(marks[3])*w100
 	maxPossibleAvg := 0.0
 	if newTotalW > 0 {
 		maxPossibleAvg = float64(maxSum) / float64(newTotalW)
@@ -1095,7 +1112,7 @@ func SolvePeriodScenarios(weightedSum100, totalWeight100, tier int, yc YearConfi
 		Threshold:        float64(thr100) / 100.0,
 		RemainingLessons: remainingLessons,
 		GradeWeight:      w,
-		AlreadyReached:   totalWeight100 > 0 && weightedSum100*100 >= thr100*totalWeight100,
+		AlreadyReached:   totalWeight100 > 0 && int64(weightedSum100)*100 >= thr100*int64(totalWeight100),
 		MaxPossibleAvg:   maxPossibleAvg,
 	}
 
@@ -1105,20 +1122,20 @@ func SolvePeriodScenarios(weightedSum100, totalWeight100, tier int, yc YearConfi
 	}
 	report.Reachable = true
 
-	deficit := thr100*newTotalW - weightedSum100*100
-	minS := 0
+	deficit := thr100*newTotalW - int64(weightedSum100)*100
+	minS := int64(0)
 	if deficit > 0 {
 		step := w100 * 100
 		minS = (deficit + step - 1) / step
 	}
 
-	bestS := -1
+	bestS := int64(-1)
 	candidates := make([]PeriodScenario, 0)
 	for c0 := 0; c0 <= remainingLessons; c0++ {
 		for c1 := 0; c1 <= remainingLessons-c0; c1++ {
 			for c2 := 0; c2 <= remainingLessons-c0-c1; c2++ {
 				c3 := remainingLessons - c0 - c1 - c2
-				s := c0*marks[0] + c1*marks[1] + c2*marks[2] + c3*marks[3]
+				s := int64(c0*marks[0] + c1*marks[1] + c2*marks[2] + c3*marks[3])
 				if s < minS {
 					continue
 				}
@@ -1129,7 +1146,7 @@ func SolvePeriodScenarios(weightedSum100, totalWeight100, tier int, yc YearConfi
 				if s != bestS {
 					continue
 				}
-				finalSum := weightedSum100 + s*w100
+				finalSum := int64(weightedSum100) + s*w100
 				candidates = append(candidates, PeriodScenario{
 					Marks:    marks,
 					Counts:   [4]int{c0, c1, c2, c3},
@@ -1166,7 +1183,7 @@ func buildTargets(wSum100, wTotal100 int, yc YearConfig) []TargetRequirement {
 			Tier:        tier,
 			TargetGrade: spec.TargetMarks[tier-1],
 			Threshold:   float64(thr100) / 100.0,
-			Reached:     wTotal100 > 0 && wSum100*100 >= thr100*wTotal100,
+			Reached:     wTotal100 > 0 && int64(wSum100)*100 >= int64(thr100)*int64(wTotal100),
 			TopMark:     topMark,
 			NeedTop:     GradesNeededFor(wSum100, wTotal100, thr100, topMark, 100),
 		})
@@ -1219,7 +1236,7 @@ func SimulateSubject(base SubjectStat, extra []SimulatedGrade, yc YearConfig) Su
 	return res
 }
 
-func (d *Diary) overallWeightedTotalsForYear(year string, period int, includeDrafts bool) (sum100, weight100 int) {
+func (d *Diary) liveOverallWeightedTotalsForYear(year string, period int, includeDrafts bool) (sum100, weight100 int) {
 	for _, g := range d.Grades {
 		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
 			continue
@@ -1234,7 +1251,21 @@ func (d *Diary) overallWeightedTotalsForYear(year string, period int, includeDra
 	return sum100, weight100
 }
 
+func (d *Diary) overallWeightedTotalsForYear(year string, period int, includeDrafts bool) (sum100, weight100 int) {
+	if period > 0 {
+		if snap, ok := d.GetPeriodSnapshotForYear(year, period); ok {
+			for _, sub := range snap.Subjects {
+				sum100 += sub.WeightedSum
+				weight100 += sub.TotalWeight
+			}
+			return sum100, weight100
+		}
+	}
+	return d.liveOverallWeightedTotalsForYear(year, period, includeDrafts)
+}
+
 // OverallWeightedTotals returns exact weighted sum and total weight (in hundredths) for the active year & period.
+// When a specific period is frozen, totals are read from its archived snapshot.
 func (d *Diary) OverallWeightedTotals(period int, includeDrafts bool) (sum100, weight100 int) {
 	return d.overallWeightedTotalsForYear(d.ActiveYear(), period, includeDrafts)
 }
@@ -1248,10 +1279,21 @@ func (d *Diary) OverallAverage(period int, includeDrafts bool) float64 {
 	return float64(sum100) / float64(weight100)
 }
 
+// LiveOverallAverage computes the live (non-snapshot) average for a specific period (used by snapshot archive status).
+func (d *Diary) LiveOverallAverage(period int, includeDrafts bool) float64 {
+	sum100, weight100 := d.liveOverallWeightedTotalsForYear(d.ActiveYear(), period, includeDrafts)
+	if weight100 == 0 {
+		return 0
+	}
+	return float64(sum100) / float64(weight100)
+}
+
 // GradeBuckets returns scale-aware distribution buckets (highest tier/mark first) for the active year & period.
+// Values outside the active scale's discrete bounds (e.g. after a non-destructive scale switch) are clamped
+// into the nearest bucket so the bucket totals always match the total grade count.
 func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 	year := d.ActiveYear()
-	yc := d.YearConfigFor(year)
+	yc := d.EffectiveYearConfig(period)
 	spec := yc.ScaleSpec()
 
 	switch spec.ID {
@@ -1264,9 +1306,8 @@ func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 			if period > 0 && g.Period != period {
 				continue
 			}
-			if g.Value >= 1 && g.Value <= 5 {
-				counts[g.Value]++
-			}
+			clamped := max(1, min(5, g.Value))
+			counts[clamped]++
 		}
 		minVal := 2
 		if counts[1] > 0 {
@@ -1291,9 +1332,8 @@ func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 			if period > 0 && g.Period != period {
 				continue
 			}
-			if g.Value >= 0 && g.Value <= 4 {
-				counts[g.Value]++
-			}
+			clamped := max(0, min(4, g.Value))
+			counts[clamped]++
 		}
 		buckets := make([]GradeBucket, 0, 5)
 		for v := 4; v >= 0; v-- {
@@ -1336,11 +1376,85 @@ func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 }
 
 // SubjectStats builds per-subject statistics for the active academic year.
+// When viewing a specific frozen period (period > 0), stats are served from the archived PeriodSnapshot.
 func (d *Diary) SubjectStats(period int, query string, includeDrafts bool, now time.Time) []SubjectStat {
 	return d.subjectStatsForYear(d.ActiveYear(), period, query, includeDrafts, now)
 }
 
+// LiveSubjectStats builds per-subject statistics directly from live grades, bypassing any frozen snapshot.
+func (d *Diary) LiveSubjectStats(period int, query string, includeDrafts bool, now time.Time) []SubjectStat {
+	return d.liveSubjectStatsForYear(d.ActiveYear(), period, query, includeDrafts, now)
+}
+
 func (d *Diary) subjectStatsForYear(year string, period int, query string, includeDrafts bool, now time.Time) []SubjectStat {
+	if period > 0 {
+		if snap, ok := d.GetPeriodSnapshotForYear(year, period); ok {
+			return d.snapshotSubjectStats(snap, query)
+		}
+	}
+	return d.liveSubjectStatsForYear(year, period, query, includeDrafts, now)
+}
+
+func (d *Diary) snapshotSubjectStats(snap PeriodSnapshot, query string) []SubjectStat {
+	baseYC := d.YearConfigFor(snap.AcademicYear)
+	snapYC := snap.YearConfig(baseYC)
+	spec := snapYC.ScaleSpec()
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	notesBySubj := make(map[string]SubjectNote)
+	for _, n := range d.Notes {
+		if n.AcademicYear == snap.AcademicYear {
+			notesBySubj[n.Subject] = n
+		}
+	}
+
+	stats := make([]SubjectStat, 0, len(snap.Subjects))
+	for _, sub := range snap.Subjects {
+		if q != "" && !strings.Contains(strings.ToLower(sub.Subject), q) {
+			continue
+		}
+		avg := sub.Average
+		if sub.TotalWeight > 0 {
+			avg = float64(sub.WeightedSum) / float64(sub.TotalWeight)
+		}
+		avgW := 0.0
+		if sub.Count > 0 {
+			avgW = (float64(sub.TotalWeight) / 100.0) / float64(sub.Count)
+		}
+		tier := ScaleTierForValue(sub.PeriodGrade, snapYC)
+		if sub.TotalWeight > 0 {
+			tier = ScaleTierFromWeighted(sub.WeightedSum, sub.TotalWeight, snapYC)
+		}
+
+		personalGoal := 0
+		if note, ok := notesBySubj[sub.Subject]; ok && note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
+			personalGoal = note.TargetGrade
+		}
+		goalMet, goalNeedTop := evaluateGoal(sub.WeightedSum, sub.TotalWeight, sub.PeriodGrade, personalGoal, snapYC)
+
+		stats = append(stats, SubjectStat{
+			Subject:      sub.Subject,
+			Count:        sub.Count,
+			WeightedSum:  sub.WeightedSum,
+			TotalWeight:  sub.TotalWeight,
+			Average:      avg,
+			AvgWeight:    avgW,
+			PeriodGrade:  sub.PeriodGrade,
+			Tier:         tier,
+			PersonalGoal: personalGoal,
+			GoalMet:      goalMet,
+			GoalNeedTop:  goalNeedTop,
+			Targets:      buildTargets(sub.WeightedSum, sub.TotalWeight, snapYC),
+			Frozen:       true,
+		})
+	}
+	slices.SortFunc(stats, func(a, b SubjectStat) int {
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	return stats
+}
+
+func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, includeDrafts bool, now time.Time) []SubjectStat {
 	now = resolveNow(now)
 
 	type item struct {
@@ -1506,6 +1620,8 @@ func (d *Diary) subjectStatsForYear(year string, period int, query string, inclu
 }
 
 // AnnualMatrix builds a dynamic-period (2, 3, or 4 columns) and annual matrix for the active academic year.
+// Grades stored under period numbers greater than the current PeriodCount remain reflected in YearWeighted
+// so switching period modes never silently drops them from annual totals.
 func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRow {
 	type pAcc struct {
 		count  int
@@ -1514,6 +1630,12 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		frozen bool
 		pGrade int
 		pAvg   float64
+		yc     YearConfig
+	}
+	type subjAcc struct {
+		periods    []pAcc
+		extraSum   int
+		extraTotal int
 	}
 
 	year := d.ActiveYear()
@@ -1521,11 +1643,11 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 	spec := yc.ScaleSpec()
 	pCount := yc.PeriodCount()
 	q := strings.ToLower(strings.TrimSpace(query))
-	grouped := make(map[string][]pAcc)
-	getAcc := func(subj string) []pAcc {
+	grouped := make(map[string]*subjAcc)
+	getAcc := func(subj string) *subjAcc {
 		s, ok := grouped[subj]
 		if !ok {
-			s = make([]pAcc, pCount)
+			s = &subjAcc{periods: make([]pAcc, pCount)}
 			grouped[subj] = s
 		}
 		return s
@@ -1539,18 +1661,20 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		}
 		pi := period - 1
 		frozenPeriod[pi] = true
+		snapYC := snap.YearConfig(yc)
 		for _, sub := range snap.Subjects {
 			if q != "" && !strings.Contains(strings.ToLower(sub.Subject), q) {
 				continue
 			}
 			acc := getAcc(sub.Subject)
-			acc[pi] = pAcc{
+			acc.periods[pi] = pAcc{
 				count:  sub.Count,
 				wSum:   sub.WeightedSum,
 				wTotal: sub.TotalWeight,
 				frozen: true,
 				pGrade: sub.PeriodGrade,
 				pAvg:   sub.Average,
+				yc:     snapYC,
 			}
 		}
 	}
@@ -1559,18 +1683,25 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
 			continue
 		}
-		pi := g.Period - 1
-		if pi < 0 || pi >= pCount || frozenPeriod[pi] {
-			continue
-		}
 		if q != "" && !strings.Contains(strings.ToLower(g.Subject), q) {
 			continue
 		}
+		pi := g.Period - 1
 		w100 := WeightHundredths(g.Weight)
-		acc := getAcc(g.Subject)
-		acc[pi].count++
-		acc[pi].wSum += g.Value * w100
-		acc[pi].wTotal += w100
+		if pi >= 0 && pi < pCount {
+			if frozenPeriod[pi] {
+				continue
+			}
+			acc := getAcc(g.Subject)
+			acc.periods[pi].count++
+			acc.periods[pi].wSum += g.Value * w100
+			acc.periods[pi].wTotal += w100
+			acc.periods[pi].yc = yc
+		} else if pi >= pCount {
+			acc := getAcc(g.Subject)
+			acc.extraSum += g.Value * w100
+			acc.extraTotal += w100
+		}
 	}
 
 	notesBySubj := make(map[string]SubjectNote)
@@ -1590,12 +1721,16 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 			row.PersonalGoal = note.TargetGrade
 		}
 
-		pGradeSum := 0
-		ySum, yTotal := 0, 0
+		pGradeSum, compatibleCount := 0, 0
+		ySum, yTotal := acc.extraSum, acc.extraTotal
 		for i := range pCount {
-			pa := acc[i]
+			pa := acc.periods[i]
 			if pa.wTotal <= 0 && !pa.frozen {
 				continue
+			}
+			cellYC := pa.yc
+			if cellYC.GradingScale == "" {
+				cellYC = yc
 			}
 			var pGrade int
 			var pAvg float64
@@ -1604,37 +1739,46 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 				pGrade = pa.pGrade
 				pAvg = pa.pAvg
 				if pa.wTotal > 0 {
-					tier = ScaleTierFromWeighted(pa.wSum, pa.wTotal, yc)
+					tier = ScaleTierFromWeighted(pa.wSum, pa.wTotal, cellYC)
 				} else {
-					tier = ScaleTierForValue(pGrade, yc)
+					tier = ScaleTierForValue(pGrade, cellYC)
 				}
 			} else {
-				pGrade = PeriodGrade(pa.wSum, pa.wTotal, yc)
+				pGrade = PeriodGrade(pa.wSum, pa.wTotal, cellYC)
 				pAvg = float64(pa.wSum) / float64(pa.wTotal)
-				tier = ScaleTierFromWeighted(pa.wSum, pa.wTotal, yc)
+				tier = ScaleTierFromWeighted(pa.wSum, pa.wTotal, cellYC)
 			}
 			row.Periods[i] = PeriodCell{
-				Count:       pa.count,
-				WeightedSum: pa.wSum,
-				TotalWeight: pa.wTotal,
-				Average:     pAvg,
-				PeriodGrade: pGrade,
-				Tier:        tier,
-				HasData:     true,
-				Frozen:      pa.frozen,
+				Count:        pa.count,
+				WeightedSum:  pa.wSum,
+				TotalWeight:  pa.wTotal,
+				Average:      pAvg,
+				PeriodGrade:  pGrade,
+				Tier:         tier,
+				GradingScale: cellYC.GradingScale,
+				HasData:      true,
+				Frozen:       pa.frozen,
 			}
-			pGradeSum += pGrade
 			row.FilledCount++
-			ySum += pa.wSum
-			yTotal += pa.wTotal
+			if cellYC.GradingScale == yc.GradingScale {
+				pGradeSum += pGrade
+				compatibleCount++
+				ySum += pa.wSum
+				yTotal += pa.wTotal
+			}
 		}
+
 		if yTotal > 0 {
 			row.YearWeighted = float64(ySum) / float64(yTotal)
 		}
-		if row.FilledCount > 0 {
-			row.AnnualAvg = float64(pGradeSum) / float64(row.FilledCount)
-			row.AnnualGrade = PeriodGrade(pGradeSum, row.FilledCount, yc)
-			row.AnnualTier = ScaleTierFromWeighted(pGradeSum, row.FilledCount, yc)
+		if compatibleCount > 0 {
+			row.AnnualAvg = float64(pGradeSum) / float64(compatibleCount)
+			row.AnnualGrade = PeriodGrade(pGradeSum, compatibleCount, yc)
+			row.AnnualTier = ScaleTierFromWeighted(pGradeSum, compatibleCount, yc)
+		} else if yTotal > 0 {
+			row.AnnualAvg = row.YearWeighted
+			row.AnnualGrade = PeriodGrade(ySum, yTotal, yc)
+			row.AnnualTier = ScaleTierFromWeighted(ySum, yTotal, yc)
 		}
 		rows = append(rows, row)
 	}
@@ -1801,6 +1945,7 @@ func (d *Diary) WeeklyAverages(period int, subject string, maxWeeks int, include
 }
 
 // StudyAnalytics computes today's and this week's focus minutes, streak, per-subject, and per-target breakdowns.
+// Sessions without a subject are grouped under Subject == "" so presentation layers localize the label cleanly.
 func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 	type targetKey struct {
 		kind string
@@ -1832,10 +1977,7 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 			summary.WeekMinutes += s.Minutes
 		}
 
-		subj := s.Subject
-		if subj == "" {
-			subj = "General"
-		}
+		subj := strings.TrimSpace(s.Subject)
 		st, ok := bySubj[subj]
 		if !ok {
 			bySubj[subj] = &StudyStat{Subject: subj, Sessions: 1, Minutes: s.Minutes}
@@ -1905,13 +2047,18 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 }
 
 // Dashboard builds the overview summary in a single SubjectStats pass.
-// When viewing an archived academic year, operational queues/lessons from the current year are hidden.
+// When viewing a non-primary academic year, operational queues/lessons from the primary year are hidden.
 func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) DashboardSummary {
 	now = resolveNow(now)
 	year := d.ActiveYear()
-	yc := d.YearConfigFor(year)
+	yc := d.EffectiveYearConfig(period)
 	spec := yc.ScaleSpec()
-	isLatest := d.IsLatestYear()
+	isPrimary := d.IsPrimaryYear()
+
+	_, periodFrozen := d.GetPeriodSnapshotForYear(year, period)
+	if period <= 0 {
+		periodFrozen = false
+	}
 
 	dayIdx := int(now.In(time.Local).Weekday()) - 1
 	if dayIdx < 0 || dayIdx >= WeekdayCount {
@@ -1931,24 +2078,21 @@ func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) Dashboa
 
 	summary := DashboardSummary{
 		Now:           now,
-		IsArchiveYear: !isLatest,
+		IsArchiveYear: !isPrimary,
+		PeriodFrozen:  periodFrozen,
 		DayIndex:      dayIdx,
 		WeekParity:    weekParity,
-		OverallSum:    wSum,
-		OverallWeight: wTotal,
 		OverallAvg:    avg,
 		OverallTier:   tier,
 		ActiveRemarks: d.ActiveRemarkCount(period),
-		TotalRemarks:  d.RemarkCount(period),
-		DraftGrades:   d.DraftGradeCount(period),
 		Buckets:       d.GradeBuckets(period, includeDrafts),
 		Attendance:    d.AttendanceAnalytics(period),
 		Study:         d.StudyAnalytics(now),
 	}
 
-	if isLatest {
+	if isPrimary {
 		summary.LiveLesson = d.LiveLessonStatus(now)
-		summary.SmartQueue = d.smartQueueWithStats(stats, now)
+		summary.SmartQueue = d.smartQueueWithStats(stats, yc, now)
 		summary.UpcomingExams = d.FilterExams("", true, now)
 		summary.Conflicts = d.ScheduleConflicts()
 		summary.Overloads = d.OverloadedDays(now)
@@ -1957,7 +2101,6 @@ func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) Dashboa
 		}
 		for _, h := range d.FilterHomeworks("", false) {
 			if h.Done {
-				summary.DoneHW++
 				continue
 			}
 			summary.ActiveHW++
@@ -1965,18 +2108,21 @@ func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) Dashboa
 			if ok && days < 0 {
 				summary.OverdueHW++
 			}
-			if h.Priority || (ok && days <= 2) {
-				summary.UrgentHWs = append(summary.UrgentHWs, h)
-			}
 		}
 	}
 
-	for _, g := range d.Grades {
-		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
-			continue
+	if periodFrozen {
+		for _, st := range stats {
+			summary.TotalGrades += st.Count
 		}
-		if period == 0 || g.Period == period {
-			summary.TotalGrades++
+	} else {
+		for _, g := range d.Grades {
+			if g.AcademicYear != year || (g.Draft && !includeDrafts) {
+				continue
+			}
+			if period == 0 || g.Period == period {
+				summary.TotalGrades++
+			}
 		}
 	}
 

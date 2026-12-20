@@ -31,6 +31,7 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 	cfg.Theme = "dark"
 	cfg.Language = "en"
 	cfg.ActiveYear = "2026/2027"
+	cfg.PrimaryYear = "2026/2027"
 
 	d := &domain.Diary{
 		SchemaVersion: domain.CurrentSchemaVersion,
@@ -109,15 +110,21 @@ func assertGoldenOrUpdate(t *testing.T, name, actual string) {
 		return
 	}
 	wantBytes, err := os.ReadFile(goldenPath)
-	if os.IsNotExist(err) {
-		return
-	}
 	if err != nil {
-		t.Fatalf("read golden %s: %v", goldenPath, err)
+		t.Fatalf("missing/unreadable golden snapshot %s (run `go test ./internal/tui -update` to generate): %v", goldenPath, err)
 	}
 	if string(wantBytes) != actual {
 		t.Fatalf("golden mismatch for %s (run `go test ./internal/tui -update` to refresh):\n--- WANT ---\n%s\n--- GOT ---\n%s",
 			name, string(wantBytes), actual)
+	}
+}
+
+func assertMaxWidth(t *testing.T, label, frame string, width int) {
+	t.Helper()
+	for _, line := range strings.Split(frame, "\n") {
+		if w := lipgloss.Width(line); w > width+2 {
+			t.Fatalf("%s line exceeded viewport width (%d > %d): %q", label, w, width, line)
+		}
 	}
 }
 
@@ -147,6 +154,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 					t.Fatalf("Dashboard (%s) missing expected token %q", sz.label, token)
 				}
 			}
+			assertMaxWidth(t, "Dashboard ("+sz.label+")", dash1, sz.width)
 			assertGoldenOrUpdate(t, "dashboard_"+sz.label, dash1)
 
 			// 2. Grades
@@ -158,6 +166,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 				t.Fatalf("Grades (%s) tableFirstRowRowY=%d does not match selected row; line=%q",
 					sz.label, firstRowY, safeLine(gradesLines, firstRowY))
 			}
+			assertMaxWidth(t, "Grades ("+sz.label+")", gradesFrame, sz.width)
 			assertGoldenOrUpdate(t, "grades_"+sz.label, gradesFrame)
 
 			// 3. Schedule
@@ -174,6 +183,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 				t.Fatalf("Schedule (%s) tableFirstRowRowY=%d does not match first lesson row; line=%q",
 					sz.label, schedRowY, safeLine(schedLines, schedRowY))
 			}
+			assertMaxWidth(t, "Schedule ("+sz.label+")", schedFrame, sz.width)
 			assertGoldenOrUpdate(t, "schedule_"+sz.label, schedFrame)
 
 			// 4. Focus
@@ -189,6 +199,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			if !strings.Contains(monLine, "Mon") || gridX < 0 || gridX >= len(monRunes) || monRunes[gridX] != '■' {
 				t.Fatalf("Focus (%s) gridX=%d gridY=%d mismatch; line=%q", sz.label, gridX, gridY, monLine)
 			}
+			assertMaxWidth(t, "Focus ("+sz.label+")", focusFrame, sz.width)
 			assertGoldenOrUpdate(t, "focus_"+sz.label, focusFrame)
 
 			// 5. Tab bar
@@ -205,6 +216,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			if calGridY < 0 || calGridY >= len(calLines) || !strings.Contains(calLines[calGridY], "30") {
 				t.Fatalf("Calendar (%s) calGridY=%d mismatch; line=%q", sz.label, calGridY, safeLine(calLines, calGridY))
 			}
+			assertMaxWidth(t, "Calendar ("+sz.label+")", calFrame, sz.width)
 			assertGoldenOrUpdate(t, "calendar_"+sz.label, calFrame)
 			m = pressKey(m, "esc")
 
@@ -227,6 +239,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			if yrRowY < 0 || yrRowY >= len(yrLines) || !strings.Contains(yrLines[yrRowY], "▸ ") {
 				t.Fatalf("Years (%s) firstRowY=%d mismatch; line=%q", sz.label, yrRowY, safeLine(yrLines, yrRowY))
 			}
+			assertMaxWidth(t, "Years ("+sz.label+")", yrFrame, sz.width)
 			m = pressKey(m, "esc")
 
 			// 9. Bells overlay
@@ -279,12 +292,6 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 				t.Fatalf("Calculator (%s) missing WHAT-IF mode badge", sz.label)
 			}
 			assertGoldenOrUpdate(t, "calculator_"+sz.label, calcFrame)
-
-			for _, line := range strings.Split(schedFrame, "\n") {
-				if w := lipgloss.Width(line); w > sz.width+2 {
-					t.Fatalf("Schedule (%s) line exceeded viewport width (%d > %d): %q", sz.label, w, sz.width, line)
-				}
-			}
 		})
 	}
 }

@@ -12,6 +12,7 @@ type diaryStamp struct {
 	rev          uint64
 	updatedAt    int64
 	activeYear   string
+	primaryYear  string
 	yearCfg      domain.YearConfig
 	lessonDurMin int
 	grades       int
@@ -36,6 +37,7 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		rev:          rev,
 		updatedAt:    d.UpdatedAt.UnixNano(),
 		activeYear:   d.ActiveYear(),
+		primaryYear:  d.PrimaryYear(),
 		yearCfg:      d.ActiveYearConfig(),
 		lessonDurMin: d.Settings.LessonDurationMin,
 		grades:       len(d.Grades),
@@ -104,6 +106,8 @@ type viewCache struct {
 	mu               sync.Mutex
 	rev              uint64
 	stamp            diaryStamp
+	lastMinuteKey    string
+	lastTodayKey     string
 	studyTargets     map[domain.StudyTargetKey]int
 	studyTargetsInit bool
 
@@ -134,6 +138,8 @@ func newViewCache() *viewCache {
 }
 
 func (c *viewCache) resetMapsLocked() {
+	c.lastMinuteKey = ""
+	c.lastTodayKey = ""
 	c.dashboards = make(map[dashCacheKey]domain.DashboardSummary)
 	c.stats = make(map[statsCacheKey][]domain.SubjectStat)
 	c.categories = make(map[categoryCacheKey][]domain.CategoryStat)
@@ -151,6 +157,25 @@ func (c *viewCache) resetMapsLocked() {
 	c.conflictsInit = false
 	c.studyTargets = nil
 	c.studyTargetsInit = false
+}
+
+func (c *viewCache) pruneMinuteMapsLocked(minuteKey string) {
+	if c.lastMinuteKey != "" && c.lastMinuteKey != minuteKey {
+		clear(c.dashboards)
+		clear(c.stats)
+		clear(c.queues)
+		clear(c.studies)
+		clear(c.heatmaps)
+		clear(c.liveLessons)
+	}
+	c.lastMinuteKey = minuteKey
+}
+
+func (c *viewCache) pruneCalendarMapLocked(todayKey string) {
+	if c.lastTodayKey != "" && c.lastTodayKey != todayKey {
+		clear(c.calendars)
+	}
+	c.lastTodayKey = todayKey
 }
 
 func (c *viewCache) Invalidate() {
@@ -189,9 +214,11 @@ func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includ
 	if c == nil {
 		return d.Dashboard(period, now, includeDrafts)
 	}
-	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	minKey := cacheMinuteKey(now)
+	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
+	c.pruneMinuteMapsLocked(minKey)
 	if v, ok := c.dashboards[key]; ok {
 		c.hits++
 		c.mu.Unlock()
@@ -202,7 +229,7 @@ func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includ
 
 	v := d.Dashboard(period, now, includeDrafts)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
 		c.dashboards[key] = v
 	}
 	c.mu.Unlock()
@@ -213,9 +240,11 @@ func (c *viewCache) SubjectStats(d *domain.Diary, period int, query string, incl
 	if c == nil {
 		return d.SubjectStats(period, query, includeDrafts, now)
 	}
-	key := statsCacheKey{period: period, query: query, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	minKey := cacheMinuteKey(now)
+	key := statsCacheKey{period: period, query: query, includeDrafts: includeDrafts, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
+	c.pruneMinuteMapsLocked(minKey)
 	if v, ok := c.stats[key]; ok {
 		c.hits++
 		c.mu.Unlock()
@@ -226,7 +255,7 @@ func (c *viewCache) SubjectStats(d *domain.Diary, period int, query string, incl
 
 	v := d.SubjectStats(period, query, includeDrafts, now)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
 		c.stats[key] = v
 	}
 	c.mu.Unlock()
@@ -285,9 +314,11 @@ func (c *viewCache) SmartQueue(d *domain.Diary, period int, includeDrafts bool, 
 	if c == nil {
 		return d.SmartQueue(period, includeDrafts, now)
 	}
-	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: cacheMinuteKey(now)}
+	minKey := cacheMinuteKey(now)
+	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
+	c.pruneMinuteMapsLocked(minKey)
 	if v, ok := c.queues[key]; ok {
 		c.hits++
 		c.mu.Unlock()
@@ -298,7 +329,7 @@ func (c *viewCache) SmartQueue(d *domain.Diary, period int, includeDrafts bool, 
 
 	v := d.SmartQueue(period, includeDrafts, now)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
 		c.queues[key] = v
 	}
 	c.mu.Unlock()
@@ -309,10 +340,11 @@ func (c *viewCache) StudyAnalytics(d *domain.Diary, now time.Time) domain.StudyS
 	if c == nil {
 		return d.StudyAnalytics(now)
 	}
-	key := cacheMinuteKey(now)
+	minKey := cacheMinuteKey(now)
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
-	if v, ok := c.studies[key]; ok {
+	c.pruneMinuteMapsLocked(minKey)
+	if v, ok := c.studies[minKey]; ok {
 		c.hits++
 		c.mu.Unlock()
 		return v
@@ -322,8 +354,8 @@ func (c *viewCache) StudyAnalytics(d *domain.Diary, now time.Time) domain.StudyS
 
 	v := d.StudyAnalytics(now)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
-		c.studies[key] = v
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
+		c.studies[minKey] = v
 	}
 	c.mu.Unlock()
 	return v
@@ -381,9 +413,11 @@ func (c *viewCache) StudyHeatmap(d *domain.Diary, now time.Time, weeks int, subj
 	if c == nil {
 		return d.StudyHeatmap(now, weeks, subject)
 	}
-	key := heatmapCacheKey{weeks: weeks, subject: subject, minuteKey: cacheMinuteKey(now)}
+	minKey := cacheMinuteKey(now)
+	key := heatmapCacheKey{weeks: weeks, subject: subject, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
+	c.pruneMinuteMapsLocked(minKey)
 	if v, ok := c.heatmaps[key]; ok {
 		c.hits++
 		c.mu.Unlock()
@@ -394,7 +428,7 @@ func (c *viewCache) StudyHeatmap(d *domain.Diary, now time.Time, weeks int, subj
 
 	v := d.StudyHeatmap(now, weeks, subject)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
 		c.heatmaps[key] = v
 	}
 	c.mu.Unlock()
@@ -405,9 +439,11 @@ func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, n
 	if c == nil {
 		return d.MonthCalendar(year, month, now)
 	}
-	key := calendarCacheKey{year: year, month: month, todayKey: now.In(time.Local).Format("2006-01-02")}
+	todayKey := now.In(time.Local).Format("2006-01-02")
+	key := calendarCacheKey{year: year, month: month, todayKey: todayKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
+	c.pruneCalendarMapLocked(todayKey)
 	if v, ok := c.calendars[key]; ok {
 		c.hits++
 		c.mu.Unlock()
@@ -418,7 +454,7 @@ func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, n
 
 	v := d.MonthCalendar(year, month, now)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastTodayKey == todayKey {
 		c.calendars[key] = v
 	}
 	c.mu.Unlock()
@@ -477,10 +513,11 @@ func (c *viewCache) LiveLessonStatus(d *domain.Diary, now time.Time) domain.Live
 	if c == nil {
 		return d.LiveLessonStatus(now)
 	}
-	key := cacheMinuteKey(now)
+	minKey := cacheMinuteKey(now)
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
-	if v, ok := c.liveLessons[key]; ok {
+	c.pruneMinuteMapsLocked(minKey)
+	if v, ok := c.liveLessons[minKey]; ok {
 		c.hits++
 		c.mu.Unlock()
 		return v
@@ -490,8 +527,8 @@ func (c *viewCache) LiveLessonStatus(d *domain.Diary, now time.Time) domain.Live
 
 	v := d.LiveLessonStatus(now)
 	c.mu.Lock()
-	if c.stamp == makeDiaryStamp(d, c.rev) {
-		c.liveLessons[key] = v
+	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
+		c.liveLessons[minKey] = v
 	}
 	c.mu.Unlock()
 	return v
@@ -519,6 +556,7 @@ func (c *viewCache) YearSummaries(d *domain.Diary, includeDrafts bool) []domain.
 	c.mu.Unlock()
 	return v
 }
+
 func (c *viewCache) StudyMinutesByTarget(d *domain.Diary) map[domain.StudyTargetKey]int {
 	if c == nil {
 		return d.StudyMinutesByTarget()

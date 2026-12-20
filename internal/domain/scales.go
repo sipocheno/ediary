@@ -151,12 +151,23 @@ func NormalizeGradingScale(s string) string {
 	}
 }
 
-// NextGradingScale cycles through all supported grading scales.
+// NextGradingScale cycles forward through all supported grading scales.
 func NextGradingScale(cur string) string {
 	cur = NormalizeGradingScale(cur)
 	for i, s := range ScaleOrder {
 		if s == cur {
 			return ScaleOrder[(i+1)%len(ScaleOrder)]
+		}
+	}
+	return Scale5
+}
+
+// PrevGradingScale cycles backward through all supported grading scales.
+func PrevGradingScale(cur string) string {
+	cur = NormalizeGradingScale(cur)
+	for i, s := range ScaleOrder {
+		if s == cur {
+			return ScaleOrder[(i+len(ScaleOrder)-1)%len(ScaleOrder)]
 		}
 	}
 	return Scale5
@@ -268,18 +279,19 @@ func FormatGoalRange(scale string) string {
 }
 
 // ScaleTierFromWeighted returns the semantic tier (0=fail, 1=pass, 2=good, 3=excellent)
-// using exact integer-hundredths comparisons against yc.Thresholds.
+// using exact 64-bit integer-hundredths comparisons against yc.Thresholds.
 func ScaleTierFromWeighted(weightedSum100, totalWeight100 int, yc YearConfig) int {
 	if totalWeight100 <= 0 {
 		return 0
 	}
-	s100 := weightedSum100 * 100
+	s100 := int64(weightedSum100) * 100
+	w := int64(totalWeight100)
 	switch {
-	case s100 >= yc.ThresholdHundredths(3)*totalWeight100:
+	case s100 >= int64(yc.ThresholdHundredths(3))*w:
 		return 3
-	case s100 >= yc.ThresholdHundredths(2)*totalWeight100:
+	case s100 >= int64(yc.ThresholdHundredths(2))*w:
 		return 2
-	case s100 >= yc.ThresholdHundredths(1)*totalWeight100:
+	case s100 >= int64(yc.ThresholdHundredths(1))*w:
 		return 1
 	default:
 		return 0

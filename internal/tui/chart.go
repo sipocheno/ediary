@@ -24,7 +24,7 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 	const colWidth = 7
 	maxWeeks := max(3, (boxW-12)/colWidth)
 
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 
@@ -86,7 +86,7 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 			switch {
 			case val >= topVal-step*0.25:
 				b.WriteString(barStyle.Render("███"))
-			case val >= lowVal+step*0.25:
+			case val >= lowVal+step*0.25 || r == 0:
 				b.WriteString(barStyle.Render("▄▄▄"))
 			default:
 				b.WriteString("   ")

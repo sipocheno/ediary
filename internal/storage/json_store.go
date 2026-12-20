@@ -57,10 +57,13 @@ func (s *JSONStore) Save(d *domain.Diary) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, data)
+	return writeFileAtomic(s.path, data, privateFilePerm)
 }
 
 func (s *JSONStore) Backup() (string, error) {
+	if s.readOnly {
+		return "", fmt.Errorf("cannot back up a read-only JSON store")
+	}
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		return "", err
@@ -69,7 +72,7 @@ func (s *JSONStore) Backup() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeFileAtomic(target, raw); err != nil {
+	if err := writeFileAtomic(target, raw, privateFilePerm); err != nil {
 		return "", err
 	}
 	pruneBackups(dir, prefix, ext, MaxBackups)
@@ -89,33 +92,51 @@ func ImportJSON(filename string) (*domain.Diary, error) {
 	return decodeDiaryJSON(raw)
 }
 
+func hasDiaryObjectKeys(obj map[string]json.RawMessage) bool {
+	for _, key := range []string{
+		"owner", "settings", "years", "grades", "remarks", "attendance",
+		"homeworks", "schedule", "bell_schedule", "exams", "subject_notes",
+		"study_sessions", "period_snapshots",
+	} {
+		if _, ok := obj[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func decodeDiaryJSON(raw []byte) (*domain.Diary, error) {
 	raw = bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("JSON file is empty")
+		return nil, fmt.Errorf("%w: JSON file is empty", ErrDatabaseCorrupted)
 	}
 
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return nil, fmt.Errorf("invalid JSON: %w", err)
+		return nil, fmt.Errorf("%w: invalid JSON: %v", ErrDatabaseCorrupted, err)
+	}
+	if len(probe) == 0 {
+		return nil, fmt.Errorf("%w: JSON document is empty", ErrDatabaseCorrupted)
 	}
 
 	payload := raw
-	if nested, ok := probe["diary"]; ok && len(nested) > 0 {
-		payload = nested
-	} else {
-		_, hasOwner := probe["owner"]
-		_, hasGrades := probe["grades"]
-		_, hasSchedule := probe["schedule"]
-		_, hasRemarks := probe["remarks"]
-		if !hasOwner && !hasGrades && !hasSchedule && !hasRemarks {
-			return nil, fmt.Errorf("JSON file does not look like an ediary document")
+	if nested, ok := probe["diary"]; ok {
+		trimmed := bytes.TrimSpace(nested)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil, fmt.Errorf("%w: nested diary payload is null", ErrDatabaseCorrupted)
 		}
+		var innerProbe map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &innerProbe); err != nil || !hasDiaryObjectKeys(innerProbe) {
+			return nil, fmt.Errorf("%w: nested diary payload is invalid", ErrDatabaseCorrupted)
+		}
+		payload = trimmed
+	} else if !hasDiaryObjectKeys(probe) {
+		return nil, fmt.Errorf("%w: JSON file does not look like an ediary document", ErrDatabaseCorrupted)
 	}
 
 	var d domain.Diary
 	if err := json.Unmarshal(payload, &d); err != nil {
-		return nil, fmt.Errorf("decode diary JSON: %w", err)
+		return nil, fmt.Errorf("%w: decode diary JSON: %v", ErrDatabaseCorrupted, err)
 	}
 	d.Normalize(time.Now())
 	return &d, nil

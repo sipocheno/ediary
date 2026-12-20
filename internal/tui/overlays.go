@@ -43,7 +43,7 @@ func (o *remarksOverlay) headerBlock(m Model, remarks []domain.Remark, innerW in
 		}
 	}
 	sub := fmt.Sprintf(m.tr.Grades.RemarksHeaderFmt, m.tr.PeriodLabel(m.periodFilter, m.diary.ActiveYearConfig().PeriodMode), activeCnt, len(remarks))
-	return m.theme.SectionTitle.Render(m.tr.Grades.ModalRemarks) + "\n" +
+	return m.theme.SectionTitle.Render(truncate(m.tr.Grades.ModalRemarks, innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(sub, innerW))
 }
 
@@ -171,13 +171,13 @@ func (o *remarksOverlay) View(m Model) string {
 	header := o.headerBlock(m, remarks, innerW)
 
 	if len(remarks) == 0 {
-		return m.renderOverlayFrame(boxW, header, m.theme.StatusOK.Render(m.tr.Grades.RemarksEmpty))
+		return m.renderOverlayFrame(boxW, header, m.theme.StatusOK.Render(truncate(m.tr.Grades.RemarksEmpty, innerW)))
 	}
 
 	cur := max(0, min(len(remarks)-1, o.cursor))
 	start, end := visibleWindow(len(remarks), cur, o.maxRows(m))
 
-	subjW := 16
+	subjW := min(16, max(10, innerW/4))
 	textW := max(10, innerW-2-11-5-4-subjW)
 
 	var body strings.Builder
@@ -205,7 +205,7 @@ func (o *remarksOverlay) View(m Model) string {
 			m.theme.Cell(4, sel, &markStyle).Render(mark),
 			m.theme.Cell(11, sel, textAccent).Render(r.Date.Format("2006-01-02")),
 			m.theme.Cell(5, sel, textAccent).Render(m.tr.PeriodShort(r.Period, pMode)),
-			m.theme.Cell(subjW, sel, textAccent).Render(truncate(r.Subject, subjW-2)),
+			m.theme.Cell(subjW, sel, textAccent).Render(truncate(r.Subject, max(4, subjW-2))),
 			m.theme.Cell(textW, sel, textAccent).Render(truncate(r.Text, max(6, textW-2))),
 		)
 		body.WriteString(row)
@@ -224,9 +224,9 @@ func (o *remarksOverlay) View(m Model) string {
 	detailHeader := fmt.Sprintf("[!] %s • %s (%s)", selected.Subject, selected.Date.Format("2006-01-02"), m.tr.PeriodShort(selected.Period, pMode))
 	if selected.Resolved {
 		detailHeader += " " + m.tr.Grades.RemarkResolvedTag
-		body.WriteString(m.theme.StatusOK.Render(detailHeader))
+		body.WriteString(m.theme.StatusOK.Render(truncate(detailHeader, innerW)))
 	} else {
-		body.WriteString(m.theme.Urgent.Render(detailHeader))
+		body.WriteString(m.theme.Urgent.Render(truncate(detailHeader, innerW)))
 	}
 	body.WriteByte('\n')
 	body.WriteString(lipgloss.NewStyle().Width(innerW).Render(m.theme.RowNormal.Render(selected.Text)))
@@ -273,6 +273,11 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 			if p.SkipDuplicates {
 				skippedDups = p.DuplicateCount
 			}
+			if total == 0 {
+				m.setStatus(fmt.Sprintf(m.tr.Import.StatusCSVNoNew, skippedDups, p.SkippedRows), false)
+				m.closeOverlay()
+				return nil
+			}
 			msgText := fmt.Sprintf(m.tr.Import.StatusCSVFmt, total, skippedDups, p.SkippedRows)
 
 			m.commitMutation(func() {
@@ -295,12 +300,16 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 		}
 
 		// JSON full diary replacement: require an on-disk safety backup before overwriting.
-		if _, err := m.store.Backup(); err != nil {
-			m.setStatus(fmt.Sprintf(m.tr.Import.StatusBackupErr, err), true)
-			return nil
+		if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
+			if _, err := m.store.Backup(); err != nil {
+				m.setStatus(fmt.Sprintf(m.tr.Import.StatusBackupErr, err), true)
+				return nil
+			}
 		}
 		m.history.PushLabeled(m.diary, m.tr.Import.StatusImported, m.now())
 		m.diary = p.ImportedDiary
+		m.overrideActiveYear = false
+		m.overrideLanguage = false
 		m.syncPreferences()
 		m.clampCursors()
 		m.saveAndNotify(m.tr.Import.StatusImported)
@@ -333,7 +342,7 @@ func (o *importPreviewOverlay) View(m Model) string {
 	if p.Kind == storage.ImportKindCSV {
 		kindLabel = m.tr.Import.KindCSV
 	}
-	header := m.theme.SectionTitle.Render(m.tr.Import.ModalPreview) + "\n" +
+	header := m.theme.SectionTitle.Render(truncate(m.tr.Import.ModalPreview, innerW)) + "\n" +
 		m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Import.FileFmt, p.Path, kindLabel), innerW))
 
 	var body strings.Builder
@@ -342,7 +351,7 @@ func (o *importPreviewOverlay) View(m Model) string {
 		remarks := p.EffectiveRemarks()
 
 		body.WriteString("  • ")
-		body.WriteString(m.theme.PeriodBadge.Render(fmt.Sprintf(m.tr.Import.Portal, m.tr.PortalProfileLabel(p.PortalProfile))))
+		body.WriteString(m.theme.PeriodBadge.Render(truncate(fmt.Sprintf(m.tr.Import.Portal, m.tr.PortalProfileLabel(p.PortalProfile)), max(12, innerW-4))))
 		body.WriteByte('\n')
 
 		body.WriteString("  • ")
@@ -374,15 +383,15 @@ func (o *importPreviewOverlay) View(m Model) string {
 		}
 	} else {
 		body.WriteString("  • ")
-		body.WriteString(m.theme.Soon.Render(m.formatDiaryDiff(p.Diff)))
+		body.WriteString(m.theme.Soon.Render(truncate(m.formatDiaryDiff(p.Diff), max(12, innerW-4))))
 		body.WriteByte('\n')
 		if p.ThresholdsChanged {
 			body.WriteString("  • ")
-			body.WriteString(m.theme.Urgent.Render(fmt.Sprintf(
+			body.WriteString(m.theme.Urgent.Render(truncate(fmt.Sprintf(
 				m.tr.Import.Thresh,
 				p.OldThresholds[0], p.OldThresholds[1], p.OldThresholds[2],
 				p.NewThresholds[0], p.NewThresholds[1], p.NewThresholds[2],
-			)))
+			), max(12, innerW-4))))
 			body.WriteByte('\n')
 		}
 	}
@@ -417,7 +426,7 @@ func (m *Model) openSnapshotsOverlay() tea.Cmd {
 }
 
 func (o *snapshotsOverlay) headerBlock(m Model, innerW int) string {
-	return m.theme.SectionTitle.Render(fmt.Sprintf("%s • %s", m.tr.Periods.ModalSnapshots, m.diary.ActiveYear())) + "\n" +
+	return m.theme.SectionTitle.Render(truncate(fmt.Sprintf("%s • %s", m.tr.Periods.ModalSnapshots, m.diary.ActiveYear()), innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(m.tr.Periods.SnapshotsHeader, innerW))
 }
 
@@ -452,7 +461,7 @@ func (o *snapshotsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		p := o.cursor + 1
 		pLabel := m.tr.PeriodLabel(p, pMode)
-		if len(m.cachedSubjectStatsFor(p, "", false, now)) == 0 {
+		if len(m.diary.LiveSubjectStats(p, "", false, now)) == 0 {
 			m.setStatus(fmt.Sprintf(m.tr.Periods.StatusPeriodNoData, pLabel), true)
 			return nil
 		}
@@ -526,10 +535,16 @@ func (o *snapshotsOverlay) View(m Model) string {
 		var info string
 		var accent lipgloss.Style
 		if snap, ok := m.diary.GetPeriodSnapshot(p); ok {
-			info = fmt.Sprintf(m.tr.Periods.SnapshotFrozenFmt, domain.FormatAverage(snap.OverallAvg, scale), len(snap.Subjects), snap.FrozenAt.Format("2006-01-02 15:04"))
+			snapYC := snap.YearConfig(yc)
+			info = fmt.Sprintf(
+				m.tr.Periods.SnapshotFrozenFmt,
+				domain.FormatAverage(snap.OverallAvg, snapYC.GradingScale),
+				len(snap.Subjects),
+				snap.FrozenAt.Format("2006-01-02 15:04"),
+			)
 			accent = m.theme.StatusOK
-		} else if stats := m.cachedSubjectStatsFor(p, "", false, now); len(stats) > 0 {
-			avg := m.cache.OverallAverage(m.diary, p, false)
+		} else if stats := m.diary.LiveSubjectStats(p, "", false, now); len(stats) > 0 {
+			avg := m.diary.LiveOverallAverage(p, false)
 			info = fmt.Sprintf(m.tr.Periods.SnapshotLiveFmt, domain.FormatAverage(avg, scale), len(stats))
 			accent = m.theme.RowNormal
 		} else {

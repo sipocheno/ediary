@@ -16,8 +16,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify Tag & Tests
+    name: Verify Tag, Format & Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,18 +29,29 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check formatting and modules
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files detected:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go mod verify
+
       - name: Run vet and race tests
         env:
           CGO_ENABLED: "1"
         run: |
           go vet ./...
-          go test -race -count=1 ./...
+          go test -race -count=1 -timeout=3m ./...
 
-      - name: Verify binary version matches Git tag
+      - name: Verify binary version and basic CLI behavior
         env:
           CGO_ENABLED: "0"
         run: |
-          go build -trimpath -o /tmp/ediary-check ./cmd/ediary
+          set -euo pipefail
+          go build -trimpath -ldflags="-s -w" -o /tmp/ediary-check ./cmd/ediary
           actual="$(/tmp/ediary-check -version)"
           expected="ediary ${GITHUB_REF_NAME}"
           if [ "$actual" != "$expected" ]; then
@@ -47,11 +59,16 @@ jobs:
             echo "Update Version constant in internal/tui/app.go before tagging."
             exit 1
           fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          /tmp/ediary-check -file "$tmp/rel.db" -year "2026/2027" -period 1 \
+            -quick-grade "Mathematics:5:1:Release check" -summary | grep -q "Mathematics"
 
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -96,12 +113,14 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           pkg="ediary_${tag}_${GOOS}_${GOARCH}"
           stage="build/${pkg}"
           mkdir -p "$stage" dist
 
           go build -trimpath -ldflags="-s -w" -o "${stage}/ediary${{ matrix.ext }}" ./cmd/ediary
+          test -s "${stage}/ediary${{ matrix.ext }}"
           cp README.md "${stage}/"
           if [ -f LICENSE ]; then cp LICENSE "${stage}/"; fi
 
@@ -123,6 +142,7 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Download all built archives
         uses: actions/download-artifact@v4
@@ -134,7 +154,8 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
-          sha256sum * > checksums.txt
+          set -euo pipefail
+          LC_ALL=C sha256sum *.tar.gz *.zip > checksums.txt
           cat checksums.txt
 
       - name: Generate SLSA build provenance attestations
@@ -148,6 +169,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           prerelease_flag=""
           if [[ "$tag" == *-* ]]; then

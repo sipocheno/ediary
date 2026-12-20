@@ -57,7 +57,6 @@ type NavStrings struct {
 	CalWeekdays        [7]string
 	ShortMonths        [12]string
 	FullMonths         [12]string
-	Sunday             string
 	SortLabels         [4]string
 	SortPrefix         string
 	DayPrefix          string
@@ -71,29 +70,32 @@ type NavStrings struct {
 }
 
 type PeriodStrings struct {
-	Quarters            PeriodTerms
-	Trimesters          PeriodTerms
-	Semesters           PeriodTerms
-	ModalYears          string
-	YearsHeaderFmt      string
-	ModalAddYear        string
-	LblNewYear          string
-	PhNewYear           string
-	ErrYearFormat       string
-	YearRowMetaFmt      string
-	StatusYearSwitched  string
-	StatusYearAdded     string
-	StatusPeriodModeSet string
-	FooterYears         string
-	ModalSnapshots      string
-	SnapshotsHeader     string
-	SnapshotFrozenFmt   string
-	SnapshotLiveFmt     string
-	SnapshotEmptyPeriod string
-	StatusPeriodFrozen  string
-	StatusPeriodUnfroz  string
-	StatusPeriodNoData  string
-	FooterSnapshots     string
+	Quarters             PeriodTerms
+	Trimesters           PeriodTerms
+	Semesters            PeriodTerms
+	ModalYears           string
+	YearsHeaderFmt       string
+	ModalAddYear         string
+	LblNewYear           string
+	PhNewYear            string
+	ErrYearFormat        string
+	YearRowMetaFmt       string
+	PrimaryTag           string
+	FrozenBadge          string
+	StatusYearSwitched   string
+	StatusYearAdded      string
+	StatusPrimaryYearSet string
+	StatusPeriodModeSet  string
+	FooterYears          string
+	ModalSnapshots       string
+	SnapshotsHeader      string
+	SnapshotFrozenFmt    string
+	SnapshotLiveFmt      string
+	SnapshotEmptyPeriod  string
+	StatusPeriodFrozen   string
+	StatusPeriodUnfroz   string
+	StatusPeriodNoData   string
+	FooterSnapshots      string
 }
 
 type ScaleStrings struct {
@@ -271,44 +273,45 @@ type ScheduleStrings struct {
 }
 
 type DashStrings struct {
-	Title          string
-	ArchiveNote    string
-	Avg            string
-	Grades         string
-	Remarks        string
-	ActiveHW       string
-	Overdue        string
-	StudyMetric    string
-	StreakMetric   string
-	Schedule       string
-	ScheduleSun    string
-	NoLessons      string
-	QueueSec       string
-	QueueEmpty     string
-	Exams          string
-	NoExams        string
-	Focus          string
-	AllSafe        string
-	DriftSec       string
-	NoDrift        string
-	Distribution   string
-	NoGradesYet    string
-	RoomShort      string
-	ToTargetFmt    string
-	GoalMetTag     string
-	GoalMissFmt    string
-	QueueTagHW     string
-	QueueTagExam   string
-	QueueScoreFmt  string
-	ReasonOverdue  string
-	ReasonToday    string
-	ReasonSoon     string
-	ReasonPriority string
-	ReasonExam     string
-	ReasonRisk     string
-	ReasonGoal     string
-	ReasonNearTop  string
-	ReasonDrift    string
+	Title            string
+	ArchiveNote      string
+	FrozenPeriodNote string
+	Avg              string
+	Grades           string
+	Remarks          string
+	ActiveHW         string
+	Overdue          string
+	StudyMetric      string
+	StreakMetric     string
+	Schedule         string
+	ScheduleSun      string
+	NoLessons        string
+	QueueSec         string
+	QueueEmpty       string
+	Exams            string
+	NoExams          string
+	Focus            string
+	AllSafe          string
+	DriftSec         string
+	NoDrift          string
+	Distribution     string
+	NoGradesYet      string
+	RoomShort        string
+	ToTargetFmt      string
+	GoalMetTag       string
+	GoalMissFmt      string
+	QueueTagHW       string
+	QueueTagExam     string
+	QueueScoreFmt    string
+	ReasonOverdue    string
+	ReasonToday      string
+	ReasonSoon       string
+	ReasonPriority   string
+	ReasonExam       string
+	ReasonRisk       string
+	ReasonGoal       string
+	ReasonNearTop    string
+	ReasonDrift      string
 }
 
 type ColStrings struct {
@@ -552,6 +555,7 @@ type ImportStrings struct {
 	StatusBackupErr string
 	StatusImported  string
 	StatusCSVFmt    string
+	StatusCSVNoNew  string
 	PortalEdiary    string
 	PortalDnevnikRu string
 	PortalMesh      string
@@ -687,56 +691,60 @@ type FormStrings struct {
 }
 
 type StatusStrings struct {
-	Loaded        string
-	Canceled      string
-	FilterCleared string
-	FilterSet     string
-	PeriodSet     string
-	SortSet       string
-	ThemeSet      string
-	LangSet       string
-	UndoOK        string
-	UndoEmpty     string
-	RedoOK        string
-	RedoEmpty     string
-	SaveErr       string
-	ExamAdded     string
-	ExamUpdated   string
-	ExamDeleted   string
-	ExamToggled   string
-	ExamsUpOnly   string
-	ExamsAll      string
-	NoteSaved     string
-	NoteDeleted   string
-	SubjRenamed   string
-	Exported      string
-	ExportErr     string
-	ImportErr     string
-	BackupOK      string
-	BackupErr     string
-	Restored      string
-	RestoreErr    string
-	Copied        string
-	CopyEmpty     string
+	Loaded           string
+	Canceled         string
+	FilterCleared    string
+	FilterSet        string
+	PeriodSet        string
+	SortSet          string
+	ThemeSet         string
+	LangSet          string
+	UndoOK           string
+	UndoEmpty        string
+	RedoOK           string
+	RedoEmpty        string
+	SaveErr          string
+	ExamAdded        string
+	ExamUpdated      string
+	ExamDeleted      string
+	ExamToggled      string
+	ExamsUpOnly      string
+	ExamsAll         string
+	NoteSaved        string
+	NoteDeleted      string
+	NoteUnchanged    string
+	SubjRenamed      string
+	SubjRenameNone   string
+	Exported         string
+	ExportErr        string
+	ImportErr        string
+	BackupOK         string
+	BackupErr        string
+	Restored         string
+	RestoreErr       string
+	RestoreBackupErr string
+	Copied           string
+	CopyEmpty        string
 }
 
 type ErrorStrings struct {
-	SubjectEmpty  string
-	SameSubject   string
-	GradeRangeFmt string
-	RemarkText    string
-	TargetRange   string
-	WeightRange   string
-	PeriodRange   string
-	MinutesRange  string
-	LessonDur     string
-	DateFormat    string
-	TimeFormat    string
-	HWFields      string
-	ExamFields    string
-	OwnerEmpty    string
-	ThreshOrder   string
-	NoSubjectPick string
+	SubjectEmpty    string
+	SameSubject     string
+	GradeRangeFmt   string
+	CategoryInvalid string
+	RemarkText      string
+	TargetRange     string
+	WeightRange     string
+	PeriodRange     string
+	MinutesRange    string
+	LessonDur       string
+	DateFormat      string
+	TimeFormat      string
+	HWFields        string
+	ExamFields      string
+	OwnerEmpty      string
+	ThreshOrder     string
+	NoSubjectPick   string
 }
 
 type FooterStrings struct {
@@ -916,6 +924,13 @@ func (c Catalog) PortalProfileLabel(profile string) string {
 	default:
 		return c.Import.PortalGeneric
 	}
+}
+
+func (c Catalog) FormatStudySubject(subject string) string {
+	if strings.TrimSpace(subject) == "" {
+		return c.Focus.GeneralSubj
+	}
+	return subject
 }
 
 func (c Catalog) FormatGradeCategory(cat string) string {

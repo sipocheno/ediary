@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -107,6 +108,13 @@ func (f *formOverlay) subjectSuggestion(m Model) string {
 	return ""
 }
 
+func (f *formOverlay) Resize(m *Model) {
+	w := m.inputWidth()
+	for i := range f.fields {
+		f.fields[i].input.SetWidth(w)
+	}
+}
+
 func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
@@ -181,8 +189,25 @@ func (f *formOverlay) UpdateMsg(_ *Model, msg tea.Msg) tea.Cmd {
 }
 
 func (f *formOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (f *formOverlay) HandleWheel(*Model, tea.MouseWheelMsg) tea.Cmd { return nil }
-func (f *formOverlay) Footer(m Model) string                         { return m.tr.Footers.Modal }
+
+func (f *formOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	if len(f.fields) <= 1 {
+		return nil
+	}
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if f.focusIdx > 0 {
+			return f.focusIndex(f.focusIdx - 1)
+		}
+	case tea.MouseWheelDown:
+		if f.focusIdx < len(f.fields)-1 {
+			return f.focusIndex(f.focusIdx + 1)
+		}
+	}
+	return nil
+}
+
+func (f *formOverlay) Footer(m Model) string { return m.tr.Footers.Modal }
 
 func (f *formOverlay) SyncTheme(m *Model) {
 	for i := range f.fields {
@@ -190,22 +215,54 @@ func (f *formOverlay) SyncTheme(m *Model) {
 	}
 }
 
+func (f *formOverlay) maxVisibleFields(m Model) int {
+	avail := m.height - m.contentStartY() - 10
+	return max(2, avail/3)
+}
+
+func formFieldWindow(total, cursor, maxFields int) (int, int) {
+	if maxFields < 2 {
+		maxFields = 2
+	}
+	if total <= maxFields {
+		return 0, total
+	}
+	start := cursor - maxFields/2
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxFields
+	if end > total {
+		end = total
+		start = end - maxFields
+	}
+	return start, end
+}
+
 func (f *formOverlay) View(m Model) string {
-	header := m.theme.SectionTitle.Render(f.title)
+	boxW := m.boxWidth(74)
+	innerW := max(20, boxW-6)
+	header := m.theme.SectionTitle.Render(truncate(f.title, innerW))
 	sugg := f.subjectSuggestion(m)
 
+	start, end := formFieldWindow(len(f.fields), f.focusIdx, f.maxVisibleFields(m))
+
 	var body strings.Builder
-	for i, fld := range f.fields {
-		body.WriteString(m.theme.Muted.Render(fld.label))
+	for i := start; i < end; i++ {
+		fld := f.fields[i]
+		body.WriteString(m.theme.Muted.Render(truncate(fld.label, innerW)))
 		body.WriteByte('\n')
 		body.WriteString(fld.input.View())
 		if i == f.focusIdx && fld.isSubject && sugg != "" {
 			body.WriteByte('\n')
-			body.WriteString(m.theme.FilterBadge.Render(fmt.Sprintf("→ %s", sugg)))
+			body.WriteString(m.theme.FilterBadge.Render(truncate(fmt.Sprintf("→ %s", sugg), innerW)))
 		}
 		body.WriteString("\n\n")
 	}
-	return m.renderOverlayFrame(m.boxWidth(74), header, body.String())
+	if start > 0 || end < len(f.fields) {
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(f.fields))))
+	}
+	return m.renderOverlayFrame(boxW, header, body.String())
 }
 
 func parseYesNo(s string) bool {
@@ -311,7 +368,14 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 				m.setStatus(fmt.Sprintf(m.tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale)), true)
 				return f.focusByID("value")
 			}
-			category := domain.NormalizeGradeCategory(f.value("category"))
+			rawCat := strings.TrimSpace(f.value("category"))
+			category := domain.NormalizeGradeCategory(rawCat)
+			if rawCat != "" && category == domain.GradeCatNone &&
+				!strings.EqualFold(rawCat, "none") && !strings.EqualFold(rawCat, "нет") &&
+				rawCat != "-" && rawCat != "—" {
+				m.setStatus(m.tr.Errors.CategoryInvalid, true)
+				return f.focusByID("category")
+			}
 			wVal := 1.0
 			if rawW := strings.TrimSpace(f.value("weight")); rawW == "" {
 				if defW := domain.DefaultWeightForCategory(category); defW > 0 {
@@ -432,7 +496,7 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 		fields: fields,
 		onCancel: func(m *Model) {
 			if returnToRemarks {
-				m.openRemarksOverlay(0)
+				m.openRemarksOverlay(editID)
 			} else {
 				m.closeOverlay()
 			}
@@ -809,7 +873,12 @@ func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 			}
 
 			snap := m.diary.Clone()
-			deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, now)
+			changed, deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, now)
+			if !changed {
+				m.setStatus(fmt.Sprintf(m.tr.Status.NoteUnchanged, subject), false)
+				m.closeOverlay()
+				return nil
+			}
 			if m.cache != nil {
 				m.cache.Invalidate()
 			}
@@ -849,7 +918,12 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 			}
 			snap := m.diary.Clone()
 			count := m.diary.RenameSubject(oldName, newName, now)
-			if m.focus.subject == oldName && m.diary.IsLatestYear() {
+			if count == 0 {
+				m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
+				m.closeOverlay()
+				return nil
+			}
+			if m.focus.subject == oldName && m.diary.IsPrimaryYear() {
 				m.focus.subject = newName
 			}
 			if m.cache != nil {
@@ -872,8 +946,8 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 func (m *Model) openLogStudyForm() tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 
-	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
-	subj.SetValue(m.currentFocusSubject())
+	subj := newTextInput(m.tr.Focus.GeneralSubj, 40, w, dark)
+	subj.SetValue(m.focus.subject)
 	mins := newTextInput(m.tr.Forms.PhStudyMin, 3, w, dark)
 	mins.SetValue(strconv.Itoa(m.focus.currentPreset().workMin))
 	notes := newTextInput(m.tr.Forms.PhComment, 80, w, dark)
@@ -888,9 +962,10 @@ func (m *Model) openLogStudyForm() tea.Cmd {
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
 			subject := strings.TrimSpace(f.value("subject"))
-			if subject == "" {
-				m.setStatus(m.tr.Errors.SubjectEmpty, true)
-				return f.focusByID("subject")
+			if strings.EqualFold(subject, m.tr.Focus.GeneralSubj) ||
+				strings.EqualFold(subject, "General Study") ||
+				strings.EqualFold(subject, "Общая учеба") {
+				subject = ""
 			}
 			minsVal, errM := strconv.Atoi(strings.TrimSpace(f.value("minutes")))
 			if errM != nil || minsVal < 1 || minsVal > 600 {
@@ -904,7 +979,7 @@ func (m *Model) openLogStudyForm() tea.Cmd {
 					Notes:       strings.TrimSpace(f.value("notes")),
 					CompletedAt: now,
 				}, now)
-			}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, subject))
+			}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)))
 			m.focus.sessionCursor = 0
 			m.closeOverlay()
 			return nil
@@ -923,11 +998,11 @@ func (m *Model) openSettingsForm() tea.Cmd {
 
 	owner := newTextInput(m.tr.Forms.PhOwner, 40, w, dark)
 	owner.SetValue(m.diary.Owner)
-	t1 := newTextInput("2.50", 6, w, dark)
+	t1 := newTextInput(fmt.Sprintf("%.2f", spec.DefaultThresholds[0]), 6, w, dark)
 	t1.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[0]))
-	t2 := newTextInput("3.50", 6, w, dark)
+	t2 := newTextInput(fmt.Sprintf("%.2f", spec.DefaultThresholds[1]), 6, w, dark)
 	t2.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[1]))
-	t3 := newTextInput("4.50", 6, w, dark)
+	t3 := newTextInput(fmt.Sprintf("%.2f", spec.DefaultThresholds[2]), 6, w, dark)
 	t3.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[2]))
 	dur := newTextInput(m.tr.Forms.PhLessonDur, 3, w, dark)
 	dur.SetValue(strconv.Itoa(m.diary.Settings.LessonDurationMin))
@@ -959,6 +1034,9 @@ func (m *Model) openSettingsForm() tea.Cmd {
 				return f.focusByID("t2")
 			}
 			v3, err3 := parseDecimal(f.value("t3"))
+			v1 = math.Round(v1*100) / 100
+			v2 = math.Round(v2*100) / 100
+			v3 = math.Round(v3*100) / 100
 			probe := m.diary.ActiveYearConfig()
 			probe.Thresholds = [3]float64{v1, v2, v3}
 			if err3 != nil || !probe.ValidThresholds() {

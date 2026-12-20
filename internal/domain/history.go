@@ -92,6 +92,7 @@ func homeworksEqual(a, b []Homework) bool {
 		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Task != b[i].Task ||
 			a[i].DueDate != b[i].DueDate || a[i].Priority != b[i].Priority ||
 			a[i].Done != b[i].Done || a[i].Recurrence != b[i].Recurrence ||
+			!a[i].Created.Equal(b[i].Created) ||
 			!slices.Equal(a[i].Subtasks, b[i].Subtasks) {
 			return false
 		}
@@ -106,7 +107,8 @@ func examsEqual(a, b []Exam) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Title != b[i].Title ||
 			a[i].Kind != b[i].Kind || a[i].Date != b[i].Date || a[i].Room != b[i].Room ||
-			a[i].Notes != b[i].Notes || a[i].Prepared != b[i].Prepared {
+			a[i].Notes != b[i].Notes || a[i].Prepared != b[i].Prepared ||
+			!a[i].Created.Equal(b[i].Created) {
 			return false
 		}
 	}
@@ -120,7 +122,7 @@ func notesEqual(a, b []SubjectNote) bool {
 	for i := range a {
 		if a[i].AcademicYear != b[i].AcademicYear || a[i].Subject != b[i].Subject ||
 			a[i].Teacher != b[i].Teacher || a[i].Notes != b[i].Notes ||
-			a[i].TargetGrade != b[i].TargetGrade {
+			a[i].TargetGrade != b[i].TargetGrade || !a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
 			return false
 		}
 	}
@@ -148,6 +150,7 @@ func snapshotsEqual(a, b []PeriodSnapshot) bool {
 	}
 	for i := range a {
 		if a[i].AcademicYear != b[i].AcademicYear || a[i].Period != b[i].Period ||
+			a[i].GradingScale != b[i].GradingScale || a[i].Thresholds != b[i].Thresholds ||
 			a[i].OverallAvg != b[i].OverallAvg || !a[i].FrozenAt.Equal(b[i].FrozenAt) {
 			return false
 		}
@@ -164,6 +167,8 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		return DiaryDiff{}
 	}
 
+	yearConfigEdited := len(base.Years) == len(target.Years) && !slices.Equal(base.Years, target.Years)
+
 	diff := DiaryDiff{
 		GradesDelta:     len(target.Grades) - len(base.Grades),
 		RemarksDelta:    len(target.Remarks) - len(base.Remarks),
@@ -176,7 +181,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		SessionsDelta:   len(target.StudySessions) - len(base.StudySessions),
 		SnapshotsDelta:  len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
 		YearsDelta:      len(target.Years) - len(base.Years),
-		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings || !slices.Equal(base.Years, target.Years),
+		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings || yearConfigEdited,
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {

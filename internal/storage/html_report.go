@@ -28,6 +28,20 @@ func heatmapHexColor(level int) string {
 	return palette[max(0, min(4, level))]
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return string(r[:1])
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
 func buildSubjectAvgSVG(stats []domain.SubjectStat, yc domain.YearConfig) string {
 	if len(stats) == 0 {
 		return ""
@@ -35,7 +49,7 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, yc domain.YearConfig) string
 	const (
 		width    = 680
 		leftPad  = 160
-		rightPad = 86
+		rightPad = 92
 		rowH     = 28
 		topPad   = 22
 		botPad   = 22
@@ -70,8 +84,9 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, yc domain.YearConfig) string
 		ratio := domain.ScaleNormRatio(s.Average, yc.GradingScale)
 		bw := max(4, int(ratio*float64(barMaxW)))
 		color := tierHexColor(s.Tier)
-		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="12" fill="#1f2937" text-anchor="end">%s</text>`,
-			leftPad-10, y+15, html.EscapeString(s.Subject))
+		label := truncateRunes(s.Subject, 20)
+		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="12" fill="#1f2937" text-anchor="end"><title>%s</title>%s</text>`,
+			leftPad-10, y+15, html.EscapeString(s.Subject), html.EscapeString(label))
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="#f3f4f6"/>`,
 			leftPad, y+3, barMaxW)
 		fmt.Fprintf(&b, `<rect x="%d" y="%d" width="%d" height="16" rx="3" fill="%s"/>`,
@@ -168,7 +183,7 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 	if now.IsZero() {
 		now = time.Now()
 	}
-	yc := d.ActiveYearConfig()
+	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	pMode := yc.PeriodMode
 	pCount := yc.PeriodCount()
@@ -179,6 +194,11 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 	hm := d.StudyHeatmap(now, 12, "")
 	buckets := d.GradeBuckets(period, includeDrafts)
 
+	_, periodFrozen := d.GetPeriodSnapshot(period)
+	if period <= 0 {
+		periodFrozen = false
+	}
+
 	wSum, wTotal := d.OverallWeightedTotals(period, includeDrafts)
 	overall := 0.0
 	overallColor := "#64748b"
@@ -187,14 +207,30 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 		overallColor = tierHexColor(domain.ScaleTierFromWeighted(wSum, wTotal, yc))
 	}
 
-	totalGrades := 0
+	bucketsTotal := 0
 	for _, bk := range buckets {
-		totalGrades += bk.Count
+		bucketsTotal += bk.Count
+	}
+	totalGrades := bucketsTotal
+	if periodFrozen {
+		totalGrades = 0
+		for _, s := range stats {
+			totalGrades += s.Count
+		}
 	}
 
 	draftsState := tr.Report.DraftsExcl
 	if includeDrafts {
 		draftsState = tr.Report.DraftsIncl
+	}
+
+	attCardVal := fmt.Sprintf("%d (%d)", att.TotalLessons, att.AbsentLessons)
+	if att.LateCount > 0 {
+		attCardVal = fmt.Sprintf("%d (%s:%d %s:%d)",
+			att.TotalLessons,
+			tr.Attendance.ShortAbsent, att.AbsentLessons,
+			tr.Attendance.ShortLate, att.LateCount,
+		)
 	}
 
 	var b strings.Builder
@@ -250,8 +286,8 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 		html.EscapeString(tr.Cols.Grade), totalGrades)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--err)">%d / %d</div></div>`,
 		html.EscapeString(tr.Grades.RemarkWord), d.ActiveRemarkCount(period), d.RemarkCount(period))
-	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d (%d)</div></div>`,
-		html.EscapeString(tr.Attendance.Modal), att.TotalLessons, att.AbsentLessons)
+	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%s</div></div>`,
+		html.EscapeString(tr.Attendance.Modal), html.EscapeString(attCardVal))
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--ok)">%s</div></div>`,
 		html.EscapeString(tr.Cols.Minutes), html.EscapeString(tr.FormatDuration(study.TotalMinutes)))
 	b.WriteString("</div>\n")
@@ -264,10 +300,10 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	}
 
 	b.WriteString(`<div class="grid2">`)
-	if totalGrades > 0 {
+	if bucketsTotal > 0 {
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(tr.Dash.Distribution))
-		b.WriteString(buildDistributionSVG(buckets, totalGrades))
+		b.WriteString(buildDistributionSVG(buckets, bucketsTotal))
 		b.WriteString("</section>")
 	}
 	b.WriteString("<section>")

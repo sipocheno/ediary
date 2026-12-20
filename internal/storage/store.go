@@ -17,10 +17,13 @@ const (
 	DefaultDBFile = "diary.db"
 	BackupDirName = ".ediary_backups"
 	MaxBackups    = 5
+
+	privateFilePerm = 0600
+	exportFilePerm  = 0644
 )
 
 var (
-	// ErrDatabaseCorrupted is returned when SQLite fails PRAGMA quick_check or cannot be read as a valid DB.
+	// ErrDatabaseCorrupted is returned when SQLite fails integrity checks or a storage/JSON file is malformed.
 	ErrDatabaseCorrupted = errors.New("database corrupted")
 	// ErrUnsupportedSchema is returned when an existing SQLite DB has an incompatible PRAGMA user_version.
 	ErrUnsupportedSchema = errors.New("unsupported database schema version")
@@ -91,7 +94,10 @@ func OpenReadOnly(path string) (Store, error) {
 		path = DefaultDBFile
 	}
 	expanded := ExpandUserPath(path)
-	if expanded != ":memory:" && !FileExists(expanded) {
+	if expanded == ":memory:" {
+		return nil, fmt.Errorf("%w: in-memory database cannot be opened read-only", ErrNotFound)
+	}
+	if !FileExists(expanded) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, expanded)
 	}
 	if strings.EqualFold(filepath.Ext(expanded), ".json") {
@@ -100,7 +106,17 @@ func OpenReadOnly(path string) (Store, error) {
 	return OpenSQLiteReadOnly(expanded)
 }
 
-// ListBackups returns all .db/.sqlite/.json backup snapshots next to storagePath, newest first.
+func backupPrefixFor(storagePath string) string {
+	base := filepath.Base(storagePath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		return ""
+	}
+	return stem + "_"
+}
+
+// ListBackups returns all .db/.sqlite/.json backup snapshots belonging to storagePath, newest first.
 func ListBackups(storagePath string) ([]BackupInfo, error) {
 	if storagePath == "" || storagePath == ":memory:" {
 		return nil, nil
@@ -115,12 +131,17 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 		return nil, err
 	}
 
+	prefix := backupPrefixFor(storagePath)
 	out := make([]BackupInfo, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		name := entry.Name()
+		if prefix != "" && !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
 		if ext != ".db" && ext != ".sqlite" && ext != ".sqlite3" && ext != ".json" {
 			continue
 		}
@@ -129,8 +150,8 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 			continue
 		}
 		out = append(out, BackupInfo{
-			Name:    entry.Name(),
-			Path:    filepath.Join(backupDir, entry.Name()),
+			Name:    name,
+			Path:    filepath.Join(backupDir, name),
 			ModTime: info.ModTime(),
 			Size:    info.Size(),
 		})
@@ -154,6 +175,9 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: backup path is a directory", ErrDatabaseCorrupted)
+	}
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("%w: backup file is empty", ErrDatabaseCorrupted)
 	}
@@ -174,14 +198,21 @@ func ValidateBackup(backupPath string) error {
 	return err
 }
 
-// QuarantineCorrupted moves a corrupted storage file to <path>.corrupt.<timestamp>
-// and removes stale SQLite -wal and -shm sidecar files so a clean database can be initialized.
+// QuarantineCorrupted moves a corrupted storage file to a unique <path>.corrupt.<timestamp> path
+// and removes stale SQLite -wal, -shm, and -journal sidecar files so a clean database can be initialized.
 func QuarantineCorrupted(path string) (string, error) {
 	path = ExpandUserPath(path)
 	if path == "" || path == ":memory:" {
 		return "", fmt.Errorf("cannot quarantine empty or in-memory storage path")
 	}
-	quarantined := fmt.Sprintf("%s.corrupt.%s", path, time.Now().Format("20060102_150405"))
+	ts := time.Now().Format("20060102_150405")
+	quarantined := fmt.Sprintf("%s.corrupt.%s", path, ts)
+	for i := 1; i < 1000; i++ {
+		if _, err := os.Stat(quarantined); os.IsNotExist(err) {
+			break
+		}
+		quarantined = fmt.Sprintf("%s.corrupt.%s_%03d", path, ts, i)
+	}
 	if _, err := os.Stat(path); err == nil {
 		if err := os.Rename(path, quarantined); err != nil {
 			return "", fmt.Errorf("quarantine corrupted file: %w", err)
@@ -189,10 +220,11 @@ func QuarantineCorrupted(path string) (string, error) {
 	}
 	_ = os.Remove(path + "-wal")
 	_ = os.Remove(path + "-shm")
+	_ = os.Remove(path + "-journal")
 	return quarantined, nil
 }
 
-func writeFileAtomic(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	path = ExpandUserPath(path)
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
@@ -223,7 +255,7 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
+	if err := os.Chmod(tmpName, perm); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
@@ -241,15 +273,18 @@ func makeBackupPath(storagePath string) (dir, target, prefix, ext string, err er
 	}
 	base := filepath.Base(storagePath)
 	ext = filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
 	if ext == "" {
 		ext = ".db"
 	}
-	prefix = stem + "_"
-	ts := time.Now().Format("2006-01-02_15-04-05")
+	prefix = backupPrefixFor(storagePath)
+	now := time.Now()
+	ts := now.Format("2006-01-02_15-04-05")
 	target = filepath.Join(dir, fmt.Sprintf("%s%s%s", prefix, ts, ext))
-	if _, statErr := os.Stat(target); statErr == nil {
-		target = filepath.Join(dir, fmt.Sprintf("%s%s_%03d%s", prefix, ts, time.Now().Nanosecond()/1e6, ext))
+	for i := 1; i < 1000; i++ {
+		if _, statErr := os.Stat(target); os.IsNotExist(statErr) {
+			break
+		}
+		target = filepath.Join(dir, fmt.Sprintf("%s%s_%03d%s", prefix, ts, i, ext))
 	}
 	return dir, target, prefix, ext, nil
 }

@@ -108,6 +108,8 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		boxW := min(84, max(36, m.width-6))
+		m.ownerInput.SetWidth(min(40, max(16, boxW-10)))
 		return m, nil
 
 	case tea.BackgroundColorMsg:
@@ -156,8 +158,10 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cfgCursor = (m.cfgCursor + 3) % 4
 			case "down", "j", "tab":
 				m.cfgCursor = (m.cfgCursor + 1) % 4
-			case "left", "h", "right", "l", "space", " ":
-				m.cycleWizardOption()
+			case "left", "h":
+				m.cycleWizardOption(-1)
+			case "right", "l", "space", " ":
+				m.cycleWizardOption(1)
 			case "enter":
 				m.step = 2
 				cmd := m.ownerInput.Focus()
@@ -191,14 +195,26 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *OnboardingModel) cycleWizardOption() {
+func (m *OnboardingModel) cycleWizardOption(dir int) {
 	switch m.cfgCursor {
 	case 0:
-		m.yearCfg.PeriodMode = domain.NextPeriodMode(m.yearCfg.PeriodMode)
+		if dir < 0 {
+			m.yearCfg.PeriodMode = domain.PrevPeriodMode(m.yearCfg.PeriodMode)
+		} else {
+			m.yearCfg.PeriodMode = domain.NextPeriodMode(m.yearCfg.PeriodMode)
+		}
 	case 1:
-		m.yearCfg.ApplyGradingScale(domain.NextGradingScale(m.yearCfg.GradingScale))
+		if dir < 0 {
+			m.yearCfg.ApplyGradingScale(domain.PrevGradingScale(m.yearCfg.GradingScale))
+		} else {
+			m.yearCfg.ApplyGradingScale(domain.NextGradingScale(m.yearCfg.GradingScale))
+		}
 	case 2:
-		m.cfg.WeightProfile = domain.NextWeightProfile(m.cfg.WeightProfile)
+		if dir < 0 {
+			m.cfg.WeightProfile = domain.PrevWeightProfile(m.cfg.WeightProfile)
+		} else {
+			m.cfg.WeightProfile = domain.NextWeightProfile(m.cfg.WeightProfile)
+		}
 	case 3:
 		m.cfg.Language = i18n.NextLang(m.cfg.Language)
 		m.syncLang()
@@ -206,11 +222,11 @@ func (m *OnboardingModel) cycleWizardOption() {
 }
 
 func (m OnboardingModel) View() tea.View {
-	boxW := min(84, max(40, m.width-6))
+	boxW := min(84, max(36, m.width-6))
 	innerW := max(24, boxW-6)
 
 	var b strings.Builder
-	b.WriteString(m.theme.AppTitle.Render(fmt.Sprintf(m.tr.Startup.WizTitle, Version)))
+	b.WriteString(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
 	b.WriteString("\n\n")
 
 	var footer string
@@ -231,15 +247,15 @@ func (m OnboardingModel) View() tea.View {
 				prefix = "▸ "
 				titleStyle = m.theme.SectionTitle
 			}
-			b.WriteString(titleStyle.Render(prefix + opt[0]))
+			b.WriteString(titleStyle.Render(truncate(prefix+opt[0], innerW)))
 			b.WriteByte('\n')
-			b.WriteString(m.theme.Muted.Render("    " + truncate(opt[1], max(16, innerW-4))))
+			b.WriteString(m.theme.Muted.Render("    " + truncate(opt[1], max(14, innerW-4))))
 			b.WriteString("\n\n")
 		}
 		footer = m.tr.Startup.WizStep1Footer
 
 	case 1:
-		b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.WizStep2Title))
+		b.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Startup.WizStep2Title, innerW)))
 		b.WriteString("\n\n")
 		rows := [4][2]string{
 			{m.tr.Startup.WizLblPeriodMode, m.tr.PeriodModeLabel(m.yearCfg.PeriodMode)},
@@ -247,6 +263,8 @@ func (m OnboardingModel) View() tea.View {
 			{m.tr.Startup.WizLblWeightProfile, m.tr.WeightProfileLabel(m.cfg.WeightProfile)},
 			{m.tr.Startup.WizLblLanguage, m.tr.LangName},
 		}
+		lblW := min(22, max(12, innerW*42/100))
+		valW := max(10, innerW-2-lblW)
 		for i, r := range rows {
 			sel := i == m.cfgCursor
 			prefix := "  "
@@ -256,8 +274,8 @@ func (m OnboardingModel) View() tea.View {
 			valStyle := m.theme.PeriodBadge
 			line := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
-				m.theme.Cell(22, sel, nil).Render(r[0]),
-				m.theme.Cell(max(16, innerW-26), sel, &valStyle).Render("◀ "+r[1]+" ▶"),
+				m.theme.Cell(lblW, sel, nil).Render(truncate(r[0], max(6, lblW-1))),
+				m.theme.Cell(valW, sel, &valStyle).Render(truncate("◀ "+r[1]+" ▶", max(6, valW-2))),
 			)
 			b.WriteString(line)
 			b.WriteByte('\n')
@@ -265,9 +283,9 @@ func (m OnboardingModel) View() tea.View {
 		footer = m.tr.Startup.WizStep2Footer
 
 	case 2:
-		b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.WizStep3Title))
+		b.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Startup.WizStep3Title, innerW)))
 		b.WriteString("\n\n")
-		b.WriteString(m.theme.Muted.Render(m.tr.Startup.WizLblOwner))
+		b.WriteString(m.theme.Muted.Render(truncate(m.tr.Startup.WizLblOwner, innerW)))
 		b.WriteByte('\n')
 		b.WriteString(m.ownerInput.View())
 		b.WriteString("\n\n")
@@ -308,7 +326,7 @@ type recoveryCandidate struct {
 	err   string
 }
 
-// RecoveryModel inspects .ediary_backups/ when opening a corrupted SQLite DB and lets the user
+// RecoveryModel inspects .ediary_backups/ when opening a corrupted DB/JSON file and lets the user
 // quarantine the damaged file and either restore a verified snapshot or start fresh via the wizard.
 type RecoveryModel struct {
 	dbPath       string
@@ -441,22 +459,35 @@ func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m RecoveryModel) View() tea.View {
-	boxW := min(88, max(44, m.width-6))
+	boxW := min(88, max(38, m.width-6))
 	innerW := max(24, boxW-6)
 
 	var b strings.Builder
-	b.WriteString(m.theme.Urgent.Render(m.tr.Startup.RecTitle))
+	b.WriteString(m.theme.Urgent.Render(truncate(m.tr.Startup.RecTitle, innerW)))
 	b.WriteString("\n\n")
 	b.WriteString(m.theme.StatusErr.Render(truncate(fmt.Sprintf(m.tr.Startup.RecErrorFmt, m.dbPath, m.openErr), innerW)))
 	b.WriteString("\n\n")
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.RecBackupsHeader))
+	b.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Startup.RecBackupsHeader, innerW)))
 	b.WriteString("\n\n")
 
 	if len(m.candidates) == 0 {
 		b.WriteString(m.theme.Muted.Render(truncate(m.tr.Startup.RecNoBackups, innerW)))
 	} else {
-		for i, c := range m.candidates {
-			sel := i == m.cursor
+		maxRows := max(4, min(10, m.height-16))
+		cur := max(0, min(len(m.candidates)-1, m.cursor))
+		start, end := visibleWindow(len(m.candidates), cur, maxRows)
+
+		dateW := 18
+		sizeW := 10
+		if innerW < 54 {
+			dateW = 12
+			sizeW = 8
+		}
+		nameW := max(10, innerW-2-6-dateW-sizeW)
+
+		for i := start; i < end; i++ {
+			c := m.candidates[i]
+			sel := i == cur
 			prefix := "  "
 			if sel {
 				prefix = "▸ "
@@ -468,14 +499,22 @@ func (m RecoveryModel) View() tea.View {
 				badgeStyle = m.theme.StatusErr
 			}
 			sizeKB := float64(c.info.Size) / 1024.0
+			tsFmt := "2006-01-02 15:04"
+			if dateW < 18 {
+				tsFmt = "01-02 15:04"
+			}
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
 				m.theme.Cell(6, sel, &badgeStyle).Render(badge),
-				m.theme.Cell(34, sel, nil).Render(truncate(c.info.Name, 32)),
-				m.theme.Cell(18, sel, nil).Render(c.info.ModTime.Format("2006-01-02 15:04")),
-				m.theme.Cell(10, sel, nil).Render(fmt.Sprintf("%.1f KB", sizeKB)),
+				m.theme.Cell(nameW, sel, nil).Render(truncate(c.info.Name, max(6, nameW-2))),
+				m.theme.Cell(dateW, sel, nil).Render(c.info.ModTime.Format(tsFmt)),
+				m.theme.Cell(sizeW, sel, nil).Render(truncate(fmt.Sprintf("%.1f KB", sizeKB), max(5, sizeW-1))),
 			)
 			b.WriteString(row)
+			b.WriteByte('\n')
+		}
+		if end < len(m.candidates) || start > 0 {
+			b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(m.candidates))))
 			b.WriteByte('\n')
 		}
 	}

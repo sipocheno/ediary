@@ -3,7 +3,9 @@ package storage
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +17,7 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a clean v4.1 SQLite database (PRAGMA user_version = 6)
+// SQLiteStore persists diary data in a clean v4.1.1 SQLite database (PRAGMA user_version = 7)
 // using WAL mode, PRAGMA quick_check integrity checks, and generic incremental per-table Save diffs.
 type SQLiteStore struct {
 	db          *sql.DB
@@ -25,7 +27,59 @@ type SQLiteStore struct {
 	lastSaved   *domain.Diary
 }
 
+func sqliteFileURI(path string, params url.Values) string {
+	absPath, err := filepath.Abs(path)
+	if err == nil {
+		path = absPath
+	}
+	slashed := filepath.ToSlash(path)
+	if len(slashed) >= 2 && slashed[1] == ':' && !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slashed,
+		RawQuery: params.Encode(),
+	}
+	return u.String()
+}
+
+func isSQLiteBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "sqlite_locked")
+}
+
+func classifySQLiteErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isSQLiteBusyErr(err) {
+		return fmt.Errorf("database is locked: %w", err)
+	}
+	msg := strings.ToLower(err.Error())
+	for _, tok := range []string{
+		"not a database",
+		"malformed",
+		"corrupt",
+		"file is encrypted",
+		"no such table",
+		"no such column",
+	} {
+		if strings.Contains(msg, tok) {
+			return fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
+		}
+	}
+	return err
+}
+
 func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
+	dsn := path
+	existed := false
 	if path != ":memory:" {
 		path = ExpandUserPath(path)
 		dir := filepath.Dir(path)
@@ -34,9 +88,13 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 				return nil, err
 			}
 		}
+		existed = FileExists(path)
+		params := url.Values{}
+		params.Add("_pragma", "busy_timeout(5000)")
+		dsn = sqliteFileURI(path, params)
 	}
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -51,11 +109,14 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if path != ":memory:" && !existed {
+		_ = os.Chmod(path, privateFilePerm)
+	}
 	return s, nil
 }
 
 // OpenSQLiteReadOnly opens an existing SQLite database strictly in read-only mode
-// without creating tables or writing starter data. Works on both WAL-mode live DBs and backups.
+// without creating tables or mutating disk files. Supports both WAL-mode live DBs and backups.
 func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 	path = ExpandUserPath(path)
 	info, err := os.Stat(path)
@@ -65,12 +126,15 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		}
 		return nil, err
 	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: database path is a directory", ErrDatabaseCorrupted)
+	}
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("%w: database file is empty", ErrDatabaseCorrupted)
 	}
 
-	openWith := func(dsn string) (*SQLiteStore, error) {
-		db, err := sql.Open("sqlite", dsn)
+	openWith := func(params url.Values) (*SQLiteStore, error) {
+		db, err := sql.Open("sqlite", sqliteFileURI(path, params))
 		if err != nil {
 			return nil, err
 		}
@@ -83,18 +147,27 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		return s, nil
 	}
 
-	// Prefer query_only(1) so WAL-mode live DBs can read cleanly without write mutations;
-	// fall back to immutable read-only mode when the file/directory itself is read-only.
-	primaryDSN := path + "?_pragma=query_only(1)&_pragma=busy_timeout(3000)"
-	s, err := openWith(primaryDSN)
+	// Open strictly read-only (mode=ro + query_only) first so live WAL changes remain visible
+	// without opening a write handle. Fall back to immutable=1 only on read-only directories.
+	primaryParams := url.Values{}
+	primaryParams.Set("mode", "ro")
+	primaryParams.Add("_pragma", "query_only(1)")
+	primaryParams.Add("_pragma", "busy_timeout(3000)")
+
+	s, err := openWith(primaryParams)
 	if err != nil {
-		fallbackDSN := "file:" + filepath.ToSlash(path) + "?mode=ro&immutable=1&_pragma=query_only(1)"
-		if s2, err2 := openWith(fallbackDSN); err2 == nil {
-			s = s2
-			err = nil
-		} else {
+		if errors.Is(err, ErrDatabaseCorrupted) || isSQLiteBusyErr(err) {
 			return nil, err
 		}
+		fallbackParams := url.Values{}
+		fallbackParams.Set("mode", "ro")
+		fallbackParams.Set("immutable", "1")
+		fallbackParams.Add("_pragma", "query_only(1)")
+		s2, err2 := openWith(fallbackParams)
+		if err2 != nil {
+			return nil, err
+		}
+		s = s2
 	}
 
 	ver, err := s.schemaVersion()
@@ -121,7 +194,7 @@ func (s *SQLiteStore) Close() error { return s.db.Close() }
 func (s *SQLiteStore) quickCheck() error {
 	var result string
 	if err := s.db.QueryRow(`PRAGMA quick_check(1);`).Scan(&result); err != nil {
-		return fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
+		return classifySQLiteErr(err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
 		return fmt.Errorf("%w: %s", ErrDatabaseCorrupted, result)
@@ -132,7 +205,7 @@ func (s *SQLiteStore) quickCheck() error {
 func (s *SQLiteStore) schemaVersion() (int, error) {
 	var ver int
 	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&ver); err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
+		return 0, classifySQLiteErr(err)
 	}
 	return ver, nil
 }
@@ -143,7 +216,7 @@ func (s *SQLiteStore) initSchema() error {
 		return err
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.1 backup)",
+		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.1.1 backup)",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
 
@@ -254,6 +327,10 @@ func (s *SQLiteStore) initSchema() error {
 		`CREATE TABLE IF NOT EXISTS period_snapshots (
 			academic_year TEXT NOT NULL,
 			period        INTEGER NOT NULL,
+			grading_scale TEXT NOT NULL DEFAULT '5',
+			threshold_1   REAL NOT NULL DEFAULT 2.50,
+			threshold_2   REAL NOT NULL DEFAULT 3.50,
+			threshold_3   REAL NOT NULL DEFAULT 4.50,
 			frozen_at     TEXT NOT NULL,
 			overall_avg   REAL NOT NULL DEFAULT 0,
 			subjects      TEXT NOT NULL DEFAULT '[]',
@@ -269,13 +346,13 @@ func (s *SQLiteStore) initSchema() error {
 
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
-			return fmt.Errorf("init schema: %w", err)
+			return fmt.Errorf("init schema: %w", classifySQLiteErr(err))
 		}
 	}
 
 	if ver == 0 {
 		if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
-			return err
+			return classifySQLiteErr(err)
 		}
 	}
 	return nil
@@ -286,13 +363,17 @@ func (s *SQLiteStore) Backup() (string, error) {
 	if s.path == ":memory:" {
 		return "", fmt.Errorf("cannot back up an in-memory SQLite database")
 	}
+	if s.readOnly {
+		return "", fmt.Errorf("cannot back up a read-only SQLite store")
+	}
 	dir, target, prefix, ext, err := makeBackupPath(s.path)
 	if err != nil {
 		return "", err
 	}
 	if _, err := s.db.Exec(`VACUUM INTO ?`, target); err != nil {
-		return "", err
+		return "", classifySQLiteErr(err)
 	}
+	_ = os.Chmod(target, privateFilePerm)
 	pruneBackups(dir, prefix, ext, MaxBackups)
 	return target, nil
 }
@@ -312,7 +393,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return d, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
+		return nil, classifySQLiteErr(err)
 	}
 
 	d := &domain.Diary{
@@ -321,7 +402,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		Settings:      domain.DefaultSettings(now),
 	}
 	if err := json.Unmarshal([]byte(settingsJSON), &d.Settings); err != nil {
-		return nil, fmt.Errorf("decode settings: %w", err)
+		return nil, fmt.Errorf("%w: decode settings: %v", ErrDatabaseCorrupted, err)
 	}
 	if t, err := parseStoredTime(updatedStr); err == nil {
 		d.UpdatedAt = t
@@ -329,23 +410,23 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 
 	yRows, err := s.db.Query(`SELECT year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3 FROM academic_years ORDER BY year ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer yRows.Close()
 	for yRows.Next() {
 		var yc domain.YearConfig
 		if err := yRows.Scan(&yc.Year, &yc.GradingScale, &yc.PeriodMode, &yc.Thresholds[0], &yc.Thresholds[1], &yc.Thresholds[2]); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		d.Years = append(d.Years, yc)
 	}
 	if err := yRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	gRows, err := s.db.Query(`SELECT id, academic_year, subject, value, weight, period, category, comment, draft, date FROM grades ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer gRows.Close()
 	for gRows.Next() {
@@ -353,7 +434,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var draft int
 		var dateStr string
 		if err := gRows.Scan(&g.ID, &g.AcademicYear, &g.Subject, &g.Value, &g.Weight, &g.Period, &g.Category, &g.Comment, &draft, &dateStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		g.Draft = draft != 0
 		if t, err := parseStoredTime(dateStr); err == nil {
@@ -362,12 +443,12 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Grades = append(d.Grades, g)
 	}
 	if err := gRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	rRows, err := s.db.Query(`SELECT id, academic_year, subject, period, text, resolved, date FROM remarks ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer rRows.Close()
 	for rRows.Next() {
@@ -375,7 +456,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var resolved int
 		var dateStr string
 		if err := rRows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		r.Resolved = resolved != 0
 		if t, err := parseStoredTime(dateStr); err == nil {
@@ -384,19 +465,19 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Remarks = append(d.Remarks, r)
 	}
 	if err := rRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	aRows, err := s.db.Query(`SELECT id, academic_year, subject, period, kind, lessons, reason, date FROM attendance ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer aRows.Close()
 	for aRows.Next() {
 		var a domain.Attendance
 		var dateStr string
 		if err := aRows.Scan(&a.ID, &a.AcademicYear, &a.Subject, &a.Period, &a.Kind, &a.Lessons, &a.Reason, &dateStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		if t, err := parseStoredTime(dateStr); err == nil {
 			a.Date = t
@@ -404,12 +485,12 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Attendance = append(d.Attendance, a)
 	}
 	if err := aRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	hRows, err := s.db.Query(`SELECT id, subject, task, due_date, priority, done, recurrence, subtasks, created FROM homeworks ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer hRows.Close()
 	for hRows.Next() {
@@ -417,13 +498,13 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var prio, done int
 		var subJSON, createdStr string
 		if err := hRows.Scan(&h.ID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &subJSON, &createdStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		h.Priority = prio != 0
 		h.Done = done != 0
 		if subJSON != "" && subJSON != "[]" {
 			if err := json.Unmarshal([]byte(subJSON), &h.Subtasks); err != nil {
-				return nil, fmt.Errorf("decode homework #%d subtasks: %w", h.ID, err)
+				return nil, fmt.Errorf("%w: decode homework #%d subtasks: %v", ErrDatabaseCorrupted, h.ID, err)
 			}
 		}
 		if t, err := parseStoredTime(createdStr); err == nil {
@@ -432,44 +513,44 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Homeworks = append(d.Homeworks, h)
 	}
 	if err := hRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	lRows, err := s.db.Query(`SELECT id, day, start_time, subject, room, week_parity FROM schedule ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer lRows.Close()
 	for lRows.Next() {
 		var l domain.Lesson
 		if err := lRows.Scan(&l.ID, &l.Day, &l.StartTime, &l.Subject, &l.Room, &l.WeekParity); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		d.Schedule = append(d.Schedule, l)
 	}
 	if err := lRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	bRows, err := s.db.Query(`SELECT lesson_number, start_time, end_time FROM bell_schedule ORDER BY lesson_number ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer bRows.Close()
 	for bRows.Next() {
 		var bs domain.BellSlot
 		if err := bRows.Scan(&bs.LessonNumber, &bs.StartTime, &bs.EndTime); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		d.BellSchedule = append(d.BellSchedule, bs)
 	}
 	if err := bRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	eRows, err := s.db.Query(`SELECT id, subject, title, kind, date, room, notes, prepared, created FROM exams ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer eRows.Close()
 	for eRows.Next() {
@@ -477,7 +558,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		var prep int
 		var createdStr string
 		if err := eRows.Scan(&ex.ID, &ex.Subject, &ex.Title, &ex.Kind, &ex.Date, &ex.Room, &ex.Notes, &prep, &createdStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		ex.Prepared = prep != 0
 		if t, err := parseStoredTime(createdStr); err == nil {
@@ -486,19 +567,19 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Exams = append(d.Exams, ex)
 	}
 	if err := eRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	nRows, err := s.db.Query(`SELECT academic_year, subject, teacher, notes, target_grade, updated_at FROM subject_notes ORDER BY academic_year ASC, subject ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer nRows.Close()
 	for nRows.Next() {
 		var n domain.SubjectNote
 		var updStr string
 		if err := nRows.Scan(&n.AcademicYear, &n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &updStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		if t, err := parseStoredTime(updStr); err == nil {
 			n.UpdatedAt = t
@@ -506,19 +587,19 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.Notes = append(d.Notes, n)
 	}
 	if err := nRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	sRows, err := s.db.Query(`SELECT id, subject, minutes, notes, target_kind, target_id, target_title, completed_at FROM study_sessions ORDER BY id ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer sRows.Close()
 	for sRows.Next() {
 		var sess domain.StudySession
 		var compStr string
 		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &sess.TargetKind, &sess.TargetID, &sess.TargetTitle, &compStr); err != nil {
-			return nil, err
+			return nil, classifySQLiteErr(err)
 		}
 		if t, err := parseStoredTime(compStr); err == nil {
 			sess.CompletedAt = t
@@ -526,32 +607,36 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.StudySessions = append(d.StudySessions, sess)
 	}
 	if err := sRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
-	pRows, err := s.db.Query(`SELECT academic_year, period, frozen_at, overall_avg, subjects FROM period_snapshots ORDER BY academic_year ASC, period ASC`)
+	pRows, err := s.db.Query(`SELECT academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects FROM period_snapshots ORDER BY academic_year ASC, period ASC`)
 	if err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 	defer pRows.Close()
 	for pRows.Next() {
 		var snap domain.PeriodSnapshot
 		var frozenStr, subjectsJSON string
-		if err := pRows.Scan(&snap.AcademicYear, &snap.Period, &frozenStr, &snap.OverallAvg, &subjectsJSON); err != nil {
-			return nil, err
+		if err := pRows.Scan(
+			&snap.AcademicYear, &snap.Period, &snap.GradingScale,
+			&snap.Thresholds[0], &snap.Thresholds[1], &snap.Thresholds[2],
+			&frozenStr, &snap.OverallAvg, &subjectsJSON,
+		); err != nil {
+			return nil, classifySQLiteErr(err)
 		}
 		if t, err := parseStoredTime(frozenStr); err == nil {
 			snap.FrozenAt = t
 		}
 		if subjectsJSON != "" {
 			if err := json.Unmarshal([]byte(subjectsJSON), &snap.Subjects); err != nil {
-				return nil, fmt.Errorf("decode period snapshot %s P%d subjects: %w", snap.AcademicYear, snap.Period, err)
+				return nil, fmt.Errorf("%w: decode period snapshot %s P%d subjects: %v", ErrDatabaseCorrupted, snap.AcademicYear, snap.Period, err)
 			}
 		}
 		d.PeriodSnapshots = append(d.PeriodSnapshots, snap)
 	}
 	if err := pRows.Err(); err != nil {
-		return nil, err
+		return nil, classifySQLiteErr(err)
 	}
 
 	beforeNorm := d.Clone()
@@ -573,12 +658,12 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return classifySQLiteErr(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if err := saveConfigTx(tx, d); err != nil {
-		return err
+		return classifySQLiteErr(err)
 	}
 
 	prev := s.lastSaved
@@ -588,18 +673,18 @@ func (s *SQLiteStore) Save(d *domain.Diary) error {
 			"schedule", "bell_schedule", "exams", "subject_notes", "study_sessions", "period_snapshots",
 		} {
 			if _, err := tx.Exec("DELETE FROM " + table); err != nil {
-				return err
+				return classifySQLiteErr(err)
 			}
 		}
 		prev = &domain.Diary{}
 	}
 
 	if err := syncAllTablesTx(tx, prev, d); err != nil {
-		return err
+		return classifySQLiteErr(err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return err
+		return classifySQLiteErr(err)
 	}
 	s.lastSaved = d.Clone()
 	return nil
@@ -655,6 +740,11 @@ func syncTableTx[T any, K comparable](tx *sql.Tx, prev, cur []T, spec tableSyncS
 	}
 
 	var delStmt *sql.Stmt
+	defer func() {
+		if delStmt != nil {
+			_ = delStmt.Close()
+		}
+	}()
 	for _, item := range prev {
 		k := spec.key(item)
 		if _, exists := curKeys[k]; !exists {
@@ -664,7 +754,6 @@ func syncTableTx[T any, K comparable](tx *sql.Tx, prev, cur []T, spec tableSyncS
 				if err != nil {
 					return err
 				}
-				defer delStmt.Close()
 			}
 			if _, err := delStmt.Exec(spec.deleteArgs(k)...); err != nil {
 				return err
@@ -673,6 +762,11 @@ func syncTableTx[T any, K comparable](tx *sql.Tx, prev, cur []T, spec tableSyncS
 	}
 
 	var upsertStmt *sql.Stmt
+	defer func() {
+		if upsertStmt != nil {
+			_ = upsertStmt.Close()
+		}
+	}()
 	for _, item := range cur {
 		k := spec.key(item)
 		if old, exists := prevByKey[k]; exists && spec.equal(old, item) {
@@ -684,7 +778,6 @@ func syncTableTx[T any, K comparable](tx *sql.Tx, prev, cur []T, spec tableSyncS
 			if err != nil {
 				return err
 			}
-			defer upsertStmt.Close()
 		}
 		args, err := spec.upsertArgs(item)
 		if err != nil {
@@ -972,23 +1065,32 @@ func syncAllTablesTx(tx *sql.Tx, prev, cur *domain.Diary) error {
 		},
 		equal: func(a, b domain.PeriodSnapshot) bool {
 			return a.AcademicYear == b.AcademicYear && a.Period == b.Period &&
+				a.GradingScale == b.GradingScale && a.Thresholds == b.Thresholds &&
 				a.OverallAvg == b.OverallAvg && a.FrozenAt.Equal(b.FrozenAt) &&
 				slices.Equal(a.Subjects, b.Subjects)
 		},
 		deleteSQL:  `DELETE FROM period_snapshots WHERE academic_year = ? AND period = ?`,
 		deleteArgs: func(k snapCompositeKey) []any { return []any{k.year, k.period} },
-		upsertSQL: `INSERT INTO period_snapshots(academic_year, period, frozen_at, overall_avg, subjects)
-			VALUES(?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO period_snapshots(academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(academic_year, period) DO UPDATE SET
-				frozen_at   = excluded.frozen_at,
-				overall_avg = excluded.overall_avg,
-				subjects    = excluded.subjects`,
+				grading_scale = excluded.grading_scale,
+				threshold_1   = excluded.threshold_1,
+				threshold_2   = excluded.threshold_2,
+				threshold_3   = excluded.threshold_3,
+				frozen_at     = excluded.frozen_at,
+				overall_avg   = excluded.overall_avg,
+				subjects      = excluded.subjects`,
 		upsertArgs: func(snap domain.PeriodSnapshot) ([]any, error) {
 			rawSubj, err := json.Marshal(snap.Subjects)
 			if err != nil {
 				return nil, err
 			}
-			return []any{snap.AcademicYear, snap.Period, snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj)}, nil
+			return []any{
+				snap.AcademicYear, snap.Period, snap.GradingScale,
+				snap.Thresholds[0], snap.Thresholds[1], snap.Thresholds[2],
+				snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj),
+			}, nil
 		},
 	})
 }

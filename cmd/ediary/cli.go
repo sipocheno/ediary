@@ -97,18 +97,17 @@ func (a *cliApp) run(args []string) int {
 		initialLang = i18n.NormalizeLang(*langFlag)
 	}
 
-	isWriteCmd := strings.TrimSpace(*restorePath) != "" ||
-		*freezePeriod != 0 ||
+	hasRestore := strings.TrimSpace(*restorePath) != ""
+	hasMutate := *freezePeriod != 0 ||
 		strings.TrimSpace(*importCSV) != "" ||
 		strings.TrimSpace(*quickGrade) != "" ||
 		strings.TrimSpace(*logStudy) != "" ||
-		strings.TrimSpace(*logAttendance) != "" ||
-		*runBackup
-
-	isReadOnlyCmd := !isWriteCmd && (strings.TrimSpace(*exportPath) != "" || *showSummary)
+		strings.TrimSpace(*logAttendance) != ""
+	hasWrite := hasRestore || hasMutate || *runBackup
+	hasRead := strings.TrimSpace(*exportPath) != "" || *showSummary
 
 	// ── Read-only headless commands (never create or mutate files) ───────────
-	if isReadOnlyCmd {
+	if !hasWrite && hasRead {
 		st, err := storage.OpenReadOnly(*dataPath)
 		if err != nil {
 			fmt.Fprintf(a.stderr, "Failed to open storage: %v\n", err)
@@ -122,9 +121,16 @@ func (a *cliApp) run(args []string) int {
 			return 1
 		}
 
-		// Apply -year strictly in memory for rendering/exporting.
+		// Apply -year strictly in memory without promoting archive years to PrimaryYear.
 		if strings.TrimSpace(*yearFlag) != "" {
-			diary.SetActiveYear(*yearFlag, now)
+			normYear := diary.EnsureAcademicYear(*yearFlag, now)
+			diary.Settings.ActiveYear = normYear
+		}
+
+		yc := diary.ActiveYearConfig()
+		if *period != 0 && (*period < 1 || *period > yc.PeriodCount()) {
+			fmt.Fprintf(a.stderr, "Invalid -period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
+			return 1
 		}
 
 		effectiveLang := diary.Settings.Language
@@ -145,16 +151,27 @@ func (a *cliApp) run(args []string) int {
 				return 1
 			}
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
-			return 0
 		}
-
-		fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, tr))
+		if *showSummary {
+			fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, tr))
+		}
 		return 0
 	}
 
-	// ── Headless write commands ──────────────────────────────────────────────
-	if isWriteCmd {
-		if *runBackup && *dataPath != ":memory:" && !storage.FileExists(*dataPath) {
+	// ── Headless write commands (and optional trailing backup/export/summary) ─
+	if hasWrite {
+		// Handle -restore before opening *dataPath so corrupted or missing targets recover cleanly.
+		if hasRestore {
+			if code := a.runRestore(*dataPath, *restorePath, *langFlag); code != 0 {
+				return code
+			}
+			if !hasMutate && !*runBackup && !hasRead {
+				return 0
+			}
+		}
+
+		// Standalone -backup must not create a brand-new demo DB for a missing path.
+		if *runBackup && !hasMutate && !hasRestore && *dataPath != ":memory:" && !storage.FileExists(*dataPath) {
 			fmt.Fprintf(a.stderr, "Backup failed: %v: %s\n", storage.ErrNotFound, storage.ExpandUserPath(*dataPath))
 			return 1
 		}
@@ -185,54 +202,16 @@ func (a *cliApp) run(args []string) int {
 		}
 		yc := diary.YearConfigFor(targetYear)
 
-		if strings.TrimSpace(*restorePath) != "" {
-			if storage.FileExists(st.Path()) {
-				if _, err := st.Backup(); err != nil {
-					fmt.Fprintf(a.stderr, "Restore aborted: safety backup failed: %v\n", err)
-					return 1
-				}
-			}
-			restored, err := storage.LoadBackup(*restorePath)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Restore failed: %v\n", err)
-				return 1
-			}
-			if err := st.Save(restored); err != nil {
-				fmt.Fprintf(a.stderr, "Save after restore failed: %v\n", err)
-				return 1
-			}
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Restored, *restorePath))
-			return 0
+		if *period != 0 && (*period < 1 || *period > yc.PeriodCount()) {
+			fmt.Fprintf(a.stderr, "Invalid -period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
+			return 1
+		}
+		if *freezePeriod != 0 && (*freezePeriod < 1 || *freezePeriod > yc.PeriodCount()) {
+			fmt.Fprintf(a.stderr, "Invalid -freeze-period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
+			return 1
 		}
 
-		if *runBackup {
-			backupPath, err := st.Backup()
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Backup failed: %v\n", err)
-				return 1
-			}
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.BackupOK, backupPath))
-			return 0
-		}
-
-		if *freezePeriod != 0 {
-			maxP := yc.PeriodCount()
-			if *freezePeriod < 1 || *freezePeriod > maxP {
-				fmt.Fprintf(a.stderr, "Invalid -freeze-period: must be between 1 and %d for %s mode\n", maxP, yc.PeriodMode)
-				return 1
-			}
-			pLabel := tr.PeriodLabel(*freezePeriod, yc.PeriodMode)
-			if _, ok := diary.FreezePeriodForYear(targetYear, *freezePeriod, now); !ok {
-				fmt.Fprintf(a.stderr, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodNoData, pLabel))
-				return 1
-			}
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save period snapshot: %v\n", err)
-				return 1
-			}
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodFrozen, pLabel))
-			return 0
-		}
+		mutated := false
 
 		if strings.TrimSpace(*importCSV) != "" {
 			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode)
@@ -269,13 +248,11 @@ func (a *cliApp) run(args []string) int {
 					Date:         r.Date,
 				}, now)
 			}
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save imported entries: %v\n", err)
-				return 1
-			}
 			total := len(grades) + len(remarks)
+			if total > 0 {
+				mutated = true
+			}
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Import.StatusCSVFmt, total, skippedDups, res.SkippedRows))
-			return 0
 		}
 
 		if strings.TrimSpace(*quickGrade) != "" {
@@ -285,7 +262,7 @@ func (a *cliApp) run(args []string) int {
 				return 1
 			}
 			p := *period
-			if p < 1 || p > yc.PeriodCount() {
+			if p == 0 {
 				p = domain.DefaultPeriod(now, yc.PeriodMode)
 			}
 			if isRemark {
@@ -296,6 +273,7 @@ func (a *cliApp) run(args []string) int {
 					Text:         comm,
 					Date:         now,
 				}, now)
+				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusRemarkAdded, subj))
 			} else {
 				diary.AddGrade(domain.GradeInput{
 					AcademicYear: targetYear,
@@ -308,17 +286,9 @@ func (a *cliApp) run(args []string) int {
 					Draft:        draft,
 					Date:         now,
 				}, now)
-			}
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save entry: %v\n", err)
-				return 1
-			}
-			if isRemark {
-				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusRemarkAdded, subj))
-			} else {
 				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusAdded, domain.FormatGradeValue(val, yc.GradingScale), domain.FormatWeight(weight), subj))
 			}
-			return 0
+			mutated = true
 		}
 
 		if strings.TrimSpace(*logStudy) != "" {
@@ -333,12 +303,8 @@ func (a *cliApp) run(args []string) int {
 				Notes:       notes,
 				CompletedAt: now,
 			}, now)
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save study session: %v\n", err)
-				return 1
-			}
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Focus.StatusLogged, mins, subj))
-			return 0
+			mutated = true
+			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Focus.StatusLogged, mins, tr.FormatStudySubject(subj)))
 		}
 
 		if strings.TrimSpace(*logAttendance) != "" {
@@ -348,7 +314,7 @@ func (a *cliApp) run(args []string) int {
 				return 1
 			}
 			p := *period
-			if p < 1 || p > yc.PeriodCount() {
+			if p == 0 {
 				p = domain.DefaultPeriod(now, yc.PeriodMode)
 			}
 			diary.AddAttendance(domain.AttendanceInput{
@@ -360,14 +326,58 @@ func (a *cliApp) run(args []string) int {
 				Reason:       reason,
 				Date:         now,
 			}, now)
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save attendance record: %v\n", err)
-				return 1
-			}
+			mutated = true
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Attendance.StatusAdded, tr.FormatAttendanceKind(kind), lessons, subj))
-			return 0
 		}
 
+		if *freezePeriod != 0 {
+			pLabel := tr.PeriodLabel(*freezePeriod, yc.PeriodMode)
+			if _, ok := diary.FreezePeriodForYear(targetYear, *freezePeriod, now); !ok {
+				fmt.Fprintf(a.stderr, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodNoData, pLabel))
+				return 1
+			}
+			mutated = true
+			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodFrozen, pLabel))
+		}
+
+		if mutated {
+			if err := st.Save(diary); err != nil {
+				fmt.Fprintf(a.stderr, "Failed to save changes: %v\n", err)
+				return 1
+			}
+		}
+
+		if *runBackup {
+			backupPath, err := st.Backup()
+			if err != nil {
+				fmt.Fprintf(a.stderr, "Backup failed: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.BackupOK, backupPath))
+		}
+
+		if hasRead {
+			// Apply -year strictly in memory after saving so stored ActiveYear stays unchanged.
+			if strings.TrimSpace(*yearFlag) != "" {
+				diary.Settings.ActiveYear = targetYear
+			}
+			if strings.TrimSpace(*exportPath) != "" {
+				out, err := storage.Export(diary, storage.ExportOptions{
+					Period:        *period,
+					Filename:      *exportPath,
+					IncludeDrafts: *includeDrafts,
+					Now:           now,
+				}, tr)
+				if err != nil {
+					fmt.Fprintf(a.stderr, "Export failed: %v\n", err)
+					return 1
+				}
+				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
+			}
+			if *showSummary {
+				fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, tr))
+			}
+		}
 		return 0
 	}
 
@@ -402,6 +412,13 @@ func (a *cliApp) run(args []string) int {
 		}
 	} else {
 		store, err = storage.Open(*dataPath, initialLang)
+		if err == nil {
+			diary, err = store.Load()
+			if err != nil {
+				_ = store.Close()
+				store = nil
+			}
+		}
 		if err != nil {
 			if errors.Is(err, storage.ErrDatabaseCorrupted) {
 				var ok bool
@@ -414,30 +431,21 @@ func (a *cliApp) run(args []string) int {
 					return 1
 				}
 			} else {
-				fmt.Fprintf(a.stderr, "Failed to open storage: %v\n", err)
-				return 1
-			}
-		}
-		if diary == nil {
-			diary, err = store.Load()
-			if err != nil {
-				_ = store.Close()
-				fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
+				fmt.Fprintf(a.stderr, "Failed to open/load diary: %v\n", err)
 				return 1
 			}
 		}
 	}
 	defer store.Close()
 
-	// Session overrides applied cleanly in memory without overwriting stored preferences on exit.
+	// Session overrides applied cleanly in memory without overwriting stored preferences on exit/save.
+	var opts []tui.ModelOption
 	if strings.TrimSpace(*yearFlag) != "" {
-		diary.SetActiveYear(*yearFlag, now)
+		opts = append(opts, tui.WithSessionYear(*yearFlag))
 	}
 	if strings.TrimSpace(*langFlag) != "" {
-		diary.Settings.Language = i18n.NormalizeLang(*langFlag)
+		opts = append(opts, tui.WithSessionLang(*langFlag))
 	}
-
-	var opts []tui.ModelOption
 	if *includeDrafts {
 		opts = append(opts, tui.WithIncludeDrafts(true))
 	}
@@ -452,6 +460,76 @@ func (a *cliApp) run(args []string) int {
 		fmt.Fprintf(a.stderr, "TUI runtime error: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+// runRestore validates backupPath first, safely backs up a healthy target or quarantines a corrupted one,
+// and writes the restored diary into targetPath without generating demo data.
+func (a *cliApp) runRestore(targetPath, backupPath, langFlag string) int {
+	restored, err := storage.LoadBackup(backupPath)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Restore failed: %v\n", err)
+		return 1
+	}
+
+	effectiveLang := restored.Settings.Language
+	if strings.TrimSpace(langFlag) != "" {
+		effectiveLang = i18n.NormalizeLang(langFlag)
+	}
+	tr := i18n.Get(effectiveLang)
+
+	if targetPath != ":memory:" && storage.FileExists(targetPath) {
+		existing, openErr := storage.Open(targetPath, effectiveLang)
+		if openErr == nil {
+			if _, loadErr := existing.Load(); loadErr != nil {
+				_ = existing.Close()
+				if errors.Is(loadErr, storage.ErrDatabaseCorrupted) {
+					if _, qErr := storage.QuarantineCorrupted(targetPath); qErr != nil {
+						fmt.Fprintf(a.stderr, "Restore aborted: quarantine failed: %v\n", qErr)
+						return 1
+					}
+				} else {
+					fmt.Fprintf(a.stderr, "Restore aborted: failed to inspect existing storage: %v\n", loadErr)
+					return 1
+				}
+			} else {
+				if _, bErr := existing.Backup(); bErr != nil {
+					_ = existing.Close()
+					fmt.Fprintf(a.stderr, "Restore aborted: safety backup failed: %v\n", bErr)
+					return 1
+				}
+				if sErr := existing.Save(restored); sErr != nil {
+					_ = existing.Close()
+					fmt.Fprintf(a.stderr, "Save after restore failed: %v\n", sErr)
+					return 1
+				}
+				_ = existing.Close()
+				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Restored, backupPath))
+				return 0
+			}
+		} else if errors.Is(openErr, storage.ErrDatabaseCorrupted) || errors.Is(openErr, storage.ErrUnsupportedSchema) {
+			if _, qErr := storage.QuarantineCorrupted(targetPath); qErr != nil {
+				fmt.Fprintf(a.stderr, "Restore aborted: quarantine failed: %v\n", qErr)
+				return 1
+			}
+		} else {
+			fmt.Fprintf(a.stderr, "Restore aborted: failed to open target storage: %v\n", openErr)
+			return 1
+		}
+	}
+
+	st, err := storage.Open(targetPath, restored.Settings.Language)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "Failed to open storage for restore: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	if err := st.Save(restored); err != nil {
+		fmt.Fprintf(a.stderr, "Save after restore failed: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Restored, backupPath))
 	return 0
 }
 

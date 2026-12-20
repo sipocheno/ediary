@@ -3,29 +3,50 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 )
 
-func truncate(s string, maxRunes int) string {
-	if maxRunes <= 0 {
+// truncate clips s so its rendered terminal cell width never exceeds maxWidth.
+func truncate(s string, maxWidth int) string {
+	if maxWidth <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
+	if lipgloss.Width(s) <= maxWidth {
 		return s
 	}
-	if maxRunes == 1 {
-		return string(r[:1])
+	r := []rune(s)
+	if maxWidth == 1 {
+		for k := 1; k <= len(r); k++ {
+			if lipgloss.Width(string(r[:k])) > 1 {
+				if k == 1 {
+					return "…"
+				}
+				return string(r[:k-1])
+			}
+		}
+		return "…"
 	}
-	return string(r[:maxRunes-1]) + "…"
+	best := 0
+	for k := 1; k <= len(r); k++ {
+		if lipgloss.Width(string(r[:k])+"…") <= maxWidth {
+			best = k
+		} else {
+			break
+		}
+	}
+	if best == 0 {
+		return "…"
+	}
+	return string(r[:best]) + "…"
 }
 
 func visibleWindow(total, cursor, maxRows int) (int, int) {
-	if maxRows < 5 {
-		maxRows = 5
+	if maxRows < 1 {
+		maxRows = 1
 	}
 	if total <= maxRows {
 		return 0, total
@@ -64,15 +85,23 @@ func formatScenarioMix(sc domain.PeriodScenario, scale string) string {
 
 func (m Model) renderDashboard() string {
 	now := m.now()
+	nowLocal := now.In(time.Local)
 	dash := m.cachedDashboard(now)
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 	totalW := m.boxWidth(104)
 	innerW := max(20, totalW-6)
 
+	leftW := innerW
+	rightW := innerW
+	if totalW >= 96 {
+		leftW = 42
+		rightW = max(30, totalW-50)
+	}
+
 	var top strings.Builder
-	top.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.Dash.Title, m.diary.Owner, m.diary.ActiveYear(), now.Format("2006-01-02")), innerW)))
+	top.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.Dash.Title, m.diary.Owner, m.diary.ActiveYear(), nowLocal.Format("2006-01-02")), innerW)))
 	top.WriteString("\n\n")
 	fmt.Fprintf(&top, m.tr.Dash.Avg, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode))
 	top.WriteString(m.theme.TierStyle(dash.OverallTier).Render(domain.FormatAverage(dash.OverallAvg, scale)))
@@ -101,6 +130,11 @@ func (m Model) renderDashboard() string {
 		top.WriteString(m.theme.TierStyle(3).Render(fmt.Sprintf(m.tr.Dash.StreakMetric, dash.Study.StreakDays)))
 	}
 
+	if dash.PeriodFrozen {
+		top.WriteByte('\n')
+		top.WriteString(m.theme.StatusOK.Render(truncate(fmt.Sprintf(m.tr.Dash.FrozenPeriodNote, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)), innerW)))
+	}
+
 	if dash.IsArchiveYear {
 		top.WriteByte('\n')
 		top.WriteString(m.theme.Soon.Render(truncate(m.tr.Dash.ArchiveNote, innerW)))
@@ -116,33 +150,34 @@ func (m Model) renderDashboard() string {
 		case domain.LiveLessonBreak:
 			line := fmt.Sprintf(m.tr.Bells.BreakDashFmt, dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
 			top.WriteByte('\n')
-			top.WriteString(m.theme.Soon.Render("☕ " + truncate(line, max(16, innerW-2))))
+			top.WriteString(m.theme.Soon.Render("☕ " + truncate(line, max(16, innerW-3))))
 		case domain.LiveLessonUpcoming:
 			line := fmt.Sprintf(m.tr.Bells.UpcomingDashFmt, dash.LiveLesson.MinutesLeft, dash.LiveLesson.NextLesson.Subject, dash.LiveLesson.NextLesson.StartTime)
 			top.WriteByte('\n')
-			top.WriteString(m.theme.TierStyle(2).Render("⏰ " + truncate(line, max(16, innerW-2))))
+			top.WriteString(m.theme.TierStyle(2).Render("⏰ " + truncate(line, max(16, innerW-3))))
 		}
 	}
 
-	// Left column: Grade distribution + Today's schedule (active year) + 30-day drift & conflicts.
+	// Left column: Grade distribution + Today's schedule (primary year) + 30-day drift & conflicts.
 	var left strings.Builder
-	left.WriteString(m.theme.SectionTitle.Render(m.tr.Dash.Distribution))
+	left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.Distribution, leftW)))
 	left.WriteByte('\n')
-	if dash.TotalGrades == 0 {
-		left.WriteString(m.theme.Muted.Render(m.tr.Dash.NoGradesYet))
+	bucketsTotal := 0
+	for _, bk := range dash.Buckets {
+		bucketsTotal += bk.Count
+	}
+	if bucketsTotal == 0 {
+		left.WriteString(m.theme.Muted.Render(truncate(m.tr.Dash.NoGradesYet, leftW)))
 		left.WriteByte('\n')
 	} else {
-		barLen := 16
-		if m.isCompact() {
-			barLen = 10
-		}
+		barLen := min(16, max(6, leftW-21))
 		for _, bk := range dash.Buckets {
-			pct := (bk.Count * 100) / dash.TotalGrades
+			pct := (bk.Count * 100) / bucketsTotal
 			filled := (pct * barLen) / 100
 			bar := strings.Repeat("█", filled) + strings.Repeat("░", barLen-filled)
 			st := m.theme.TierStyle(bk.Tier)
 			left.WriteString("  ")
-			left.WriteString(st.Render(fmt.Sprintf("%-6s ", bk.Label)))
+			left.WriteString(st.Render(fmt.Sprintf("%-6s ", truncate(bk.Label, 6))))
 			left.WriteString(st.Render(bar))
 			left.WriteString(m.theme.Muted.Render(fmt.Sprintf(" %2d (%2d%%)", bk.Count, pct)))
 			left.WriteByte('\n')
@@ -156,16 +191,16 @@ func (m Model) renderDashboard() string {
 				m.tr.Dash.Schedule,
 				m.tr.Nav.Weekdays[dash.DayIndex],
 				m.tr.Schedule.WeekParityShort[dash.WeekParity],
-			), innerW)))
+			), leftW)))
 		} else {
-			left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.ScheduleSun, innerW)))
+			left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.ScheduleSun, leftW)))
 		}
 		left.WriteByte('\n')
 		if len(dash.TodayLessons) == 0 {
-			left.WriteString(m.theme.Muted.Render(m.tr.Dash.NoLessons))
+			left.WriteString(m.theme.Muted.Render(truncate(m.tr.Dash.NoLessons, leftW)))
 			left.WriteByte('\n')
 		} else {
-			curTime := now.Format("15:04")
+			curTime := nowLocal.Format("15:04")
 			nextHighlighted := false
 			for i, l := range dash.TodayLessons {
 				marker := "  "
@@ -190,58 +225,64 @@ func (m Model) renderDashboard() string {
 					}
 				}
 				line := fmt.Sprintf("%s%d. %s %-14s %s %s", marker, i+1, timeStr, truncate(l.Subject, 13), m.tr.Dash.RoomShort, room)
-				left.WriteString(st.Render(truncate(line, innerW)))
+				left.WriteString(st.Render(truncate(line, leftW)))
 				left.WriteByte('\n')
 			}
 		}
 		left.WriteByte('\n')
 	}
 
-	left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.DriftSec, innerW)))
+	left.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.DriftSec, leftW)))
 	left.WriteByte('\n')
 	if len(dash.DriftAlerts) == 0 {
-		left.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.NoDrift, innerW)))
+		left.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.NoDrift, leftW)))
 		left.WriteByte('\n')
 	} else {
 		limit := min(3, len(dash.DriftAlerts))
 		for i := range limit {
 			st := dash.DriftAlerts[i]
-			left.WriteString("  ")
-			left.WriteString(m.theme.Urgent.Render("! "))
-			left.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-13s ", truncate(st.Subject, 12))))
-			var tags []string
+			var plainTags []string
 			if st.HasDrift && st.Drift30d <= -spec.DriftThreshold {
-				tags = append(tags, m.theme.StatusErr.Render(fmt.Sprintf("%+.2f", st.Drift30d)))
+				plainTags = append(plainTags, fmt.Sprintf("%+.2f", st.Drift30d))
 			}
 			if len(st.Anomalies) > 0 {
 				w := st.Anomalies[0]
-				tags = append(tags, m.theme.Soon.Render(fmt.Sprintf("«%s»×%s (%.2f)", domain.FormatGradeValue(w.Value, scale), domain.FormatWeight(w.Weight), w.Impact)))
+				plainTags = append(plainTags, fmt.Sprintf("«%s»×%s (%.2f)", domain.FormatGradeValue(w.Value, scale), domain.FormatWeight(w.Weight), w.Impact))
 			}
-			left.WriteString(strings.Join(tags, " • "))
+			left.WriteString("  ")
+			left.WriteString(m.theme.Urgent.Render("! "))
+			subjW := min(13, max(8, leftW/3))
+			left.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-*s ", subjW, truncate(st.Subject, subjW-1))))
+			tagsText := truncate(strings.Join(plainTags, " • "), max(8, leftW-4-subjW-1))
+			if st.HasDrift && st.Drift30d <= -spec.DriftThreshold {
+				left.WriteString(m.theme.StatusErr.Render(tagsText))
+			} else {
+				left.WriteString(m.theme.Soon.Render(tagsText))
+			}
 			left.WriteByte('\n')
 		}
 	}
 
 	if len(dash.Conflicts) > 0 {
 		left.WriteByte('\n')
-		left.WriteString(m.theme.Urgent.Render(truncate(m.tr.Calendar.DashConflictsSec, innerW)))
+		left.WriteString(m.theme.Urgent.Render(truncate(m.tr.Calendar.DashConflictsSec, leftW)))
 		left.WriteByte('\n')
 		limit := min(2, len(dash.Conflicts))
 		for i := range limit {
 			c := dash.Conflicts[i]
 			line := "  ⚠ " + fmt.Sprintf(m.tr.Calendar.ConflictLineFmt, m.tr.Nav.ShortWeekdays[c.Day], c.StartTime, c.LessonA.Subject, c.LessonB.Subject)
-			left.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
+			left.WriteString(m.theme.Urgent.Render(truncate(line, leftW)))
 			left.WriteByte('\n')
 		}
 	}
 
-	// Right column: Smart Priority Queue + Upcoming Exams + Overloads (active year) + Focus Subjects.
+	// Right column: Smart Priority Queue + Upcoming Exams + Overloads (primary year) + Focus Subjects.
 	var right strings.Builder
 	if !dash.IsArchiveYear {
-		right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.QueueSec, innerW)))
+		right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.QueueSec, rightW)))
 		right.WriteByte('\n')
 		if len(dash.SmartQueue) == 0 {
-			right.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.QueueEmpty, innerW)))
+			right.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.QueueEmpty, rightW)))
 			right.WriteByte('\n')
 		} else {
 			limit := min(4, len(dash.SmartQueue))
@@ -270,83 +311,106 @@ func (m Model) renderDashboard() string {
 					meta += "⏱" + m.tr.FormatDuration(it.FocusMinutes)
 				}
 
-				right.WriteString(fmt.Sprintf("  %d. ", i+1))
-				right.WriteString(scoreStyle.Render(fmt.Sprintf("%-4s", fmt.Sprintf(m.tr.Dash.QueueScoreFmt, it.Score))))
-				right.WriteByte(' ')
-				right.WriteString(tagStyle.Render(fmt.Sprintf("[%-4s]", tag)))
-				right.WriteByte(' ')
-				subjLimit, titleLimit := 11, 17
-				if m.isCompact() {
-					subjLimit, titleLimit = 9, 13
+				prefixNum := fmt.Sprintf("  %d. ", i+1)
+				scoreStr := fmt.Sprintf("%-4s", fmt.Sprintf(m.tr.Dash.QueueScoreFmt, it.Score))
+				tagStr := fmt.Sprintf("[%-4s]", truncate(tag, 4))
+				usedW := lipgloss.Width(prefixNum) + lipgloss.Width(scoreStr) + 1 + lipgloss.Width(tagStr) + 1
+				remW := max(8, rightW-usedW)
+
+				metaPart := ""
+				if meta != "" && !m.isCompact() && remW >= 26 {
+					maxMeta := min(14, remW/3)
+					metaPart = " (" + truncate(meta, maxMeta) + ")"
+					remW = max(8, remW-lipgloss.Width(metaPart))
 				}
-				right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%s: %s", truncate(it.Subject, subjLimit), truncate(it.Title, titleLimit))))
-				if meta != "" && !m.isCompact() {
-					right.WriteByte(' ')
-					right.WriteString(m.theme.Muted.Render("(" + truncate(meta, 16) + ")"))
+
+				subjMax := min(12, max(6, remW-10))
+				bodyText := truncate(fmt.Sprintf("%s: %s", truncate(it.Subject, subjMax), it.Title), remW)
+
+				right.WriteString(prefixNum)
+				right.WriteString(scoreStyle.Render(scoreStr))
+				right.WriteByte(' ')
+				right.WriteString(tagStyle.Render(tagStr))
+				right.WriteByte(' ')
+				right.WriteString(m.theme.RowNormal.Render(bodyText))
+				if metaPart != "" {
+					right.WriteString(m.theme.Muted.Render(metaPart))
 				}
 				right.WriteByte('\n')
 			}
 		}
 		right.WriteByte('\n')
 
-		right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.Exams, innerW)))
+		right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.Exams, rightW)))
 		right.WriteByte('\n')
 		if len(dash.UpcomingExams) == 0 {
-			right.WriteString(m.theme.StatusOK.Render(m.tr.Dash.NoExams))
+			right.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.NoExams, rightW)))
 			right.WriteByte('\n')
 		} else {
 			limit := min(3, len(dash.UpcomingExams))
 			for i := range limit {
 				ex := dash.UpcomingExams[i]
 				cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
+				cdCell := fmt.Sprintf("%-12s", truncate(cdText, 12))
+				remW := max(8, rightW-6-lipgloss.Width(cdCell)-1)
+				subjMax := min(12, max(6, remW-8))
+				examLine := truncate(fmt.Sprintf("%s — %s", truncate(ex.Subject, subjMax), ex.Title), remW)
+
 				right.WriteString("  ")
 				if ex.Prepared {
 					right.WriteString(m.theme.StatusOK.Render("[✓] "))
 				} else {
 					right.WriteString(m.theme.Muted.Render("[ ] "))
 				}
-				right.WriteString(cdStyle.Render(fmt.Sprintf("%-12s", cdText)))
+				right.WriteString(cdStyle.Render(cdCell))
 				right.WriteByte(' ')
-				right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%s — %s", truncate(ex.Subject, 13), truncate(ex.Title, 18))))
+				right.WriteString(m.theme.RowNormal.Render(examLine))
 				right.WriteByte('\n')
 			}
 		}
 
 		if len(dash.Overloads) > 0 {
 			right.WriteByte('\n')
-			right.WriteString(m.theme.Soon.Render(truncate(m.tr.Calendar.DashOverloadsSec, innerW)))
+			right.WriteString(m.theme.Soon.Render(truncate(m.tr.Calendar.DashOverloadsSec, rightW)))
 			right.WriteByte('\n')
 			limit := min(2, len(dash.Overloads))
 			for i := range limit {
 				ov := dash.Overloads[i]
 				line := "  ⚠ " + fmt.Sprintf(m.tr.Calendar.OverloadLineFmt, ov.Date, ov.Exams, ov.Homeworks)
-				right.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
+				right.WriteString(m.theme.Urgent.Render(truncate(line, rightW)))
 				right.WriteByte('\n')
 			}
 		}
 		right.WriteByte('\n')
 	}
 
-	right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.Focus, innerW)))
+	right.WriteString(m.theme.SectionTitle.Render(truncate(m.tr.Dash.Focus, rightW)))
 	right.WriteByte('\n')
 	if len(dash.RiskSubjects) == 0 {
-		right.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.AllSafe, innerW)))
+		right.WriteString(m.theme.StatusOK.Render(truncate(m.tr.Dash.AllSafe, rightW)))
 		right.WriteByte('\n')
 	} else {
 		topMarkLbl := domain.FormatGradeValue(spec.QuickMarks[3], scale)
 		for _, st := range dash.RiskSubjects {
+			subjW := min(15, max(8, rightW*32/100))
+			avgPart := fmt.Sprintf("%s («%s»)", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale))
+			usedW := 4 + subjW + 1 + lipgloss.Width(avgPart) + 2
+			remW := max(0, rightW-usedW)
+
 			right.WriteString("  • ")
-			right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-15s", truncate(st.Subject, 14))))
+			right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
 			right.WriteByte(' ')
-			right.WriteString(m.theme.TierStyle(st.Tier).Render(fmt.Sprintf("%s («%s»)", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale))))
-			right.WriteString("  ")
-			switch {
-			case st.PersonalGoal >= spec.MinGoal && !st.GoalMet && st.GoalNeedTop > 0:
-				right.WriteString(m.theme.Soon.Render(fmt.Sprintf(m.tr.Dash.GoalMissFmt, domain.FormatGradeValue(st.PersonalGoal, scale), st.GoalNeedTop, topMarkLbl)))
-			case st.Tier <= 1 && len(st.Targets) > 1 && st.Targets[1].NeedTop > 0:
-				right.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Dash.ToTargetFmt, domain.FormatGradeValue(st.Targets[1].TargetGrade, scale), st.Targets[1].NeedTop, topMarkLbl)))
-			case st.Tier == 2 && len(st.Targets) > 2 && st.Targets[2].NeedTop > 0:
-				right.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Dash.ToTargetFmt, domain.FormatGradeValue(st.Targets[2].TargetGrade, scale), st.Targets[2].NeedTop, topMarkLbl)))
+			right.WriteString(m.theme.TierStyle(st.Tier).Render(avgPart))
+			if remW >= 6 {
+				right.WriteString("  ")
+				switch {
+				case st.PersonalGoal >= spec.MinGoal && !st.GoalMet && st.GoalNeedTop > 0:
+					right.WriteString(m.theme.Soon.Render(truncate(fmt.Sprintf(m.tr.Dash.GoalMissFmt, domain.FormatGradeValue(st.PersonalGoal, scale), st.GoalNeedTop, topMarkLbl), remW)))
+				case st.Tier <= 1 && len(st.Targets) > 1 && st.Targets[1].NeedTop > 0:
+					right.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Dash.ToTargetFmt, domain.FormatGradeValue(st.Targets[1].TargetGrade, scale), st.Targets[1].NeedTop, topMarkLbl), remW)))
+				case st.Tier == 2 && len(st.Targets) > 2 && st.Targets[2].NeedTop > 0:
+					right.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Dash.ToTargetFmt, domain.FormatGradeValue(st.Targets[2].TargetGrade, scale), st.Targets[2].NeedTop, topMarkLbl), remW)))
+				}
 			}
 			right.WriteByte('\n')
 		}
@@ -357,7 +421,7 @@ func (m Model) renderDashboard() string {
 	out.WriteString("\n\n")
 	if totalW >= 96 {
 		leftCol := lipgloss.NewStyle().Width(44).PaddingRight(2).Render(strings.TrimRight(left.String(), "\n"))
-		rightCol := lipgloss.NewStyle().Width(totalW - 50).Render(strings.TrimRight(right.String(), "\n"))
+		rightCol := lipgloss.NewStyle().Width(rightW).Render(strings.TrimRight(right.String(), "\n"))
 		out.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol))
 	} else {
 		out.WriteString(strings.TrimRight(left.String(), "\n"))
@@ -718,7 +782,7 @@ func (m Model) renderExams() string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, textAccent).Render(prefix),
 			m.theme.Cell(readyW, sel, prepStyle).Render(prepMark),
-			m.theme.Cell(leftW, sel, &cdStyle).Render(cdText),
+			m.theme.Cell(leftW, sel, &cdStyle).Render(truncate(cdText, leftW-1)),
 			m.theme.Cell(dateW, sel, textAccent).Render(ex.Date),
 			m.theme.Cell(kindW, sel, textAccent).Render(truncate(ex.Kind, kindW-2)),
 			m.theme.Cell(subjW, sel, textAccent).Render(truncate(ex.Subject, subjW-2)),
@@ -735,13 +799,13 @@ func (m Model) renderExams() string {
 	return b.String()
 }
 
-func (m Model) formatCompactTarget(req domain.TargetRequirement) (string, *lipgloss.Style) {
+func (m Model) formatCompactTarget(req domain.TargetRequirement, scale string) (string, *lipgloss.Style) {
 	if req.Reached {
 		st := m.theme.StatusOK
 		return m.tr.Calc.ReachedTag, &st
 	}
 	if req.NeedTop > 0 {
-		return fmt.Sprintf("+%d×«%s»", req.NeedTop, domain.FormatGradeValue(req.TopMark, m.diary.ActiveYearConfig().GradingScale)), nil
+		return fmt.Sprintf("+%d×«%s»", req.NeedTop, domain.FormatGradeValue(req.TopMark, scale)), nil
 	}
 	st := m.theme.Muted
 	return "—", &st
@@ -759,7 +823,7 @@ func (m Model) statsColWidths() (compact bool, subjW, avgW, finalW, driftW, toTo
 
 func (m Model) statsTableHeader() string {
 	compact, subjW, avgW, finalW, driftW, toTopW, trendW := m.statsColWidths()
-	t := m.diary.ActiveYearConfig().Thresholds
+	t := m.diary.EffectiveYearConfig(m.periodFilter).Thresholds
 	if compact {
 		header := lipgloss.JoinHorizontal(lipgloss.Top,
 			lipgloss.NewStyle().Width(2).Render(""),
@@ -794,22 +858,28 @@ func (m Model) renderStats() string {
 
 	var b strings.Builder
 	now := m.now()
-	yc := m.diary.ActiveYearConfig()
+	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 	stats := m.visibleSubjectStats(now)
 	compact, subjW, avgW, finalW, driftW, toTopW, trendW := m.statsColWidths()
 	maxLine := m.availableContentWidth()
 
-	totalGrades := 0
+	totalGrades, sumW, totW := 0, 0, 0
 	for _, s := range stats {
 		totalGrades += s.Count
+		sumW += s.WeightedSum
+		totW += s.TotalWeight
+	}
+	summaryAvg := 0.0
+	if totW > 0 {
+		summaryAvg = float64(sumW) / float64(totW)
 	}
 
 	summary := fmt.Sprintf(
 		m.tr.Stats.SummaryFmt,
 		m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode), totalGrades,
-		domain.FormatAverage(m.cachedOverallAverage(), scale),
+		domain.FormatAverage(summaryAvg, scale),
 		m.draftsStateLabel(),
 	)
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, maxLine)))
@@ -849,7 +919,10 @@ func (m Model) renderStats() string {
 
 		tierStyle := m.theme.TierStyle(s.Tier)
 		finalMark := fmt.Sprintf("«%s»", domain.FormatGradeValue(s.PeriodGrade, scale))
-		tTopText, tTopStyle := m.formatCompactTarget(s.Targets[2])
+		if s.Frozen {
+			finalMark += "*"
+		}
+		tTopText, tTopStyle := m.formatCompactTarget(s.Targets[2], scale)
 
 		if compact {
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
@@ -869,8 +942,8 @@ func (m Model) renderStats() string {
 		filled := int(domain.ScaleNormRatio(s.Average, scale) * 12)
 		filled = max(0, min(12, filled))
 		bar := strings.Repeat("█", filled) + strings.Repeat("░", 12-filled)
-		t1Text, t1Style := m.formatCompactTarget(s.Targets[0])
-		t2Text, t2Style := m.formatCompactTarget(s.Targets[1])
+		t1Text, t1Style := m.formatCompactTarget(s.Targets[0], scale)
+		t2Text, t2Style := m.formatCompactTarget(s.Targets[1], scale)
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
@@ -967,13 +1040,38 @@ func (m Model) renderStats() string {
 }
 
 func (m Model) statsMatrixColWidths() (compact bool, subjW, pW, yrW, annW, goalW int) {
+	avail := m.availableContentWidth()
+	yc := m.diary.ActiveYearConfig()
+	pCount := yc.PeriodCount()
+
 	if !m.isCompact() {
-		return false, 20, 13, 9, 8, 9
+		pW = 13
+		if yc.GradingScale == domain.Scale100 {
+			pW = 15
+		}
+		yrW, annW, goalW = 9, 8, 9
+		fixed := 2 + pCount*pW + yrW + annW + goalW
+		if fixed+16 <= avail {
+			return false, min(20, avail-fixed), pW, yrW, annW, goalW
+		}
+		yrW, annW, goalW = 8, 7, 8
+		pW = max(10, (avail-2-14-yrW-annW-goalW)/max(1, pCount))
+		return false, 14, pW, yrW, annW, goalW
 	}
-	if m.availableContentWidth() >= 61 {
-		return true, 15, 6, 7, 6, 7
+	if avail >= 61 {
+		pW = 6
+		if yc.GradingScale == domain.Scale100 {
+			pW = 7
+		}
+		subjW = max(10, min(15, avail-2-pCount*pW-7-6-7))
+		return true, subjW, pW, 7, 6, 7
 	}
-	return true, 11, 5, 6, 5, 0
+	pW = 5
+	if yc.GradingScale == domain.Scale100 {
+		pW = 6
+	}
+	subjW = max(8, min(11, avail-2-pCount*pW-6-5))
+	return true, subjW, pW, 6, 5, 0
 }
 
 func (m Model) statsMatrixTableHeader() string {
@@ -1056,23 +1154,35 @@ func (m Model) renderStatsMatrix() string {
 				cols = append(cols, m.theme.Cell(pW, sel, &st).Render("—"))
 				continue
 			}
+			cellScale := c.GradingScale
+			if cellScale == "" {
+				cellScale = scale
+			}
 			st := m.theme.TierStyle(c.Tier)
 			lock := ""
 			if c.Frozen {
 				lock = "*"
 			}
-			mark := domain.FormatGradeValue(c.PeriodGrade, scale)
-			valText := fmt.Sprintf("%s%s (%s)", mark, lock, domain.FormatAverage(c.Average, scale))
+			mark := domain.FormatGradeValue(c.PeriodGrade, cellScale)
+			valText := fmt.Sprintf("%s%s (%s)", mark, lock, domain.FormatAverage(c.Average, cellScale))
 			if compact {
-				valText = fmt.Sprintf("«%s»%s", mark, lock)
+				if pW <= 6 && cellScale == domain.Scale100 {
+					valText = fmt.Sprintf("%s%s", mark, lock)
+				} else {
+					valText = fmt.Sprintf("«%s»%s", mark, lock)
+				}
 			}
 			cols = append(cols, m.theme.Cell(pW, sel, &st).Render(truncate(valText, max(4, pW-1))))
 		}
 
 		annStyle := m.theme.TierStyle(r.AnnualTier)
+		annVal := fmt.Sprintf("«%s»", domain.FormatGradeValue(r.AnnualGrade, scale))
+		if compact && scale == domain.Scale100 && annW <= 6 {
+			annVal = domain.FormatGradeValue(r.AnnualGrade, scale)
+		}
 		cols = append(cols,
 			m.theme.Cell(yrW, sel, nil).Render(truncate(domain.FormatAverage(r.YearWeighted, scale), yrW-1)),
-			m.theme.Cell(annW, sel, &annStyle).Render(truncate(fmt.Sprintf("«%s»", domain.FormatGradeValue(r.AnnualGrade, scale)), annW)),
+			m.theme.Cell(annW, sel, &annStyle).Render(truncate(annVal, annW)),
 		)
 		if goalW > 0 {
 			goalText := "—"

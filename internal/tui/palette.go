@@ -52,9 +52,13 @@ func (m *Model) openPaletteOverlay() tea.Cmd {
 	return cmd
 }
 
+func (o *paletteOverlay) Resize(m *Model) {
+	o.input.SetWidth(max(20, m.boxWidth(84)-10))
+}
+
 func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	items := make([]paletteItem, 0, 72)
-	scale := m.diary.ActiveYearConfig().GradingScale
+	scale := m.diary.EffectiveYearConfig(m.periodFilter).GradingScale
 
 	for i, name := range m.tr.Nav.Tabs {
 		items = append(items, paletteItem{
@@ -261,6 +265,10 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		case "weight_profile":
 			m.cycleWeightProfile()
 		case "focus_top":
+			if !m.diary.IsPrimaryYear() {
+				m.setStatus(m.tr.Focus.StatusNoItem, true)
+				return nil
+			}
 			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)

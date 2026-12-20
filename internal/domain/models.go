@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v4.1 SQLite/JSON schema (user_version = 6).
-	CurrentSchemaVersion = 6
+	// CurrentSchemaVersion identifies the clean v4.1.1 SQLite/JSON schema (user_version = 7).
+	CurrentSchemaVersion = 7
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -122,6 +122,18 @@ func NextPeriodMode(cur string) string {
 	}
 }
 
+// PrevPeriodMode cycles quarters -> semesters -> trimesters -> quarters.
+func PrevPeriodMode(cur string) string {
+	switch NormalizePeriodMode(cur) {
+	case PeriodModeQuarters:
+		return PeriodModeSemesters
+	case PeriodModeSemesters:
+		return PeriodModeTrimesters
+	default:
+		return PeriodModeQuarters
+	}
+}
+
 // PeriodCount returns the number of academic periods per year (4, 3, or 2).
 func PeriodCount(mode string) int {
 	switch NormalizePeriodMode(mode) {
@@ -201,28 +213,44 @@ func NormalizeRecurrence(s string) string {
 	}
 }
 
-// NextRecurrenceDate computes the next due date string (YYYY-MM-DD) for a recurring homework item.
+// NextRecurrenceDate computes the next future due date string (YYYY-MM-DD) for a recurring homework item.
+// If the completed task was overdue, it advances by recurrence intervals until strictly after today.
 func NextRecurrenceDate(dueStr, recurrence string, now time.Time) string {
+	localNow := resolveNow(now).In(time.Local)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+
 	base, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dueStr), time.Local)
 	if err != nil {
-		localNow := resolveNow(now).In(time.Local)
-		base = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+		base = today
 	}
 
-	switch NormalizeRecurrence(recurrence) {
-	case RecurrenceWeekly:
-		return base.AddDate(0, 0, 7).Format("2006-01-02")
-	case RecurrenceBiweekly:
-		return base.AddDate(0, 0, 14).Format("2006-01-02")
-	case RecurrenceWeekdays:
-		next := base.AddDate(0, 0, 1)
-		for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
-			next = next.AddDate(0, 0, 1)
-		}
-		return next.Format("2006-01-02")
-	default:
+	mode := NormalizeRecurrence(recurrence)
+	if mode == RecurrenceNone {
 		return base.Format("2006-01-02")
 	}
+
+	stepOnce := func(d time.Time) time.Time {
+		switch mode {
+		case RecurrenceWeekly:
+			return d.AddDate(0, 0, 7)
+		case RecurrenceBiweekly:
+			return d.AddDate(0, 0, 14)
+		case RecurrenceWeekdays:
+			next := d.AddDate(0, 0, 1)
+			for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+				next = next.AddDate(0, 0, 1)
+			}
+			return next
+		default:
+			return d
+		}
+	}
+
+	next := stepOnce(base)
+	for !next.After(today) {
+		next = stepOnce(next)
+	}
+	return next.Format("2006-01-02")
 }
 
 // NormalizeWeight clamps invalid weights to 1.0 and rounds to two decimal places.
@@ -323,13 +351,25 @@ func NextAttendanceKind(kind string) string {
 	}
 }
 
-// NextWeightProfile cycles through School -> University -> Flat weight preset scales.
+// NextWeightProfile cycles forward through School -> University -> Flat weight preset scales.
 func NextWeightProfile(cur string) string {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case WeightProfileSchool:
 		return WeightProfileUniversity
 	case WeightProfileUniversity:
 		return WeightProfileFlat
+	default:
+		return WeightProfileSchool
+	}
+}
+
+// PrevWeightProfile cycles backward through School -> Flat -> University -> School.
+func PrevWeightProfile(cur string) string {
+	switch strings.ToLower(strings.TrimSpace(cur)) {
+	case WeightProfileSchool:
+		return WeightProfileFlat
+	case WeightProfileFlat:
+		return WeightProfileUniversity
 	default:
 		return WeightProfileSchool
 	}
@@ -396,21 +436,48 @@ func (y YearConfig) ThresholdHundredths(tier int) int {
 	return int(math.Round(y.Thresholds[tier-1] * 100))
 }
 
-// GoalThresholdHundredths returns the exact hundredths threshold required to achieve a personal goal mark.
+// GoalThresholdHundredths returns the exact hundredths threshold required for PeriodGrade >= goal.
 func (y YearConfig) GoalThresholdHundredths(goal int) int {
-	if y.GradingScale == Scale5 || y.GradingScale == ScaleGPA4 {
-		tier := ScaleTierForValue(goal, y)
-		if tier >= 1 && tier <= 3 {
-			return y.ThresholdHundredths(tier)
+	switch NormalizeGradingScale(y.GradingScale) {
+	case Scale5:
+		switch goal {
+		case 5:
+			return y.ThresholdHundredths(3)
+		case 4:
+			return y.ThresholdHundredths(2)
+		case 3:
+			return y.ThresholdHundredths(1)
+		default:
+			return goal * 100
 		}
+	case ScaleGPA4:
+		switch goal {
+		case 4:
+			return y.ThresholdHundredths(3)
+		case 3:
+			return y.ThresholdHundredths(2)
+		case 2:
+			return y.ThresholdHundredths(1)
+		case 1:
+			return 50
+		default:
+			return goal * 100
+		}
+	default:
+		// Continuous half-up scales (10, 12, 100): PeriodGrade >= goal iff avg >= goal - 0.50.
+		return max(0, goal*100-50)
 	}
-	return goal * 100
 }
 
 // ValidThresholds reports whether Thresholds satisfy strict ascending order inside the scale bounds.
 func (y YearConfig) ValidThresholds() bool {
 	spec := GetScaleSpec(y.GradingScale)
 	t := y.Thresholds
+	for _, v := range t {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
 	return t[0] > float64(spec.Min) && t[0] < t[1] && t[1] < t[2] && t[2] <= float64(spec.Max)
 }
 
@@ -447,6 +514,11 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 	y.Year = NormalizeAcademicYear(y.Year, fallback)
 	y.GradingScale = NormalizeGradingScale(y.GradingScale)
 	y.PeriodMode = NormalizePeriodMode(y.PeriodMode)
+	for i := range y.Thresholds {
+		if !math.IsNaN(y.Thresholds[i]) && !math.IsInf(y.Thresholds[i], 0) {
+			y.Thresholds[i] = math.Round(y.Thresholds[i]*100) / 100
+		}
+	}
 	if !y.ValidThresholds() {
 		y.Thresholds = GetScaleSpec(y.GradingScale).DefaultThresholds
 	}
@@ -456,18 +528,21 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 type Settings struct {
 	Language          string `json:"language"`            // "en" or "ru"
 	Theme             string `json:"theme"`               // built-in or custom theme name
-	ActiveYear        string `json:"active_year"`         // e.g. "2026/2027"
+	ActiveYear        string `json:"active_year"`         // currently viewed academic year
+	PrimaryYear       string `json:"primary_year"`        // current operational year owning live HW/exams/schedule
 	WeightProfile     string `json:"weight_profile"`      // "school", "university", "flat"
 	LessonDurationMin int    `json:"lesson_duration_min"` // 15..180, default 45
 	Notifications     bool   `json:"notifications"`       // true = OS Pomodoro alerts enabled
 }
 
-// DefaultSettings returns default v4.1 global settings.
+// DefaultSettings returns default v4.1.1 global settings.
 func DefaultSettings(now time.Time) Settings {
+	year := DefaultAcademicYear(now)
 	return Settings{
 		Language:          "en",
 		Theme:             "auto",
-		ActiveYear:        DefaultAcademicYear(now),
+		ActiveYear:        year,
+		PrimaryYear:       year,
 		WeightProfile:     WeightProfileSchool,
 		LessonDurationMin: DefaultLessonDurationMin,
 		Notifications:     true,
@@ -502,6 +577,11 @@ func (s *Settings) Normalize(now time.Time) {
 	}
 
 	s.ActiveYear = NormalizeAcademicYear(s.ActiveYear, now)
+	if strings.TrimSpace(s.PrimaryYear) == "" {
+		s.PrimaryYear = s.ActiveYear
+	} else {
+		s.PrimaryYear = NormalizeAcademicYear(s.PrimaryYear, now)
+	}
 
 	switch strings.ToLower(strings.TrimSpace(s.WeightProfile)) {
 	case WeightProfileUniversity:
@@ -735,6 +815,7 @@ type SubjectNote struct {
 }
 
 // StudySession records a completed Pomodoro or manual study block, optionally linked to a HW or Exam.
+// An empty Subject represents general (non-subject-specific) study.
 type StudySession struct {
 	ID          int       `json:"id"`
 	Subject     string    `json:"subject"`
@@ -767,14 +848,42 @@ type PeriodSnapshotSubject struct {
 	PeriodGrade int     `json:"period_grade"`
 }
 
-// PeriodSnapshot archives a closed academic period so retroactive edits never alter historical results.
+// PeriodSnapshot archives a closed academic period together with its grading scale and thresholds
+// so retroactive edits or later scale changes never alter historical results.
 type PeriodSnapshot struct {
 	AcademicYear string                  `json:"academic_year"`
 	Period       int                     `json:"period"`
+	GradingScale string                  `json:"grading_scale"`
+	Thresholds   [3]float64              `json:"thresholds"`
 	FrozenAt     time.Time               `json:"frozen_at"`
 	OverallAvg   float64                 `json:"overall_avg"`
 	Subjects     []PeriodSnapshotSubject `json:"subjects"`
 }
+
+// YearConfig reconstructs the exact grading scale and thresholds captured when the period was frozen.
+func (s PeriodSnapshot) YearConfig(fallback PeriodModeCarrier) YearConfig {
+	scale := s.GradingScale
+	if strings.TrimSpace(scale) == "" {
+		scale = fallback.GradingScale
+	}
+	yc := YearConfig{
+		Year:         s.AcademicYear,
+		GradingScale: NormalizeGradingScale(scale),
+		PeriodMode:   NormalizePeriodMode(fallback.PeriodMode),
+		Thresholds:   s.Thresholds,
+	}
+	if !yc.ValidThresholds() {
+		if fallback.GradingScale == yc.GradingScale && fallback.ValidThresholds() {
+			yc.Thresholds = fallback.Thresholds
+		} else {
+			yc.Thresholds = GetScaleSpec(yc.GradingScale).DefaultThresholds
+		}
+	}
+	return yc
+}
+
+// PeriodModeCarrier is an alias for YearConfig used as a fallback when reconstructing snapshot configs.
+type PeriodModeCarrier = YearConfig
 
 // idCounters keeps monotonic in-memory IDs without polluting JSON or SQLite metadata.
 type idCounters struct {
@@ -817,6 +926,7 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	}
 	yc.Normalize(now)
 	cfg.ActiveYear = yc.Year
+	cfg.PrimaryYear = yc.Year
 
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
@@ -838,12 +948,13 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	return d
 }
 
-// NewDemoDiary creates a starter v4.1 dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter v4.1.1 dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string, now time.Time) *Diary {
 	now = resolveNow(now)
 	cfg := DefaultSettings(now)
 	cfg.Language = lang
 	cfg.ActiveYear = DefaultAcademicYear(now)
+	cfg.PrimaryYear = cfg.ActiveYear
 	cfg.Normalize(now)
 
 	year := cfg.ActiveYear
@@ -895,7 +1006,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.1.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -980,7 +1091,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.1.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1159,7 +1270,7 @@ func (d *Diary) nextSessionID() int {
 	return id
 }
 
-// Normalize enforces non-destructive v4.1 data invariants: valid configs, unique positive IDs,
+// Normalize enforces non-destructive v4.1.1 data invariants: valid configs, unique positive IDs,
 // and consistent year registration — without clamping existing grade values or periods.
 func (d *Diary) Normalize(now time.Time) {
 	now = resolveNow(now)
@@ -1186,6 +1297,9 @@ func (d *Diary) Normalize(now time.Time) {
 		yearMap[yc.Year] = yc
 	}
 	ensureYear := func(y string) string {
+		if strings.TrimSpace(y) == "" {
+			y = activeYear
+		}
 		norm := NormalizeAcademicYear(y, now)
 		if _, ok := yearMap[norm]; !ok {
 			yearMap[norm] = DefaultYearConfig(norm)
@@ -1193,6 +1307,7 @@ func (d *Diary) Normalize(now time.Time) {
 		return norm
 	}
 	ensureYear(activeYear)
+	ensureYear(d.Settings.PrimaryYear)
 
 	// Grades (never destructively clamp Value or Period).
 	maxGradeID := 0
@@ -1313,30 +1428,35 @@ func (d *Diary) Normalize(now time.Time) {
 	}
 	d.ids.hw = max(d.ids.hw, maxHWID+1)
 	seenHWIDs := make(map[int]struct{}, len(d.Homeworks))
-	for i := range d.Homeworks {
-		d.Homeworks[i].Subject = strings.TrimSpace(d.Homeworks[i].Subject)
-		d.Homeworks[i].Task = strings.TrimSpace(d.Homeworks[i].Task)
-		d.Homeworks[i].Recurrence = NormalizeRecurrence(d.Homeworks[i].Recurrence)
-		if d.Homeworks[i].Created.IsZero() {
-			d.Homeworks[i].Created = now
+	cleanHW := make([]Homework, 0, len(d.Homeworks))
+	for _, h := range d.Homeworks {
+		h.Subject = strings.TrimSpace(h.Subject)
+		h.Task = strings.TrimSpace(h.Task)
+		h.DueDate = strings.TrimSpace(h.DueDate)
+		if h.Subject == "" && h.Task == "" {
+			continue
 		}
-		if d.Homeworks[i].ID <= 0 {
-			d.Homeworks[i].ID = d.nextHWID()
-		} else if _, dup := seenHWIDs[d.Homeworks[i].ID]; dup {
-			d.Homeworks[i].ID = d.nextHWID()
+		h.Recurrence = NormalizeRecurrence(h.Recurrence)
+		if h.Created.IsZero() {
+			h.Created = now
 		}
-		seenHWIDs[d.Homeworks[i].ID] = struct{}{}
+		if h.ID <= 0 {
+			h.ID = d.nextHWID()
+		} else if _, dup := seenHWIDs[h.ID]; dup {
+			h.ID = d.nextHWID()
+		}
+		seenHWIDs[h.ID] = struct{}{}
 
-		if len(d.Homeworks[i].Subtasks) > 0 {
+		if len(h.Subtasks) > 0 {
 			nextSubID := 1
-			for _, st := range d.Homeworks[i].Subtasks {
+			for _, st := range h.Subtasks {
 				if st.ID >= nextSubID {
 					nextSubID = st.ID + 1
 				}
 			}
-			seenSub := make(map[int]struct{}, len(d.Homeworks[i].Subtasks))
-			cleanSubs := make([]Subtask, 0, len(d.Homeworks[i].Subtasks))
-			for _, st := range d.Homeworks[i].Subtasks {
+			seenSub := make(map[int]struct{}, len(h.Subtasks))
+			cleanSubs := make([]Subtask, 0, len(h.Subtasks))
+			for _, st := range h.Subtasks {
 				st.Title = strings.TrimSpace(st.Title)
 				if st.Title == "" {
 					continue
@@ -1351,9 +1471,11 @@ func (d *Diary) Normalize(now time.Time) {
 				seenSub[st.ID] = struct{}{}
 				cleanSubs = append(cleanSubs, st)
 			}
-			d.Homeworks[i].Subtasks = cleanSubs
+			h.Subtasks = cleanSubs
 		}
+		cleanHW = append(cleanHW, h)
 	}
+	d.Homeworks = cleanHW
 
 	// Schedule
 	maxLessonID := 0
@@ -1364,19 +1486,31 @@ func (d *Diary) Normalize(now time.Time) {
 	}
 	d.ids.lesson = max(d.ids.lesson, maxLessonID+1)
 	seenLessonIDs := make(map[int]struct{}, len(d.Schedule))
-	for i := range d.Schedule {
-		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
-		d.Schedule[i].WeekParity = NormalizeWeekParity(d.Schedule[i].WeekParity)
-		if d.Schedule[i].Day < 0 || d.Schedule[i].Day >= WeekdayCount {
-			d.Schedule[i].Day = 0
+	cleanSched := make([]Lesson, 0, len(d.Schedule))
+	for _, l := range d.Schedule {
+		l.Subject = strings.TrimSpace(l.Subject)
+		if l.Subject == "" {
+			continue
 		}
-		if d.Schedule[i].ID <= 0 {
-			d.Schedule[i].ID = d.nextLessonID()
-		} else if _, dup := seenLessonIDs[d.Schedule[i].ID]; dup {
-			d.Schedule[i].ID = d.nextLessonID()
+		l.Room = strings.TrimSpace(l.Room)
+		if mins, ok := parseClockMinutes(l.StartTime); ok {
+			l.StartTime = formatClockMinutes(mins)
+		} else {
+			l.StartTime = strings.TrimSpace(l.StartTime)
 		}
-		seenLessonIDs[d.Schedule[i].ID] = struct{}{}
+		l.WeekParity = NormalizeWeekParity(l.WeekParity)
+		if l.Day < 0 || l.Day >= WeekdayCount {
+			l.Day = 0
+		}
+		if l.ID <= 0 {
+			l.ID = d.nextLessonID()
+		} else if _, dup := seenLessonIDs[l.ID]; dup {
+			l.ID = d.nextLessonID()
+		}
+		seenLessonIDs[l.ID] = struct{}{}
+		cleanSched = append(cleanSched, l)
 	}
+	d.Schedule = cleanSched
 
 	// BellSchedule
 	if len(d.BellSchedule) > 0 {
@@ -1412,21 +1546,33 @@ func (d *Diary) Normalize(now time.Time) {
 	}
 	d.ids.exam = max(d.ids.exam, maxExamID+1)
 	seenExamIDs := make(map[int]struct{}, len(d.Exams))
-	for i := range d.Exams {
-		d.Exams[i].Subject = strings.TrimSpace(d.Exams[i].Subject)
-		if strings.TrimSpace(d.Exams[i].Kind) == "" {
-			d.Exams[i].Kind = "Test"
+	cleanExams := make([]Exam, 0, len(d.Exams))
+	for _, ex := range d.Exams {
+		ex.Subject = strings.TrimSpace(ex.Subject)
+		ex.Title = strings.TrimSpace(ex.Title)
+		ex.Date = strings.TrimSpace(ex.Date)
+		ex.Room = strings.TrimSpace(ex.Room)
+		ex.Notes = strings.TrimSpace(ex.Notes)
+		if ex.Subject == "" && ex.Title == "" {
+			continue
 		}
-		if d.Exams[i].Created.IsZero() {
-			d.Exams[i].Created = now
+		if strings.TrimSpace(ex.Kind) == "" {
+			ex.Kind = "Test"
+		} else {
+			ex.Kind = strings.TrimSpace(ex.Kind)
 		}
-		if d.Exams[i].ID <= 0 {
-			d.Exams[i].ID = d.nextExamID()
-		} else if _, dup := seenExamIDs[d.Exams[i].ID]; dup {
-			d.Exams[i].ID = d.nextExamID()
+		if ex.Created.IsZero() {
+			ex.Created = now
 		}
-		seenExamIDs[d.Exams[i].ID] = struct{}{}
+		if ex.ID <= 0 {
+			ex.ID = d.nextExamID()
+		} else if _, dup := seenExamIDs[ex.ID]; dup {
+			ex.ID = d.nextExamID()
+		}
+		seenExamIDs[ex.ID] = struct{}{}
+		cleanExams = append(cleanExams, ex)
 	}
+	d.Exams = cleanExams
 
 	// StudySessions
 	maxSessID := 0
@@ -1443,6 +1589,7 @@ func (d *Diary) Normalize(now time.Time) {
 			continue
 		}
 		s.Subject = strings.TrimSpace(s.Subject)
+		s.Notes = strings.TrimSpace(s.Notes)
 		s.TargetTitle = strings.TrimSpace(s.TargetTitle)
 		switch strings.ToLower(strings.TrimSpace(s.TargetKind)) {
 		case TargetKindHW:
@@ -1479,9 +1626,8 @@ func (d *Diary) Normalize(now time.Time) {
 			continue
 		}
 		n.Subject = subj
-		if strings.TrimSpace(n.AcademicYear) == "" {
-			n.AcademicYear = activeYear
-		}
+		n.Teacher = strings.TrimSpace(n.Teacher)
+		n.Notes = strings.TrimSpace(n.Notes)
 		n.AcademicYear = ensureYear(n.AcademicYear)
 		if n.TargetGrade < 0 {
 			n.TargetGrade = 0
@@ -1517,6 +1663,9 @@ func (d *Diary) Normalize(now time.Time) {
 			continue
 		}
 		snap.AcademicYear = ensureYear(snap.AcademicYear)
+		snapYC := snap.YearConfig(yearMap[snap.AcademicYear])
+		snap.GradingScale = snapYC.GradingScale
+		snap.Thresholds = snapYC.Thresholds
 		if snap.FrozenAt.IsZero() {
 			snap.FrozenAt = now
 		}
@@ -1630,7 +1779,7 @@ func (d *Diary) ResetBellSchedule(now time.Time) {
 	d.UpdatedAt = resolveNow(now)
 }
 
-// ActiveYear returns the currently active academic year string.
+// ActiveYear returns the currently viewed academic year string.
 func (d *Diary) ActiveYear() string {
 	if strings.TrimSpace(d.Settings.ActiveYear) != "" {
 		return d.Settings.ActiveYear
@@ -1641,12 +1790,28 @@ func (d *Diary) ActiveYear() string {
 	return DefaultAcademicYear(time.Now())
 }
 
-// IsLatestYear reports whether the active academic year is the newest registered year.
-func (d *Diary) IsLatestYear() bool {
-	if len(d.Years) == 0 {
-		return true
+// PrimaryYear returns the current operational academic year owning live schedule, homework, and exams.
+func (d *Diary) PrimaryYear() string {
+	if strings.TrimSpace(d.Settings.PrimaryYear) != "" {
+		return d.Settings.PrimaryYear
 	}
-	return d.ActiveYear() >= d.Years[len(d.Years)-1].Year
+	return d.ActiveYear()
+}
+
+// IsPrimaryYear reports whether the currently active academic year is the operational primary year.
+func (d *Diary) IsPrimaryYear() bool {
+	return d.ActiveYear() == d.PrimaryYear()
+}
+
+// SetPrimaryYear promotes year to the operational primary academic year (registering it if needed).
+func (d *Diary) SetPrimaryYear(year string, now time.Time) bool {
+	if strings.TrimSpace(year) == "" {
+		return false
+	}
+	clean := d.EnsureAcademicYear(year, now)
+	d.Settings.PrimaryYear = clean
+	d.UpdatedAt = resolveNow(now)
+	return true
 }
 
 // YearConfigFor returns the YearConfig for year (or a default config if not registered yet).
@@ -1708,34 +1873,38 @@ func (d *Diary) EnsureAcademicYear(year string, now time.Time) string {
 }
 
 // AddAcademicYear registers a new academic year (inheriting current scale/mode) and optionally activates it.
+// When a brand-new year is created with switchActive=true, it is also promoted to PrimaryYear.
 func (d *Diary) AddAcademicYear(year string, switchActive bool, now time.Time) (string, bool) {
 	if strings.TrimSpace(year) == "" {
 		return "", false
 	}
-	clean := d.EnsureAcademicYear(year, now)
+	now = resolveNow(now)
+	clean := NormalizeAcademicYear(year, now)
+	existed := false
+	for _, yc := range d.Years {
+		if yc.Year == clean {
+			existed = true
+			break
+		}
+	}
+	clean = d.EnsureAcademicYear(clean, now)
 	if switchActive {
 		d.Settings.ActiveYear = clean
+		if !existed {
+			d.Settings.PrimaryYear = clean
+		}
 	}
-	d.UpdatedAt = resolveNow(now)
+	d.UpdatedAt = now
 	return clean, true
 }
 
-// SetActiveYear switches the active academic year (auto-registering it if needed).
+// SetActiveYear switches the active academic year (auto-registering and promoting it if new).
 func (d *Diary) SetActiveYear(year string, now time.Time) bool {
 	_, ok := d.AddAcademicYear(year, true, now)
 	return ok
 }
 
-// AcademicYearNames returns all registered academic year labels sorted ascending.
-func (d *Diary) AcademicYearNames() []string {
-	out := make([]string, 0, len(d.Years))
-	for _, yc := range d.Years {
-		out = append(out, yc.Year)
-	}
-	return out
-}
-
-// UniqueSubjects returns a sorted list of distinct subjects in the active year (plus operational items when on latest year).
+// UniqueSubjects returns a sorted list of distinct subjects in the active year (plus operational items when on primary year).
 func (d *Diary) UniqueSubjects() []string {
 	year := d.ActiveYear()
 	seen := make(map[string]struct{})
@@ -1772,7 +1941,7 @@ func (d *Diary) UniqueSubjects() []string {
 			}
 		}
 	}
-	if d.IsLatestYear() {
+	if d.IsPrimaryYear() {
 		for _, h := range d.Homeworks {
 			add(h.Subject)
 		}
@@ -2027,8 +2196,8 @@ func (d *Diary) UnfreezePeriod(period int, now time.Time) bool {
 	return false
 }
 
-// RenameSubject renames a subject across active-year records (grades, remarks, attendance, notes).
-// Shared operational lists (homework, exams, schedule, study sessions) are only updated when editing the latest year.
+// RenameSubject renames a subject across active-year records (grades, remarks, attendance, notes, snapshots).
+// Shared operational lists (homework, exams, schedule, study sessions) are only updated when editing the primary year.
 func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 	now = resolveNow(now)
 	oldName = strings.TrimSpace(oldName)
@@ -2038,6 +2207,7 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 	}
 
 	year := d.ActiveYear()
+	ycYear := d.YearConfigFor(year)
 	updated := 0
 	for i := range d.Grades {
 		if d.Grades[i].AcademicYear == year && d.Grades[i].Subject == oldName {
@@ -2058,7 +2228,46 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 		}
 	}
 
-	if d.IsLatestYear() {
+	// Update frozen snapshots for the active year so historical views stay unified under newName.
+	for i := range d.PeriodSnapshots {
+		if d.PeriodSnapshots[i].AcademicYear != year {
+			continue
+		}
+		subs := d.PeriodSnapshots[i].Subjects
+		oldIdx, newIdx := -1, -1
+		for j := range subs {
+			if subs[j].Subject == oldName {
+				oldIdx = j
+			} else if subs[j].Subject == newName {
+				newIdx = j
+			}
+		}
+		if oldIdx < 0 {
+			continue
+		}
+		if newIdx >= 0 {
+			snapYC := d.PeriodSnapshots[i].YearConfig(ycYear)
+			merged := subs[newIdx]
+			merged.Count += subs[oldIdx].Count
+			merged.WeightedSum += subs[oldIdx].WeightedSum
+			merged.TotalWeight += subs[oldIdx].TotalWeight
+			if merged.TotalWeight > 0 {
+				merged.Average = float64(merged.WeightedSum) / float64(merged.TotalWeight)
+				merged.PeriodGrade = PeriodGrade(merged.WeightedSum, merged.TotalWeight, snapYC)
+			}
+			subs[newIdx] = merged
+			subs = slices.Delete(subs, oldIdx, oldIdx+1)
+		} else {
+			subs[oldIdx].Subject = newName
+		}
+		slices.SortFunc(subs, func(a, b PeriodSnapshotSubject) int {
+			return cmp.Compare(a.Subject, b.Subject)
+		})
+		d.PeriodSnapshots[i].Subjects = subs
+		updated++
+	}
+
+	if d.IsPrimaryYear() {
 		for i := range d.Homeworks {
 			if d.Homeworks[i].Subject == oldName {
 				d.Homeworks[i].Subject = newName
@@ -2157,7 +2366,8 @@ func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
 }
 
 // UpsertSubjectNote creates or updates a subject note/goal in the active year, or deletes it if empty.
-func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int, now time.Time) (deleted bool) {
+// Returns (changed, deleted).
+func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int, now time.Time) (changed, deleted bool) {
 	now = resolveNow(now)
 	year := d.ActiveYear()
 	spec := d.ActiveYearConfig().ScaleSpec()
@@ -2168,10 +2378,13 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 		targetGrade = 0
 	}
 	if subject == "" {
-		return false
+		return false, false
 	}
 	if teacher == "" && notes == "" && targetGrade == 0 {
-		return d.DeleteSubjectNote(subject, now)
+		if d.DeleteSubjectNote(subject, now) {
+			return true, true
+		}
+		return false, false
 	}
 
 	for i := range d.Notes {
@@ -2181,7 +2394,7 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 			d.Notes[i].TargetGrade = targetGrade
 			d.Notes[i].UpdatedAt = now
 			d.UpdatedAt = now
-			return false
+			return true, false
 		}
 	}
 	d.Notes = append(d.Notes, SubjectNote{
@@ -2199,7 +2412,7 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 		return cmp.Compare(a.Subject, b.Subject)
 	})
 	d.UpdatedAt = now
-	return false
+	return true, false
 }
 
 func (d *Diary) DeleteSubjectNote(subject string, now time.Time) bool {
@@ -2257,20 +2470,6 @@ func (d *Diary) StudyMinutesByTarget() map[StudyTargetKey]int {
 		}
 	}
 	return out
-}
-
-// StudyMinutesForTarget returns total focus minutes logged against one HW or Exam.
-func (d *Diary) StudyMinutesForTarget(kind string, id int) int {
-	if kind == "" || id <= 0 {
-		return 0
-	}
-	total := 0
-	for _, s := range d.StudySessions {
-		if s.TargetKind == kind && s.TargetID == id {
-			total += s.Minutes
-		}
-	}
-	return total
 }
 
 func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
@@ -2523,7 +2722,7 @@ func (d *Diary) GetHomeworkByID(id int) (Homework, bool) {
 }
 
 // ToggleHomeworkByID flips a homework's Done state. Completing a recurring assignment
-// atomically spawns the next occurrence with reset subtasks (undoable in one step).
+// atomically spawns the next occurrence with reset subtasks (unless one already exists for that due date).
 func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spawnedID int) {
 	now = resolveNow(now)
 	for i := range d.Homeworks {
@@ -2533,27 +2732,40 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 			if !wasDone && d.Homeworks[i].Recurrence != RecurrenceNone {
 				src := d.Homeworks[i]
 				nextDue := NextRecurrenceDate(src.DueDate, src.Recurrence, now)
-				newID := d.nextHWID()
-				var clonedSubs []Subtask
-				if len(src.Subtasks) > 0 {
-					clonedSubs = make([]Subtask, len(src.Subtasks))
-					for j, st := range src.Subtasks {
-						clonedSubs[j] = Subtask{ID: j + 1, Title: st.Title, Done: false}
+				duplicateExists := false
+				for _, other := range d.Homeworks {
+					if !other.Done && other.ID != src.ID &&
+						other.Subject == src.Subject &&
+						other.Task == src.Task &&
+						other.Recurrence == src.Recurrence &&
+						other.DueDate == nextDue {
+						duplicateExists = true
+						break
 					}
 				}
-				d.Homeworks = append(d.Homeworks, Homework{
-					ID:         newID,
-					Subject:    src.Subject,
-					Task:       src.Task,
-					DueDate:    nextDue,
-					Priority:   src.Priority,
-					Done:       false,
-					Recurrence: src.Recurrence,
-					Subtasks:   clonedSubs,
-					Created:    now,
-				})
-				spawned = true
-				spawnedID = newID
+				if !duplicateExists {
+					newID := d.nextHWID()
+					var clonedSubs []Subtask
+					if len(src.Subtasks) > 0 {
+						clonedSubs = make([]Subtask, len(src.Subtasks))
+						for j, st := range src.Subtasks {
+							clonedSubs[j] = Subtask{ID: j + 1, Title: st.Title, Done: false}
+						}
+					}
+					d.Homeworks = append(d.Homeworks, Homework{
+						ID:         newID,
+						Subject:    src.Subject,
+						Task:       src.Task,
+						DueDate:    nextDue,
+						Priority:   src.Priority,
+						Done:       false,
+						Recurrence: src.Recurrence,
+						Subtasks:   clonedSubs,
+						Created:    now,
+					})
+					spawned = true
+					spawnedID = newID
+				}
 			}
 			d.UpdatedAt = now
 			return true, spawned, spawnedID
@@ -2759,11 +2971,15 @@ func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
 }
 
 func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
+	startTime := strings.TrimSpace(in.StartTime)
+	if mins, ok := parseClockMinutes(startTime); ok {
+		startTime = formatClockMinutes(mins)
+	}
 	id := d.nextLessonID()
 	d.Schedule = append(d.Schedule, Lesson{
 		ID:         id,
 		Day:        in.Day,
-		StartTime:  strings.TrimSpace(in.StartTime),
+		StartTime:  startTime,
 		Subject:    strings.TrimSpace(in.Subject),
 		Room:       strings.TrimSpace(in.Room),
 		WeekParity: NormalizeWeekParity(in.WeekParity),
@@ -2773,9 +2989,13 @@ func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
 }
 
 func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
+	startTime := strings.TrimSpace(in.StartTime)
+	if mins, ok := parseClockMinutes(startTime); ok {
+		startTime = formatClockMinutes(mins)
+	}
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
-			d.Schedule[i].StartTime = strings.TrimSpace(in.StartTime)
+			d.Schedule[i].StartTime = startTime
 			d.Schedule[i].Subject = strings.TrimSpace(in.Subject)
 			d.Schedule[i].Room = strings.TrimSpace(in.Room)
 			d.Schedule[i].WeekParity = NormalizeWeekParity(in.WeekParity)

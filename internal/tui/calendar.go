@@ -15,6 +15,15 @@ type calendarOverlay struct {
 	date time.Time
 }
 
+// shiftMonth moves d by deltaMonths while clamping day-of-month to the target month's length
+// (e.g. Jan 31 + 1 month -> Feb 28/29 instead of overflowing into March).
+func shiftMonth(d time.Time, deltaMonths int) time.Time {
+	firstOfTarget := time.Date(d.Year(), d.Month()+time.Month(deltaMonths), 1, 0, 0, 0, 0, time.Local)
+	lastDay := firstOfTarget.AddDate(0, 1, -1).Day()
+	day := min(d.Day(), lastDay)
+	return time.Date(firstOfTarget.Year(), firstOfTarget.Month(), day, 0, 0, 0, 0, time.Local)
+}
+
 func (m *Model) openCalendarOverlay() tea.Cmd {
 	now := m.now().In(time.Local)
 	d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
@@ -111,11 +120,15 @@ func (o *calendarOverlay) formatAgendaText(m Model, day domain.CalendarDay) stri
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+func (o *calendarOverlay) ensureDate(m *Model) {
 	if o.date.IsZero() {
 		now := m.now().In(time.Local)
 		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	}
+}
+
+func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	o.ensureDate(m)
 
 	switch msg.String() {
 	case "esc", "q", "K":
@@ -129,9 +142,9 @@ func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "down", "j":
 		o.date = o.date.AddDate(0, 0, 7)
 	case "[", "pgup":
-		o.date = o.date.AddDate(0, -1, 0)
+		o.date = shiftMonth(o.date, -1)
 	case "]", "pgdown":
-		o.date = o.date.AddDate(0, 1, 0)
+		o.date = shiftMonth(o.date, 1)
 	case "0":
 		now := m.now().In(time.Local)
 		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
@@ -150,15 +163,13 @@ func (o *calendarOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
 func (o *calendarOverlay) SyncTheme(*Model)                  {}
 func (o *calendarOverlay) Footer(m Model) string             { return m.tr.Calendar.Footer }
 
-func (o *calendarOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd {
-	if o.date.IsZero() {
-		return nil
-	}
+func (o *calendarOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	o.ensureDate(m)
 	switch msg.Button {
 	case tea.MouseWheelUp:
-		o.date = o.date.AddDate(0, -1, 0)
+		o.date = shiftMonth(o.date, -1)
 	case tea.MouseWheelDown:
-		o.date = o.date.AddDate(0, 1, 0)
+		o.date = shiftMonth(o.date, 1)
 	}
 	return nil
 }
@@ -168,11 +179,8 @@ func (o *calendarOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 		return nil
 	}
 	now := m.now()
-	sel := o.date
-	if sel.IsZero() {
-		sel = now.In(time.Local)
-	}
-	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
+	o.ensureDate(m)
+	cal := m.cachedMonthCalendar(o.date.Year(), o.date.Month(), now)
 	gridX, gridY := o.gridOrigin(*m, now)
 	cellW := o.cellWidth(*m)
 
@@ -214,7 +222,7 @@ func (o *calendarOverlay) View(m Model) string {
 	body.WriteString(o.weekdayHeader(m, cellW))
 	body.WriteByte('\n')
 
-	var selectedDay domain.CalendarDay
+	selectedDay := domain.CalendarDay{Date: selKey}
 	for _, week := range cal.Weeks {
 		rowCells := make([]string, 7)
 		for dIdx, day := range week {
