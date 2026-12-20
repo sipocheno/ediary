@@ -68,7 +68,7 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (v4.2.0: read-only, -add-hw/-add-exam, dedup CSV, archive, restore, .html/.zip)
+smoke: build ## Run headless CLI smoke test (v4.3.0: read-only, JSON summary, ICS import/export, dedup CSV, restore, .html/.zip)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
@@ -87,9 +87,12 @@ smoke: build ## Run headless CLI smoke test (v4.2.0: read-only, -add-hw/-add-exa
 	! ./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 9 -summary 2>/dev/null; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/grades.csv"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/cal.ics"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/ics_copy.db" -import-ics "$$tmp/cal.ics" | grep -q "ICS"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
 	grep -q "Attendance:" "$$tmp/summary.txt"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -summary -format json | grep -q '"overall_avg"'; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/report.html"; \
 	grep -q "<svg" "$$tmp/report.html"; \
 	grep -q "Active Homework" "$$tmp/report.html"; \

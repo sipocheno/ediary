@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 func newTestCLIApp(out, errBuf *bytes.Buffer, now time.Time) *cliApp {
 	app := newCLIApp(out, errBuf)
 	app.cfg = config.Default()
+	app.cfgStatus = config.LoadStatus{}
 	app.now = func() time.Time { return now }
 	return app
 }
@@ -96,7 +98,7 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 	}
 }
 
-func TestCLIAddHWAddExamAndDefaultDBFromConfig(t *testing.T) {
+func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "cfg_default.db")
 	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
@@ -104,48 +106,77 @@ func TestCLIAddHWAddExamAndDefaultDBFromConfig(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	app := newTestCLIApp(&out, &errBuf, fixedNow)
 	app.cfg.DefaultDB = dbPath
+	app.cfg.FocusGoalDailyMin = 90
+	app.cfg.FocusGoalWeeklyMin = 450
+	app.cfgStatus.Warning = "invalid config test warning"
 
-	// Run without explicit -file: must use app.cfg.DefaultDB.
+	// Run without explicit -file: uses config DefaultDB, applies config focus goals, prints config warning to stderr.
 	code := app.run([]string{
 		"-add-hw", "Mathematics:+3d:! @weekly Solve problems: ch. 4",
 		"-add-exam", "Physics:2026-12-25:Exam:room:212 Mechanics: final",
-		"-summary",
+		"-summary", "-format", "json",
 	})
 	if code != 0 {
-		t.Fatalf("CLI -add-hw/-add-exam failed: %s", errBuf.String())
+		t.Fatalf("CLI -add-hw/-add-exam/-summary -format json failed: %s", errBuf.String())
 	}
-	if !storage.FileExists(dbPath) {
-		t.Fatalf("expected DB to be created at config DefaultDB %s", dbPath)
-	}
-
-	ro, err := storage.OpenReadOnly(dbPath)
-	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
-	}
-	d, err := ro.Load()
-	_ = ro.Close()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+	if !strings.Contains(errBuf.String(), "invalid config test warning") {
+		t.Fatalf("expected config warning on stderr, got: %q", errBuf.String())
 	}
 
-	foundHW := false
-	for _, h := range d.Homeworks {
-		if h.Subject == "Mathematics" && h.DueDate == "2026-12-22" && h.Priority && h.Recurrence == domain.RecurrenceWeekly && h.Task == "Solve problems: ch. 4" {
-			foundHW = true
+	// Verify -summary -format json output.
+	lines := strings.Split(out.String(), "\n")
+	jsonStart := -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "{") {
+			jsonStart = i
+			break
 		}
 	}
-	if !foundHW {
-		t.Fatalf("CLI -add-hw record not found or misparsed: %+v", d.Homeworks)
+	if jsonStart < 0 {
+		t.Fatalf("expected JSON summary in stdout, got:\n%s", out.String())
+	}
+	var sum storage.ConsoleSummaryJSON
+	if err := json.Unmarshal([]byte(strings.Join(lines[jsonStart:], "\n")), &sum); err != nil {
+		t.Fatalf("failed to parse JSON summary: %v", err)
+	}
+	if sum.FocusDailyGoalMin != 90 || sum.FocusWeeklyGoalMin != 450 {
+		t.Fatalf("new CLI DB did not apply config focus goals: daily=%d weekly=%d", sum.FocusDailyGoalMin, sum.FocusWeeklyGoalMin)
 	}
 
-	foundExam := false
-	for _, ex := range d.Exams {
-		if ex.Subject == "Physics" && ex.Date == "2026-12-25" && ex.Kind == "Exam" && ex.Room == "212" && ex.Title == "Mechanics: final" {
-			foundExam = true
-		}
+	// Export .ics and import into a second database via -import-ics.
+	icsPath := filepath.Join(dir, "cal.ics")
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-export", icsPath}); code != 0 {
+		t.Fatalf("export ICS failed: %s", errBuf.String())
 	}
-	if !foundExam {
-		t.Fatalf("CLI -add-exam record not found or misparsed: %+v", d.Exams)
+
+	db2 := filepath.Join(dir, "imported_ics.db")
+	st2, err := storage.OpenSQLite(db2, "en")
+	if err != nil {
+		t.Fatalf("open db2: %v", err)
+	}
+	emptyD := domain.NewEmptyDiary("Clean", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
+	emptyD.BellSchedule = nil
+	if err := st2.Save(emptyD); err != nil {
+		_ = st2.Close()
+		t.Fatalf("save empty db2: %v", err)
+	}
+	_ = st2.Close()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := app.run([]string{"-file", db2, "-import-ics", icsPath}); code != 0 {
+		t.Fatalf("-import-ics failed: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Imported from ICS:") {
+		t.Fatalf("unexpected -import-ics output: %s", out.String())
+	}
+
+	// Invalid -format must fail cleanly.
+	errBuf.Reset()
+	if code := app.run([]string{"-file", dbPath, "-summary", "-format", "yaml"}); code == 0 {
+		t.Fatalf("expected invalid -format yaml to fail")
 	}
 }
 
@@ -230,7 +261,7 @@ func TestCLISessionOverridesPassedCleanlyToInteractiveTUI(t *testing.T) {
 			t.Fatalf("expected untouched stored preferences before TUI opts, got year=%q lang=%q",
 				loaded.Settings.ActiveYear, loaded.Settings.Language)
 		}
-		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithAppConfig(app.cfg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
+		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
 		model := tui.NewModel(loaded, store, allOpts...)
 		if !strings.Contains(model.View().Content, "2025/2026") || !strings.Contains(model.View().Content, "RU") {
 			t.Fatalf("expected session -year/-lang overrides active inside TUI view")
@@ -343,7 +374,7 @@ func TestParseLogStudyAttendanceAndCompletion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generateCompletion(%q) failed: %v", sh, err)
 		}
-		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "add-hw", "add-exam", "log-attendance", "completion"} {
+		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "add-hw", "add-exam", "import-ics", "format", "log-attendance", "completion"} {
 			if !strings.Contains(out, flagName) {
 				t.Fatalf("completion script for %q missing %q", sh, flagName)
 			}

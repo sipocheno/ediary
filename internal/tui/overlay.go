@@ -116,8 +116,19 @@ func (o *helpOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	return nil
 }
 
+// HandleClick closes help only when clicking outside the modal frame so clicking inside to focus
+// the terminal window before scrolling never accidentally dismisses the overlay.
 func (o *helpOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
-	if msg.Button == tea.MouseLeft {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	boxW := m.boxWidth(88)
+	frameH := lipgloss.Height(o.View(*m))
+	x0 := layoutLeftPad
+	x1 := x0 + boxW + 2
+	y0 := m.contentStartY()
+	y1 := y0 + frameH
+	if msg.X < x0 || msg.X >= x1 || msg.Y < y0 || msg.Y >= y1 {
 		m.closeOverlay()
 	}
 	return nil
@@ -203,6 +214,7 @@ func (o *backupsOverlay) restoreSelected(m *Model) {
 	m.diary = restored
 	m.overrideActiveYear = false
 	m.overrideLanguage = false
+	m.clearSelections()
 	m.syncPreferences()
 	m.clampCursors()
 	m.saveAndNotify(msg)

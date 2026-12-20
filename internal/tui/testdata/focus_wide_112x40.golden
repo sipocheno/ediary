@@ -12,7 +12,7 @@
   │    Subject:  ◀ General Study ▶  Today: 50m • This week: 1h 15m • Streak: 2 d                         │  
   │    ████████░░ Daily goal: 50m / 1h (83%)   ██░░░░░░░░ Weekly goal: 1h 15m / 5h (25%)                 │  
   │    Task: None (press f to link HW/Exam)                                                              │  
-  │    Space: start/pause • ←/→: subject • f: link HW/Exam • p: preset • g: heatmap • N: OS alerts       │  
+  │    Space: start/pause • ←/→: subj • f: link • p: preset • r: edit • g: map • N: alerts               │  
   │                                                                                                      │  
   │  Activity (12w • All subjects)             Time by subject                                           │  
   │        Oct     Nov       Dec                 Mathematics     ██████████████ 50m                      │  
@@ -31,5 +31,5 @@
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯  
   ✔ Ready                                                                                                   
                                                                                                             
-  Space: start/pause • ←/→: subject • f: link task • p: preset • g: heatmap • Click cell • N: alerts        
+  Space: start/pause • ←/→: subj • r: edit • f: link • p: preset • g: map • Click: day/row • N: alerts      
                                                                                                             

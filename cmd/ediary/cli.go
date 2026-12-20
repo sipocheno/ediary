@@ -22,19 +22,21 @@ type cliApp struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	cfg       config.Config
+	cfgStatus config.LoadStatus
 	now       func() time.Time
 	launchTUI func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error
 }
 
 func newCLIApp(stdout, stderr io.Writer) *cliApp {
-	cfg := config.Load()
+	cfg, cfgStatus := config.LoadWithStatus()
 	return &cliApp{
-		stdout: stdout,
-		stderr: stderr,
-		cfg:    cfg,
-		now:    time.Now,
+		stdout:    stdout,
+		stderr:    stderr,
+		cfg:       cfg,
+		cfgStatus: cfgStatus,
+		now:       time.Now,
 		launchTUI: func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
-			allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithAppConfig(cfg)}, opts...)
+			allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg)}, opts...)
 			model := tui.NewModel(d, st, allOpts...)
 			_, err := tea.NewProgram(model).Run()
 			return err
@@ -56,6 +58,37 @@ func (a *cliApp) defaultDBPath() string {
 	return storage.DefaultDBFile
 }
 
+func (a *cliApp) applyConfigDefaultsToNewDiary(d *domain.Diary) {
+	if d == nil {
+		return
+	}
+	if a.cfg.FocusGoalDailyMin >= 0 && a.cfg.FocusGoalDailyMin <= 1440 {
+		d.Settings.FocusDailyGoalMin = a.cfg.FocusGoalDailyMin
+	}
+	if a.cfg.FocusGoalWeeklyMin >= 0 && a.cfg.FocusGoalWeeklyMin <= 10080 {
+		d.Settings.FocusWeeklyGoalMin = a.cfg.FocusGoalWeeklyMin
+	}
+}
+
+func (a *cliApp) printSummary(diary *domain.Diary, period int, format string, now time.Time, includeDrafts bool, tr i18n.Catalog) int {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "", "text":
+		fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, period, now, includeDrafts, a.cfg.AttendanceWarnThreshold, tr))
+		return 0
+	case "json":
+		raw, err := storage.FormatConsoleSummaryJSON(diary, period, now, includeDrafts, a.cfg.AttendanceWarnThreshold, tr)
+		if err != nil {
+			fmt.Fprintf(a.stderr, "Summary JSON error: %v\n", err)
+			return 1
+		}
+		_, _ = a.stdout.Write(raw)
+		return 0
+	default:
+		fmt.Fprintf(a.stderr, "Invalid -format %q: use text or json\n", format)
+		return 1
+	}
+}
+
 // run parses args and executes headless or interactive commands, returning an exit code (0 = OK).
 func (a *cliApp) run(args []string) int {
 	fs := flag.NewFlagSet("ediary", flag.ContinueOnError)
@@ -66,6 +99,7 @@ func (a *cliApp) run(args []string) int {
 	yearFlag := fs.String("year", "", "academic year target (e.g. 2026/2027); does not alter stored active year")
 	exportPath := fs.String("export", "", "export report/bundle without launching TUI (.json, .md, .html, .csv, .ics, .zip)")
 	importCSV := fs.String("import-csv", "", "append grades and remarks (!) from a CSV file (UTF-8 / Windows-1251) without launching TUI")
+	importICS := fs.String("import-ics", "", "import schedule lessons, bells, exams, and homework from an .ics file without launching TUI")
 	skipDuplicates := fs.Bool("skip-duplicates", true, "skip duplicate grades and remarks when running -import-csv")
 	period := fs.Int("period", 0, "period filter for CLI export/summary/quick-grade/log-attendance (0 = all / auto)")
 	freezePeriod := fs.Int("freeze-period", 0, "freeze a closed academic period snapshot (1–N) into archive and exit")
@@ -78,6 +112,7 @@ func (a *cliApp) run(args []string) int {
 	logAttendance := fs.String("log-attendance", "", "log an absence or tardiness from CLI: \"Subject:Kind[:Lessons[:Reason]]\"")
 	restorePath := fs.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
 	showSummary := fs.Bool("summary", false, "print a concise summary to stdout and exit")
+	summaryFormat := fs.String("format", "text", "output format for -summary: text (default) or json")
 	runBackup := fs.Bool("backup", false, "create a timestamped backup of the storage file and exit")
 	completionShell := fs.String("completion", "", "print shell completion script for bash, zsh, or fish and exit")
 	showVersion := fs.Bool("version", false, "print application version and exit")
@@ -113,6 +148,7 @@ func (a *cliApp) run(args []string) int {
 	hasRestore := strings.TrimSpace(*restorePath) != ""
 	hasMutate := *freezePeriod != 0 ||
 		strings.TrimSpace(*importCSV) != "" ||
+		strings.TrimSpace(*importICS) != "" ||
 		strings.TrimSpace(*quickGrade) != "" ||
 		strings.TrimSpace(*addHW) != "" ||
 		strings.TrimSpace(*addExam) != "" ||
@@ -120,6 +156,10 @@ func (a *cliApp) run(args []string) int {
 		strings.TrimSpace(*logAttendance) != ""
 	hasWrite := hasRestore || hasMutate || *runBackup
 	hasRead := strings.TrimSpace(*exportPath) != "" || *showSummary
+
+	if (hasRead || hasWrite) && a.cfgStatus.Warning != "" {
+		fmt.Fprintf(a.stderr, "Warning: %s\n", a.cfgStatus.Warning)
+	}
 
 	// ── Read-only headless commands (never create or mutate files) ───────────
 	if !hasWrite && hasRead {
@@ -167,7 +207,7 @@ func (a *cliApp) run(args []string) int {
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
 		}
 		if *showSummary {
-			fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, a.cfg.AttendanceWarnThreshold, tr))
+			return a.printSummary(diary, *period, *summaryFormat, now, *includeDrafts, tr)
 		}
 		return 0
 	}
@@ -188,6 +228,8 @@ func (a *cliApp) run(args []string) int {
 			return 1
 		}
 
+		existedBefore := *dataPath == ":memory:" || storage.FileExists(*dataPath)
+
 		st, err := storage.Open(*dataPath, initialLang)
 		if err != nil {
 			fmt.Fprintf(a.stderr, "Failed to open storage: %v\n", err)
@@ -199,6 +241,9 @@ func (a *cliApp) run(args []string) int {
 		if err != nil {
 			fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
 			return 1
+		}
+		if !existedBefore {
+			a.applyConfigDefaultsToNewDiary(diary)
 		}
 
 		effectiveLang := diary.Settings.Language
@@ -222,7 +267,7 @@ func (a *cliApp) run(args []string) int {
 			return 1
 		}
 
-		mutated := false
+		mutated := !existedBefore
 
 		if strings.TrimSpace(*importCSV) != "" {
 			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode, a.cfg.DefaultWeightForCategory)
@@ -264,6 +309,57 @@ func (a *cliApp) run(args []string) int {
 				mutated = true
 			}
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Import.StatusCSVFmt, total, skippedDups, res.SkippedRows))
+		}
+
+		if strings.TrimSpace(*importICS) != "" {
+			rawICS, err := storage.ImportICS(*importICS)
+			if err != nil {
+				fmt.Fprintf(a.stderr, "ICS import failed: %v\n", err)
+				return 1
+			}
+			uniq, _, _ := storage.DeduplicateICSAgainstDiary(diary, rawICS)
+			for _, l := range uniq.Lessons {
+				diary.AddLesson(domain.LessonInput{
+					Day:        l.Day,
+					StartTime:  l.StartTime,
+					Subject:    l.Subject,
+					Room:       l.Room,
+					WeekParity: l.WeekParity,
+				}, now)
+			}
+			for _, bs := range uniq.Bells {
+				diary.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
+			}
+			for _, ex := range uniq.Exams {
+				diary.AddExam(domain.ExamInput{
+					Subject: ex.Subject,
+					Title:   ex.Title,
+					Kind:    ex.Kind,
+					Date:    ex.Date,
+					Room:    ex.Room,
+					Notes:   ex.Notes,
+				}, now)
+			}
+			for _, h := range uniq.Homeworks {
+				hwID := diary.AddHomework(domain.HomeworkInput{
+					Subject:    h.Subject,
+					Task:       h.Task,
+					DueDate:    h.DueDate,
+					Priority:   h.Priority,
+					Recurrence: h.Recurrence,
+				}, now)
+				for _, sub := range h.Subtasks {
+					if subID, ok := diary.AddSubtask(hwID, sub.Title, now); ok && sub.Done {
+						diary.ToggleSubtask(hwID, subID, now)
+					}
+				}
+			}
+			if len(uniq.Lessons)+len(uniq.Bells)+len(uniq.Exams)+len(uniq.Homeworks) > 0 {
+				mutated = true
+				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Import.StatusICSFmt, len(uniq.Lessons), len(uniq.Bells), len(uniq.Exams), len(uniq.Homeworks)))
+			} else {
+				fmt.Fprintf(a.stdout, "%s\n", tr.Import.StatusICSNone)
+			}
 		}
 
 		if strings.TrimSpace(*quickGrade) != "" {
@@ -407,7 +503,7 @@ func (a *cliApp) run(args []string) int {
 				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
 			}
 			if *showSummary {
-				fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, a.cfg.AttendanceWarnThreshold, tr))
+				return a.printSummary(diary, *period, *summaryFormat, now, *includeDrafts, tr)
 			}
 		}
 		return 0
@@ -470,7 +566,10 @@ func (a *cliApp) run(args []string) int {
 	}
 	defer store.Close()
 
-	var opts []tui.ModelOption
+	opts := []tui.ModelOption{
+		tui.WithAppConfig(a.cfg),
+		tui.WithConfigStatus(a.cfgStatus),
+	}
 	if strings.TrimSpace(*yearFlag) != "" {
 		opts = append(opts, tui.WithSessionYear(*yearFlag))
 	}
@@ -904,11 +1003,15 @@ _ediary_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="-file -lang -year -period -freeze-period -export -import-csv -skip-duplicates -include-drafts -no-notify -quick-grade -add-hw -add-exam -log-study -log-attendance -backup -restore -summary -completion -version"
+    opts="-file -lang -year -period -freeze-period -export -import-csv -import-ics -skip-duplicates -include-drafts -no-notify -quick-grade -add-hw -add-exam -log-study -log-attendance -backup -restore -summary -format -completion -version"
 
     case "${prev}" in
         -lang)
             COMPREPLY=( $(compgen -W "en ru" -- "${cur}") )
+            return 0
+            ;;
+        -format)
+            COMPREPLY=( $(compgen -W "text json" -- "${cur}") )
             return 0
             ;;
         -completion)
@@ -919,7 +1022,7 @@ _ediary_completions() {
             COMPREPLY=( $(compgen -W "1 2 3 4" -- "${cur}") )
             return 0
             ;;
-        -file|-export|-import-csv|-restore)
+        -file|-export|-import-csv|-import-ics|-restore)
             COMPREPLY=( $(compgen -f -- "${cur}") )
             return 0
             ;;
@@ -943,6 +1046,7 @@ _ediary() {
         '-freeze-period[freeze a closed academic period snapshot (1-4)]:period:(1 2 3 4)' \
         '-export[export report/bundle (.json, .md, .html, .csv, .ics, .zip)]:file:_files' \
         '-import-csv[append grades and remarks from portal CSV]:file:_files' \
+        '-import-ics[import schedule, bells, exams, and HW from .ics]:file:_files' \
         '-skip-duplicates[skip duplicate rows during -import-csv (default true)]' \
         '-include-drafts[include draft/forecast grades in stats and exports]' \
         '-no-notify[disable OS desktop notifications for Pomodoro]' \
@@ -954,6 +1058,7 @@ _ediary() {
         '-backup[create a timestamped backup and exit]' \
         '-restore[restore diary from backup snapshot]:file:_files' \
         '-summary[print academic summary to stdout and exit]' \
+        '-format[output format for -summary]:format:(text json)' \
         '-completion[generate shell completion script]:shell:(bash zsh fish)' \
         '-version[print application version and exit]'
 }
@@ -969,6 +1074,7 @@ complete -c ediary -o period -xa '0 1 2 3 4' -d 'Period filter (0 = all, 1-4)'
 complete -c ediary -o freeze-period -xa '1 2 3 4' -d 'Freeze a closed academic period snapshot (1-4)'
 complete -c ediary -o export -r -d 'Export report/bundle (.json, .md, .html, .csv, .ics, .zip)'
 complete -c ediary -o import-csv -r -d 'Append grades and remarks from portal CSV'
+complete -c ediary -o import-ics -r -d 'Import schedule, bells, exams, and HW from .ics'
 complete -c ediary -o skip-duplicates -d 'Skip duplicate rows during -import-csv (default true)'
 complete -c ediary -o include-drafts -d 'Include draft/forecast grades in stats and exports'
 complete -c ediary -o no-notify -d 'Disable OS desktop notifications for Pomodoro'
@@ -980,6 +1086,7 @@ complete -c ediary -o log-attendance -x -d 'Log attendance: Subject:Kind[:Lesson
 complete -c ediary -o backup -d 'Create a timestamped backup and exit'
 complete -c ediary -o restore -r -d 'Restore diary from backup snapshot'
 complete -c ediary -o summary -d 'Print academic summary to stdout and exit'
+complete -c ediary -o format -xa 'text json' -d 'Output format for -summary'
 complete -c ediary -o completion -xa 'bash zsh fish' -d 'Generate shell completion script'
 complete -c ediary -o version -d 'Print application version and exit'
 `, nil

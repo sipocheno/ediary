@@ -14,6 +14,9 @@ const (
 	LiveLessonInClass  = "in_class"
 	LiveLessonBreak    = "break"
 	LiveLessonUpcoming = "upcoming"
+
+	// DefaultScheduleGapMinMinutes separates free windows ("окна") from regular 10–15 min breaks.
+	DefaultScheduleGapMinMinutes = 25
 )
 
 // LiveLessonInfo describes real-time class/break status relative to BellSchedule and today's schedule.
@@ -24,6 +27,61 @@ type LiveLessonInfo struct {
 	NextLesson     *Lesson `json:"next_lesson,omitempty"`
 	NextEndTime    string  `json:"next_end_time,omitempty"`
 	MinutesLeft    int     `json:"minutes_left"`
+}
+
+// ScheduleGap represents a free window between two consecutive lessons on the same day.
+type ScheduleGap struct {
+	Day           int    `json:"day"`
+	StartTime     string `json:"start_time"`
+	EndTime       string `json:"end_time"`
+	Minutes       int    `json:"minutes"`
+	BeforeSubject string `json:"before_subject"`
+	AfterSubject  string `json:"after_subject"`
+}
+
+// CreditGPASummary holds credit-weighted GPA and subject coverage across graded subjects.
+type CreditGPASummary struct {
+	Avg             float64 `json:"avg"`
+	Tier            int     `json:"tier"`
+	TotalCredits    float64 `json:"total_credits"`
+	CoveredSubjects int     `json:"covered_subjects"`
+	TotalSubjects   int     `json:"total_subjects"`
+	Valid           bool    `json:"valid"`
+}
+
+// GPAImpactItem ranks how much one top mark in Subject lifts overall or credit-weighted GPA.
+type GPAImpactItem struct {
+	Subject       string  `json:"subject"`
+	CurrentAvg    float64 `json:"current_avg"`
+	NewSubjectAvg float64 `json:"new_subject_avg"`
+	Credits       float64 `json:"credits,omitempty"`
+	TotalWeight   float64 `json:"total_weight"`
+	MetricBefore  float64 `json:"metric_before"`
+	MetricAfter   float64 `json:"metric_after"`
+	MetricDelta   float64 `json:"metric_delta"`
+	SoloNeeded    int     `json:"solo_needed"` // 0 = already reached, -1 = unreachable within limit
+}
+
+// GPAGreedyStep records how many top marks to earn in one subject inside a multi-subject greedy plan.
+type GPAGreedyStep struct {
+	Subject string `json:"subject"`
+	Count   int    `json:"count"`
+}
+
+// GlobalGPAPlan aggregates multi-subject GPA lift rankings and a greedy plan to reach TargetAvg.
+type GlobalGPAPlan struct {
+	UseCredits    bool            `json:"use_credits"`
+	TopMark       int             `json:"top_mark"`
+	GradeWeight   float64         `json:"grade_weight"`
+	CurrentAvg    float64         `json:"current_avg"`
+	CurrentTier   int             `json:"current_tier"`
+	TargetAvg     float64         `json:"target_avg"`
+	AlreadyMet    bool            `json:"already_met"`
+	Reachable     bool            `json:"reachable"`
+	ProjectedAvg  float64         `json:"projected_avg"`
+	TotalMarksReq int             `json:"total_marks_req"`
+	Items         []GPAImpactItem `json:"items"`
+	GreedyPlan    []GPAGreedyStep `json:"greedy_plan,omitempty"`
 }
 
 // YearSummary summarizes records, config, and average for one academic year in the multi-year archive.
@@ -310,10 +368,7 @@ type DashboardSummary struct {
 	OverdueHW     int
 	OverallAvg    float64
 	OverallTier   int
-	CreditGPA     float64
-	CreditGPATier int
-	TotalCredits  float64
-	HasCreditGPA  bool
+	CreditGPA     CreditGPASummary
 	TotalGrades   int
 	ActiveRemarks int
 	Buckets       []GradeBucket
@@ -334,8 +389,7 @@ type ExportPayload struct {
 	PeriodMode    string             `json:"period_mode"`
 	IncludeDrafts bool               `json:"include_drafts"`
 	OverallAvg    float64            `json:"overall_average"`
-	CreditGPA     float64            `json:"credit_gpa,omitempty"`
-	TotalCredits  float64            `json:"total_credits,omitempty"`
+	CreditGPA     *CreditGPASummary  `json:"credit_gpa,omitempty"`
 	Stats         []SubjectStat      `json:"subject_stats"`
 	Categories    []CategoryStat     `json:"category_stats,omitempty"`
 	Annual        []AnnualSubjectRow `json:"annual_matrix,omitempty"`
@@ -344,17 +398,22 @@ type ExportPayload struct {
 	Diary         Diary              `json:"diary"`
 }
 
-// CreditWeightedGPA computes the credit-weighted GPA across subjects with Credits > 0.
-// Returns ok=false if no graded subject has credits assigned.
-func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) (avg float64, tier int, totalCredits float64, ok bool) {
-	var weightedSum float64
-	var sum100 int64
-	var cred100Total int64
+// CreditWeightedGPA computes the credit-weighted GPA across graded subjects with Credits > 0,
+// also reporting subject coverage (CoveredSubjects / TotalSubjects).
+func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) CreditGPASummary {
+	var weightedSum, totalCredits float64
+	var sum100, cred100Total int64
+	covered, total := 0, 0
 
 	for _, s := range stats {
-		if s.Credits <= 0 || s.TotalWeight <= 0 {
+		if s.TotalWeight <= 0 {
 			continue
 		}
+		total++
+		if s.Credits <= 0 {
+			continue
+		}
+		covered++
 		weightedSum += s.Average * s.Credits
 		totalCredits += s.Credits
 
@@ -363,13 +422,13 @@ func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) (avg float64, tier in
 		sum100 += avg100 * c100
 		cred100Total += c100
 	}
-	if totalCredits <= 0 || cred100Total <= 0 {
-		return 0, 0, 0, false
+	if covered == 0 || totalCredits <= 0 || cred100Total <= 0 {
+		return CreditGPASummary{TotalSubjects: total}
 	}
 
-	avg = weightedSum / totalCredits
+	avg := weightedSum / totalCredits
 	totalCredits = math.Round(totalCredits*100) / 100
-	// Evaluate semantic tier using exact 64-bit integer arithmetic.
+	var tier int
 	switch {
 	case sum100 >= int64(yc.ThresholdHundredths(3))*cred100Total:
 		tier = 3
@@ -380,7 +439,337 @@ func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) (avg float64, tier in
 	default:
 		tier = 0
 	}
-	return avg, tier, totalCredits, true
+	return CreditGPASummary{
+		Avg:             avg,
+		Tier:            tier,
+		TotalCredits:    totalCredits,
+		CoveredSubjects: covered,
+		TotalSubjects:   total,
+		Valid:           true,
+	}
+}
+
+// AnnualCreditGPA computes credit-weighted annual GPA across AnnualSubjectRows with Credits > 0.
+func AnnualCreditGPA(rows []AnnualSubjectRow, yc YearConfig) CreditGPASummary {
+	var weightedSum, totalCredits float64
+	var sum100, cred100Total int64
+	covered, total := 0, 0
+
+	for _, r := range rows {
+		if r.FilledCount == 0 {
+			continue
+		}
+		total++
+		if r.Credits <= 0 {
+			continue
+		}
+		covered++
+		weightedSum += r.AnnualAvg * r.Credits
+		totalCredits += r.Credits
+
+		c100 := int64(math.Round(r.Credits * 100))
+		avg100 := int64(math.Round(r.AnnualAvg * 100))
+		sum100 += avg100 * c100
+		cred100Total += c100
+	}
+	if covered == 0 || totalCredits <= 0 || cred100Total <= 0 {
+		return CreditGPASummary{TotalSubjects: total}
+	}
+
+	avg := weightedSum / totalCredits
+	totalCredits = math.Round(totalCredits*100) / 100
+	var tier int
+	switch {
+	case sum100 >= int64(yc.ThresholdHundredths(3))*cred100Total:
+		tier = 3
+	case sum100 >= int64(yc.ThresholdHundredths(2))*cred100Total:
+		tier = 2
+	case sum100 >= int64(yc.ThresholdHundredths(1))*cred100Total:
+		tier = 1
+	default:
+		tier = 0
+	}
+	return CreditGPASummary{
+		Avg:             avg,
+		Tier:            tier,
+		TotalCredits:    totalCredits,
+		CoveredSubjects: covered,
+		TotalSubjects:   total,
+		Valid:           true,
+	}
+}
+
+// PlanGlobalGPA ranks subjects by how much a single top mark of gradeWeight lifts either
+// credit-weighted GPA (when useCredits=true and credits exist) or overall weighted GPA,
+// and computes a greedy multi-subject plan to reach targetAvg.
+func PlanGlobalGPA(stats []SubjectStat, yc YearConfig, gradeWeight, targetAvg float64, useCredits bool) GlobalGPAPlan {
+	spec := yc.ScaleSpec()
+	topMark := spec.QuickMarks[3]
+	w := NormalizeWeight(gradeWeight)
+	w100 := WeightHundredths(w)
+
+	creditSummary := CreditWeightedGPA(stats, yc)
+	if useCredits && !creditSummary.Valid {
+		useCredits = false
+	}
+
+	// Build working copy of relevant subjects.
+	type subjState struct {
+		subject string
+		wSum    int
+		wTotal  int
+		credits float64
+	}
+	active := make([]subjState, 0, len(stats))
+	for _, s := range stats {
+		if s.TotalWeight <= 0 {
+			continue
+		}
+		if useCredits && s.Credits <= 0 {
+			continue
+		}
+		active = append(active, subjState{
+			subject: s.Subject,
+			wSum:    s.WeightedSum,
+			wTotal:  s.TotalWeight,
+			credits: s.Credits,
+		})
+	}
+
+	evalMetric := func(states []subjState) (avg float64, tier int) {
+		if len(states) == 0 {
+			return 0, 0
+		}
+		if useCredits {
+			var num, den float64
+			var s100, c100Tot int64
+			for _, st := range states {
+				sAvg := float64(st.wSum) / float64(st.wTotal)
+				num += sAvg * st.credits
+				den += st.credits
+				c100 := int64(math.Round(st.credits * 100))
+				s100 += int64(math.Round(sAvg*100)) * c100
+				c100Tot += c100
+			}
+			if den <= 0 {
+				return 0, 0
+			}
+			t := 0
+			switch {
+			case s100 >= int64(yc.ThresholdHundredths(3))*c100Tot:
+				t = 3
+			case s100 >= int64(yc.ThresholdHundredths(2))*c100Tot:
+				t = 2
+			case s100 >= int64(yc.ThresholdHundredths(1))*c100Tot:
+				t = 1
+			}
+			return num / den, t
+		}
+		totSum, totW := 0, 0
+		for _, st := range states {
+			totSum += st.wSum
+			totW += st.wTotal
+		}
+		if totW <= 0 {
+			return 0, 0
+		}
+		return float64(totSum) / float64(totW), ScaleTierFromWeighted(totSum, totW, yc)
+	}
+
+	curAvg, curTier := evalMetric(active)
+	if targetAvg <= 0 {
+		// Default target: next higher tier threshold, or top threshold if already above tier 2.
+		switch {
+		case curAvg+1e-9 < yc.Thresholds[0]:
+			targetAvg = yc.Thresholds[0]
+		case curAvg+1e-9 < yc.Thresholds[1]:
+			targetAvg = yc.Thresholds[1]
+		default:
+			targetAvg = yc.Thresholds[2]
+		}
+	}
+	targetAvg = math.Round(targetAvg*100) / 100
+
+	plan := GlobalGPAPlan{
+		UseCredits:   useCredits,
+		TopMark:      topMark,
+		GradeWeight:  w,
+		CurrentAvg:   curAvg,
+		CurrentTier:  curTier,
+		TargetAvg:    targetAvg,
+		AlreadyMet:   len(active) > 0 && curAvg+1e-9 >= targetAvg,
+		ProjectedAvg: curAvg,
+	}
+	if len(active) == 0 {
+		return plan
+	}
+
+	// Evaluate 1-mark impact and solo-needed count per subject.
+	const maxSoloMarks = 20
+	items := make([]GPAImpactItem, 0, len(active))
+	for i, st := range active {
+		curSubjAvg := float64(st.wSum) / float64(st.wTotal)
+		newSubjAvg := float64(st.wSum+topMark*w100) / float64(st.wTotal+w100)
+
+		trial := slices.Clone(active)
+		trial[i].wSum += topMark * w100
+		trial[i].wTotal += w100
+		afterAvg, _ := evalMetric(trial)
+
+		solo := 0
+		if !plan.AlreadyMet {
+			solo = -1
+			simSolo := slices.Clone(active)
+			for n := 1; n <= maxSoloMarks; n++ {
+				simSolo[i].wSum += topMark * w100
+				simSolo[i].wTotal += w100
+				a, _ := evalMetric(simSolo)
+				if a+1e-9 >= targetAvg {
+					solo = n
+					break
+				}
+			}
+		}
+
+		items = append(items, GPAImpactItem{
+			Subject:       st.subject,
+			CurrentAvg:    curSubjAvg,
+			NewSubjectAvg: newSubjAvg,
+			Credits:       st.credits,
+			TotalWeight:   float64(st.wTotal) / 100.0,
+			MetricBefore:  curAvg,
+			MetricAfter:   afterAvg,
+			MetricDelta:   afterAvg - curAvg,
+			SoloNeeded:    solo,
+		})
+	}
+
+	slices.SortStableFunc(items, func(a, b GPAImpactItem) int {
+		if math.Abs(a.MetricDelta-b.MetricDelta) > 1e-9 {
+			return cmp.Compare(b.MetricDelta, a.MetricDelta)
+		}
+		if c := cmp.Compare(a.CurrentAvg, b.CurrentAvg); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	plan.Items = items
+
+	if plan.AlreadyMet {
+		plan.Reachable = true
+		return plan
+	}
+
+	// Greedy multi-subject simulation (up to 15 top marks total).
+	const maxGreedySteps = 15
+	sim := slices.Clone(active)
+	stepCounts := make(map[string]int)
+	stepOrder := make([]string, 0, len(active))
+	for step := 1; step <= maxGreedySteps; step++ {
+		baseAvg, _ := evalMetric(sim)
+		bestIdx := -1
+		bestAvg := baseAvg
+		for i := range sim {
+			sim[i].wSum += topMark * w100
+			sim[i].wTotal += w100
+			cand, _ := evalMetric(sim)
+			sim[i].wSum -= topMark * w100
+			sim[i].wTotal -= w100
+			if cand > bestAvg+1e-12 {
+				bestAvg = cand
+				bestIdx = i
+			}
+		}
+		if bestIdx < 0 {
+			break
+		}
+		sim[bestIdx].wSum += topMark * w100
+		sim[bestIdx].wTotal += w100
+		subj := sim[bestIdx].subject
+		if stepCounts[subj] == 0 {
+			stepOrder = append(stepOrder, subj)
+		}
+		stepCounts[subj]++
+		plan.TotalMarksReq = step
+		plan.ProjectedAvg = bestAvg
+		if bestAvg+1e-9 >= targetAvg {
+			plan.Reachable = true
+			break
+		}
+	}
+
+	if plan.Reachable {
+		for _, subj := range stepOrder {
+			plan.GreedyPlan = append(plan.GreedyPlan, GPAGreedyStep{
+				Subject: subj,
+				Count:   stepCounts[subj],
+			})
+		}
+		slices.SortStableFunc(plan.GreedyPlan, func(a, b GPAGreedyStep) int {
+			if c := cmp.Compare(b.Count, a.Count); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Subject, b.Subject)
+		})
+	}
+	return plan
+}
+
+// ScheduleGapsForDay finds free windows (>= minMinutes) between consecutive lessons on day.
+func (d *Diary) ScheduleGapsForDay(day, weekParity, minMinutes int) []ScheduleGap {
+	if minMinutes <= 0 {
+		minMinutes = DefaultScheduleGapMinMinutes
+	}
+	lessons := d.LessonsForDay(day, weekParity)
+	if len(lessons) < 2 {
+		return nil
+	}
+
+	type slot struct {
+		lesson Lesson
+		start  int
+		end    int
+		endStr string
+	}
+	slots := make([]slot, 0, len(lessons))
+	for _, l := range lessons {
+		st, okS := parseClockMinutes(l.StartTime)
+		endStr := d.LessonEndTime(l.StartTime)
+		en, okE := parseClockMinutes(endStr)
+		if !okS || !okE || en <= st {
+			continue
+		}
+		slots = append(slots, slot{lesson: l, start: st, end: en, endStr: endStr})
+	}
+	if len(slots) < 2 {
+		return nil
+	}
+
+	var gaps []ScheduleGap
+	curEnd := slots[0].end
+	curEndStr := slots[0].endStr
+	curSubj := slots[0].lesson.Subject
+	for i := 1; i < len(slots); i++ {
+		if slots[i].start > curEnd {
+			diff := slots[i].start - curEnd
+			if diff >= minMinutes {
+				gaps = append(gaps, ScheduleGap{
+					Day:           day,
+					StartTime:     curEndStr,
+					EndTime:       slots[i].lesson.StartTime,
+					Minutes:       diff,
+					BeforeSubject: curSubj,
+					AfterSubject:  slots[i].lesson.Subject,
+				})
+			}
+		}
+		if slots[i].end > curEnd {
+			curEnd = slots[i].end
+			curEndStr = slots[i].endStr
+			curSubj = slots[i].lesson.Subject
+		}
+	}
+	return gaps
 }
 
 // EffectiveYearConfig returns the grading scale and thresholds active for (ActiveYear, period).
@@ -750,7 +1139,6 @@ func (d *Diary) OverloadedDays(now time.Time) []DayLoad {
 
 // MonthCalendar constructs a Monday–Sunday monthly grid populated with exams, homeworks,
 // active-year remarks, active-year attendance, study minutes, and overload markers.
-// Calendar week spans are computed in UTC date arithmetic so DST transitions never truncate the last week.
 func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCalendarData {
 	now = resolveNow(now)
 	activeYear := d.ActiveYear()
@@ -1345,8 +1733,6 @@ func (d *Diary) LiveOverallAverage(period int, includeDrafts bool) float64 {
 }
 
 // GradeBuckets returns scale-aware distribution buckets (highest tier/mark first) for the active year & period.
-// Values outside the active scale's discrete bounds (e.g. after a non-destructive scale switch) are clamped
-// into the nearest bucket so the bucket totals always match the total grade count.
 func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 	year := d.ActiveYear()
 	yc := d.EffectiveYearConfig(period)
@@ -1432,7 +1818,6 @@ func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 }
 
 // SubjectStats builds per-subject statistics for the active academic year.
-// When viewing a specific frozen period (period > 0), stats are served from the archived PeriodSnapshot.
 func (d *Diary) SubjectStats(period int, query string, includeDrafts bool, now time.Time) []SubjectStat {
 	return d.subjectStatsForYear(d.ActiveYear(), period, query, includeDrafts, now)
 }
@@ -2014,7 +2399,6 @@ func (d *Diary) WeeklyAverages(period int, subject string, maxWeeks int, include
 }
 
 // StudyAnalytics computes today's and this week's focus minutes, streak, per-subject, and per-target breakdowns.
-// Sessions without a subject are grouped under Subject == "" so presentation layers localize the label cleanly.
 func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 	type targetKey struct {
 		kind string
@@ -2148,7 +2532,7 @@ func (d *Diary) DashboardWithWarnThreshold(period int, now time.Time, includeDra
 	}
 
 	stats := d.SubjectStats(period, "", includeDrafts, now)
-	creditGPA, creditTier, totalCredits, hasCreditGPA := CreditWeightedGPA(stats, yc)
+	creditGPA := CreditWeightedGPA(stats, yc)
 
 	summary := DashboardSummary{
 		Now:           now,
@@ -2159,9 +2543,6 @@ func (d *Diary) DashboardWithWarnThreshold(period int, now time.Time, includeDra
 		OverallAvg:    avg,
 		OverallTier:   tier,
 		CreditGPA:     creditGPA,
-		CreditGPATier: creditTier,
-		TotalCredits:  totalCredits,
-		HasCreditGPA:  hasCreditGPA,
 		ActiveRemarks: d.ActiveRemarkCount(period),
 		Buckets:       d.GradeBuckets(period, includeDrafts),
 		Attendance:    d.AttendanceAnalyticsWithThreshold(period, attWarnThreshold),

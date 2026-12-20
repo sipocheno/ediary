@@ -188,7 +188,7 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 	pMode := yc.PeriodMode
 	pCount := yc.PeriodCount()
 	stats := d.SubjectStats(period, "", includeDrafts, now)
-	creditGPA, creditTier, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
+	cg := domain.CreditWeightedGPA(stats, yc)
 	cats := d.CategoryStats(period, "", includeDrafts)
 	att := d.AttendanceAnalytics(period)
 	study := d.StudyAnalytics(now)
@@ -272,11 +272,16 @@ ul.subs li.done{text-decoration:line-through;opacity:.7}
 <div class="wrap">
 `)
 
-	fmt.Fprintf(&b, "<header><h1>%s — %s</h1><div class=\"meta\">%s: %s • %s: %s • %s: %s • %s: %.2f/%.2f/%.2f • %s: %s • %s: %s</div></header>\n",
+	pwMeta := ""
+	if yc.HasCustomPeriodWeights() {
+		pwMeta = fmt.Sprintf(" • %s: %s", html.EscapeString(tr.Report.PeriodWeightsLabel), html.EscapeString(formatReportPeriodWeights(yc)))
+	}
+	fmt.Fprintf(&b, "<header><h1>%s — %s</h1><div class=\"meta\">%s: %s • %s: %s • %s: %s%s • %s: %.2f/%.2f/%.2f • %s: %s • %s: %s</div></header>\n",
 		html.EscapeString(tr.Nav.AppTitle), html.EscapeString(d.Owner),
 		html.EscapeString(tr.Nav.YearWord), html.EscapeString(d.ActiveYear()),
 		html.EscapeString(tr.Nav.PeriodWord), html.EscapeString(tr.PeriodLabel(period, pMode)),
 		html.EscapeString(tr.Report.ScaleLabel), html.EscapeString(tr.GradingScaleLabel(scale)),
+		pwMeta,
 		html.EscapeString(tr.Report.Thresholds), yc.Thresholds[0], yc.Thresholds[1], yc.Thresholds[2],
 		html.EscapeString(tr.Report.DraftsMode), html.EscapeString(draftsState),
 		html.EscapeString(tr.Nav.GeneratedLabel), html.EscapeString(now.Format("2006-01-02 15:04")),
@@ -285,10 +290,12 @@ ul.subs li.done{text-decoration:line-through;opacity:.7}
 	b.WriteString(`<div class="cards">`)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s</div></div>`,
 		html.EscapeString(tr.Report.OverallAvg), overallColor, html.EscapeString(domain.FormatAverage(overall, scale)))
-	if hasCreditGPA {
-		fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s <span class="meta">(%s)</span></div></div>`,
-			html.EscapeString(tr.Report.CreditGPALabel), tierHexColor(creditTier),
-			html.EscapeString(domain.FormatAverage(creditGPA, scale)), html.EscapeString(domain.FormatCredits(totalCredits)))
+	if cg.Valid {
+		fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s <span class="meta">(%s, %d/%d)</span></div></div>`,
+			html.EscapeString(tr.Report.CreditGPALabel), tierHexColor(cg.Tier),
+			html.EscapeString(domain.FormatAverage(cg.Avg, scale)),
+			html.EscapeString(domain.FormatCredits(cg.TotalCredits)),
+			cg.CoveredSubjects, cg.TotalSubjects)
 	}
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d</div></div>`,
 		html.EscapeString(tr.Cols.Grade), totalGrades)
@@ -371,10 +378,15 @@ ul.subs li.done{text-decoration:line-through;opacity:.7}
 		matrix := d.AnnualMatrix("", includeDrafts)
 		if len(matrix) > 0 {
 			b.WriteString("<section>")
-			fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th>",
-				html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.AnnualSec, "# \n"))),
-				html.EscapeString(tr.Cols.Subject),
-			)
+			fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.AnnualSec, "# \n"))))
+			if annCG := domain.AnnualCreditGPA(matrix, yc); annCG.Valid {
+				fmt.Fprintf(&b, `<div class="meta" style="margin-bottom:8px">%s: <strong style="color:%s">%s</strong> (%s, %d/%d)</div>`,
+					html.EscapeString(tr.Report.CreditGPALabel), tierHexColor(annCG.Tier),
+					html.EscapeString(domain.FormatAverage(annCG.Avg, scale)),
+					html.EscapeString(domain.FormatCredits(annCG.TotalCredits)),
+					annCG.CoveredSubjects, annCG.TotalSubjects)
+			}
+			fmt.Fprintf(&b, "<table><thead><tr><th>%s</th>", html.EscapeString(tr.Cols.Subject))
 			for i := range pCount {
 				fmt.Fprintf(&b, "<th>%s</th>", html.EscapeString(tr.PeriodShort(i+1, pMode)))
 			}

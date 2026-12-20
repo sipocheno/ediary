@@ -76,14 +76,19 @@ type PeriodStrings struct {
 	ModalYears           string
 	YearsHeaderFmt       string
 	ModalAddYear         string
+	ModalRenameYear      string
 	LblNewYear           string
 	PhNewYear            string
 	ErrYearFormat        string
+	ErrYearRenameDup     string
+	ErrYearDeleteLast    string
 	YearRowMetaFmt       string
 	PrimaryTag           string
 	FrozenBadge          string
 	StatusYearSwitched   string
 	StatusYearAdded      string
+	StatusYearRenamed    string
+	StatusYearDeleted    string
 	StatusPrimaryYearSet string
 	StatusPeriodModeSet  string
 	FooterYears          string
@@ -140,6 +145,7 @@ type GradeStrings struct {
 	StatusRemarkRes     string
 	StatusRemarkDeleted string
 	QFilterRemarks      string
+	StatusSubjFilterOn  string
 	StatusAdded         string
 	StatusUpdated       string
 	StatusDeleted       string
@@ -262,23 +268,33 @@ type CalendarStrings struct {
 }
 
 type ScheduleStrings struct {
-	WeekParityLabels [3]string
-	WeekParityShort  [3]string
-	WeekFilterFmt    string
-	StatusWeekSet    string
-	LblWeekParity    string
-	PhWeekParity     string
-	ErrWeekParity    string
-	StatusAdded      string
-	StatusUpdated    string
-	StatusDeleted    string
-	StatusTodayJump  string
+	WeekParityLabels   [3]string
+	WeekParityShort    [3]string
+	WeekFilterFmt      string
+	StatusWeekSet      string
+	StatusParityCycled string
+	ModalCopyDay       string
+	LblTargetDay       string
+	PhTargetDay        string
+	ErrTargetDay       string
+	StatusDayCopied    string
+	StatusDayCopyNone  string
+	GapsBannerFmt      string
+	GapItemFmt         string
+	LblWeekParity      string
+	PhWeekParity       string
+	ErrWeekParity      string
+	StatusAdded        string
+	StatusUpdated      string
+	StatusDeleted      string
+	StatusTodayJump    string
 }
 
 type DashStrings struct {
 	Title              string
 	ArchiveNote        string
 	FrozenPeriodNote   string
+	InteractiveHint    string
 	Avg                string
 	CreditGPAFmt       string
 	Grades             string
@@ -409,6 +425,37 @@ type SubjectCardStrings struct {
 	Footer          string
 }
 
+type PlannerStrings struct {
+	Modal          string
+	ModeOverall    string
+	ModeCredit     string
+	HeaderFmt      string
+	AlreadyMet     string
+	GreedyPlanFmt  string
+	UnreachableFmt string
+	ColImpact      string
+	ColSolo        string
+	SoloNeedFmt    string
+	NoCreditsNote  string
+	NoData         string
+	Footer         string
+}
+
+type BulkStrings struct {
+	BannerFmt          string
+	HintGrades         string
+	HintHW             string
+	HintExams          string
+	ModalMovePeriod    string
+	StatusDeleted      string
+	StatusDraftToggled string
+	StatusMovedPeriod  string
+	StatusHWCompleted  string
+	StatusExamsReady   string
+	StatusSelectedAll  string
+	StatusCleared      string
+}
+
 type CalcStrings struct {
 	TitleFmt          string
 	ModeWhatIf        string
@@ -440,57 +487,60 @@ type CalcStrings struct {
 }
 
 type FocusStrings struct {
-	Title         string
-	PhaseWork     string
-	PhaseBreak    string
-	StateRunning  string
-	StatePaused   string
-	StateIdle     string
-	SubjectLabel  string
-	GeneralSubj   string
-	TargetLabel   string
-	TargetNone    string
-	NotifyOn      string
-	NotifyOff     string
-	TodayLabel    string
-	WeekLabel     string
-	StreakLabel   string
-	GoalDailyFmt  string
-	GoalWeeklyFmt string
-	BySubjectSec  string
-	RecentSec     string
-	NoSessions    string
-	ControlsNote  string
-	MinShort      string
-	HourShort     string
-	HeatmapTitle  string
-	HeatmapLess   string
-	HeatmapMore   string
-	HeatmapSum    string
-	HeatmapScale  string
-	HeatmapClick  string
-	HeatmapEmpty  string
-	HeatmapInfo   string
-	NotifyWorkT   string
-	NotifyWorkB   string
-	NotifyBreakT  string
-	NotifyBreakB  string
-	StatusStart   string
-	StatusPause   string
-	StatusReset   string
-	StatusSkip    string
-	StatusPreset  string
-	StatusLogged  string
-	StatusDeleted string
-	StatusDone    string
-	StatusBrkDone string
-	StatusTarget  string
-	StatusJump    string
-	StatusNoItem  string
-	StatusNotifOn string
-	StatusNotifOf string
-	StatusHmAll   string
-	StatusHmSubj  string
+	Title                 string
+	PhaseWork             string
+	PhaseBreak            string
+	StateRunning          string
+	StatePaused           string
+	StateIdle             string
+	SubjectLabel          string
+	GeneralSubj           string
+	TargetLabel           string
+	TargetNone            string
+	NotifyOn              string
+	NotifyOff             string
+	TodayLabel            string
+	WeekLabel             string
+	StreakLabel           string
+	GoalDailyFmt          string
+	GoalWeeklyFmt         string
+	BySubjectSec          string
+	RecentSec             string
+	NoSessions            string
+	ControlsNote          string
+	MinShort              string
+	HourShort             string
+	HeatmapTitle          string
+	HeatmapLess           string
+	HeatmapMore           string
+	HeatmapSum            string
+	HeatmapScale          string
+	HeatmapClick          string
+	HeatmapEmpty          string
+	HeatmapInfo           string
+	NotifyWorkT           string
+	NotifyWorkB           string
+	NotifyBreakT          string
+	NotifyBreakB          string
+	StatusStart           string
+	StatusPause           string
+	StatusReset           string
+	StatusSkip            string
+	StatusPreset          string
+	StatusLogged          string
+	StatusUpdated         string
+	StatusDeleted         string
+	StatusDone            string
+	StatusBrkDone         string
+	StatusRestored        string
+	StatusFinishedOffline string
+	StatusTarget          string
+	StatusJump            string
+	StatusNoItem          string
+	StatusNotifOn         string
+	StatusNotifOf         string
+	StatusHmAll           string
+	StatusHmSubj          string
 }
 
 type PaletteStrings struct {
@@ -514,12 +564,14 @@ type PaletteStrings struct {
 	HintExam       string
 	HintLesson     string
 	ActSubjectCard string
+	ActGPAPlanner  string
 	ActCalc        string
 	ActScenarios   string
 	ActMatrix      string
 	ActSnapshots   string
 	ActYears       string
 	ActBells       string
+	ActCopyDay     string
 	ActScale       string
 	ActWeightProf  string
 	ActRemarks     string
@@ -568,6 +620,7 @@ type ImportStrings struct {
 	FileFmt         string
 	KindJSON        string
 	KindCSV         string
+	KindICS         string
 	Portal          string
 	EncodingFmt     string
 	DupsFmt         string
@@ -578,6 +631,10 @@ type ImportStrings struct {
 	Thresh          string
 	Grades          string
 	Remarks         string
+	ICSLessonsFmt   string
+	ICSBellsFmt     string
+	ICSExamsFmt     string
+	ICSHWFmt        string
 	NoNew           string
 	Confirm         string
 	FooterPreview   string
@@ -586,6 +643,8 @@ type ImportStrings struct {
 	StatusImported  string
 	StatusCSVFmt    string
 	StatusCSVNoNew  string
+	StatusICSFmt    string
+	StatusICSNone   string
 	PortalEdiary    string
 	PortalDnevnikRu string
 	PortalMesh      string
@@ -600,6 +659,9 @@ type SettingsStrings struct {
 	Owner         string
 	Storage       string
 	ConfigPath    string
+	ConfigLoaded  string
+	ConfigDefault string
+	ConfigWarning string
 	ActiveYear    string
 	PeriodMode    string
 	PeriodWeights string
@@ -661,6 +723,7 @@ type FormStrings struct {
 	ModalSubjectNote   string
 	ModalRenameSubj    string
 	ModalLogStudy      string
+	ModalEditStudy     string
 	ModalSettings      string
 	ModalFilter        string
 	ModalExport        string
@@ -811,44 +874,45 @@ type FooterStrings struct {
 }
 
 type ReportStrings struct {
-	TitleFmt         string
-	OverallAvg       string
-	CreditGPALabel   string
-	Thresholds       string
-	ScaleLabel       string
-	DraftsMode       string
-	DraftsIncl       string
-	DraftsExcl       string
-	StatsSec         string
-	CatSec           string
-	ShareCol         string
-	AnnualSec        string
-	DriftSec         string
-	FormulaSec       string
-	FormulaIntro     string
-	FormulaAvg       string
-	FormulaRound     string
-	FormulaNeeded    string
-	GradesSec        string
-	RemarksSec       string
-	AttSec           string
-	HWSec            string
-	SubtasksCol      string
-	ExamsSec         string
-	NotesSec         string
-	StudySec         string
-	LinkedSec        string
-	Reached          string
-	SummaryHeaderFmt string
-	SummaryMetrics   string
-	SummaryCreditGPA string
-	SummaryAttLine   string
-	SummaryStudyLine string
-	SummaryQueue     string
-	SummaryLessons   string
-	SummaryStats     string
-	ICSHWPrefix      string
-	ICSReminderDesc  string
+	TitleFmt           string
+	OverallAvg         string
+	CreditGPALabel     string
+	PeriodWeightsLabel string
+	Thresholds         string
+	ScaleLabel         string
+	DraftsMode         string
+	DraftsIncl         string
+	DraftsExcl         string
+	StatsSec           string
+	CatSec             string
+	ShareCol           string
+	AnnualSec          string
+	DriftSec           string
+	FormulaSec         string
+	FormulaIntro       string
+	FormulaAvg         string
+	FormulaRound       string
+	FormulaNeeded      string
+	GradesSec          string
+	RemarksSec         string
+	AttSec             string
+	HWSec              string
+	SubtasksCol        string
+	ExamsSec           string
+	NotesSec           string
+	StudySec           string
+	LinkedSec          string
+	Reached            string
+	SummaryHeaderFmt   string
+	SummaryMetrics     string
+	SummaryCreditGPA   string
+	SummaryAttLine     string
+	SummaryStudyLine   string
+	SummaryQueue       string
+	SummaryLessons     string
+	SummaryStats       string
+	ICSHWPrefix        string
+	ICSReminderDesc    string
 }
 
 // Catalog holds all localized UI, CLI, and report strings grouped by domain section.
@@ -868,6 +932,8 @@ type Catalog struct {
 	Cols        ColStrings
 	Stats       StatsStrings
 	SubjectCard SubjectCardStrings
+	Planner     PlannerStrings
+	Bulk        BulkStrings
 	Calc        CalcStrings
 	Focus       FocusStrings
 	Palette     PaletteStrings

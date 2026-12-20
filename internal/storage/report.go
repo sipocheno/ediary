@@ -24,6 +24,39 @@ type ExportOptions struct {
 	Now           time.Time
 }
 
+// ConsoleSummaryJSON is the machine-readable payload printed by `-summary -format json`
+// for status-bar integrations (tmux, SketchyBar, Waybar, Starship).
+type ConsoleSummaryJSON struct {
+	GeneratedAt        time.Time                 `json:"generated_at"`
+	Owner              string                    `json:"owner"`
+	AcademicYear       string                    `json:"academic_year"`
+	IsArchiveYear      bool                      `json:"is_archive_year"`
+	Period             string                    `json:"period"`
+	PeriodFrozen       bool                      `json:"period_frozen"`
+	GradingScale       string                    `json:"grading_scale"`
+	PeriodMode         string                    `json:"period_mode"`
+	OverallAvg         float64                   `json:"overall_avg"`
+	OverallTier        int                       `json:"overall_tier"`
+	CreditGPA          *domain.CreditGPASummary  `json:"credit_gpa,omitempty"`
+	TotalGrades        int                       `json:"total_grades"`
+	ActiveRemarks      int                       `json:"active_remarks"`
+	ActiveHW           int                       `json:"active_hw"`
+	OverdueHW          int                       `json:"overdue_hw"`
+	LiveLesson         domain.LiveLessonInfo     `json:"live_lesson"`
+	ActiveTimer        *domain.TimerState        `json:"active_timer,omitempty"`
+	FocusTodayMin      int                       `json:"focus_today_min"`
+	FocusWeekMin       int                       `json:"focus_week_min"`
+	FocusDailyGoalMin  int                       `json:"focus_daily_goal_min"`
+	FocusWeeklyGoalMin int                       `json:"focus_weekly_goal_min"`
+	StreakDays         int                       `json:"streak_days"`
+	Attendance         domain.AttendanceSummary  `json:"attendance"`
+	Conflicts          []domain.ScheduleConflict `json:"conflicts,omitempty"`
+	Overloads          []domain.DayLoad          `json:"overloads,omitempty"`
+	SmartQueue         []domain.ActionItem       `json:"smart_queue,omitempty"`
+	TodayLessons       []domain.Lesson           `json:"today_lessons,omitempty"`
+	SubjectStats       []domain.SubjectStat      `json:"subject_stats,omitempty"`
+}
+
 // Export atomically writes a localized report in JSON (.json), Markdown (.md),
 // HTML (.html), CSV (.csv), iCalendar (.ics), or a complete 5-file ZIP archive (.zip).
 func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error) {
@@ -80,6 +113,15 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 	}
 }
 
+func formatReportPeriodWeights(yc domain.YearConfig) string {
+	n := yc.PeriodCount()
+	parts := make([]string, n)
+	for i := range n {
+		parts[i] = domain.FormatWeight(yc.PeriodWeight(i + 1))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	jsonBytes, err := buildJSONBytes(d, period, includeDrafts, now, tr)
 	if err != nil {
@@ -132,7 +174,7 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	yc := d.EffectiveYearConfig(period)
 	stats := d.SubjectStats(period, "", includeDrafts, now)
-	creditGPA, _, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
+	cg := domain.CreditWeightedGPA(stats, yc)
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
 		AcademicYear:  d.ActiveYear(),
@@ -148,9 +190,8 @@ func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
 	}
-	if hasCreditGPA {
-		payload.CreditGPA = creditGPA
-		payload.TotalCredits = totalCredits
+	if cg.Valid {
+		payload.CreditGPA = &cg
 	}
 	return json.MarshalIndent(payload, "", "  ")
 }
@@ -174,7 +215,7 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	pMode := yc.PeriodMode
 	pCount := yc.PeriodCount()
 	stats := d.SubjectStats(period, "", includeDrafts, now)
-	creditGPA, _, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
+	cg := domain.CreditWeightedGPA(stats, yc)
 
 	draftsState := tr.Report.DraftsExcl
 	if includeDrafts {
@@ -185,8 +226,16 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Nav.PeriodWord, tr.PeriodLabel(period, pMode))
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.ScaleLabel, tr.GradingScaleLabel(scale))
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.OverallAvg, domain.FormatAverage(d.OverallAverage(period, includeDrafts), scale))
-	if hasCreditGPA {
-		fmt.Fprintf(&b, "- **%s:** %s (%s)\n", tr.Report.CreditGPALabel, domain.FormatAverage(creditGPA, scale), domain.FormatCredits(totalCredits))
+	if cg.Valid {
+		fmt.Fprintf(&b, "- **%s:** %s (%s, %d/%d)\n",
+			tr.Report.CreditGPALabel,
+			domain.FormatAverage(cg.Avg, scale),
+			domain.FormatCredits(cg.TotalCredits),
+			cg.CoveredSubjects, cg.TotalSubjects,
+		)
+	}
+	if yc.HasCustomPeriodWeights() {
+		fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.PeriodWeightsLabel, formatReportPeriodWeights(yc))
 	}
 	fmt.Fprintf(&b, "- **%s:** %.2f / %.2f / %.2f\n", tr.Report.Thresholds, yc.Thresholds[0], yc.Thresholds[1], yc.Thresholds[2])
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.DraftsMode, draftsState)
@@ -233,6 +282,14 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 		matrix := d.AnnualMatrix("", includeDrafts)
 		if len(matrix) > 0 {
 			b.WriteString(tr.Report.AnnualSec)
+			if annCG := domain.AnnualCreditGPA(matrix, yc); annCG.Valid {
+				fmt.Fprintf(&b, "- **%s:** %s (%s, %d/%d)\n\n",
+					tr.Report.CreditGPALabel,
+					domain.FormatAverage(annCG.Avg, scale),
+					domain.FormatCredits(annCG.TotalCredits),
+					annCG.CoveredSubjects, annCG.TotalSubjects,
+				)
+			}
 			fmt.Fprintf(&b, "| %s |", tr.Cols.Subject)
 			for i := range pCount {
 				fmt.Fprintf(&b, " %s |", tr.PeriodShort(i+1, pMode))
@@ -707,6 +764,55 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	return []byte(b.String())
 }
 
+// FormatConsoleSummaryJSON renders a machine-readable JSON summary for `-summary -format json`.
+func FormatConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ([]byte, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	yc := d.EffectiveYearConfig(period)
+	dash := d.DashboardWithWarnThreshold(period, now, includeDrafts, attWarnThreshold)
+	stats := d.SubjectStats(period, "", includeDrafts, now)
+
+	out := ConsoleSummaryJSON{
+		GeneratedAt:        now,
+		Owner:              d.Owner,
+		AcademicYear:       d.ActiveYear(),
+		IsArchiveYear:      dash.IsArchiveYear,
+		Period:             tr.PeriodLabel(period, yc.PeriodMode),
+		PeriodFrozen:       dash.PeriodFrozen,
+		GradingScale:       yc.GradingScale,
+		PeriodMode:         yc.PeriodMode,
+		OverallAvg:         dash.OverallAvg,
+		OverallTier:        dash.OverallTier,
+		TotalGrades:        dash.TotalGrades,
+		ActiveRemarks:      dash.ActiveRemarks,
+		ActiveHW:           dash.ActiveHW,
+		OverdueHW:          dash.OverdueHW,
+		LiveLesson:         dash.LiveLesson,
+		ActiveTimer:        d.ActiveTimer,
+		FocusTodayMin:      dash.Study.TodayMinutes,
+		FocusWeekMin:       dash.Study.WeekMinutes,
+		FocusDailyGoalMin:  d.Settings.FocusDailyGoalMin,
+		FocusWeeklyGoalMin: d.Settings.FocusWeeklyGoalMin,
+		StreakDays:         dash.Study.StreakDays,
+		Attendance:         dash.Attendance,
+		Conflicts:          dash.Conflicts,
+		Overloads:          dash.Overloads,
+		SmartQueue:         dash.SmartQueue,
+		TodayLessons:       dash.TodayLessons,
+		SubjectStats:       stats,
+	}
+	if dash.CreditGPA.Valid {
+		cg := dash.CreditGPA
+		out.CreditGPA = &cg
+	}
+	raw, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
 func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) string {
 	if now.IsZero() {
@@ -722,10 +828,11 @@ func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDra
 		domain.FormatAverage(dash.OverallAvg, scale),
 		dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW,
 	)
-	if dash.HasCreditGPA {
+	if dash.CreditGPA.Valid {
 		fmt.Fprintf(&b, tr.Report.SummaryCreditGPA,
-			domain.FormatAverage(dash.CreditGPA, scale),
-			domain.FormatCredits(dash.TotalCredits),
+			domain.FormatAverage(dash.CreditGPA.Avg, scale),
+			domain.FormatCredits(dash.CreditGPA.TotalCredits),
+			dash.CreditGPA.CoveredSubjects, dash.CreditGPA.TotalSubjects,
 		)
 	}
 

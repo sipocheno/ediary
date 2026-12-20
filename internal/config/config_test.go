@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ediary/internal/domain"
@@ -27,7 +28,10 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 		"focus_goal_weekly_min": 0
 	}`
 
-	cfg := Parse([]byte(raw))
+	cfg, err := ParseStrict([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseStrict failed: %v", err)
+	}
 	if cfg.DefaultDB != "~/school/my_diary.db" {
 		t.Fatalf("unexpected DefaultDB: %q", cfg.DefaultDB)
 	}
@@ -43,7 +47,6 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	if w := cfg.DefaultWeightForCategory(domain.GradeCatTest); w != 2.5 {
 		t.Fatalf("expected test weight 2.5, got %.2f", w)
 	}
-	// Out-of-range exam weight (99.0) must keep default 3.0.
 	if w := cfg.DefaultWeightForCategory(domain.GradeCatExam); w != 3.0 {
 		t.Fatalf("expected exam weight fallback 3.0, got %.2f", w)
 	}
@@ -52,19 +55,33 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	}
 }
 
-func TestLoadFromMissingAndInvalidJSONFallsBackToDefault(t *testing.T) {
+func TestLoadFromWithStatusMissingValidAndInvalidJSON(t *testing.T) {
 	def := Default()
-	missing := LoadFrom(filepath.Join(t.TempDir(), "does_not_exist.json"))
-	if missing.DefaultDB != def.DefaultDB || len(missing.PomodoroPresets) != len(def.PomodoroPresets) {
-		t.Fatalf("missing config did not return defaults: %+v", missing)
+	dir := t.TempDir()
+
+	// 1. Missing file: defaults, no warning, Loaded=false.
+	missing, stMissing := LoadFromWithStatus(filepath.Join(dir, "does_not_exist.json"))
+	if missing.DefaultDB != def.DefaultDB || stMissing.Loaded || stMissing.Warning != "" {
+		t.Fatalf("unexpected status for missing config: %+v", stMissing)
 	}
 
-	badPath := filepath.Join(t.TempDir(), "bad.json")
+	// 2. Valid file: Loaded=true, no warning.
+	validPath := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(validPath, []byte(`{"focus_goal_daily_min": 75}`), 0600); err != nil {
+		t.Fatalf("write valid.json: %v", err)
+	}
+	validCfg, stValid := LoadFromWithStatus(validPath)
+	if !stValid.Loaded || stValid.Warning != "" || validCfg.FocusGoalDailyMin != 75 {
+		t.Fatalf("unexpected status for valid config: cfg=%+v st=%+v", validCfg, stValid)
+	}
+
+	// 3. Invalid JSON: falls back to defaults and surfaces a visible warning.
+	badPath := filepath.Join(dir, "bad.json")
 	if err := os.WriteFile(badPath, []byte("{not valid json"), 0600); err != nil {
 		t.Fatalf("write bad.json: %v", err)
 	}
-	bad := LoadFrom(badPath)
-	if bad.AttendanceWarnThreshold != def.AttendanceWarnThreshold || bad.FocusGoalDailyMin != def.FocusGoalDailyMin {
-		t.Fatalf("invalid config did not return defaults: %+v", bad)
+	badCfg, stBad := LoadFromWithStatus(badPath)
+	if stBad.Loaded || !strings.Contains(stBad.Warning, "invalid config") || badCfg.FocusGoalDailyMin != def.FocusGoalDailyMin {
+		t.Fatalf("expected warning and default fallback for bad config: cfg=%+v st=%+v", badCfg, stBad)
 	}
 }

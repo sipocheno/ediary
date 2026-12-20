@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the v4.2.0 SQLite/JSON schema (user_version = 8).
-	CurrentSchemaVersion = 8
+	// CurrentSchemaVersion identifies the clean v4.3.0 SQLite/JSON schema (user_version = 9).
+	CurrentSchemaVersion = 9
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -423,6 +423,19 @@ func DefaultBellSchedule() []BellSlot {
 	}
 }
 
+// TimerState persists a running or paused Pomodoro timer across application restarts.
+type TimerState struct {
+	Running      bool      `json:"running"`
+	OnBreak      bool      `json:"on_break"`
+	PresetIdx    int       `json:"preset_idx"`
+	RemainingSec int       `json:"remaining_sec"`
+	Deadline     time.Time `json:"deadline,omitzero"`
+	Subject      string    `json:"subject,omitempty"`
+	TargetKind   string    `json:"target_kind,omitempty"`
+	TargetID     int       `json:"target_id,omitempty"`
+	TargetTitle  string    `json:"target_title,omitempty"`
+}
+
 // YearConfig owns the grading scale, period mode, thresholds, and period weights for one academic year
 // so switching scales or years never corrupts historical academic years.
 type YearConfig struct {
@@ -587,7 +600,7 @@ type Settings struct {
 	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
 }
 
-// DefaultSettings returns default v4.2.0 global settings.
+// DefaultSettings returns default v4.3.0 global settings.
 func DefaultSettings(now time.Time) Settings {
 	year := DefaultAcademicYear(now)
 	return Settings{
@@ -889,7 +902,7 @@ type StudySession struct {
 	CompletedAt time.Time `json:"completed_at"`
 }
 
-// StudySessionInput carries parameters for recording a study session.
+// StudySessionInput carries parameters for recording or updating a study session.
 type StudySessionInput struct {
 	Subject     string
 	Minutes     int
@@ -948,7 +961,6 @@ func (s PeriodSnapshot) YearConfig(fallback PeriodModeCarrier) YearConfig {
 // PeriodModeCarrier is an alias for YearConfig used as a fallback when reconstructing snapshot configs.
 type PeriodModeCarrier = YearConfig
 
-// idCounters keeps monotonic in-memory IDs without polluting JSON or SQLite metadata.
 type idCounters struct {
 	grade      int
 	remark     int
@@ -959,11 +971,12 @@ type idCounters struct {
 	session    int
 }
 
-// Diary is the root aggregate holding all user records, per-year configs, bells, snapshots, and settings.
+// Diary is the root aggregate holding all user records, per-year configs, bells, snapshots, timer, and settings.
 type Diary struct {
 	SchemaVersion   int              `json:"schema_version"`
 	Owner           string           `json:"owner"`
 	Settings        Settings         `json:"settings"`
+	ActiveTimer     *TimerState      `json:"active_timer,omitempty"`
 	Years           []YearConfig     `json:"years"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 	Grades          []Grade          `json:"grades"`
@@ -1011,7 +1024,7 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	return d
 }
 
-// NewDemoDiary creates a starter v4.2.0 dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter v4.3.0 dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string, now time.Time) *Diary {
 	now = resolveNow(now)
 	cfg := DefaultSettings(now)
@@ -1069,7 +1082,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.2.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.3.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1154,7 +1167,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.2.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.3.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1209,6 +1222,10 @@ func (d *Diary) Clone() *Diary {
 		return nil
 	}
 	cp := *d
+	if d.ActiveTimer != nil {
+		ts := *d.ActiveTimer
+		cp.ActiveTimer = &ts
+	}
 	cp.Years = slices.Clone(d.Years)
 	cp.Grades = slices.Clone(d.Grades)
 	cp.Remarks = slices.Clone(d.Remarks)
@@ -1333,7 +1350,7 @@ func (d *Diary) nextSessionID() int {
 	return id
 }
 
-// Normalize enforces non-destructive v4.2.0 data invariants: valid configs, unique positive IDs,
+// Normalize enforces non-destructive v4.3.0 data invariants: valid configs, unique positive IDs,
 // and consistent year registration — without clamping existing grade values or periods.
 func (d *Diary) Normalize(now time.Time) {
 	now = resolveNow(now)
@@ -1346,6 +1363,10 @@ func (d *Diary) Normalize(now time.Time) {
 		} else {
 			d.Owner = "Student"
 		}
+	}
+
+	if d.ActiveTimer != nil && !d.ActiveTimer.Running && d.ActiveTimer.RemainingSec <= 0 {
+		d.ActiveTimer = nil
 	}
 
 	activeYear := d.Settings.ActiveYear
@@ -1775,6 +1796,11 @@ func formatClockMinutes(totalMin int) string {
 	return fmt.Sprintf("%02d:%02d", totalMin/60, totalMin%60)
 }
 
+// ParseClockMinutes parses HH:MM into minutes since midnight.
+func ParseClockMinutes(hhmm string) (int, bool) {
+	return parseClockMinutes(hhmm)
+}
+
 // LessonEndTime returns the end time (HH:MM) for a lesson starting at startTime.
 func (d *Diary) LessonEndTime(startTime string) string {
 	startM, ok := parseClockMinutes(startTime)
@@ -1965,6 +1991,118 @@ func (d *Diary) AddAcademicYear(year string, switchActive bool, now time.Time) (
 func (d *Diary) SetActiveYear(year string, now time.Time) bool {
 	_, ok := d.AddAcademicYear(year, true, now)
 	return ok
+}
+
+// RenameAcademicYear renames oldYear to newYear across all year-scoped tables and settings.
+// Returns false if oldYear does not exist, newYear is blank/unchanged, or newYear already exists.
+func (d *Diary) RenameAcademicYear(oldYear, newYear string, now time.Time) (string, bool) {
+	now = resolveNow(now)
+	oldYear = strings.TrimSpace(oldYear)
+	if oldYear == "" || strings.TrimSpace(newYear) == "" {
+		return "", false
+	}
+	cleanNew := NormalizeAcademicYear(newYear, now)
+	if cleanNew == oldYear {
+		return "", false
+	}
+	oldIdx := -1
+	for i, yc := range d.Years {
+		if yc.Year == cleanNew {
+			return "", false
+		}
+		if yc.Year == oldYear {
+			oldIdx = i
+		}
+	}
+	if oldIdx < 0 {
+		return "", false
+	}
+
+	d.Years[oldIdx].Year = cleanNew
+	slices.SortFunc(d.Years, func(a, b YearConfig) int {
+		return cmp.Compare(a.Year, b.Year)
+	})
+	for i := range d.Grades {
+		if d.Grades[i].AcademicYear == oldYear {
+			d.Grades[i].AcademicYear = cleanNew
+		}
+	}
+	for i := range d.Remarks {
+		if d.Remarks[i].AcademicYear == oldYear {
+			d.Remarks[i].AcademicYear = cleanNew
+		}
+	}
+	for i := range d.Attendance {
+		if d.Attendance[i].AcademicYear == oldYear {
+			d.Attendance[i].AcademicYear = cleanNew
+		}
+	}
+	for i := range d.Notes {
+		if d.Notes[i].AcademicYear == oldYear {
+			d.Notes[i].AcademicYear = cleanNew
+		}
+	}
+	slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+		if c := cmp.Compare(a.AcademicYear, b.AcademicYear); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+	for i := range d.PeriodSnapshots {
+		if d.PeriodSnapshots[i].AcademicYear == oldYear {
+			d.PeriodSnapshots[i].AcademicYear = cleanNew
+		}
+	}
+	slices.SortFunc(d.PeriodSnapshots, func(a, b PeriodSnapshot) int {
+		if c := cmp.Compare(a.AcademicYear, b.AcademicYear); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Period, b.Period)
+	})
+	if d.Settings.ActiveYear == oldYear {
+		d.Settings.ActiveYear = cleanNew
+	}
+	if d.Settings.PrimaryYear == oldYear {
+		d.Settings.PrimaryYear = cleanNew
+	}
+	d.UpdatedAt = now
+	return cleanNew, true
+}
+
+// DeleteAcademicYear removes year and all year-scoped records when at least one other year remains.
+func (d *Diary) DeleteAcademicYear(year string, now time.Time) bool {
+	now = resolveNow(now)
+	year = strings.TrimSpace(year)
+	if len(d.Years) <= 1 || year == "" {
+		return false
+	}
+	idx := -1
+	for i, yc := range d.Years {
+		if yc.Year == year {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+
+	d.Years = slices.Delete(d.Years, idx, idx+1)
+	d.Grades = slices.DeleteFunc(d.Grades, func(g Grade) bool { return g.AcademicYear == year })
+	d.Remarks = slices.DeleteFunc(d.Remarks, func(r Remark) bool { return r.AcademicYear == year })
+	d.Attendance = slices.DeleteFunc(d.Attendance, func(a Attendance) bool { return a.AcademicYear == year })
+	d.Notes = slices.DeleteFunc(d.Notes, func(n SubjectNote) bool { return n.AcademicYear == year })
+	d.PeriodSnapshots = slices.DeleteFunc(d.PeriodSnapshots, func(s PeriodSnapshot) bool { return s.AcademicYear == year })
+
+	fallback := d.Years[len(d.Years)-1].Year
+	if d.Settings.ActiveYear == year {
+		d.Settings.ActiveYear = fallback
+	}
+	if d.Settings.PrimaryYear == year {
+		d.Settings.PrimaryYear = fallback
+	}
+	d.UpdatedAt = now
+	return true
 }
 
 // UniqueSubjects returns a sorted list of distinct subjects in the active year (plus operational items when on primary year).
@@ -2291,7 +2429,6 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 		}
 	}
 
-	// Update frozen snapshots for the active year so historical views stay unified under newName.
 	for i := range d.PeriodSnapshots {
 		if d.PeriodSnapshots[i].AcademicYear != year {
 			continue
@@ -2524,6 +2661,26 @@ func (d *Diary) AddStudySession(in StudySessionInput, now time.Time) int {
 	return id
 }
 
+// UpdateStudySessionByID edits subject, duration, and notes of an existing study session.
+func (d *Diary) UpdateStudySessionByID(id int, in StudySessionInput, now time.Time) bool {
+	if in.Minutes < 1 || in.Minutes > 600 {
+		return false
+	}
+	for i := range d.StudySessions {
+		if d.StudySessions[i].ID == id {
+			d.StudySessions[i].Subject = strings.TrimSpace(in.Subject)
+			d.StudySessions[i].Minutes = in.Minutes
+			d.StudySessions[i].Notes = strings.TrimSpace(in.Notes)
+			if !in.CompletedAt.IsZero() {
+				d.StudySessions[i].CompletedAt = in.CompletedAt
+			}
+			d.UpdatedAt = resolveNow(now)
+			return true
+		}
+	}
+	return false
+}
+
 // StudyTargetKey identifies a linked HW or Exam for O(1) focus-minute lookups.
 type StudyTargetKey struct {
 	Kind string
@@ -2677,6 +2834,138 @@ func (d *Diary) DeleteGradeByID(id int, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// Bulk operations for multi-select workflows.
+
+func idSet(ids []int) map[int]struct{} {
+	m := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		m[id] = struct{}{}
+	}
+	return m
+}
+
+func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
+	gSet := idSet(gradeIDs)
+	rSet := idSet(remarkIDs)
+	origG, origR := len(d.Grades), len(d.Remarks)
+	if len(gSet) > 0 {
+		d.Grades = slices.DeleteFunc(d.Grades, func(g Grade) bool {
+			_, ok := gSet[g.ID]
+			return ok
+		})
+	}
+	if len(rSet) > 0 {
+		d.Remarks = slices.DeleteFunc(d.Remarks, func(r Remark) bool {
+			_, ok := rSet[r.ID]
+			return ok
+		})
+	}
+	removed := (origG - len(d.Grades)) + (origR - len(d.Remarks))
+	if removed > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return removed
+}
+
+func (d *Diary) ToggleDraftBulk(gradeIDs []int, now time.Time) int {
+	gSet := idSet(gradeIDs)
+	changed := 0
+	for i := range d.Grades {
+		if _, ok := gSet[d.Grades[i].ID]; ok {
+			d.Grades[i].Draft = !d.Grades[i].Draft
+			changed++
+		}
+	}
+	if changed > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return changed
+}
+
+func (d *Diary) MoveGradesToPeriod(gradeIDs, remarkIDs []int, period int, now time.Time) int {
+	maxP := d.ActiveYearConfig().PeriodCount()
+	if period < 1 || period > maxP {
+		return 0
+	}
+	gSet := idSet(gradeIDs)
+	rSet := idSet(remarkIDs)
+	moved := 0
+	for i := range d.Grades {
+		if _, ok := gSet[d.Grades[i].ID]; ok && d.Grades[i].Period != period {
+			d.Grades[i].Period = period
+			moved++
+		}
+	}
+	for i := range d.Remarks {
+		if _, ok := rSet[d.Remarks[i].ID]; ok && d.Remarks[i].Period != period {
+			d.Remarks[i].Period = period
+			moved++
+		}
+	}
+	if moved > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return moved
+}
+
+func (d *Diary) DeleteHomeworksBulk(hwIDs []int, now time.Time) int {
+	hSet := idSet(hwIDs)
+	orig := len(d.Homeworks)
+	d.Homeworks = slices.DeleteFunc(d.Homeworks, func(h Homework) bool {
+		_, ok := hSet[h.ID]
+		return ok
+	})
+	removed := orig - len(d.Homeworks)
+	if removed > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return removed
+}
+
+func (d *Diary) CompleteHomeworksBulk(hwIDs []int, now time.Time) int {
+	now = resolveNow(now)
+	changed := 0
+	for _, id := range hwIDs {
+		hw, ok := d.GetHomeworkByID(id)
+		if !ok || hw.Done {
+			continue
+		}
+		if toggled, _, _ := d.ToggleHomeworkByID(id, now); toggled {
+			changed++
+		}
+	}
+	return changed
+}
+
+func (d *Diary) DeleteExamsBulk(examIDs []int, now time.Time) int {
+	eSet := idSet(examIDs)
+	orig := len(d.Exams)
+	d.Exams = slices.DeleteFunc(d.Exams, func(ex Exam) bool {
+		_, ok := eSet[ex.ID]
+		return ok
+	})
+	removed := orig - len(d.Exams)
+	if removed > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return removed
+}
+
+func (d *Diary) SetExamsPreparedBulk(examIDs []int, prepared bool, now time.Time) int {
+	eSet := idSet(examIDs)
+	changed := 0
+	for i := range d.Exams {
+		if _, ok := eSet[d.Exams[i].ID]; ok && d.Exams[i].Prepared != prepared {
+			d.Exams[i].Prepared = prepared
+			changed++
+		}
+	}
+	if changed > 0 {
+		d.UpdatedAt = resolveNow(now)
+	}
+	return changed
 }
 
 // AddRemark appends a standalone teacher remark (!) scoped to in.AcademicYear (or active year).
@@ -3123,6 +3412,56 @@ func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// CycleLessonParityByID cycles a lesson's week parity: All -> Odd -> Even -> All.
+func (d *Diary) CycleLessonParityByID(id int, now time.Time) (int, bool) {
+	for i := range d.Schedule {
+		if d.Schedule[i].ID == id {
+			next := (NormalizeWeekParity(d.Schedule[i].WeekParity) + 1) % 3
+			d.Schedule[i].WeekParity = next
+			d.UpdatedAt = resolveNow(now)
+			return next, true
+		}
+	}
+	return WeekAll, false
+}
+
+// CopyDaySchedule clones lessons from fromDay onto toDay, skipping exact duplicates already on toDay.
+func (d *Diary) CopyDaySchedule(fromDay, toDay int, now time.Time) int {
+	if fromDay < 0 || fromDay >= WeekdayCount || toDay < 0 || toDay >= WeekdayCount || fromDay == toDay {
+		return 0
+	}
+	src := d.LessonsForDay(fromDay, WeekAll)
+	if len(src) == 0 {
+		return 0
+	}
+	type lessonKey struct {
+		start   string
+		subject string
+		parity  int
+	}
+	existing := make(map[lessonKey]struct{})
+	for _, l := range d.LessonsForDay(toDay, WeekAll) {
+		existing[lessonKey{start: l.StartTime, subject: strings.ToLower(l.Subject), parity: l.WeekParity}] = struct{}{}
+	}
+	added := 0
+	for _, l := range src {
+		k := lessonKey{start: l.StartTime, subject: strings.ToLower(l.Subject), parity: l.WeekParity}
+		if _, dup := existing[k]; dup {
+			continue
+		}
+		d.AddLesson(LessonInput{
+			Day:        toDay,
+			StartTime:  l.StartTime,
+			Subject:    l.Subject,
+			Room:       l.Room,
+			WeekParity: l.WeekParity,
+		}, now)
+		existing[k] = struct{}{}
+		added++
+	}
+	return added
 }
 
 func (d *Diary) DeleteLessonByID(id int, now time.Time) bool {

@@ -97,11 +97,55 @@ func (m *Model) openAddYearForm() tea.Cmd {
 	return cmd
 }
 
+func (m *Model) openRenameYearForm(oldYear string) tea.Cmd {
+	ti := newTextInput(m.tr.Periods.PhNewYear, 20, m.inputWidth(), m.theme.IsDark)
+	ti.SetValue(oldYear)
+	ti.CursorEnd()
+
+	form := &formOverlay{
+		title: fmt.Sprintf(m.tr.Periods.ModalRenameYear, oldYear),
+		fields: []formField{
+			{id: "year", label: m.tr.Periods.LblNewYear, input: ti},
+		},
+		onCancel: func(m *Model) {
+			m.openYearsOverlay(oldYear)
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			raw := strings.TrimSpace(f.value("year"))
+			if raw == "" {
+				m.setStatus(m.tr.Periods.ErrYearFormat, true)
+				return f.focusByID("year")
+			}
+			snap := m.diary.Clone()
+			renamed, ok := m.diary.RenameAcademicYear(oldYear, raw, now)
+			if !ok {
+				m.setStatus(m.tr.Periods.ErrYearRenameDup, true)
+				return f.focusByID("year")
+			}
+			m.overrideActiveYear = false
+			msg := fmt.Sprintf(m.tr.Periods.StatusYearRenamed, oldYear, renamed)
+			m.history.PushLabeled(snap, msg, now)
+			if m.cache != nil {
+				m.cache.Invalidate()
+			}
+			m.clampCursors()
+			m.saveAndNotify(msg)
+			return m.openYearsOverlay(renamed)
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
 func (m *Model) activateAcademicYear(year string) {
 	if year == "" || year == m.diary.ActiveYear() {
 		return
 	}
 	m.overrideActiveYear = false
+	m.clearSelections()
 	m.commitMutation(func() {
 		m.diary.SetActiveYear(year, m.now())
 		m.periodFilter = 0
@@ -158,6 +202,25 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case "a":
 		return m.openAddYearForm()
+	case "r":
+		if len(summaries) > 0 {
+			return m.openRenameYearForm(summaries[o.cursor].Year)
+		}
+	case "d", "delete":
+		if len(summaries) <= 1 {
+			m.setStatus(m.tr.Periods.ErrYearDeleteLast, true)
+			return nil
+		}
+		target := summaries[o.cursor].Year
+		m.overrideActiveYear = false
+		m.clearSelections()
+		m.commitMutation(func() {
+			m.diary.DeleteAcademicYear(target, m.now())
+			m.periodFilter = 0
+		}, fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target))
+		if o.cursor >= len(m.diary.Years) && o.cursor > 0 {
+			o.cursor--
+		}
 	case "p":
 		m.cyclePeriodMode()
 	}

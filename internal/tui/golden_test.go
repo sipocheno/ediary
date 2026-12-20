@@ -190,7 +190,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			assertMaxWidth(t, "Schedule ("+sz.label+")", schedFrame, sz.width)
 			assertGoldenOrUpdate(t, "schedule_"+sz.label, schedFrame)
 
-			// 4. Focus
+			// 4. Focus (heatmap & recent sessions hit-testing alignment)
 			m.tab = tabFocus
 			focusFrame := stripANSI(m.View().Content)
 			focusLines := strings.Split(focusFrame, "\n")
@@ -202,6 +202,10 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			monRunes := []rune(monLine)
 			if !strings.Contains(monLine, "Mon") || gridX < 0 || gridX >= len(monRunes) || monRunes[gridX] != '■' {
 				t.Fatalf("Focus (%s) gridX=%d gridY=%d mismatch; line=%q", sz.label, gridX, gridY, monLine)
+			}
+			_, sessY := m.focusSessionsOrigin(fixedNow)
+			if sessY < 0 || sessY >= len(focusLines) || !strings.Contains(focusLines[sessY], "▸ ") {
+				t.Fatalf("Focus (%s) focusSessionsOrigin sessY=%d mismatch; line=%q", sz.label, sessY, safeLine(focusLines, sessY))
 			}
 			assertMaxWidth(t, "Focus ("+sz.label+")", focusFrame, sz.width)
 			assertGoldenOrUpdate(t, "focus_"+sz.label, focusFrame)
@@ -298,7 +302,18 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			assertMaxWidth(t, "SubjectCard ("+sz.label+")", cardFrame, sz.width)
 			m = pressKey(m, "esc")
 
-			// 14. Calculator
+			// 14. Global GPA Planner overlay
+			m = pressKey(m, "G")
+			planFrame := stripANSI(m.View().Content)
+			planLines := strings.Split(planFrame, "\n")
+			planRowY := m.activeOverlay.(*gpaPlannerOverlay).firstRowY(m)
+			if planRowY < 0 || planRowY >= len(planLines) || !strings.Contains(planLines[planRowY], "▸ ") {
+				t.Fatalf("GPA Planner (%s) firstRowY=%d mismatch; line=%q", sz.label, planRowY, safeLine(planLines, planRowY))
+			}
+			assertMaxWidth(t, "GPAPlanner ("+sz.label+")", planFrame, sz.width)
+			m = pressKey(m, "esc")
+
+			// 15. Calculator
 			m.tab = tabStats
 			m = pressKey(m, "c")
 			calcFrame := stripANSI(m.View().Content)

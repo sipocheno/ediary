@@ -17,39 +17,8 @@ import (
 	"ediary/internal/domain"
 )
 
-const minSupportedSchemaVersion = 7
-
-type sqliteMigration struct {
-	fromVersion int
-	toVersion   int
-	apply       func(tx *sql.Tx) error
-}
-
-var sqliteMigrations = []sqliteMigration{
-	{
-		fromVersion: 7,
-		toVersion:   8,
-		apply:       migrateV7ToV8,
-	},
-}
-
-func migrateV7ToV8(tx *sql.Tx) error {
-	stmts := []string{
-		`ALTER TABLE academic_years ADD COLUMN period_weights TEXT NOT NULL DEFAULT '';`,
-		`ALTER TABLE subject_notes ADD COLUMN credits REAL NOT NULL DEFAULT 0;`,
-		`PRAGMA user_version = 8;`,
-	}
-	for _, q := range stmts {
-		if _, err := tx.Exec(q); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// SQLiteStore persists diary data in a v4.2.0 SQLite database (PRAGMA user_version = 8)
-// using WAL mode, PRAGMA quick_check integrity checks, controlled schema migrations,
-// and generic incremental per-table Save diffs.
+// SQLiteStore persists diary data in a clean v4.3.0 SQLite database (PRAGMA user_version = 9)
+// using WAL mode, PRAGMA quick_check integrity checks, and generic incremental per-table Save diffs.
 type SQLiteStore struct {
 	db          *sql.DB
 	path        string
@@ -239,57 +208,14 @@ func (s *SQLiteStore) schemaVersion() (int, error) {
 	return ver, nil
 }
 
-func (s *SQLiteStore) runMigrations(curVer int) error {
-	if s.path != ":memory:" {
-		if _, err := s.Backup(); err != nil {
-			return fmt.Errorf("pre-migration backup failed: %w", err)
-		}
-	}
-
-	for curVer < domain.CurrentSchemaVersion {
-		var step *sqliteMigration
-		for i := range sqliteMigrations {
-			if sqliteMigrations[i].fromVersion == curVer {
-				step = &sqliteMigrations[i]
-				break
-			}
-		}
-		if step == nil {
-			return fmt.Errorf("%w: no migration path from v%d to v%d",
-				ErrUnsupportedSchema, curVer, domain.CurrentSchemaVersion)
-		}
-
-		tx, err := s.db.Begin()
-		if err != nil {
-			return classifySQLiteErr(err)
-		}
-		if err := step.apply(tx); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("migrate schema v%d->v%d: %w", step.fromVersion, step.toVersion, classifySQLiteErr(err))
-		}
-		if err := tx.Commit(); err != nil {
-			return classifySQLiteErr(err)
-		}
-		curVer = step.toVersion
-	}
-	return nil
-}
-
 func (s *SQLiteStore) initSchema() error {
 	ver, err := s.schemaVersion()
 	if err != nil {
 		return err
 	}
-	if ver != 0 && (ver < minSupportedSchemaVersion || ver > domain.CurrentSchemaVersion) {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (or migratable v%d+)",
-			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion, minSupportedSchemaVersion)
-	}
-
-	if ver >= minSupportedSchemaVersion && ver < domain.CurrentSchemaVersion {
-		if err := s.runMigrations(ver); err != nil {
-			return err
-		}
-		ver = domain.CurrentSchemaVersion
+	if ver != 0 && ver != domain.CurrentSchemaVersion {
+		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.3.0 backup)",
+			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
 
 	stmts := []string{
@@ -298,10 +224,11 @@ func (s *SQLiteStore) initSchema() error {
 		`PRAGMA synchronous = NORMAL;`,
 		`PRAGMA foreign_keys = ON;`,
 		`CREATE TABLE IF NOT EXISTS config (
-			id            INTEGER PRIMARY KEY CHECK (id = 1),
-			owner         TEXT NOT NULL,
-			settings_json TEXT NOT NULL,
-			updated_at    TEXT NOT NULL
+			id                INTEGER PRIMARY KEY CHECK (id = 1),
+			owner             TEXT NOT NULL,
+			settings_json     TEXT NOT NULL,
+			active_timer_json TEXT NOT NULL DEFAULT '',
+			updated_at        TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS academic_years (
 			year           TEXT PRIMARY KEY,
@@ -454,8 +381,10 @@ func (s *SQLiteStore) Backup() (string, error) {
 
 func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	now := time.Now()
-	var owner, settingsJSON, updatedStr string
-	err := s.db.QueryRow(`SELECT owner, settings_json, updated_at FROM config WHERE id = 1`).Scan(&owner, &settingsJSON, &updatedStr)
+	var owner, settingsJSON, timerJSON, updatedStr string
+	err := s.db.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at FROM config WHERE id = 1`).Scan(
+		&owner, &settingsJSON, &timerJSON, &updatedStr,
+	)
 	if err == sql.ErrNoRows {
 		if s.readOnly {
 			return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, s.path)
@@ -477,6 +406,12 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	}
 	if err := json.Unmarshal([]byte(settingsJSON), &d.Settings); err != nil {
 		return nil, fmt.Errorf("%w: decode settings: %v", ErrDatabaseCorrupted, err)
+	}
+	if strings.TrimSpace(timerJSON) != "" {
+		var ts domain.TimerState
+		if err := json.Unmarshal([]byte(timerJSON), &ts); err == nil {
+			d.ActiveTimer = &ts
+		}
 	}
 	if t, err := parseStoredTime(updatedStr); err == nil {
 		d.UpdatedAt = t
@@ -776,14 +711,23 @@ func saveConfigTx(tx *sql.Tx, d *domain.Diary) error {
 	if err != nil {
 		return err
 	}
+	timerJSON := ""
+	if d.ActiveTimer != nil {
+		rawTimer, err := json.Marshal(d.ActiveTimer)
+		if err != nil {
+			return err
+		}
+		timerJSON = string(rawTimer)
+	}
 	_, err = tx.Exec(`
-		INSERT INTO config(id, owner, settings_json, updated_at)
-		VALUES(1, ?, ?, ?)
+		INSERT INTO config(id, owner, settings_json, active_timer_json, updated_at)
+		VALUES(1, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			owner         = excluded.owner,
-			settings_json = excluded.settings_json,
-			updated_at    = excluded.updated_at
-	`, d.Owner, string(rawSettings), d.UpdatedAt.Format(time.RFC3339Nano))
+			owner             = excluded.owner,
+			settings_json     = excluded.settings_json,
+			active_timer_json = excluded.active_timer_json,
+			updated_at        = excluded.updated_at
+	`, d.Owner, string(rawSettings), timerJSON, d.UpdatedAt.Format(time.RFC3339Nano))
 	return err
 }
 

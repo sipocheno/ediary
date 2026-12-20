@@ -71,7 +71,6 @@ func fuzzyTokenScore(token, text string) (int, bool) {
 		return 0, true
 	}
 
-	// Exact substring fast-path with prefix/word-boundary bonuses.
 	if idx := strings.Index(text, token); idx >= 0 {
 		score := 140 + len([]rune(token))*6
 		if idx == 0 {
@@ -164,7 +163,6 @@ func fuzzyTokenScore(token, text string) (int, bool) {
 	return best, true
 }
 
-// fuzzyMatchItem scores a multi-token query against a palette item, prioritizing title hits over subtitle/category hits.
 func fuzzyMatchItem(tokens []string, it paletteItem) (int, bool) {
 	titleLow := strings.ToLower(it.title)
 	fullLow := strings.ToLower(it.cat + " " + it.title + " " + it.subtitle)
@@ -184,7 +182,7 @@ func fuzzyMatchItem(tokens []string, it paletteItem) (int, bool) {
 }
 
 func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
-	items := make([]paletteItem, 0, 76)
+	items := make([]paletteItem, 0, 80)
 	scale := m.diary.EffectiveYearConfig(m.periodFilter).GradingScale
 
 	for i, name := range m.tr.Nav.Tabs {
@@ -201,8 +199,10 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		id, title, hint string
 	}{
 		{"subject_card", m.tr.Palette.ActSubjectCard, "I"},
+		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "G"},
 		{"years", m.tr.Palette.ActYears, "Y"},
 		{"bells", m.tr.Palette.ActBells, "7 + g"},
+		{"copy_day", m.tr.Palette.ActCopyDay, "7 + C"},
 		{"scale", m.tr.Palette.ActScale, "S"},
 		{"calendar", m.tr.Palette.ActCalendar, "K"},
 		{"attendance", m.tr.Palette.ActAttendance, "A"},
@@ -368,7 +368,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		return nil
 
 	case palKindTab:
-		m.tab = it.tab
+		m.switchTab(it.tab)
 		m.clampCursors()
 		return nil
 
@@ -382,10 +382,15 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 				}
 			}
 			return m.openSubjectCardOverlay(subj)
+		case "gpa_planner":
+			return m.openGPAPlannerOverlay()
 		case "years":
 			return m.openYearsOverlay("")
 		case "bells":
 			return m.openBellsOverlay(0)
+		case "copy_day":
+			m.switchTab(tabSchedule)
+			return m.openCopyDayForm(m.dayCursor)
 		case "scale":
 			m.cycleGradingScale()
 		case "calendar":
@@ -399,7 +404,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		case "snapshots":
 			return m.openSnapshotsOverlay()
 		case "week_cycle":
-			m.tab = tabSchedule
+			m.switchTab(tabSchedule)
 			m.cycleScheduleWeek()
 		case "weight_profile":
 			m.cycleWeightProfile()
@@ -420,7 +425,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		case "scenarios":
 			return m.openCalculatorForSubject(m.currentSelectedSubject(), true)
 		case "matrix":
-			m.tab = tabStats
+			m.switchTab(tabStats)
 			m.statsMatrix = !m.statsMatrix
 			m.clampCursors()
 			if m.statsMatrix {
@@ -455,7 +460,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 	case palKindFilter:
 		switch it.actionID {
 		case "flt_remarks":
-			m.tab = tabGrades
+			m.switchTab(tabGrades)
 			m.filters.onlyRemarks = !m.filters.onlyRemarks
 			if m.filters.onlyRemarks {
 				m.filters.onlyDraftGrades = false
@@ -463,27 +468,27 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Grades.QFilterRemarks, m.filters.onlyRemarks)
 		case "flt_overdue_hw":
-			m.tab = tabHomework
+			m.switchTab(tabHomework)
 			m.filters.onlyOverdueHW = !m.filters.onlyOverdueHW
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterOverdueHW, m.filters.onlyOverdueHW)
 		case "flt_prio_hw":
-			m.tab = tabHomework
+			m.switchTab(tabHomework)
 			m.filters.onlyPriorityHW = !m.filters.onlyPriorityHW
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterPrioHW, m.filters.onlyPriorityHW)
 		case "flt_risk_stats":
-			m.tab = tabStats
+			m.switchTab(tabStats)
 			m.filters.onlyRiskStats = !m.filters.onlyRiskStats
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterRiskStats, m.filters.onlyRiskStats)
 		case "flt_exams_7d":
-			m.tab = tabExams
+			m.switchTab(tabExams)
 			m.filters.onlyExams7d = !m.filters.onlyExams7d
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterExams7d, m.filters.onlyExams7d)
 		case "flt_drafts":
-			m.tab = tabGrades
+			m.switchTab(tabGrades)
 			m.filters.onlyDraftGrades = !m.filters.onlyDraftGrades
 			if m.filters.onlyDraftGrades {
 				m.filters.onlyRemarks = false
@@ -494,14 +499,14 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		return nil
 
 	case palKindSubject:
-		m.tab = tabStats
+		m.switchTab(tabStats)
 		m.statsMatrix = false
 		m.filters.onlyRiskStats = false
 		m.filters.searchQuery = ""
 		return m.openCalculatorForSubject(it.subject, false)
 
 	case palKindHW:
-		m.tab = tabHomework
+		m.switchTab(tabHomework)
 		m.filters.searchQuery = ""
 		m.filters.onlyOverdueHW = false
 		m.filters.onlyPriorityHW = false
@@ -510,7 +515,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		return nil
 
 	case palKindExam:
-		m.tab = tabExams
+		m.switchTab(tabExams)
 		m.filters.searchQuery = ""
 		m.filters.onlyExams7d = false
 		m.hidePastExams = false

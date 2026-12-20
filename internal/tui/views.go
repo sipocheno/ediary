@@ -64,6 +64,19 @@ func visibleWindow(total, cursor, maxRows int) (int, int) {
 	return start, end
 }
 
+func rowSelectPrefix(sel, marked bool) string {
+	switch {
+	case sel && marked:
+		return "▸*"
+	case sel:
+		return "▸ "
+	case marked:
+		return " *"
+	default:
+		return "  "
+	}
+}
+
 func (m Model) draftsStateLabel() string {
 	if m.includeDrafts {
 		return m.tr.Nav.YesWord
@@ -88,6 +101,7 @@ func (m Model) renderDashboard() string {
 	now := m.now()
 	nowLocal := now.In(time.Local)
 	dash := m.cachedDashboard(now)
+	selItem, hasSel := m.selectedDashItem(now)
 	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
@@ -106,12 +120,14 @@ func (m Model) renderDashboard() string {
 	top.WriteString("\n\n")
 	fmt.Fprintf(&top, m.tr.Dash.Avg, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode))
 	top.WriteString(m.theme.TierStyle(dash.OverallTier).Render(domain.FormatAverage(dash.OverallAvg, scale)))
-	if dash.HasCreditGPA {
+	if dash.CreditGPA.Valid {
 		top.WriteString("  •  ")
-		top.WriteString(m.theme.TierStyle(dash.CreditGPATier).Render(fmt.Sprintf(
+		top.WriteString(m.theme.TierStyle(dash.CreditGPA.Tier).Render(fmt.Sprintf(
 			m.tr.Dash.CreditGPAFmt,
-			domain.FormatAverage(dash.CreditGPA, scale),
-			domain.FormatCredits(dash.TotalCredits),
+			domain.FormatAverage(dash.CreditGPA.Avg, scale),
+			domain.FormatCredits(dash.CreditGPA.TotalCredits),
+			dash.CreditGPA.CoveredSubjects,
+			dash.CreditGPA.TotalSubjects,
 		)))
 	}
 	top.WriteString("  •  ")
@@ -239,6 +255,7 @@ func (m Model) renderDashboard() string {
 			curTime := nowLocal.Format("15:04")
 			nextHighlighted := false
 			for i, l := range dash.TodayLessons {
+				isSel := hasSel && selItem.kind == dashItemTodayLesson && selItem.id == l.ID
 				marker := "  "
 				st := m.theme.RowNormal
 				if dash.LiveLesson.State == domain.LiveLessonInClass && dash.LiveLesson.CurrentLesson != nil && dash.LiveLesson.CurrentLesson.ID == l.ID {
@@ -249,6 +266,12 @@ func (m Model) renderDashboard() string {
 					marker = "▸ "
 					st = m.theme.Soon
 					nextHighlighted = true
+				}
+				if isSel {
+					if marker == "  " {
+						marker = "▸ "
+					}
+					st = m.theme.RowSelected
 				}
 				room := l.Room
 				if room == "" {
@@ -324,6 +347,12 @@ func (m Model) renderDashboard() string {
 			limit := min(4, len(dash.SmartQueue))
 			for i := range limit {
 				it := dash.SmartQueue[i]
+				expectedKind := dashItemQueueHW
+				if it.Kind == domain.TargetKindExam {
+					expectedKind = dashItemQueueExam
+				}
+				isSel := hasSel && selItem.kind == expectedKind && selItem.id == it.ID
+
 				tag := m.tr.Dash.QueueTagHW
 				tagStyle := m.theme.TierStyle(2)
 				if it.Kind == domain.TargetKindExam {
@@ -347,7 +376,13 @@ func (m Model) renderDashboard() string {
 					meta += "⏱" + m.tr.FormatDuration(it.FocusMinutes)
 				}
 
-				prefixNum := fmt.Sprintf("  %d. ", i+1)
+				lead := "  "
+				bodyStyle := m.theme.RowNormal
+				if isSel {
+					lead = "▸ "
+					bodyStyle = m.theme.RowSelected
+				}
+				prefixNum := fmt.Sprintf("%s%d. ", lead, i+1)
 				scoreStr := fmt.Sprintf("%-4s", fmt.Sprintf(m.tr.Dash.QueueScoreFmt, it.Score))
 				tagStr := fmt.Sprintf("[%-4s]", truncate(tag, 4))
 				usedW := lipgloss.Width(prefixNum) + lipgloss.Width(scoreStr) + 1 + lipgloss.Width(tagStr) + 1
@@ -363,12 +398,16 @@ func (m Model) renderDashboard() string {
 				subjMax := min(12, max(6, remW-10))
 				bodyText := truncate(fmt.Sprintf("%s: %s", truncate(it.Subject, subjMax), it.Title), remW)
 
-				right.WriteString(prefixNum)
+				if isSel {
+					right.WriteString(m.theme.RowSelected.Render(prefixNum))
+				} else {
+					right.WriteString(prefixNum)
+				}
 				right.WriteString(scoreStyle.Render(scoreStr))
 				right.WriteByte(' ')
 				right.WriteString(tagStyle.Render(tagStr))
 				right.WriteByte(' ')
-				right.WriteString(m.theme.RowNormal.Render(bodyText))
+				right.WriteString(bodyStyle.Render(bodyText))
 				if metaPart != "" {
 					right.WriteString(m.theme.Muted.Render(metaPart))
 				}
@@ -428,13 +467,19 @@ func (m Model) renderDashboard() string {
 	} else {
 		topMarkLbl := domain.FormatGradeValue(spec.QuickMarks[3], scale)
 		for _, st := range dash.RiskSubjects {
+			isSel := hasSel && selItem.kind == dashItemRiskSubject && selItem.subject == st.Subject
 			subjW := min(15, max(8, rightW*32/100))
 			avgPart := fmt.Sprintf("%s («%s»)", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale))
 			usedW := 4 + subjW + 1 + lipgloss.Width(avgPart) + 2
 			remW := max(0, rightW-usedW)
 
-			right.WriteString("  • ")
-			right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
+			if isSel {
+				right.WriteString(m.theme.RowSelected.Render("▸ • "))
+				right.WriteString(m.theme.RowSelected.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
+			} else {
+				right.WriteString("  • ")
+				right.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
+			}
 			right.WriteByte(' ')
 			right.WriteString(m.theme.TierStyle(st.Tier).Render(avgPart))
 			if remW >= 6 {
@@ -557,8 +602,13 @@ func (m Model) renderGrades() string {
 	compact, dateW, pW, subjW, gradeW, commW := m.gradesColWidths()
 	maxLine := m.availableContentWidth()
 
-	note := fmt.Sprintf(m.tr.Nav.SortPrefix, m.tr.Nav.SortLabels[m.sortMode], m.draftsStateLabel())
-	b.WriteString(m.theme.Muted.Render(truncate(note, maxLine)))
+	if len(m.selGrades) > 0 {
+		banner := fmt.Sprintf(m.tr.Bulk.BannerFmt, len(m.selGrades), m.tr.Bulk.HintGrades)
+		b.WriteString(m.theme.FilterBadge.Render(truncate(banner, maxLine)))
+	} else {
+		note := fmt.Sprintf(m.tr.Nav.SortPrefix, m.tr.Nav.SortLabels[m.sortMode], m.draftsStateLabel())
+		b.WriteString(m.theme.Muted.Render(truncate(note, maxLine)))
+	}
 	b.WriteString("\n\n")
 
 	b.WriteString(m.gradesTableHeader())
@@ -573,14 +623,17 @@ func (m Model) renderGrades() string {
 	for i := start; i < end; i++ {
 		e := entries[i]
 		sel := i == m.gradeCursor
-		prefix := "  "
-		if sel {
-			prefix = "▸ "
-		}
+		marked := m.selGrades[gradeSelKey{isRemark: e.IsRemark, id: e.ID()}]
+		prefix := rowSelectPrefix(sel, marked)
 		valLabel, comment, gStyle, textAccent := m.formatGradeEntryStyle(e, sel)
+		prefixAccent := textAccent
+		if marked {
+			st := m.theme.Soon
+			prefixAccent = &st
+		}
 		if compact {
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
-				m.theme.Cell(2, sel, textAccent).Render(prefix),
+				m.theme.Cell(2, sel, prefixAccent).Render(prefix),
 				m.theme.Cell(dateW, sel, textAccent).Render(e.Date().Format("2006-01-02")),
 				m.theme.Cell(subjW, sel, textAccent).Render(truncate(e.Subject(), max(4, subjW-2))),
 				m.theme.Cell(gradeW, sel, &gStyle).Render(truncate(valLabel, max(3, gradeW-1))),
@@ -592,7 +645,7 @@ func (m Model) renderGrades() string {
 		}
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.Cell(2, sel, textAccent).Render(prefix),
+			m.theme.Cell(2, sel, prefixAccent).Render(prefix),
 			m.theme.Cell(dateW, sel, textAccent).Render(e.Date().Format("2006-01-02")),
 			m.theme.Cell(pW, sel, textAccent).Render(m.tr.PeriodShort(e.Period(), pMode)),
 			m.theme.Cell(subjW, sel, textAccent).Render(truncate(e.Subject(), subjW-2)),
@@ -641,11 +694,16 @@ func (m Model) renderHomework() string {
 	statusW, dueW, subjW, taskW := m.homeworkColWidths()
 	maxLine := m.availableContentWidth()
 
-	filterNote := m.tr.Homework.AllNote
-	if m.hideDoneHW {
-		filterNote = m.tr.Homework.HiddenNote
+	if len(m.selHW) > 0 {
+		banner := fmt.Sprintf(m.tr.Bulk.BannerFmt, len(m.selHW), m.tr.Bulk.HintHW)
+		b.WriteString(m.theme.FilterBadge.Render(truncate(banner, maxLine)))
+	} else {
+		filterNote := m.tr.Homework.AllNote
+		if m.hideDoneHW {
+			filterNote = m.tr.Homework.HiddenNote
+		}
+		b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	}
-	b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	b.WriteString("\n\n")
 
 	b.WriteString(m.homeworkTableHeader())
@@ -660,10 +718,8 @@ func (m Model) renderHomework() string {
 	for i := start; i < end; i++ {
 		h := hws[i]
 		sel := i == m.hwCursor
-		prefix := "  "
-		if sel {
-			prefix = "▸ "
-		}
+		marked := m.selHW[h.ID]
+		prefix := rowSelectPrefix(sel, marked)
 
 		var statusStyle *lipgloss.Style
 		statusMark := "[ ]"
@@ -684,6 +740,11 @@ func (m Model) renderHomework() string {
 			st := m.theme.Muted
 			textAccent = &st
 		}
+		prefixAccent := textAccent
+		if marked {
+			st := m.theme.Soon
+			prefixAccent = &st
+		}
 
 		taskDesc := h.Task
 		if doneSub, totalSub := h.SubtaskProgress(); totalSub > 0 {
@@ -697,7 +758,7 @@ func (m Model) renderHomework() string {
 		}
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.Cell(2, sel, textAccent).Render(prefix),
+			m.theme.Cell(2, sel, prefixAccent).Render(prefix),
 			m.theme.Cell(statusW, sel, statusStyle).Render(truncate(statusMark, max(3, statusW-1))),
 			m.theme.Cell(dueW, sel, &dueStyle).Render(truncate(dueText, max(4, dueW-1))),
 			m.theme.Cell(subjW, sel, textAccent).Render(truncate(h.Subject, max(4, subjW-2))),
@@ -752,11 +813,16 @@ func (m Model) renderExams() string {
 	compact, readyW, leftW, dateW, kindW, subjW, descW := m.examsColWidths()
 	maxLine := m.availableContentWidth()
 
-	filterNote := m.tr.Stats.ExamsUpNote
-	if !m.hidePastExams {
-		filterNote = m.tr.Stats.ExamsAllNote
+	if len(m.selExams) > 0 {
+		banner := fmt.Sprintf(m.tr.Bulk.BannerFmt, len(m.selExams), m.tr.Bulk.HintExams)
+		b.WriteString(m.theme.FilterBadge.Render(truncate(banner, maxLine)))
+	} else {
+		filterNote := m.tr.Stats.ExamsUpNote
+		if !m.hidePastExams {
+			filterNote = m.tr.Stats.ExamsAllNote
+		}
+		b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	}
-	b.WriteString(m.theme.Muted.Render(truncate(filterNote, maxLine)))
 	b.WriteString("\n\n")
 
 	b.WriteString(m.examsTableHeader())
@@ -771,10 +837,8 @@ func (m Model) renderExams() string {
 	for i := start; i < end; i++ {
 		ex := exams[i]
 		sel := i == m.examCursor
-		prefix := "  "
-		if sel {
-			prefix = "▸ "
-		}
+		marked := m.selExams[ex.ID]
+		prefix := rowSelectPrefix(sel, marked)
 
 		days, ok := domain.DaysUntilDue(ex.Date, now)
 		isPast := ok && days < 0
@@ -793,6 +857,11 @@ func (m Model) renderExams() string {
 			st := m.theme.Muted
 			textAccent = &st
 		}
+		prefixAccent := textAccent
+		if marked {
+			st := m.theme.Soon
+			prefixAccent = &st
+		}
 
 		desc := ex.Title
 		if !compact && ex.Notes != "" {
@@ -804,7 +873,7 @@ func (m Model) renderExams() string {
 
 		if compact {
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
-				m.theme.Cell(2, sel, textAccent).Render(prefix),
+				m.theme.Cell(2, sel, prefixAccent).Render(prefix),
 				m.theme.Cell(readyW, sel, prepStyle).Render(prepMark),
 				m.theme.Cell(leftW, sel, &cdStyle).Render(truncate(cdText, max(4, leftW-1))),
 				m.theme.Cell(subjW, sel, textAccent).Render(truncate(ex.Subject, max(4, subjW-2))),
@@ -816,7 +885,7 @@ func (m Model) renderExams() string {
 		}
 
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.Cell(2, sel, textAccent).Render(prefix),
+			m.theme.Cell(2, sel, prefixAccent).Render(prefix),
 			m.theme.Cell(readyW, sel, prepStyle).Render(prepMark),
 			m.theme.Cell(leftW, sel, &cdStyle).Render(truncate(cdText, leftW-1)),
 			m.theme.Cell(dateW, sel, textAccent).Render(ex.Date),
@@ -918,8 +987,8 @@ func (m Model) renderStats() string {
 		domain.FormatAverage(summaryAvg, scale),
 		m.draftsStateLabel(),
 	)
-	if creditGPA, _, totalCredits, ok := domain.CreditWeightedGPA(stats, yc); ok {
-		summary += " • " + fmt.Sprintf(m.tr.Dash.CreditGPAFmt, domain.FormatAverage(creditGPA, scale), domain.FormatCredits(totalCredits))
+	if cg := domain.CreditWeightedGPA(stats, yc); cg.Valid {
+		summary += " • " + fmt.Sprintf(m.tr.Dash.CreditGPAFmt, domain.FormatAverage(cg.Avg, scale), domain.FormatCredits(cg.TotalCredits), cg.CoveredSubjects, cg.TotalSubjects)
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, maxLine)))
 	b.WriteString("\n\n")
@@ -1165,6 +1234,9 @@ func (m Model) renderStatsMatrix() string {
 		domain.FormatAverage(annualGPA, scale),
 		m.draftsStateLabel(),
 	)
+	if annCG := domain.AnnualCreditGPA(rows, yc); annCG.Valid {
+		summary += " • " + fmt.Sprintf(m.tr.Dash.CreditGPAFmt, domain.FormatAverage(annCG.Avg, scale), domain.FormatCredits(annCG.TotalCredits), annCG.CoveredSubjects, annCG.TotalSubjects)
+	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, maxLine)))
 	b.WriteString("\n\n")
 
@@ -1368,6 +1440,16 @@ func (m Model) renderSchedule() string {
 		}
 	}
 
+	if gaps := m.diary.ScheduleGapsForDay(m.dayCursor, m.scheduleWeek, domain.DefaultScheduleGapMinMinutes); len(gaps) > 0 {
+		parts := make([]string, 0, len(gaps))
+		for _, g := range gaps {
+			parts = append(parts, fmt.Sprintf(m.tr.Schedule.GapItemFmt, g.StartTime, g.EndTime, m.tr.FormatDuration(g.Minutes)))
+		}
+		b.WriteByte('\n')
+		b.WriteString(m.theme.TierStyle(2).Render(truncate(fmt.Sprintf(m.tr.Schedule.GapsBannerFmt, strings.Join(parts, " • ")), m.availableContentWidth())))
+		b.WriteByte('\n')
+	}
+
 	if conflicts := m.cachedScheduleConflicts(); len(conflicts) > 0 {
 		first := conflicts[0]
 		summary := fmt.Sprintf(m.tr.Calendar.ConflictLineFmt, m.tr.Nav.ShortWeekdays[first.Day], first.StartTime, first.LessonA.Subject, first.LessonB.Subject)
@@ -1397,9 +1479,18 @@ func (m Model) renderSettings() string {
 	if m.diary.Settings.FocusWeeklyGoalMin > 0 {
 		weeklyGoalStr = m.tr.FormatDuration(m.diary.Settings.FocusWeeklyGoalMin)
 	}
-	cfgPath := config.FilePath()
+	cfgPath := m.cfgStatus.Path
+	if cfgPath == "" {
+		cfgPath = config.FilePath()
+	}
 	if cfgPath == "" {
 		cfgPath = "~/.config/ediary/config.json"
+	}
+	cfgState := m.tr.Settings.ConfigDefault
+	if m.cfgStatus.Warning != "" {
+		cfgState = fmt.Sprintf(m.tr.Settings.ConfigWarning, truncate(m.cfgStatus.Warning, 42))
+	} else if m.cfgStatus.Loaded {
+		cfgState = m.tr.Settings.ConfigLoaded
 	}
 
 	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.Settings.TitleFmt, Version)))
@@ -1407,7 +1498,7 @@ func (m Model) renderSettings() string {
 
 	fmt.Fprintf(&b, m.tr.Settings.Owner, m.diary.Owner)
 	fmt.Fprintf(&b, m.tr.Settings.Storage, m.store.Path(), m.store.Kind())
-	fmt.Fprintf(&b, m.tr.Settings.ConfigPath, cfgPath)
+	fmt.Fprintf(&b, m.tr.Settings.ConfigPath, cfgPath, cfgState)
 	fmt.Fprintf(&b, m.tr.Settings.ActiveYear, m.diary.ActiveYear())
 	fmt.Fprintf(&b, m.tr.Settings.PeriodMode, m.tr.PeriodModeLabel(yc.PeriodMode))
 	fmt.Fprintf(&b, m.tr.Settings.PeriodWeights, formatPeriodWeights(yc))

@@ -234,7 +234,7 @@ func (o *remarksOverlay) View(m Model) string {
 	return m.renderOverlayFrame(boxW, header, body.String())
 }
 
-// ── 2. Import Diff Preview Overlay (JSON / Portal CSV + Deduplication) ───────
+// ── 2. Import Diff Preview Overlay (JSON / Portal CSV / iCalendar ICS) ───────
 
 type importPreviewOverlay struct {
 	preview *storage.ImportPreview
@@ -260,6 +260,56 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 	case "enter":
 		p := o.preview
 		if p == nil {
+			m.closeOverlay()
+			return nil
+		}
+
+		if p.Kind == storage.ImportKindICS {
+			now := m.now()
+			if len(p.ICSLessons) == 0 && len(p.ICSBells) == 0 && len(p.ICSExams) == 0 && len(p.ICSHW) == 0 {
+				m.setStatus(m.tr.Import.StatusICSNone, false)
+				m.closeOverlay()
+				return nil
+			}
+			msgText := fmt.Sprintf(m.tr.Import.StatusICSFmt, len(p.ICSLessons), len(p.ICSBells), len(p.ICSExams), len(p.ICSHW))
+			m.commitMutation(func() {
+				for _, l := range p.ICSLessons {
+					m.diary.AddLesson(domain.LessonInput{
+						Day:        l.Day,
+						StartTime:  l.StartTime,
+						Subject:    l.Subject,
+						Room:       l.Room,
+						WeekParity: l.WeekParity,
+					}, now)
+				}
+				for _, bs := range p.ICSBells {
+					m.diary.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
+				}
+				for _, ex := range p.ICSExams {
+					m.diary.AddExam(domain.ExamInput{
+						Subject: ex.Subject,
+						Title:   ex.Title,
+						Kind:    ex.Kind,
+						Date:    ex.Date,
+						Room:    ex.Room,
+						Notes:   ex.Notes,
+					}, now)
+				}
+				for _, h := range p.ICSHW {
+					hwID := m.diary.AddHomework(domain.HomeworkInput{
+						Subject:    h.Subject,
+						Task:       h.Task,
+						DueDate:    h.DueDate,
+						Priority:   h.Priority,
+						Recurrence: h.Recurrence,
+					}, now)
+					for _, st := range h.Subtasks {
+						if subID, ok := m.diary.AddSubtask(hwID, st.Title, now); ok && st.Done {
+							m.diary.ToggleSubtask(hwID, subID, now)
+						}
+					}
+				}
+			}, msgText)
 			m.closeOverlay()
 			return nil
 		}
@@ -310,6 +360,7 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 		m.diary = p.ImportedDiary
 		m.overrideActiveYear = false
 		m.overrideLanguage = false
+		m.clearSelections()
 		m.syncPreferences()
 		m.clampCursors()
 		m.saveAndNotify(m.tr.Import.StatusImported)
@@ -339,25 +390,55 @@ func (o *importPreviewOverlay) View(m Model) string {
 	innerW := max(20, boxW-6)
 
 	kindLabel := m.tr.Import.KindJSON
-	if p.Kind == storage.ImportKindCSV {
+	switch p.Kind {
+	case storage.ImportKindCSV:
 		kindLabel = m.tr.Import.KindCSV
+	case storage.ImportKindICS:
+		kindLabel = m.tr.Import.KindICS
 	}
 	header := m.theme.SectionTitle.Render(truncate(m.tr.Import.ModalPreview, innerW)) + "\n" +
 		m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Import.FileFmt, p.Path, kindLabel), innerW))
 
 	var body strings.Builder
-	if p.Kind == storage.ImportKindCSV {
+	switch p.Kind {
+	case storage.ImportKindICS:
+		body.WriteString("  • ")
+		body.WriteString(m.theme.StatusOK.Render(truncate(fmt.Sprintf(m.tr.Import.ICSLessonsFmt, len(p.ICSLessons), p.ICSLessonDups), max(12, innerW-4))))
+		body.WriteByte('\n')
+		if len(p.ICSBells) > 0 {
+			body.WriteString("  • ")
+			body.WriteString(m.theme.PeriodBadge.Render(fmt.Sprintf(m.tr.Import.ICSBellsFmt, len(p.ICSBells))))
+			body.WriteByte('\n')
+		}
+		if len(p.ICSExams) > 0 {
+			body.WriteString("  • ")
+			body.WriteString(m.theme.Soon.Render(fmt.Sprintf(m.tr.Import.ICSExamsFmt, len(p.ICSExams))))
+			body.WriteByte('\n')
+		}
+		if len(p.ICSHW) > 0 {
+			body.WriteString("  • ")
+			body.WriteString(m.theme.TierStyle(2).Render(fmt.Sprintf(m.tr.Import.ICSHWFmt, len(p.ICSHW))))
+			body.WriteByte('\n')
+		}
+		if p.SkippedRows > 0 {
+			body.WriteString("  • ")
+			body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Import.Skipped, p.SkippedRows)))
+			body.WriteByte('\n')
+		}
+
+	case storage.ImportKindCSV:
 		grades := p.EffectiveGrades()
 		remarks := p.EffectiveRemarks()
 
 		body.WriteString("  • ")
 		body.WriteString(m.theme.PeriodBadge.Render(truncate(fmt.Sprintf(m.tr.Import.Portal, m.tr.PortalProfileLabel(p.PortalProfile)), max(12, innerW-4))))
+		body.WriteByte('\n')
+
 		if p.Encoding != "" {
 			body.WriteString("  • ")
 			body.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Import.EncodingFmt, p.Encoding), max(12, innerW-4))))
 			body.WriteByte('\n')
 		}
-		body.WriteByte('\n')
 
 		body.WriteString("  • ")
 		body.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.Import.Grades, len(grades))))
@@ -386,7 +467,8 @@ func (o *importPreviewOverlay) View(m Model) string {
 			body.WriteString(m.theme.Soon.Render(fmt.Sprintf(m.tr.Import.Skipped, p.SkippedRows)))
 			body.WriteByte('\n')
 		}
-	} else {
+
+	default:
 		body.WriteString("  • ")
 		body.WriteString(m.theme.Soon.Render(truncate(m.formatDiaryDiff(p.Diff), max(12, innerW-4))))
 		body.WriteByte('\n')

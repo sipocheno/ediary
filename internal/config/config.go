@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -24,6 +26,13 @@ type Config struct {
 	CategoryWeights         map[string]float64 `json:"category_weights"`
 	FocusGoalDailyMin       int                `json:"focus_goal_daily_min"`
 	FocusGoalWeeklyMin      int                `json:"focus_goal_weekly_min"`
+}
+
+// LoadStatus describes how Config was loaded for diagnostics in Settings, CLI stderr, and TUI status bar.
+type LoadStatus struct {
+	Path    string
+	Loaded  bool
+	Warning string
 }
 
 // Default returns the built-in safe configuration.
@@ -59,24 +68,56 @@ func FilePath() string {
 
 // Load reads ~/.config/ediary/config.json, falling back to Default() on missing or invalid files.
 func Load() Config {
+	cfg, _ := LoadWithStatus()
+	return cfg
+}
+
+// LoadWithStatus reads ~/.config/ediary/config.json and reports whether it was loaded or produced a warning.
+func LoadWithStatus() (Config, LoadStatus) {
 	p := FilePath()
 	if p == "" {
-		return Default()
+		return Default(), LoadStatus{}
 	}
-	return LoadFrom(p)
+	return LoadFromWithStatus(p)
 }
 
 // LoadFrom reads a JSON config from path, falling back to Default() on any read or parse error.
 func LoadFrom(path string) Config {
+	cfg, _ := LoadFromWithStatus(path)
+	return cfg
+}
+
+// LoadFromWithStatus reads path and returns a populated LoadStatus with a clear warning if the file exists but fails to parse.
+func LoadFromWithStatus(path string) (Config, LoadStatus) {
+	st := LoadStatus{Path: path}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return Default()
+		if errors.Is(err, os.ErrNotExist) {
+			return Default(), st
+		}
+		st.Warning = fmt.Sprintf("config %s: %v (using defaults)", path, err)
+		return Default(), st
 	}
-	return Parse(raw)
+	cfg, err := ParseStrict(raw)
+	if err != nil {
+		st.Warning = fmt.Sprintf("invalid config %s: %v (using defaults)", path, err)
+		return Default(), st
+	}
+	st.Loaded = true
+	return cfg, st
 }
 
 // Parse decodes raw JSON into a validated Config merged on top of Default().
 func Parse(raw []byte) Config {
+	cfg, err := ParseStrict(raw)
+	if err != nil {
+		return Default()
+	}
+	return cfg
+}
+
+// ParseStrict decodes raw JSON into a validated Config, returning an error if the JSON syntax is invalid.
+func ParseStrict(raw []byte) (Config, error) {
 	def := Default()
 	var parsed struct {
 		DefaultDB               *string            `json:"default_db"`
@@ -87,7 +128,7 @@ func Parse(raw []byte) Config {
 		FocusGoalWeeklyMin      *int               `json:"focus_goal_weekly_min"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return def
+		return def, err
 	}
 
 	cfg := def
@@ -142,7 +183,7 @@ func Parse(raw []byte) Config {
 		}
 	}
 
-	return cfg
+	return cfg, nil
 }
 
 // DefaultWeightForCategory returns the configured weight for cat, falling back to domain defaults.

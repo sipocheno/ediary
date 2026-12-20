@@ -182,7 +182,7 @@ jobs:
           ! "$bin" -file "$tmp/missing.db" -backup 2>/dev/null
           test ! -f "$tmp/missing.db"
 
-          # Write commands scoped to an explicit year + v4.2.0 -add-hw & -add-exam
+          # Write commands scoped to an explicit year + -add-hw & -add-exam
           "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Mathematics:5:1.5:@test CI Quiz 12:30"
           "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Physics:!:CI test remark"
           "$bin" -file "$tmp/diary.db" -add-hw "Mathematics:+2d:! @weekly CI recurring task"
@@ -194,12 +194,18 @@ jobs:
           # Invalid period must fail
           ! "$bin" -file "$tmp/diary.db" -year "$year" -period 9 -summary 2>/dev/null
 
-          # Composable flags (-export + -summary) and count-based CSV deduplication
+          # Composable flags, JSON summary, CSV dedup, and ICS round-trip import
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/grades.csv" -summary > "$tmp/summary.txt"
           grep -q "active remarks:" "$tmp/summary.txt"
           grep -q "Attendance:" "$tmp/summary.txt"
+          json_sum="$("$bin" -file "$tmp/diary.db" -year "$year" -summary -format json)"
+          assert_contains "$json_sum" '"overall_avg"'
           import_out="$("$bin" -file "$tmp/diary.db" -year "$year" -import-csv "$tmp/grades.csv" -skip-duplicates)"
           assert_contains "$import_out" "duplicates"
+
+          "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/cal.ics"
+          ics_out="$("$bin" -file "$tmp/ics_copy.db" -import-ics "$tmp/cal.ics")"
+          assert_contains "$ics_out" "ICS"
 
           # HTML SVG report with Active Homework and 5-file ZIP archive
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/report.html"

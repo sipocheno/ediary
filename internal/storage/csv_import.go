@@ -18,6 +18,7 @@ import (
 const (
 	ImportKindJSON = "json"
 	ImportKindCSV  = "csv"
+	ImportKindICS  = "ics"
 
 	EncodingUTF8   = "UTF-8"
 	EncodingCP1251 = "Windows-1251"
@@ -70,6 +71,31 @@ func decodeCSVBytes(raw []byte) ([]byte, string) {
 	return []byte(b.String()), EncodingCP1251
 }
 
+// extractExcelSepDirective checks whether the first non-empty line is Excel's "sep=<char>" directive.
+func extractExcelSepDirective(raw []byte) (cleaned []byte, delim rune, found bool) {
+	trimmed := raw
+	for len(trimmed) > 0 && (trimmed[0] == '\r' || trimmed[0] == '\n') {
+		trimmed = trimmed[1:]
+	}
+	nlIdx := bytes.IndexByte(trimmed, '\n')
+	var firstLine []byte
+	var rest []byte
+	if nlIdx < 0 {
+		firstLine = trimmed
+	} else {
+		firstLine = trimmed[:nlIdx]
+		rest = trimmed[nlIdx+1:]
+	}
+	lineStr := strings.TrimSpace(strings.TrimSuffix(string(firstLine), "\r"))
+	if len(lineStr) >= 5 && strings.EqualFold(lineStr[:4], "sep=") {
+		sepPart := strings.Trim(lineStr[4:], `"`)
+		if r, size := utf8.DecodeRuneInString(sepPart); size == len(sepPart) && (r == ',' || r == ';' || r == '\t' || r == '|') {
+			return rest, r, true
+		}
+	}
+	return raw, 0, false
+}
+
 // CSVImportResult holds all parsed entries plus the auto-detected portal profile and encoding.
 type CSVImportResult struct {
 	PortalProfile string
@@ -79,10 +105,10 @@ type CSVImportResult struct {
 	SkippedRows   int
 }
 
-// ImportPreview summarizes all changes that applying a JSON or CSV import would make.
+// ImportPreview summarizes all changes that applying a JSON, CSV, or ICS import would make.
 type ImportPreview struct {
 	Path              string
-	Kind              string // ImportKindJSON or ImportKindCSV
+	Kind              string // ImportKindJSON, ImportKindCSV, or ImportKindICS
 	PortalProfile     string
 	Encoding          string
 	ImportedDiary     *domain.Diary
@@ -90,6 +116,11 @@ type ImportPreview struct {
 	CSVRemarks        []domain.Remark
 	UniqueGrades      []domain.Grade
 	UniqueRemarks     []domain.Remark
+	ICSLessons        []domain.Lesson
+	ICSBells          []domain.BellSlot
+	ICSExams          []domain.Exam
+	ICSHW             []domain.Homework
+	ICSLessonDups     int
 	DuplicateCount    int
 	SkipDuplicates    bool
 	SkippedRows       int
@@ -203,7 +234,7 @@ func DeduplicateAgainstDiary(d *domain.Diary, year string, incomingGrades []doma
 	return uniqueGrades, uniqueRemarks, duplicateCount
 }
 
-// PreviewImport parses filename (.json or .csv) without mutating current and computes a detailed diff preview.
+// PreviewImport parses filename (.json, .csv, or .ics) without mutating current and computes a detailed diff preview.
 func PreviewImport(current *domain.Diary, filename string, weightForCategory func(string) float64) (*ImportPreview, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
@@ -224,7 +255,61 @@ func PreviewImport(current *domain.Diary, filename string, weightForCategory fun
 		}
 	}
 
-	if strings.EqualFold(filepath.Ext(filename), ".csv") {
+	ext := strings.ToLower(filepath.Ext(filename))
+
+	if ext == ".ics" {
+		rawRes, err := ImportICS(filename)
+		if err != nil {
+			return nil, err
+		}
+		uniq, lessonDups, totalDups := DeduplicateICSAgainstDiary(current, rawRes)
+
+		newSubjSet := make(map[string]struct{})
+		addSubj := func(s string) {
+			if s == "" {
+				return
+			}
+			if _, ok := existingSubj[s]; !ok {
+				newSubjSet[s] = struct{}{}
+			}
+		}
+		for _, l := range uniq.Lessons {
+			addSubj(l.Subject)
+		}
+		for _, ex := range uniq.Exams {
+			addSubj(ex.Subject)
+		}
+		for _, h := range uniq.Homeworks {
+			addSubj(h.Subject)
+		}
+		newSubjects := make([]string, 0, len(newSubjSet))
+		for s := range newSubjSet {
+			newSubjects = append(newSubjects, s)
+		}
+		slices.Sort(newSubjects)
+
+		return &ImportPreview{
+			Path:           filename,
+			Kind:           ImportKindICS,
+			ICSLessons:     uniq.Lessons,
+			ICSBells:       uniq.Bells,
+			ICSExams:       uniq.Exams,
+			ICSHW:          uniq.Homeworks,
+			ICSLessonDups:  lessonDups,
+			DuplicateCount: totalDups,
+			SkipDuplicates: true,
+			SkippedRows:    uniq.SkippedRows,
+			Diff: domain.DiaryDiff{
+				LessonsDelta: len(uniq.Lessons),
+				BellsDelta:   len(uniq.Bells),
+				ExamsDelta:   len(uniq.Exams),
+				HWDelta:      len(uniq.Homeworks),
+			},
+			NewSubjects: newSubjects,
+		}, nil
+	}
+
+	if ext == ".csv" {
 		res, err := ImportGradesCSVDetailed(filename, scale, periodMode, weightForCategory)
 		if err != nil {
 			return nil, err
@@ -314,7 +399,7 @@ type csvColMap struct {
 
 // ImportGradesCSVDetailed parses numeric grades (validated against gradingScale) and remarks (!)
 // from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files,
-// automatically decoding Windows-1251 (CP1251) files when raw bytes are not valid UTF-8.
+// handling Excel "sep=;" directives, 2-digit year dates, and Windows-1251 (CP1251) encoding.
 func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightForCategory func(string) float64) (CSVImportResult, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
@@ -329,8 +414,13 @@ func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightFo
 		return CSVImportResult{}, err
 	}
 	raw, encoding := decodeCSVBytes(rawBytes)
+	raw, explicitDelim, hasSepDir := extractExcelSepDirective(raw)
 
-	delim := detectCSVDelimiter(raw)
+	delim := explicitDelim
+	if !hasSepDir {
+		delim = detectCSVDelimiter(raw)
+	}
+
 	reader := csv.NewReader(bytes.NewReader(raw))
 	reader.Comma = delim
 	reader.FieldsPerRecord = -1
@@ -637,10 +727,14 @@ func parseFlexibleDate(s string) (time.Time, bool) {
 		"02.01.2006 15:04:05",
 		"2.1.2006",
 		"2.1.2006 15:04",
+		"02.01.06",
+		"2.1.06",
 		"2006/01/02",
 		"2006/01/02 15:04",
 		"02/01/2006",
 		"02/01/2006 15:04",
+		"02/01/06",
+		"2/1/06",
 		time.RFC3339,
 	}
 	for _, layout := range layouts {

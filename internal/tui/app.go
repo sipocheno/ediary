@@ -17,7 +17,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "4.2.0"
+const Version = "4.3.0"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -82,6 +82,28 @@ type scheduleSegment struct {
 	dayIdx int
 }
 
+type gradeSelKey struct {
+	isRemark bool
+	id       int
+}
+
+type dashItemKind int
+
+const (
+	dashItemQueueHW dashItemKind = iota
+	dashItemQueueExam
+	dashItemRiskSubject
+	dashItemTodayLesson
+)
+
+// dashItem identifies one navigable interactive item on the Dashboard tab.
+type dashItem struct {
+	kind    dashItemKind
+	id      int
+	subject string
+	title   string
+}
+
 // filterState groups search and quick hot filters into a dedicated value struct.
 type filterState struct {
 	searchQuery     string
@@ -133,6 +155,10 @@ func WithThemeRegistry(reg *ThemeRegistry) ModelOption {
 
 func WithAppConfig(cfg config.Config) ModelOption {
 	return func(m *Model) { m.appCfg = cfg }
+}
+
+func WithConfigStatus(st config.LoadStatus) ModelOption {
+	return func(m *Model) { m.cfgStatus = st }
 }
 
 func WithNowFunc(fn func() time.Time) ModelOption {
@@ -206,6 +232,7 @@ type Model struct {
 	store        storage.Store
 	cache        *viewCache
 	appCfg       config.Config
+	cfgStatus    config.LoadStatus
 	themeReg     *ThemeRegistry
 	theme        Theme
 	tr           i18n.Catalog
@@ -233,12 +260,17 @@ type Model struct {
 	chartOverall    bool
 	chartCumulative bool
 
+	dashCursor   int
 	gradeCursor  int
 	hwCursor     int
 	examCursor   int
 	statCursor   int
 	dayCursor    int
 	lessonCursor int
+
+	selGrades map[gradeSelKey]bool
+	selHW     map[int]bool
+	selExams  map[int]bool
 
 	focus focusState
 
@@ -268,6 +300,9 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		scheduleWeek:    domain.WeekAll,
 		hidePastExams:   true,
 		chartCumulative: true,
+		selGrades:       make(map[gradeSelKey]bool),
+		selHW:           make(map[int]bool),
+		selExams:        make(map[int]bool),
 		width:           112,
 		height:          40,
 	}
@@ -278,8 +313,15 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 	}
 	m.focus = newFocusState(m.appCfg.PomodoroPresets)
 	if m.statusMsg == "" {
-		m.statusMsg = fmt.Sprintf(m.tr.Status.Loaded, Version, store.Path(), store.Kind())
+		if m.cfgStatus.Warning != "" {
+			m.statusMsg = m.cfgStatus.Warning
+			m.isError = true
+		} else {
+			m.statusMsg = fmt.Sprintf(m.tr.Status.Loaded, Version, store.Path(), store.Kind())
+		}
 	}
+	m.restorePersistedTimer()
+
 	todayDay := int(m.now().In(time.Local).Weekday()) - 1
 	if todayDay < 0 || todayDay >= domain.WeekdayCount {
 		todayDay = 0
@@ -316,9 +358,14 @@ func (m *Model) closeOverlay() {
 	m.activeOverlay = nil
 }
 
-// Init queries the terminal background color and starts the lightweight 30-second clock ticker.
+// Init queries the terminal background color, starts the 30-second clock ticker,
+// and resumes Pomodoro ticking if a running timer was restored from disk.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(tea.RequestBackgroundColor, scheduleClockTick())
+	cmds := []tea.Cmd{tea.RequestBackgroundColor, scheduleClockTick()}
+	if m.focus.running {
+		cmds = append(cmds, scheduleFocusTick(m.focus.tickID))
+	}
+	return tea.Batch(cmds...)
 }
 
 // Cached domain aggregation accessors.
@@ -387,6 +434,53 @@ func (m Model) cachedYearSummaries() []domain.YearSummary {
 	return m.cache.YearSummaries(m.diary, m.includeDrafts)
 }
 
+// dashboardInteractiveItems returns the ordered list of keyboard-navigable items on tabDashboard:
+// Smart Queue (up to 4), Subjects to watch (RiskSubjects), and Today's Lessons.
+func (m Model) dashboardInteractiveItems(now time.Time) []dashItem {
+	dash := m.cachedDashboard(now)
+	items := make([]dashItem, 0, 12)
+	if !dash.IsArchiveYear {
+		limit := min(4, len(dash.SmartQueue))
+		for i := range limit {
+			it := dash.SmartQueue[i]
+			kind := dashItemQueueHW
+			if it.Kind == domain.TargetKindExam {
+				kind = dashItemQueueExam
+			}
+			items = append(items, dashItem{
+				kind:    kind,
+				id:      it.ID,
+				subject: it.Subject,
+				title:   it.Title,
+			})
+		}
+	}
+	for _, st := range dash.RiskSubjects {
+		items = append(items, dashItem{
+			kind:    dashItemRiskSubject,
+			subject: st.Subject,
+		})
+	}
+	if !dash.IsArchiveYear {
+		for _, l := range dash.TodayLessons {
+			items = append(items, dashItem{
+				kind:    dashItemTodayLesson,
+				id:      l.ID,
+				subject: l.Subject,
+			})
+		}
+	}
+	return items
+}
+
+func (m Model) selectedDashItem(now time.Time) (dashItem, bool) {
+	items := m.dashboardInteractiveItems(now)
+	if len(items) == 0 || m.dashCursor < 0 || m.dashCursor >= len(items) {
+		return dashItem{}, false
+	}
+	return items[m.dashCursor], true
+}
+
 func (m Model) isCompact() bool {
 	return m.width < compactWidth
 }
@@ -433,6 +527,61 @@ func (m Model) tableFirstRowRowY() int {
 
 func (m Model) chromeExtraLines() int {
 	return max(0, m.contentStartY()-5)
+}
+
+// Multi-select helpers.
+
+func (m *Model) clearSelections() {
+	clear(m.selGrades)
+	clear(m.selHW)
+	clear(m.selExams)
+}
+
+func (m Model) selectionCountForTab(tab activeTab) int {
+	switch tab {
+	case tabGrades:
+		return len(m.selGrades)
+	case tabHomework:
+		return len(m.selHW)
+	case tabExams:
+		return len(m.selExams)
+	default:
+		return 0
+	}
+}
+
+func (m Model) selectedGradeIDs() (gradeIDs, remarkIDs []int) {
+	for k := range m.selGrades {
+		if k.isRemark {
+			remarkIDs = append(remarkIDs, k.id)
+		} else {
+			gradeIDs = append(gradeIDs, k.id)
+		}
+	}
+	return gradeIDs, remarkIDs
+}
+
+func (m Model) selectedHWIDs() []int {
+	ids := make([]int, 0, len(m.selHW))
+	for id := range m.selHW {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (m Model) selectedExamIDs() []int {
+	ids := make([]int, 0, len(m.selExams))
+	for id := range m.selExams {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (m *Model) switchTab(t activeTab) {
+	if m.tab != t {
+		m.clearSelections()
+		m.tab = t
+	}
 }
 
 func (m *Model) cycleWeightProfile() {
@@ -769,6 +918,13 @@ func (m Model) statsItemCount() int {
 
 func (m *Model) clampCursors() {
 	now := m.now()
+
+	if n := len(m.dashboardInteractiveItems(now)); n == 0 {
+		m.dashCursor = 0
+	} else {
+		m.dashCursor = max(0, min(n-1, m.dashCursor))
+	}
+
 	if n := len(m.visibleGrades()); n == 0 {
 		m.gradeCursor = 0
 	} else {
@@ -845,6 +1001,16 @@ func (m *Model) selectLessonByID(id int) {
 	for i, l := range m.visibleLessons() {
 		if l.ID == id {
 			m.lessonCursor = i
+			return
+		}
+	}
+	m.clampCursors()
+}
+
+func (m *Model) selectSessionByID(id int) {
+	for i, s := range m.diary.RecentStudySessions(m.filters.searchQuery) {
+		if s.ID == id {
+			m.focus.sessionCursor = i
 			return
 		}
 	}
@@ -1235,6 +1401,10 @@ func (m Model) renderedScheduleBarRows() [][]scheduleSegment {
 func (m Model) currentSelectedSubject() string {
 	now := m.now()
 	switch m.tab {
+	case tabDashboard:
+		if item, ok := m.selectedDashItem(now); ok {
+			return item.subject
+		}
 	case tabStats:
 		if m.statsMatrix {
 			rows := m.visibleAnnualMatrix()
@@ -1320,6 +1490,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
+			m.persistFocusTimer()
 			return m, tea.Quit
 		}
 		if m.activeOverlay != nil {
@@ -1354,6 +1525,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				case headerPeriod:
 					yc := m.diary.ActiveYearConfig()
 					m.periodFilter = (m.periodFilter + 1) % (yc.PeriodCount() + 1)
+					m.clearSelections()
 					m.clampCursors()
 					m.setStatus(fmt.Sprintf(m.tr.Status.PeriodSet, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)), false)
 					return m, nil
@@ -1364,7 +1536,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					m.toggleLanguage()
 					return m, nil
 				case headerLiveLesson:
-					m.tab = tabSchedule
+					m.switchTab(tabSchedule)
 					todayDay := int(now.In(time.Local).Weekday()) - 1
 					if todayDay >= 0 && todayDay < domain.WeekdayCount {
 						m.dayCursor = todayDay
@@ -1387,7 +1559,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					m.setStatus(m.tr.Stats.StatusAllFiltersClr, false)
 					return m, nil
 				case headerFocus:
-					m.tab = tabFocus
+					m.switchTab(tabFocus)
 					return m, nil
 				case headerFilter:
 					m.filters.searchQuery = ""
@@ -1409,16 +1581,19 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		for _, seg := range row {
 			w := lipgloss.Width(seg.text)
 			if msg.X >= x && msg.X < x+w {
-				m.tab = seg.tab
+				m.switchTab(seg.tab)
 				return m, nil
 			}
 			x += w
 		}
 	}
 
-	// Click on Focus heatmap.
+	// Click on Focus heatmap or Recent focus sessions list.
 	if m.tab == tabFocus && msg.Button == tea.MouseLeft {
 		if m.handleFocusHeatmapClick(msg.X, msg.Y, now) {
+			return m, nil
+		}
+		if m.handleFocusSessionClick(msg.X, msg.Y, now) {
 			return m, nil
 		}
 	}
@@ -1531,6 +1706,11 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 func (m *Model) moveCursor(delta int) {
 	now := m.now()
 	switch m.tab {
+	case tabDashboard:
+		n := len(m.dashboardInteractiveItems(now))
+		if n > 0 {
+			m.dashCursor = max(0, min(n-1, m.dashCursor+delta))
+		}
 	case tabGrades:
 		n := len(m.visibleGrades())
 		if n > 0 {
@@ -1570,6 +1750,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "q":
+		m.persistFocusTimer()
 		return m, tea.Quit
 
 	case "?":
@@ -1578,6 +1759,10 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case ":", "ctrl+p":
 		cmd := m.openPaletteOverlay()
+		return m, cmd
+
+	case "G":
+		cmd := m.openGPAPlannerOverlay()
 		return m, cmd
 
 	case "I":
@@ -1623,6 +1808,11 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.cycleWeightProfile()
 
 	case "esc":
+		if m.selectionCountForTab(m.tab) > 0 {
+			m.clearSelections()
+			m.setStatus(m.tr.Bulk.StatusCleared, false)
+			return m, nil
+		}
 		if m.filters.hasAny() {
 			hadQuick := m.filters.hasQuick()
 			m.clearAllFilters()
@@ -1634,25 +1824,25 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "tab":
-		m.tab = (m.tab + 1) % tabCount
+		m.switchTab((m.tab + 1) % tabCount)
 	case "shift+tab":
-		m.tab = (m.tab + tabCount - 1) % tabCount
+		m.switchTab((m.tab + tabCount - 1) % tabCount)
 	case "1":
-		m.tab = tabDashboard
+		m.switchTab(tabDashboard)
 	case "2":
-		m.tab = tabGrades
+		m.switchTab(tabGrades)
 	case "3":
-		m.tab = tabHomework
+		m.switchTab(tabHomework)
 	case "4":
-		m.tab = tabExams
+		m.switchTab(tabExams)
 	case "5":
-		m.tab = tabStats
+		m.switchTab(tabStats)
 	case "6":
-		m.tab = tabFocus
+		m.switchTab(tabFocus)
 	case "7":
-		m.tab = tabSchedule
+		m.switchTab(tabSchedule)
 	case "8":
-		m.tab = tabSettings
+		m.switchTab(tabSettings)
 
 	case "left", "h":
 		switch m.tab {
@@ -1662,7 +1852,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tabFocus:
 			m.cycleFocusSubject(-1)
 		default:
-			m.tab = (m.tab + tabCount - 1) % tabCount
+			m.switchTab((m.tab + tabCount - 1) % tabCount)
 		}
 
 	case "right", "l":
@@ -1673,12 +1863,18 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tabFocus:
 			m.cycleFocusSubject(1)
 		default:
-			m.tab = (m.tab + 1) % tabCount
+			m.switchTab((m.tab + 1) % tabCount)
 		}
 
 	case "w":
 		if m.tab == tabSchedule {
 			m.cycleScheduleWeek()
+		}
+
+	case "C":
+		if m.tab == tabSchedule {
+			cmd := m.openCopyDayForm(m.dayCursor)
+			return m, cmd
 		}
 
 	case "0":
@@ -1697,6 +1893,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		yc := m.diary.ActiveYearConfig()
 		maxP := yc.PeriodCount()
 		m.periodFilter = (m.periodFilter + maxP) % (maxP + 1)
+		m.clearSelections()
 		m.clampCursors()
 		m.setStatus(fmt.Sprintf(m.tr.Status.PeriodSet, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)), false)
 
@@ -1704,6 +1901,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		yc := m.diary.ActiveYearConfig()
 		maxP := yc.PeriodCount()
 		m.periodFilter = (m.periodFilter + 1) % (maxP + 1)
+		m.clearSelections()
 		m.clampCursors()
 		m.setStatus(fmt.Sprintf(m.tr.Status.PeriodSet, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)), false)
 
@@ -1758,6 +1956,14 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
 				return m, nil
 			}
+			if item, ok := m.selectedDashItem(now); ok && (item.kind == dashItemQueueHW || item.kind == dashItemQueueExam) {
+				tKind := domain.TargetKindHW
+				if item.kind == dashItemQueueExam {
+					tKind = domain.TargetKindExam
+				}
+				m.focusOnTarget(tKind, item.id, item.subject, item.title)
+				return m, nil
+			}
 			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
@@ -1785,12 +1991,33 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "D":
 		if m.tab == tabGrades {
+			if len(m.selGrades) > 0 {
+				gradeIDs, _ := m.selectedGradeIDs()
+				if len(gradeIDs) > 0 {
+					var changed int
+					m.commitMutation(func() {
+						changed = m.diary.ToggleDraftBulk(gradeIDs, now)
+					}, fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, len(gradeIDs)))
+					if changed > 0 {
+						m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, changed), false)
+					}
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && !entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Grade.ID
 				m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id, now) }, m.tr.Grades.StatusDraftToggled)
 				m.selectEntryByID(false, id)
 			}
+		}
+
+	case ">":
+		if m.tab == tabGrades && len(m.selGrades) > 0 {
+			gradeIDs, remarkIDs := m.selectedGradeIDs()
+			cmd := m.openBulkMovePeriodForm(gradeIDs, remarkIDs)
+			return m, cmd
 		}
 
 	case "s":
@@ -1809,7 +2036,8 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "v":
-		if m.tab == tabStats {
+		switch m.tab {
+		case tabStats:
 			m.statsMatrix = !m.statsMatrix
 			m.clampCursors()
 			if m.statsMatrix {
@@ -1817,11 +2045,86 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.setStatus(m.tr.Stats.StatusTargets, false)
 			}
+		case tabGrades:
+			entries := m.visibleGrades()
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
+				e := entries[m.gradeCursor]
+				k := gradeSelKey{isRemark: e.IsRemark, id: e.ID()}
+				if m.selGrades[k] {
+					delete(m.selGrades, k)
+				} else {
+					m.selGrades[k] = true
+				}
+				m.moveCursor(1)
+			}
+		case tabHomework:
+			hws := m.visibleHomeworks(now)
+			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
+				id := hws[m.hwCursor].ID
+				if m.selHW[id] {
+					delete(m.selHW, id)
+				} else {
+					m.selHW[id] = true
+				}
+				m.moveCursor(1)
+			}
+		case tabExams:
+			exams := m.visibleExams(now)
+			if m.examCursor >= 0 && m.examCursor < len(exams) {
+				id := exams[m.examCursor].ID
+				if m.selExams[id] {
+					delete(m.selExams, id)
+				} else {
+					m.selExams[id] = true
+				}
+				m.moveCursor(1)
+			}
+		}
+
+	case "V":
+		switch m.tab {
+		case tabGrades:
+			entries := m.visibleGrades()
+			if len(m.selGrades) == len(entries) && len(entries) > 0 {
+				clear(m.selGrades)
+				m.setStatus(m.tr.Bulk.StatusCleared, false)
+			} else if len(entries) > 0 {
+				clear(m.selGrades)
+				for _, e := range entries {
+					m.selGrades[gradeSelKey{isRemark: e.IsRemark, id: e.ID()}] = true
+				}
+				m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusSelectedAll, len(entries)), false)
+			}
+		case tabHomework:
+			hws := m.visibleHomeworks(now)
+			if len(m.selHW) == len(hws) && len(hws) > 0 {
+				clear(m.selHW)
+				m.setStatus(m.tr.Bulk.StatusCleared, false)
+			} else if len(hws) > 0 {
+				clear(m.selHW)
+				for _, h := range hws {
+					m.selHW[h.ID] = true
+				}
+				m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusSelectedAll, len(hws)), false)
+			}
+		case tabExams:
+			exams := m.visibleExams(now)
+			if len(m.selExams) == len(exams) && len(exams) > 0 {
+				clear(m.selExams)
+				m.setStatus(m.tr.Bulk.StatusCleared, false)
+			} else if len(exams) > 0 {
+				clear(m.selExams)
+				for _, ex := range exams {
+					m.selExams[ex.ID] = true
+				}
+				m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusSelectedAll, len(exams)), false)
+			}
 		}
 
 	case "x":
 		if m.tab == tabFocus {
 			m.focus.resetPhase()
+			m.persistFocusTimer()
 			m.setStatus(m.tr.Focus.StatusReset, false)
 		}
 
@@ -1853,6 +2156,20 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "f":
 		switch m.tab {
+		case tabGrades:
+			entries := m.visibleGrades()
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
+				subj := entries[m.gradeCursor].Subject()
+				if strings.EqualFold(m.filters.searchQuery, subj) {
+					m.filters.searchQuery = ""
+					m.clampCursors()
+					m.setStatus(m.tr.Status.FilterCleared, false)
+				} else {
+					m.filters.searchQuery = subj
+					m.clampCursors()
+					m.setStatus(fmt.Sprintf(m.tr.Grades.StatusSubjFilterOn, subj), false)
+				}
+			}
 		case tabHomework:
 			m.hideDoneHW = !m.hideDoneHW
 			m.clampCursors()
@@ -1885,6 +2202,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				if m.cache != nil {
 					m.cache.Invalidate()
 				}
+				m.clearSelections()
 				m.clampCursors()
 				m.saveAndNotify(msg)
 			}
@@ -1924,6 +2242,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "u":
 		if prev, ok := m.history.Undo(m.diary, now); ok {
 			m.diary = prev
+			m.clearSelections()
 			m.syncPreferences()
 			m.clampCursors()
 			m.saveAndNotify(m.tr.Status.UndoOK)
@@ -1934,6 +2253,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+r":
 		if next, ok := m.history.Redo(m.diary, now); ok {
 			m.diary = next
+			m.clearSelections()
 			m.syncPreferences()
 			m.clampCursors()
 			m.saveAndNotify(m.tr.Status.RedoOK)
@@ -1965,7 +2285,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			cmd := m.openSettingsForm()
 			return m, cmd
 		default:
-			m.tab = tabGrades
+			m.switchTab(tabGrades)
 			cmd := m.openGradeForm(nil)
 			return m, cmd
 		}
@@ -1999,6 +2319,13 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				cmd := m.openExamForm(&ex)
 				return m, cmd
 			}
+		case tabFocus:
+			sessions := m.diary.RecentStudySessions(m.filters.searchQuery)
+			if m.focus.sessionCursor >= 0 && m.focus.sessionCursor < len(sessions) {
+				s := sessions[m.focus.sessionCursor]
+				cmd := m.openEditStudyForm(&s)
+				return m, cmd
+			}
 		case tabSchedule:
 			lessons := m.visibleLessons()
 			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
@@ -2022,10 +2349,29 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabFocus:
 			m.cycleFocusPreset()
+		case tabSchedule:
+			lessons := m.visibleLessons()
+			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+				id := lessons[m.lessonCursor].ID
+				nextP := (domain.NormalizeWeekParity(lessons[m.lessonCursor].WeekParity) + 1) % 3
+				m.commitMutation(func() {
+					_, _ = m.diary.CycleLessonParityByID(id, now)
+				}, fmt.Sprintf(m.tr.Schedule.StatusParityCycled, m.tr.Schedule.WeekParityLabels[nextP]))
+				m.selectLessonByID(id)
+			}
 		}
 
 	case "space", " ":
 		switch m.tab {
+		case tabDashboard:
+			if item, ok := m.selectedDashItem(now); ok {
+				switch item.kind {
+				case dashItemQueueHW:
+					m.toggleHomeworkComplete(item.id)
+				case dashItemQueueExam:
+					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(item.id, now) }, m.tr.Status.ExamToggled)
+				}
+			}
 		case tabGrades:
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && entries[m.gradeCursor].IsRemark {
@@ -2034,11 +2380,35 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.selectEntryByID(true, id)
 			}
 		case tabHomework:
+			if len(m.selHW) > 0 {
+				ids := m.selectedHWIDs()
+				var done int
+				m.commitMutation(func() {
+					done = m.diary.CompleteHomeworksBulk(ids, now)
+				}, fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, len(ids)))
+				if done > 0 {
+					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, done), false)
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			hws := m.visibleHomeworks(now)
 			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				m.toggleHomeworkComplete(hws[m.hwCursor].ID)
 			}
 		case tabExams:
+			if len(m.selExams) > 0 {
+				ids := m.selectedExamIDs()
+				var changed int
+				m.commitMutation(func() {
+					changed = m.diary.SetExamsPreparedBulk(ids, true, now)
+				}, fmt.Sprintf(m.tr.Bulk.StatusExamsReady, len(ids)))
+				if changed > 0 {
+					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusExamsReady, changed), false)
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			exams := m.visibleExams(now)
 			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
@@ -2052,6 +2422,30 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		switch m.tab {
+		case tabDashboard:
+			if item, ok := m.selectedDashItem(now); ok {
+				switch item.kind {
+				case dashItemQueueHW:
+					m.switchTab(tabHomework)
+					m.hideDoneHW = false
+					m.selectHWByID(item.id)
+				case dashItemQueueExam:
+					m.switchTab(tabExams)
+					m.hidePastExams = false
+					m.selectExamByID(item.id)
+				case dashItemRiskSubject:
+					cmd := m.openSubjectCardOverlay(item.subject)
+					return m, cmd
+				case dashItemTodayLesson:
+					todayDay := int(now.In(time.Local).Weekday()) - 1
+					if todayDay >= 0 && todayDay < domain.WeekdayCount {
+						m.switchTab(tabSchedule)
+						m.dayCursor = todayDay
+						m.scheduleWeek = domain.CurrentWeekParity(now)
+						m.selectLessonByID(item.id)
+					}
+				}
+			}
 		case tabGrades:
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
@@ -2099,6 +2493,19 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "d", "delete":
 		switch m.tab {
 		case tabGrades:
+			if len(m.selGrades) > 0 {
+				gradeIDs, remarkIDs := m.selectedGradeIDs()
+				total := len(gradeIDs) + len(remarkIDs)
+				var removed int
+				m.commitMutation(func() {
+					removed = m.diary.DeleteGradesBulk(gradeIDs, remarkIDs, now)
+				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, total))
+				if removed > 0 {
+					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
 				e := entries[m.gradeCursor]
@@ -2111,12 +2518,36 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case tabHomework:
+			if len(m.selHW) > 0 {
+				ids := m.selectedHWIDs()
+				var removed int
+				m.commitMutation(func() {
+					removed = m.diary.DeleteHomeworksBulk(ids, now)
+				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, len(ids)))
+				if removed > 0 {
+					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			hws := m.visibleHomeworks(now)
 			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				id := hws[m.hwCursor].ID
 				m.commitMutation(func() { m.diary.DeleteHomeworkByID(id, now) }, m.tr.Homework.StatusDeleted)
 			}
 		case tabExams:
+			if len(m.selExams) > 0 {
+				ids := m.selectedExamIDs()
+				var removed int
+				m.commitMutation(func() {
+					removed = m.diary.DeleteExamsBulk(ids, now)
+				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, len(ids)))
+				if removed > 0 {
+					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				}
+				m.clearSelections()
+				return m, nil
+			}
 			exams := m.visibleExams(now)
 			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID

@@ -30,6 +30,20 @@ func (o *subjectCardOverlay) maxRows(m Model) int {
 	return max(6, m.height-m.contentStartY()-12)
 }
 
+func (o *subjectCardOverlay) subjectPosition(m Model) (idx, total int, subjects []string) {
+	subjects = m.diary.UniqueSubjects()
+	total = len(subjects)
+	for i, s := range subjects {
+		if s == o.subject {
+			return i, total, subjects
+		}
+	}
+	if total == 0 {
+		return 0, 1, []string{o.subject}
+	}
+	return 0, total, subjects
+}
+
 func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (header string, lines []string, plainSummary string) {
 	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale
@@ -46,9 +60,9 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 	}
 
 	note, hasNote := m.diary.GetSubjectNote(o.subject)
+	posIdx, posTotal, _ := o.subjectPosition(m)
 
-	// Header block
-	title := fmt.Sprintf(m.tr.SubjectCard.ModalFmt, strings.ToUpper(o.subject))
+	title := fmt.Sprintf(m.tr.SubjectCard.ModalFmt, strings.ToUpper(o.subject), posIdx+1, max(1, posTotal))
 	headerParts := []string{m.theme.SectionTitle.Render(truncate(title, max(16, innerW-22)))}
 	if hasNote && note.Credits > 0 {
 		headerParts = append(headerParts, "  ", m.theme.SimBadge.Render(fmt.Sprintf(m.tr.SubjectCard.CreditsBadgeFmt, domain.FormatCredits(note.Credits))))
@@ -143,7 +157,7 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 		fmt.Fprintf(&plain, "%s\n", noteText)
 	}
 
-	// 3. Recent grades for this subject
+	// 3. Recent grades
 	add("")
 	add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecGrades))
 	var subjGrades []domain.Grade
@@ -302,6 +316,18 @@ func (o *subjectCardOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc", "q", "I":
 		m.closeOverlay()
+	case "left", "h":
+		idx, total, subjects := o.subjectPosition(*m)
+		if total > 1 {
+			o.subject = subjects[(idx+total-1)%total]
+			o.scroll = 0
+		}
+	case "right", "l":
+		idx, total, subjects := o.subjectPosition(*m)
+		if total > 1 {
+			o.subject = subjects[(idx+1)%total]
+			o.scroll = 0
+		}
 	case "up", "k":
 		if o.scroll > 0 {
 			o.scroll--
@@ -324,10 +350,14 @@ func (o *subjectCardOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		return m.openSubjectNoteFormFor(o.subject, true)
 	case "a":
 		return m.openGradeFormFor(nil, o.subject, true)
+	case "H":
+		return m.openHWFormFor(nil, o.subject, true)
+	case "M":
+		return m.openRemarkFormFor(nil, o.subject, false, true)
 	case "F":
 		m.setFocusSubjectByName(o.subject)
 		m.focus.clearTarget()
-		m.tab = tabFocus
+		m.switchTab(tabFocus)
 		m.closeOverlay()
 		return nil
 	case "y":

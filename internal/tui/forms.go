@@ -3,6 +3,9 @@ package tui
 import (
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,14 +23,17 @@ type formField struct {
 	label     string
 	input     textinput.Model
 	isSubject bool
+	isPath    bool
 }
 
 // formOverlay is a generic declarative multi-field modal form implementing overlay.
-// Fields are addressed by semantic ID rather than positional array indices.
+// Supports multi-match cycling autocomplete for subjects and filesystem Tab-completion for path fields.
 type formOverlay struct {
 	title    string
 	fields   []formField
 	focusIdx int
+	suggBase string
+	suggIdx  int
 	onCancel func(m *Model)
 	onStep   func(f *formOverlay, prevID, nextID string)
 	onSubmit func(m *Model, f *formOverlay) tea.Cmd
@@ -68,6 +74,11 @@ func (f *formOverlay) setValue(id, val string) {
 	}
 }
 
+func (f *formOverlay) resetCompletion() {
+	f.suggBase = ""
+	f.suggIdx = 0
+}
+
 func (f *formOverlay) focusIndex(idx int) tea.Cmd {
 	if idx < 0 || idx >= len(f.fields) {
 		return nil
@@ -78,6 +89,7 @@ func (f *formOverlay) focusIndex(idx int) tea.Cmd {
 		f.fields[f.focusIdx].input.Blur()
 	}
 	f.focusIdx = idx
+	f.resetCompletion()
 	if f.onStep != nil {
 		f.onStep(f, prevID, f.fields[idx].id)
 	}
@@ -91,22 +103,127 @@ func (f *formOverlay) focusByID(id string) tea.Cmd {
 	return nil
 }
 
-func (f *formOverlay) subjectSuggestion(m Model) string {
-	if f.focusIdx < 0 || f.focusIdx >= len(f.fields) || !f.fields[f.focusIdx].isSubject {
-		return ""
+func pathSuggestions(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	useTilde := strings.HasPrefix(raw, "~/")
+	expanded := storage.ExpandUserPath(raw)
+	if expanded == "" {
+		expanded = "."
 	}
-	cur := strings.TrimSpace(f.fields[f.focusIdx].input.Value())
-	if cur == "" {
-		return ""
-	}
-	low := strings.ToLower(cur)
-	for _, subj := range m.diary.UniqueSubjects() {
-		sLow := strings.ToLower(subj)
-		if strings.HasPrefix(sLow, low) && sLow != low {
-			return subj
+
+	var dir, prefix string
+	if strings.HasSuffix(expanded, string(filepath.Separator)) || strings.HasSuffix(expanded, "/") {
+		dir = expanded
+		prefix = ""
+	} else {
+		dir = filepath.Dir(expanded)
+		prefix = filepath.Base(expanded)
+		if raw == "" || raw == "." {
+			dir = "."
+			prefix = ""
 		}
 	}
-	return ""
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	lowPref := strings.ToLower(prefix)
+	matches := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if lowPref == "" && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if lowPref != "" && !strings.HasPrefix(strings.ToLower(name), lowPref) {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if dir == "." && !strings.HasPrefix(raw, "./") && !strings.HasPrefix(raw, `.`+string(filepath.Separator)) {
+			full = name
+		}
+		if useTilde && home != "" && strings.HasPrefix(full, home) {
+			rel := strings.TrimPrefix(full, home)
+			rel = strings.TrimLeft(rel, `/\`)
+			full = "~/" + filepath.ToSlash(rel)
+		}
+		if e.IsDir() {
+			full += string(filepath.Separator)
+		}
+		matches = append(matches, full)
+	}
+	slices.Sort(matches)
+	return matches
+}
+
+func (f *formOverlay) activeCompletions(m Model) []string {
+	if f.focusIdx < 0 || f.focusIdx >= len(f.fields) {
+		return nil
+	}
+	fld := f.fields[f.focusIdx]
+	base := f.suggBase
+	if base == "" {
+		base = strings.TrimSpace(fld.input.Value())
+	}
+
+	if fld.isSubject {
+		if base == "" {
+			return nil
+		}
+		low := strings.ToLower(base)
+		var out []string
+		for _, subj := range m.diary.UniqueSubjects() {
+			if strings.HasPrefix(strings.ToLower(subj), low) {
+				out = append(out, subj)
+			}
+		}
+		if len(out) == 1 && strings.EqualFold(out[0], strings.TrimSpace(fld.input.Value())) {
+			return nil
+		}
+		return out
+	}
+
+	if fld.isPath {
+		return pathSuggestions(base)
+	}
+	return nil
+}
+
+func (f *formOverlay) applyNextCompletion(m Model) bool {
+	if f.focusIdx < 0 || f.focusIdx >= len(f.fields) {
+		return false
+	}
+	fld := f.fields[f.focusIdx]
+	if !fld.isSubject && !fld.isPath {
+		return false
+	}
+	if f.suggBase == "" {
+		f.suggBase = strings.TrimSpace(fld.input.Value())
+		f.suggIdx = 0
+	}
+	matches := f.activeCompletions(m)
+	if len(matches) == 0 {
+		f.resetCompletion()
+		return false
+	}
+	chosen := matches[f.suggIdx%len(matches)]
+	f.fields[f.focusIdx].input.SetValue(chosen)
+	f.fields[f.focusIdx].input.CursorEnd()
+	f.suggIdx = (f.suggIdx + 1) % len(matches)
+	return true
+}
+
+func (f *formOverlay) completionHint(m Model) string {
+	matches := f.activeCompletions(m)
+	if len(matches) == 0 {
+		return ""
+	}
+	idx := f.suggIdx % len(matches)
+	if len(matches) == 1 {
+		return fmt.Sprintf("→ %s", matches[0])
+	}
+	return fmt.Sprintf("→ %s (%d/%d)", matches[idx], idx+1, len(matches))
 }
 
 func (f *formOverlay) Resize(m *Model) {
@@ -120,15 +237,15 @@ func (f *formOverlay) headerBlock(m Model, innerW int) string {
 	return m.theme.SectionTitle.Render(truncate(f.title, innerW))
 }
 
-func (f *formOverlay) renderFieldBlock(m Model, idx int, innerW int, sugg string) string {
+func (f *formOverlay) renderFieldBlock(m Model, idx int, innerW int, hint string) string {
 	fld := f.fields[idx]
 	var b strings.Builder
 	b.WriteString(m.theme.Muted.Render(truncate(fld.label, innerW)))
 	b.WriteByte('\n')
 	b.WriteString(fld.input.View())
-	if idx == f.focusIdx && fld.isSubject && sugg != "" {
+	if idx == f.focusIdx && (fld.isSubject || fld.isPath) && hint != "" {
 		b.WriteByte('\n')
-		b.WriteString(m.theme.FilterBadge.Render(truncate(fmt.Sprintf("→ %s", sugg), innerW)))
+		b.WriteString(m.theme.FilterBadge.Render(truncate(hint, innerW)))
 	}
 	return b.String()
 }
@@ -136,16 +253,16 @@ func (f *formOverlay) renderFieldBlock(m Model, idx int, innerW int, sugg string
 func (f *formOverlay) fieldRowBounds(m Model) []struct{ idx, yStart, yEnd int } {
 	boxW := m.boxWidth(74)
 	innerW := max(20, boxW-6)
-	sugg := f.subjectSuggestion(m)
+	hint := f.completionHint(m)
 	start, end := formFieldWindow(len(f.fields), f.focusIdx, f.maxVisibleFields(m))
 
 	y := m.overlayBodyStartY(f.headerBlock(m, innerW))
 	out := make([]struct{ idx, yStart, yEnd int }, 0, end-start)
 	for i := start; i < end; i++ {
-		block := f.renderFieldBlock(m, i, innerW, sugg)
+		block := f.renderFieldBlock(m, i, innerW, hint)
 		h := lipgloss.Height(block)
 		out = append(out, struct{ idx, yStart, yEnd int }{idx: i, yStart: y, yEnd: y + h})
-		y += h + 1 // +1 for blank separator line between fields
+		y += h + 1
 	}
 	return out
 }
@@ -162,23 +279,33 @@ func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 
 	case "ctrl+e":
-		if sugg := f.subjectSuggestion(*m); sugg != "" {
-			f.fields[f.focusIdx].input.SetValue(sugg)
-			f.fields[f.focusIdx].input.CursorEnd()
+		if f.applyNextCompletion(*m) {
 			return nil
 		}
 
 	case "right":
-		if sugg := f.subjectSuggestion(*m); sugg != "" {
-			curRunes := len([]rune(f.fields[f.focusIdx].input.Value()))
-			if f.fields[f.focusIdx].input.Position() >= curRunes {
-				f.fields[f.focusIdx].input.SetValue(sugg)
-				f.fields[f.focusIdx].input.CursorEnd()
-				return nil
+		if f.focusIdx >= 0 && f.focusIdx < len(f.fields) {
+			fld := f.fields[f.focusIdx]
+			if fld.isSubject || fld.isPath {
+				curRunes := len([]rune(fld.input.Value()))
+				if fld.input.Position() >= curRunes && f.applyNextCompletion(*m) {
+					return nil
+				}
 			}
 		}
 
-	case "tab", "down":
+	case "tab":
+		if len(f.fields) == 1 && f.fields[0].isPath {
+			if f.applyNextCompletion(*m) {
+				return nil
+			}
+		}
+		if len(f.fields) > 1 {
+			return f.focusIndex((f.focusIdx + 1) % len(f.fields))
+		}
+		return nil
+
+	case "down":
 		if len(f.fields) > 1 {
 			return f.focusIndex((f.focusIdx + 1) % len(f.fields))
 		}
@@ -207,8 +334,12 @@ func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	}
 
 	if f.focusIdx >= 0 && f.focusIdx < len(f.fields) {
+		before := f.fields[f.focusIdx].input.Value()
 		var cmd tea.Cmd
 		f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
+		if f.fields[f.focusIdx].input.Value() != before {
+			f.resetCompletion()
+		}
 		return cmd
 	}
 	return nil
@@ -288,13 +419,13 @@ func (f *formOverlay) View(m Model) string {
 	boxW := m.boxWidth(74)
 	innerW := max(20, boxW-6)
 	header := f.headerBlock(m, innerW)
-	sugg := f.subjectSuggestion(m)
+	hint := f.completionHint(m)
 
 	start, end := formFieldWindow(len(f.fields), f.focusIdx, f.maxVisibleFields(m))
 
 	var body strings.Builder
 	for i := start; i < end; i++ {
-		body.WriteString(f.renderFieldBlock(m, i, innerW, sugg))
+		body.WriteString(f.renderFieldBlock(m, i, innerW, hint))
 		body.WriteString("\n\n")
 	}
 	if start > 0 || end < len(f.fields) {
@@ -357,7 +488,7 @@ func parsePeriodWeights(raw string, count int) ([4]float64, bool) {
 	return out, true
 }
 
-// ── 1. Grade Form (dedicated numeric grade form) ─────────────────────────────
+// ── 1. Grade Form ────────────────────────────────────────────────────────────
 
 func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 	return m.openGradeFormFor(existing, "", false)
@@ -528,6 +659,10 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 // ── 2. Dedicated Remark (!) Form ─────────────────────────────────────────────
 
 func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) tea.Cmd {
+	return m.openRemarkFormFor(existing, "", returnToRemarks, false)
+}
+
+func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, returnToRemarks, returnToCard bool) tea.Cmd {
 	now := m.now()
 	w, dark := m.inputWidth(), m.theme.IsDark
 	yc := m.diary.ActiveYearConfig()
@@ -541,6 +676,7 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 
 	title := m.tr.Grades.ModalAddRemark
 	editID := 0
+	startFocus := 0
 	var fields []formField
 	if existing != nil {
 		title = m.tr.Grades.ModalEditRemark
@@ -562,7 +698,10 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 			{id: "resolved", label: m.tr.Forms.LblRemarkResolved, input: resIn},
 		}
 	} else {
-		if curSubj := m.currentSelectedSubject(); curSubj != "" {
+		if strings.TrimSpace(prefillSubj) != "" {
+			subj.SetValue(prefillSubj)
+			startFocus = 3
+		} else if curSubj := m.currentSelectedSubject(); curSubj != "" {
 			subj.SetValue(curSubj)
 		}
 		defaultP := m.periodFilter
@@ -583,9 +722,12 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 		title:  title,
 		fields: fields,
 		onCancel: func(m *Model) {
-			if returnToRemarks {
+			switch {
+			case returnToCard && prefillSubj != "":
+				m.openSubjectCardOverlay(prefillSubj)
+			case returnToRemarks:
 				m.openRemarksOverlay(editID)
-			} else {
+			default:
 				m.closeOverlay()
 			}
 		},
@@ -637,9 +779,12 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 				}, fmt.Sprintf(m.tr.Grades.StatusRemarkAdded, subject))
 			}
 
-			if returnToRemarks {
+			switch {
+			case returnToCard:
+				return m.openSubjectCardOverlay(subject)
+			case returnToRemarks:
 				m.openRemarksOverlay(targetID)
-			} else {
+			default:
 				m.selectEntryByID(true, targetID)
 				m.closeOverlay()
 			}
@@ -647,7 +792,7 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 		},
 	}
 
-	cmd := form.focusIndex(0)
+	cmd := form.focusIndex(startFocus)
 	m.openOverlay(form)
 	return cmd
 }
@@ -655,6 +800,10 @@ func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) te
 // ── 3. Homework Form ─────────────────────────────────────────────────────────
 
 func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
+	return m.openHWFormFor(existing, "", false)
+}
+
+func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, returnToCard bool) tea.Cmd {
 	now := m.now()
 	w, dark := m.inputWidth(), m.theme.IsDark
 
@@ -666,6 +815,7 @@ func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
 
 	title := m.tr.Forms.ModalAddHW
 	editID := 0
+	startFocus := 0
 	if existing != nil {
 		title = m.tr.Forms.ModalEditHW
 		editID = existing.ID
@@ -679,6 +829,10 @@ func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
 		}
 		rec.SetValue(existing.Recurrence)
 	} else {
+		if strings.TrimSpace(prefillSubj) != "" {
+			subj.SetValue(prefillSubj)
+			startFocus = 1
+		}
 		due.SetValue(now.AddDate(0, 0, 1).Format("2006-01-02"))
 		prio.SetValue(m.tr.Nav.NoWord)
 	}
@@ -691,6 +845,13 @@ func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
 			{id: "due", label: m.tr.Forms.LblDueDate, input: due},
 			{id: "priority", label: m.tr.Forms.LblPriority, input: prio},
 			{id: "recurrence", label: m.tr.Homework.LblRecurrence, input: rec},
+		},
+		onCancel: func(m *Model) {
+			if returnToCard && prefillSubj != "" {
+				m.openSubjectCardOverlay(prefillSubj)
+			} else {
+				m.closeOverlay()
+			}
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
@@ -739,12 +900,15 @@ func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
 				}, fmt.Sprintf(m.tr.Homework.StatusAdded, subject))
 			}
 			m.selectHWByID(targetID)
+			if returnToCard {
+				return m.openSubjectCardOverlay(subject)
+			}
 			m.closeOverlay()
 			return nil
 		},
 	}
 
-	cmd := form.focusIndex(0)
+	cmd := form.focusIndex(startFocus)
 	m.openOverlay(form)
 	return cmd
 }
@@ -837,7 +1001,7 @@ func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
 	return cmd
 }
 
-// ── 5. Lesson Form ───────────────────────────────────────────────────────────
+// ── 5. Lesson & Copy-Day Schedule Forms ──────────────────────────────────────
 
 func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
@@ -919,7 +1083,84 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 	return cmd
 }
 
-// ── 6. Subject Note, Rename, Log Study, Settings, Filter, Export, Import ─────
+func (m *Model) openCopyDayForm(fromDay int) tea.Cmd {
+	targetIn := newTextInput(m.tr.Schedule.PhTargetDay, 20, m.inputWidth(), m.theme.IsDark)
+	nextDay := (fromDay + 1) % domain.WeekdayCount
+	targetIn.SetValue(strconv.Itoa(nextDay + 1))
+
+	form := &formOverlay{
+		title: fmt.Sprintf(m.tr.Schedule.ModalCopyDay, m.tr.Nav.Weekdays[fromDay]),
+		fields: []formField{
+			{id: "day", label: m.tr.Schedule.LblTargetDay, input: targetIn},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			toDay, ok := parseWeekdayToken(f.value("day"))
+			if !ok || toDay == fromDay {
+				m.setStatus(m.tr.Schedule.ErrTargetDay, true)
+				return f.focusByID("day")
+			}
+			now := m.now()
+			snap := m.diary.Clone()
+			added := m.diary.CopyDaySchedule(fromDay, toDay, now)
+			if added == 0 {
+				m.setStatus(fmt.Sprintf(m.tr.Schedule.StatusDayCopyNone, m.tr.Nav.Weekdays[toDay]), false)
+				m.closeOverlay()
+				return nil
+			}
+			msg := fmt.Sprintf(m.tr.Schedule.StatusDayCopied, added, m.tr.Nav.Weekdays[fromDay], m.tr.Nav.Weekdays[toDay])
+			m.history.PushLabeled(snap, msg, now)
+			if m.cache != nil {
+				m.cache.Invalidate()
+			}
+			m.dayCursor = toDay
+			m.lessonCursor = 0
+			m.clampCursors()
+			m.saveAndNotify(msg)
+			m.closeOverlay()
+			return nil
+		},
+	}
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 6. Bulk Move Period, Subject Note, Rename, Study, Settings, Filter, Export, Import ──
+
+func (m *Model) openBulkMovePeriodForm(gradeIDs, remarkIDs []int) tea.Cmd {
+	maxP := m.diary.ActiveYearConfig().PeriodCount()
+	pIn := newTextInput(fmt.Sprintf(m.tr.Forms.PhPeriodFmt, maxP), 1, m.inputWidth(), m.theme.IsDark)
+	total := len(gradeIDs) + len(remarkIDs)
+
+	form := &formOverlay{
+		title: fmt.Sprintf(m.tr.Bulk.ModalMovePeriod, total),
+		fields: []formField{
+			{id: "period", label: fmt.Sprintf(m.tr.Forms.LblPeriodFmt, maxP), input: pIn},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			yc := m.diary.ActiveYearConfig()
+			pVal, err := strconv.Atoi(strings.TrimSpace(f.value("period")))
+			if err != nil || pVal < 1 || pVal > yc.PeriodCount() {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, yc.PeriodCount()), true)
+				return f.focusByID("period")
+			}
+			now := m.now()
+			var moved int
+			m.commitMutation(func() {
+				moved = m.diary.MoveGradesToPeriod(gradeIDs, remarkIDs, pVal, now)
+			}, fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, total, m.tr.PeriodLabel(pVal, yc.PeriodMode)))
+			if moved > 0 {
+				m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, moved, m.tr.PeriodLabel(pVal, yc.PeriodMode)), false)
+			}
+			m.clearSelections()
+			m.closeOverlay()
+			return nil
+		},
+	}
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
 
 func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 	return m.openSubjectNoteFormFor(subject, false)
@@ -1063,16 +1304,35 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 }
 
 func (m *Model) openLogStudyForm() tea.Cmd {
+	return m.openStudyForm(nil)
+}
+
+func (m *Model) openEditStudyForm(existing *domain.StudySession) tea.Cmd {
+	return m.openStudyForm(existing)
+}
+
+func (m *Model) openStudyForm(existing *domain.StudySession) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 
 	subj := newTextInput(m.tr.Focus.GeneralSubj, 40, w, dark)
-	subj.SetValue(m.focus.subject)
 	mins := newTextInput(m.tr.Forms.PhStudyMin, 3, w, dark)
-	mins.SetValue(strconv.Itoa(m.focus.currentPreset().Work))
 	notes := newTextInput(m.tr.Forms.PhComment, 80, w, dark)
 
+	title := m.tr.Forms.ModalLogStudy
+	editID := 0
+	if existing != nil {
+		title = m.tr.Forms.ModalEditStudy
+		editID = existing.ID
+		subj.SetValue(existing.Subject)
+		mins.SetValue(strconv.Itoa(existing.Minutes))
+		notes.SetValue(existing.Notes)
+	} else {
+		subj.SetValue(m.focus.subject)
+		mins.SetValue(strconv.Itoa(m.focus.currentPreset().Work))
+	}
+
 	form := &formOverlay{
-		title: m.tr.Forms.ModalLogStudy,
+		title: title,
 		fields: []formField{
 			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
 			{id: "minutes", label: m.tr.Forms.LblStudyMin, input: mins},
@@ -1091,15 +1351,27 @@ func (m *Model) openLogStudyForm() tea.Cmd {
 				m.setStatus(m.tr.Errors.MinutesRange, true)
 				return f.focusByID("minutes")
 			}
-			m.commitMutation(func() {
-				m.diary.AddStudySession(domain.StudySessionInput{
-					Subject:     subject,
-					Minutes:     minsVal,
-					Notes:       strings.TrimSpace(f.value("notes")),
-					CompletedAt: now,
-				}, now)
-			}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)))
-			m.focus.sessionCursor = 0
+			notesVal := strings.TrimSpace(f.value("notes"))
+			if editID > 0 {
+				m.commitMutation(func() {
+					m.diary.UpdateStudySessionByID(editID, domain.StudySessionInput{
+						Subject: subject,
+						Minutes: minsVal,
+						Notes:   notesVal,
+					}, now)
+				}, m.tr.Focus.StatusUpdated)
+				m.selectSessionByID(editID)
+			} else {
+				m.commitMutation(func() {
+					m.diary.AddStudySession(domain.StudySessionInput{
+						Subject:     subject,
+						Minutes:     minsVal,
+						Notes:       notesVal,
+						CompletedAt: now,
+					}, now)
+				}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)))
+				m.focus.sessionCursor = 0
+			}
 			m.closeOverlay()
 			return nil
 		},
@@ -1224,6 +1496,7 @@ func (m *Model) openFilterForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			m.filters.searchQuery = strings.TrimSpace(f.value("query"))
+			m.clearSelections()
 			m.clampCursors()
 			if m.filters.searchQuery == "" {
 				m.setStatus(m.tr.Status.FilterCleared, false)
@@ -1252,7 +1525,7 @@ func (m *Model) openExportForm() tea.Cmd {
 	form := &formOverlay{
 		title: m.tr.Forms.ModalExport,
 		fields: []formField{
-			{id: "path", label: m.tr.Forms.LblExportFile, input: fIn},
+			{id: "path", label: m.tr.Forms.LblExportFile, input: fIn, isPath: true},
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			outFile, err := storage.Export(m.diary, storage.ExportOptions{
@@ -1282,7 +1555,7 @@ func (m *Model) openImportForm() tea.Cmd {
 	form := &formOverlay{
 		title: m.tr.Forms.ModalImport,
 		fields: []formField{
-			{id: "path", label: m.tr.Forms.LblImportFile, input: fIn},
+			{id: "path", label: m.tr.Forms.LblImportFile, input: fIn, isPath: true},
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			path := strings.TrimSpace(f.value("path"))
