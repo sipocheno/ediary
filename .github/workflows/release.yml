@@ -47,6 +47,7 @@ jobs:
           go test -race -count=1 -timeout=3m ./...
 
       - name: Verify binary version and basic CLI behavior
+        shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
@@ -61,8 +62,13 @@ jobs:
           fi
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          /tmp/ediary-check -file "$tmp/rel.db" -year "2026/2027" -period 1 \
-            -quick-grade "Mathematics:5:1:Release check" -summary | grep -q "Mathematics"
+          rel_out="$(/tmp/ediary-check -file "$tmp/rel.db" -year "2026/2027" -period 1 \
+            -quick-grade "Mathematics:5:1:Release check" -summary)"
+          if [[ "$rel_out" != *"Mathematics"* ]]; then
+            echo "Release smoke check failed: expected 'Mathematics' in output:" >&2
+            printf '%s\n' "$rel_out" >&2
+            exit 1
+          fi
 
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})

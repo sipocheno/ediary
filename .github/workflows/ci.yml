@@ -150,6 +150,7 @@ jobs:
           done
 
       - name: Run headless CLI integration smoke test
+        shell: bash
         run: |
           set -euo pipefail
           bin="./dist/ediary-linux-amd64"
@@ -157,13 +158,23 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           year="2026/2027"
 
+          assert_contains() {
+            local text="$1" needle="$2"
+            if [[ "$text" != *"$needle"* ]]; then
+              echo "Expected output to contain: $needle" >&2
+              echo "--- ACTUAL OUTPUT ---" >&2
+              printf '%s\n' "$text" >&2
+              exit 1
+            fi
+          }
+
           # Version & shell completions
           expected_ver="$(awk -F'"' '/^const Version = / {print $2}' internal/tui/app.go)"
           actual_ver="$("$bin" -version)"
           test "$actual_ver" = "ediary v${expected_ver}"
-          "$bin" -completion bash | grep -q "_ediary_completions"
-          "$bin" -completion zsh | grep -q "_ediary"
-          "$bin" -completion fish | grep -q "complete -c ediary"
+          assert_contains "$("$bin" -completion bash)" "_ediary_completions"
+          assert_contains "$("$bin" -completion zsh)" "_ediary"
+          assert_contains "$("$bin" -completion fish)" "complete -c ediary"
 
           # Read-only commands and standalone backup must never create missing DB files
           ! "$bin" -file "$tmp/missing.db" -summary 2>/dev/null
@@ -185,26 +196,31 @@ jobs:
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/grades.csv" -summary > "$tmp/summary.txt"
           grep -q "active remarks:" "$tmp/summary.txt"
           grep -q "Attendance:" "$tmp/summary.txt"
-          "$bin" -file "$tmp/diary.db" -year "$year" -import-csv "$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"
+          import_out="$("$bin" -file "$tmp/diary.db" -year "$year" -import-csv "$tmp/grades.csv" -skip-duplicates)"
+          assert_contains "$import_out" "duplicates"
 
           # HTML SVG report and 5-file ZIP archive
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/report.html"
           grep -q "<svg" "$tmp/report.html"
 
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/bundle.zip"
-          unzip -l "$tmp/bundle.zip" | grep -q "diary.json"
-          unzip -l "$tmp/bundle.zip" | grep -q "report.md"
-          unzip -l "$tmp/bundle.zip" | grep -q "report.html"
-          unzip -l "$tmp/bundle.zip" | grep -q "grades.csv"
-          unzip -l "$tmp/bundle.zip" | grep -q "schedule.ics"
+          zip_list="$(unzip -l "$tmp/bundle.zip")"
+          assert_contains "$zip_list" "diary.json"
+          assert_contains "$zip_list" "report.md"
+          assert_contains "$zip_list" "report.html"
+          assert_contains "$zip_list" "grades.csv"
+          assert_contains "$zip_list" "schedule.ics"
 
           # Backup, deliberate corruption, and headless CLI restore
           "$bin" -file "$tmp/diary.db" -backup
-          bk="$(ls "$tmp/.ediary_backups"/diary_*.db | head -n 1)"
+          backups=("$tmp/.ediary_backups"/diary_*.db)
+          bk="${backups[0]}"
           test -f "$bk"
           printf "CORRUPTED_DB_HEADER" > "$tmp/diary.db"
           "$bin" -file "$tmp/diary.db" -restore "$bk"
-          "$bin" -file "$tmp/diary.db" -year "$year" -summary | grep -q "Mathematics"
+          restored_summary="$("$bin" -file "$tmp/diary.db" -year "$year" -summary)"
+          assert_contains "$restored_summary" "Mathematics"
 
           # JSON backend smoke check
-          "$bin" -file "$tmp/diary.json" -year "$year" -period 1 -quick-grade "History:4:1:JSON check" -summary | grep -q "History"
+          json_summary="$("$bin" -file "$tmp/diary.json" -year "$year" -period 1 -quick-grade "History:4:1:JSON check" -summary)"
+          assert_contains "$json_summary" "History"
