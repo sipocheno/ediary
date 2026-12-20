@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -192,7 +193,7 @@ type LinkedStudyStat struct {
 	Minutes     int    `json:"minutes"`
 }
 
-// SubjectStat aggregates weighted grades (in exact hundredths), 30-day drift, anomalies, goal progress, and targets.
+// SubjectStat aggregates weighted grades (in exact hundredths), 30-day drift, anomalies, goal progress, credits, and targets.
 type SubjectStat struct {
 	Subject        string              `json:"subject"`
 	Count          int                 `json:"count"`
@@ -204,6 +205,7 @@ type SubjectStat struct {
 	PeriodGrade    int                 `json:"period_grade"`
 	Tier           int                 `json:"tier"`
 	PersonalGoal   int                 `json:"personal_goal,omitempty"`
+	Credits        float64             `json:"credits,omitempty"`
 	GoalMet        bool                `json:"goal_met,omitempty"`
 	GoalNeedTop    int                 `json:"goal_need_top,omitempty"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable
 	Min            int                 `json:"min"`
@@ -241,6 +243,7 @@ type AnnualSubjectRow struct {
 	AnnualTier   int          `json:"annual_tier"`
 	YearWeighted float64      `json:"year_weighted"`
 	PersonalGoal int          `json:"personal_goal,omitempty"`
+	Credits      float64      `json:"credits,omitempty"`
 }
 
 // WeeklyPoint holds weekly and cumulative weighted averages for a single calendar week.
@@ -307,6 +310,10 @@ type DashboardSummary struct {
 	OverdueHW     int
 	OverallAvg    float64
 	OverallTier   int
+	CreditGPA     float64
+	CreditGPATier int
+	TotalCredits  float64
+	HasCreditGPA  bool
 	TotalGrades   int
 	ActiveRemarks int
 	Buckets       []GradeBucket
@@ -327,12 +334,53 @@ type ExportPayload struct {
 	PeriodMode    string             `json:"period_mode"`
 	IncludeDrafts bool               `json:"include_drafts"`
 	OverallAvg    float64            `json:"overall_average"`
+	CreditGPA     float64            `json:"credit_gpa,omitempty"`
+	TotalCredits  float64            `json:"total_credits,omitempty"`
 	Stats         []SubjectStat      `json:"subject_stats"`
 	Categories    []CategoryStat     `json:"category_stats,omitempty"`
 	Annual        []AnnualSubjectRow `json:"annual_matrix,omitempty"`
 	Attendance    AttendanceSummary  `json:"attendance_summary"`
 	Study         StudySummary       `json:"study_summary"`
 	Diary         Diary              `json:"diary"`
+}
+
+// CreditWeightedGPA computes the credit-weighted GPA across subjects with Credits > 0.
+// Returns ok=false if no graded subject has credits assigned.
+func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) (avg float64, tier int, totalCredits float64, ok bool) {
+	var weightedSum float64
+	var sum100 int64
+	var cred100Total int64
+
+	for _, s := range stats {
+		if s.Credits <= 0 || s.TotalWeight <= 0 {
+			continue
+		}
+		weightedSum += s.Average * s.Credits
+		totalCredits += s.Credits
+
+		c100 := int64(math.Round(s.Credits * 100))
+		avg100 := int64(math.Round(s.Average * 100))
+		sum100 += avg100 * c100
+		cred100Total += c100
+	}
+	if totalCredits <= 0 || cred100Total <= 0 {
+		return 0, 0, 0, false
+	}
+
+	avg = weightedSum / totalCredits
+	totalCredits = math.Round(totalCredits*100) / 100
+	// Evaluate semantic tier using exact 64-bit integer arithmetic.
+	switch {
+	case sum100 >= int64(yc.ThresholdHundredths(3))*cred100Total:
+		tier = 3
+	case sum100 >= int64(yc.ThresholdHundredths(2))*cred100Total:
+		tier = 2
+	case sum100 >= int64(yc.ThresholdHundredths(1))*cred100Total:
+		tier = 1
+	default:
+		tier = 0
+	}
+	return avg, tier, totalCredits, true
 }
 
 // EffectiveYearConfig returns the grading scale and thresholds active for (ActiveYear, period).
@@ -553,8 +601,16 @@ func (d *Diary) CategoryStats(period int, subject string, includeDrafts bool) []
 	return out
 }
 
-// AttendanceAnalytics summarizes active-year absences and tardiness across subjects for period (0 = all).
+// AttendanceAnalytics summarizes active-year absences and tardiness across subjects using the default warning threshold.
 func (d *Diary) AttendanceAnalytics(period int) AttendanceSummary {
+	return d.AttendanceAnalyticsWithThreshold(period, AttendanceUnexcusedWarnThreshold)
+}
+
+// AttendanceAnalyticsWithThreshold summarizes active-year absences and tardiness using warnThreshold.
+func (d *Diary) AttendanceAnalyticsWithThreshold(period, warnThreshold int) AttendanceSummary {
+	if warnThreshold <= 0 {
+		warnThreshold = AttendanceUnexcusedWarnThreshold
+	}
 	year := d.ActiveYear()
 	summary := AttendanceSummary{}
 	bySubj := make(map[string]*SubjectAttendanceStat)
@@ -599,7 +655,7 @@ func (d *Diary) AttendanceAnalytics(period int) AttendanceSummary {
 	if len(bySubj) > 0 {
 		summary.BySubject = make([]SubjectAttendanceStat, 0, len(bySubj))
 		for _, st := range bySubj {
-			if st.AbsentLessons >= AttendanceUnexcusedWarnThreshold {
+			if st.AbsentLessons >= warnThreshold {
 				st.Warning = true
 				summary.WarningSubjects++
 			}
@@ -1427,8 +1483,12 @@ func (d *Diary) snapshotSubjectStats(snap PeriodSnapshot, query string) []Subjec
 		}
 
 		personalGoal := 0
-		if note, ok := notesBySubj[sub.Subject]; ok && note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
-			personalGoal = note.TargetGrade
+		credits := 0.0
+		if note, ok := notesBySubj[sub.Subject]; ok {
+			if note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
+				personalGoal = note.TargetGrade
+			}
+			credits = NormalizeCredits(note.Credits)
 		}
 		goalMet, goalNeedTop := evaluateGoal(sub.WeightedSum, sub.TotalWeight, sub.PeriodGrade, personalGoal, snapYC)
 
@@ -1442,6 +1502,7 @@ func (d *Diary) snapshotSubjectStats(snap PeriodSnapshot, query string) []Subjec
 			PeriodGrade:  sub.PeriodGrade,
 			Tier:         tier,
 			PersonalGoal: personalGoal,
+			Credits:      credits,
 			GoalMet:      goalMet,
 			GoalNeedTop:  goalNeedTop,
 			Targets:      buildTargets(sub.WeightedSum, sub.TotalWeight, snapYC),
@@ -1524,8 +1585,12 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 		}
 
 		personalGoal := 0
-		if note, ok := notesBySubj[subj]; ok && note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
-			personalGoal = note.TargetGrade
+		credits := 0.0
+		if note, ok := notesBySubj[subj]; ok {
+			if note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
+				personalGoal = note.TargetGrade
+			}
+			credits = NormalizeCredits(note.Credits)
 		}
 
 		avg := float64(a.wSum) / float64(a.wTotal)
@@ -1599,6 +1664,7 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 			PeriodGrade:    pGrade,
 			Tier:           ScaleTierFromWeighted(a.wSum, a.wTotal, yc),
 			PersonalGoal:   personalGoal,
+			Credits:        credits,
 			GoalMet:        goalMet,
 			GoalNeedTop:    goalNeedTop,
 			Min:            a.min,
@@ -1620,8 +1686,7 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 }
 
 // AnnualMatrix builds a dynamic-period (2, 3, or 4 columns) and annual matrix for the active academic year.
-// Grades stored under period numbers greater than the current PeriodCount remain reflected in YearWeighted
-// so switching period modes never silently drops them from annual totals.
+// Annual average and grade respect YearConfig.PeriodWeights (all 1.0 by default).
 func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRow {
 	type pAcc struct {
 		count  int
@@ -1717,11 +1782,14 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 			Subject: subj,
 			Periods: make([]PeriodCell, pCount),
 		}
-		if note, ok := notesBySubj[subj]; ok && note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
-			row.PersonalGoal = note.TargetGrade
+		if note, ok := notesBySubj[subj]; ok {
+			if note.TargetGrade >= spec.MinGoal && note.TargetGrade <= spec.Max {
+				row.PersonalGoal = note.TargetGrade
+			}
+			row.Credits = NormalizeCredits(note.Credits)
 		}
 
-		pGradeSum, compatibleCount := 0, 0
+		pWeightedSum, pWeightTotal := 0, 0
 		ySum, yTotal := acc.extraSum, acc.extraTotal
 		for i := range pCount {
 			pa := acc.periods[i]
@@ -1761,8 +1829,9 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 			}
 			row.FilledCount++
 			if cellYC.GradingScale == yc.GradingScale {
-				pGradeSum += pGrade
-				compatibleCount++
+				pw100 := WeightHundredths(yc.PeriodWeight(i + 1))
+				pWeightedSum += pGrade * pw100
+				pWeightTotal += pw100
 				ySum += pa.wSum
 				yTotal += pa.wTotal
 			}
@@ -1771,10 +1840,10 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		if yTotal > 0 {
 			row.YearWeighted = float64(ySum) / float64(yTotal)
 		}
-		if compatibleCount > 0 {
-			row.AnnualAvg = float64(pGradeSum) / float64(compatibleCount)
-			row.AnnualGrade = PeriodGrade(pGradeSum, compatibleCount, yc)
-			row.AnnualTier = ScaleTierFromWeighted(pGradeSum, compatibleCount, yc)
+		if pWeightTotal > 0 {
+			row.AnnualAvg = float64(pWeightedSum) / float64(pWeightTotal)
+			row.AnnualGrade = PeriodGrade(pWeightedSum, pWeightTotal, yc)
+			row.AnnualTier = ScaleTierFromWeighted(pWeightedSum, pWeightTotal, yc)
 		} else if yTotal > 0 {
 			row.AnnualAvg = row.YearWeighted
 			row.AnnualGrade = PeriodGrade(ySum, yTotal, yc)
@@ -2047,8 +2116,12 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 }
 
 // Dashboard builds the overview summary in a single SubjectStats pass.
-// When viewing a non-primary academic year, operational queues/lessons from the primary year are hidden.
 func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) DashboardSummary {
+	return d.DashboardWithWarnThreshold(period, now, includeDrafts, AttendanceUnexcusedWarnThreshold)
+}
+
+// DashboardWithWarnThreshold builds the overview summary using a custom attendance warning threshold.
+func (d *Diary) DashboardWithWarnThreshold(period int, now time.Time, includeDrafts bool, attWarnThreshold int) DashboardSummary {
 	now = resolveNow(now)
 	year := d.ActiveYear()
 	yc := d.EffectiveYearConfig(period)
@@ -2075,6 +2148,7 @@ func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) Dashboa
 	}
 
 	stats := d.SubjectStats(period, "", includeDrafts, now)
+	creditGPA, creditTier, totalCredits, hasCreditGPA := CreditWeightedGPA(stats, yc)
 
 	summary := DashboardSummary{
 		Now:           now,
@@ -2084,9 +2158,13 @@ func (d *Diary) Dashboard(period int, now time.Time, includeDrafts bool) Dashboa
 		WeekParity:    weekParity,
 		OverallAvg:    avg,
 		OverallTier:   tier,
+		CreditGPA:     creditGPA,
+		CreditGPATier: creditTier,
+		TotalCredits:  totalCredits,
+		HasCreditGPA:  hasCreditGPA,
 		ActiveRemarks: d.ActiveRemarkCount(period),
 		Buckets:       d.GradeBuckets(period, includeDrafts),
-		Attendance:    d.AttendanceAnalytics(period),
+		Attendance:    d.AttendanceAnalyticsWithThreshold(period, attWarnThreshold),
 		Study:         d.StudyAnalytics(now),
 	}
 

@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/storage"
@@ -38,11 +39,17 @@ type OnboardingModel struct {
 	canceled    bool
 }
 
-// NewOnboardingModel initializes the 3-step onboarding wizard.
-func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry) OnboardingModel {
+// NewOnboardingModel initializes the 3-step onboarding wizard with defaults from appCfg.
+func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry, appCfg config.Config) OnboardingModel {
 	now := time.Now()
 	cfg := domain.DefaultSettings(now)
 	cfg.Language = i18n.NormalizeLang(initialLang)
+	if appCfg.FocusGoalDailyMin >= 0 && appCfg.FocusGoalDailyMin <= 1440 {
+		cfg.FocusDailyGoalMin = appCfg.FocusGoalDailyMin
+	}
+	if appCfg.FocusGoalWeeklyMin >= 0 && appCfg.FocusGoalWeeklyMin <= 10080 {
+		cfg.FocusWeeklyGoalMin = appCfg.FocusGoalWeeklyMin
+	}
 	cfg.Normalize(now)
 	yc := domain.DefaultYearConfig(cfg.ActiveYear)
 	tr := i18n.Get(cfg.Language)
@@ -103,6 +110,35 @@ func (m *OnboardingModel) syncLang() {
 	}
 }
 
+func (m OnboardingModel) boxInnerWidth() (boxW, innerW int) {
+	boxW = min(84, max(36, m.width-6))
+	return boxW, max(24, boxW-6)
+}
+
+func (m OnboardingModel) step0OptionStartY() int {
+	_, innerW := m.boxInnerWidth()
+	// ContainerPad top (1) + Modal border (1) + Modal padding top (1) = 3.
+	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
+	promptH := lipgloss.Height(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Startup.WizStep1Prompt, m.targetPath), innerW)))
+	return 3 + titleH + 1 + promptH + 1
+}
+
+func (m OnboardingModel) step1RowStartY() int {
+	_, innerW := m.boxInnerWidth()
+	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
+	subH := lipgloss.Height(m.theme.SectionTitle.Render(truncate(m.tr.Startup.WizStep2Title, innerW)))
+	return 3 + titleH + 1 + subH + 1
+}
+
+func (m OnboardingModel) finishDemo() (OnboardingModel, tea.Cmd) {
+	d := domain.NewDemoDiary(m.cfg.Language, m.now())
+	d.Settings.FocusDailyGoalMin = m.cfg.FocusDailyGoalMin
+	d.Settings.FocusWeeklyGoalMin = m.cfg.FocusWeeklyGoalMin
+	m.resultDiary = d
+	m.completed = true
+	return m, tea.Quit
+}
+
 func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -116,6 +152,55 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.terminalDark = msg.IsDark()
 		m.theme = NewTheme("auto", m.terminalDark, m.themeReg)
 		m.ownerInput.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		switch m.step {
+		case 0:
+			if msg.Button == tea.MouseWheelUp || msg.Button == tea.MouseWheelDown {
+				m.modeCursor = (m.modeCursor + 1) % 2
+			}
+		case 1:
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.cfgCursor = (m.cfgCursor + 3) % 4
+			case tea.MouseWheelDown:
+				m.cfgCursor = (m.cfgCursor + 1) % 4
+			}
+		}
+		return m, nil
+
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+			return m, nil
+		}
+		switch m.step {
+		case 0:
+			baseY := m.step0OptionStartY()
+			// Each option occupies 2 lines + 1 blank line = 3 rows.
+			if msg.Y >= baseY && msg.Y < baseY+2 {
+				if m.modeCursor == 0 {
+					return m.finishDemo()
+				}
+				m.modeCursor = 0
+			} else if msg.Y >= baseY+3 && msg.Y < baseY+5 {
+				if m.modeCursor == 1 {
+					m.step = 1
+				} else {
+					m.modeCursor = 1
+				}
+			}
+		case 1:
+			baseY := m.step1RowStartY()
+			rel := msg.Y - baseY
+			if rel >= 0 && rel < 4 {
+				alreadySel := m.cfgCursor == rel
+				m.cfgCursor = rel
+				if alreadySel || msg.Button == tea.MouseRight {
+					m.cycleWizardOption(1)
+				}
+			}
+		}
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -137,14 +222,10 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cfg.Language = i18n.NextLang(m.cfg.Language)
 				m.syncLang()
 			case "esc":
-				m.resultDiary = domain.NewDemoDiary(m.cfg.Language, m.now())
-				m.completed = true
-				return m, tea.Quit
+				return m.finishDemo()
 			case "enter":
 				if m.modeCursor == 0 {
-					m.resultDiary = domain.NewDemoDiary(m.cfg.Language, m.now())
-					m.completed = true
-					return m, tea.Quit
+					return m.finishDemo()
 				}
 				m.step = 1
 			}
@@ -222,8 +303,7 @@ func (m *OnboardingModel) cycleWizardOption(dir int) {
 }
 
 func (m OnboardingModel) View() tea.View {
-	boxW := min(84, max(36, m.width-6))
-	innerW := max(24, boxW-6)
+	boxW, innerW := m.boxInnerWidth()
 
 	var b strings.Builder
 	b.WriteString(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
@@ -305,6 +385,7 @@ func (m OnboardingModel) View() tea.View {
 
 	v := tea.NewView(m.theme.ContainerPad.Render(m.theme.Modal.Width(boxW).Render(b.String())))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = fmt.Sprintf("ediary v%s — Setup", Version)
 	return v
 }
@@ -384,6 +465,58 @@ func (m RecoveryModel) Init() tea.Cmd {
 	return tea.RequestBackgroundColor
 }
 
+func (m RecoveryModel) boxInnerWidth() (boxW, innerW int) {
+	boxW = min(88, max(38, m.width-6))
+	return boxW, max(24, boxW-6)
+}
+
+func (m RecoveryModel) maxRows() int {
+	return max(4, min(10, m.height-16))
+}
+
+func (m RecoveryModel) firstCandidateRowY() int {
+	_, innerW := m.boxInnerWidth()
+	titleH := lipgloss.Height(m.theme.Urgent.Render(truncate(m.tr.Startup.RecTitle, innerW)))
+	errH := lipgloss.Height(m.theme.StatusErr.Render(truncate(fmt.Sprintf(m.tr.Startup.RecErrorFmt, m.dbPath, m.openErr), innerW)))
+	hdrH := lipgloss.Height(m.theme.SectionTitle.Render(truncate(m.tr.Startup.RecBackupsHeader, innerW)))
+	return 3 + titleH + 1 + errH + 1 + hdrH + 1
+}
+
+func (m RecoveryModel) restoreSelected() (RecoveryModel, tea.Cmd) {
+	if len(m.candidates) == 0 || m.cursor >= len(m.candidates) {
+		return m, nil
+	}
+	cand := m.candidates[m.cursor]
+	if !cand.valid {
+		m.statusErr = cand.err
+		return m, nil
+	}
+	loaded, err := storage.LoadBackup(cand.info.Path)
+	if err != nil {
+		m.statusErr = err.Error()
+		return m, nil
+	}
+	if _, err := storage.QuarantineCorrupted(m.dbPath); err != nil {
+		m.statusErr = err.Error()
+		return m, nil
+	}
+	st, err := storage.Open(m.dbPath, loaded.Settings.Language)
+	if err != nil {
+		m.statusErr = err.Error()
+		return m, nil
+	}
+	if err := st.Save(loaded); err != nil {
+		_ = st.Close()
+		m.statusErr = err.Error()
+		return m, nil
+	}
+	_ = st.Close()
+	m.restoredDiary = loaded
+	m.action = RecoveryRestored
+	m.statusNote = fmt.Sprintf(m.tr.Startup.RecRestoredNote, cand.info.Name)
+	return m, tea.Quit
+}
+
 func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -394,6 +527,34 @@ func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.terminalDark = msg.IsDark()
 		m.theme = NewTheme("auto", m.terminalDark, m.themeReg)
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			if m.cursor > 0 {
+				m.cursor--
+			}
+		case tea.MouseWheelDown:
+			if m.cursor < len(m.candidates)-1 {
+				m.cursor++
+			}
+		}
+		return m, nil
+
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft || len(m.candidates) == 0 {
+			return m, nil
+		}
+		start, end := visibleWindow(len(m.candidates), m.cursor, m.maxRows())
+		relRow := msg.Y - m.firstCandidateRowY()
+		if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+			alreadySel := m.cursor == idx
+			m.cursor = idx
+			if alreadySel {
+				return m.restoreSelected()
+			}
+		}
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -421,46 +582,14 @@ func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 
 		case "enter":
-			if len(m.candidates) == 0 || m.cursor >= len(m.candidates) {
-				return m, nil
-			}
-			cand := m.candidates[m.cursor]
-			if !cand.valid {
-				m.statusErr = cand.err
-				return m, nil
-			}
-			loaded, err := storage.LoadBackup(cand.info.Path)
-			if err != nil {
-				m.statusErr = err.Error()
-				return m, nil
-			}
-			if _, err := storage.QuarantineCorrupted(m.dbPath); err != nil {
-				m.statusErr = err.Error()
-				return m, nil
-			}
-			st, err := storage.Open(m.dbPath, loaded.Settings.Language)
-			if err != nil {
-				m.statusErr = err.Error()
-				return m, nil
-			}
-			if err := st.Save(loaded); err != nil {
-				_ = st.Close()
-				m.statusErr = err.Error()
-				return m, nil
-			}
-			_ = st.Close()
-			m.restoredDiary = loaded
-			m.action = RecoveryRestored
-			m.statusNote = fmt.Sprintf(m.tr.Startup.RecRestoredNote, cand.info.Name)
-			return m, tea.Quit
+			return m.restoreSelected()
 		}
 	}
 	return m, nil
 }
 
 func (m RecoveryModel) View() tea.View {
-	boxW := min(88, max(38, m.width-6))
-	innerW := max(24, boxW-6)
+	boxW, innerW := m.boxInnerWidth()
 
 	var b strings.Builder
 	b.WriteString(m.theme.Urgent.Render(truncate(m.tr.Startup.RecTitle, innerW)))
@@ -473,9 +602,8 @@ func (m RecoveryModel) View() tea.View {
 	if len(m.candidates) == 0 {
 		b.WriteString(m.theme.Muted.Render(truncate(m.tr.Startup.RecNoBackups, innerW)))
 	} else {
-		maxRows := max(4, min(10, m.height-16))
 		cur := max(0, min(len(m.candidates)-1, m.cursor))
-		start, end := visibleWindow(len(m.candidates), cur, maxRows)
+		start, end := visibleWindow(len(m.candidates), cur, m.maxRows())
 
 		dateW := 18
 		sizeW := 10
@@ -529,6 +657,7 @@ func (m RecoveryModel) View() tea.View {
 
 	v := tea.NewView(m.theme.ContainerPad.Render(m.theme.Modal.Width(boxW).Render(b.String())))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = fmt.Sprintf("ediary v%s — Recovery", Version)
 	return v
 }

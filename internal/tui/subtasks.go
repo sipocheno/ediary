@@ -48,24 +48,39 @@ func (o *subtasksOverlay) firstRowY(m Model) int {
 	return m.overlayBodyStartY(o.headerBlock(m, hw, innerW))
 }
 
-func (m *Model) openAddSubtaskForm(hwID int) tea.Cmd {
+func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx int) tea.Cmd {
 	ti := newTextInput(m.tr.Homework.PhSubtaskTitle, 100, m.inputWidth(), m.theme.IsDark)
+	title := m.tr.Homework.ModalAddSubtask
+	editSubID := 0
+	if existing != nil {
+		title = m.tr.Homework.ModalEditSubtask
+		editSubID = existing.ID
+		ti.SetValue(existing.Title)
+		ti.CursorEnd()
+	}
+
 	form := &formOverlay{
-		title: m.tr.Homework.ModalAddSubtask,
+		title: title,
 		fields: []formField{
 			{id: "title", label: m.tr.Homework.LblSubtaskTitle, input: ti},
 		},
 		onCancel: func(m *Model) {
-			m.openSubtasksOverlay(hwID, 0)
+			m.openSubtasksOverlay(hwID, returnIdx)
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
-			title := strings.TrimSpace(f.value("title"))
-			if title == "" {
+			text := strings.TrimSpace(f.value("title"))
+			if text == "" {
 				m.setStatus(m.tr.Homework.ErrSubtaskEmpty, true)
 				return f.focusByID("title")
 			}
+			if editSubID > 0 {
+				m.commitMutation(func() {
+					m.diary.UpdateSubtaskTitle(hwID, editSubID, text, m.now())
+				}, m.tr.Homework.StatusSubtaskUpdated)
+				return m.openSubtasksOverlay(hwID, returnIdx)
+			}
 			m.commitMutation(func() {
-				_, _ = m.diary.AddSubtask(hwID, title, m.now())
+				_, _ = m.diary.AddSubtask(hwID, text, m.now())
 			}, m.tr.Homework.StatusSubtaskAdded)
 			idx := 0
 			if hw, ok := m.diary.GetHomeworkByID(hwID); ok && len(hw.Subtasks) > 0 {
@@ -100,6 +115,22 @@ func (o *subtasksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.cursor < len(hw.Subtasks)-1 {
 			o.cursor++
 		}
+	case "K", "shift+up":
+		if len(hw.Subtasks) > 1 && o.cursor > 0 {
+			subID := hw.Subtasks[o.cursor].ID
+			m.commitMutation(func() {
+				m.diary.MoveSubtask(o.hwID, subID, -1, m.now())
+			}, m.tr.Homework.StatusSubtaskMoved)
+			o.cursor--
+		}
+	case "J", "shift+down":
+		if len(hw.Subtasks) > 1 && o.cursor < len(hw.Subtasks)-1 {
+			subID := hw.Subtasks[o.cursor].ID
+			m.commitMutation(func() {
+				m.diary.MoveSubtask(o.hwID, subID, 1, m.now())
+			}, m.tr.Homework.StatusSubtaskMoved)
+			o.cursor++
+		}
 	case "space", " ", "enter":
 		if len(hw.Subtasks) > 0 {
 			subID := hw.Subtasks[o.cursor].ID
@@ -108,7 +139,12 @@ func (o *subtasksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			}, m.tr.Homework.StatusSubtaskToggled)
 		}
 	case "a":
-		return m.openAddSubtaskForm(o.hwID)
+		return m.openSubtaskForm(o.hwID, nil, o.cursor)
+	case "r":
+		if len(hw.Subtasks) > 0 {
+			st := hw.Subtasks[o.cursor]
+			return m.openSubtaskForm(o.hwID, &st, o.cursor)
+		}
 	case "d", "delete":
 		if len(hw.Subtasks) > 0 {
 			subID := hw.Subtasks[o.cursor].ID

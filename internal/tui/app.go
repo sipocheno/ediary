@@ -10,13 +10,14 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/clipboard"
+	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/notify"
 	"ediary/internal/storage"
 )
 
-const Version = "4.1.1"
+const Version = "4.2.0"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -130,6 +131,10 @@ func WithThemeRegistry(reg *ThemeRegistry) ModelOption {
 	return func(m *Model) { m.themeReg = reg }
 }
 
+func WithAppConfig(cfg config.Config) ModelOption {
+	return func(m *Model) { m.appCfg = cfg }
+}
+
 func WithNowFunc(fn func() time.Time) ModelOption {
 	return func(m *Model) {
 		if fn != nil {
@@ -200,6 +205,7 @@ type Model struct {
 	history      *domain.History
 	store        storage.Store
 	cache        *viewCache
+	appCfg       config.Config
 	themeReg     *ThemeRegistry
 	theme        Theme
 	tr           i18n.Catalog
@@ -251,6 +257,7 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		history:         domain.NewHistory(50),
 		store:           store,
 		cache:           newViewCache(),
+		appCfg:          config.Default(),
 		themeReg:        NewThemeRegistry(),
 		tr:              tr,
 		terminalDark:    defaultDark,
@@ -261,7 +268,6 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		scheduleWeek:    domain.WeekAll,
 		hidePastExams:   true,
 		chartCumulative: true,
-		focus:           newFocusState(),
 		width:           112,
 		height:          40,
 	}
@@ -270,6 +276,7 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 			opt(&m)
 		}
 	}
+	m.focus = newFocusState(m.appCfg.PomodoroPresets)
 	if m.statusMsg == "" {
 		m.statusMsg = fmt.Sprintf(m.tr.Status.Loaded, Version, store.Path(), store.Kind())
 	}
@@ -290,6 +297,17 @@ func (m Model) now() time.Time {
 	return time.Now()
 }
 
+func (m Model) attendanceWarnThreshold() int {
+	if m.appCfg.AttendanceWarnThreshold > 0 {
+		return m.appCfg.AttendanceWarnThreshold
+	}
+	return domain.AttendanceUnexcusedWarnThreshold
+}
+
+func (m Model) defaultWeightForCategory(cat string) float64 {
+	return m.appCfg.DefaultWeightForCategory(cat)
+}
+
 func (m *Model) openOverlay(ov overlay) {
 	m.activeOverlay = ov
 }
@@ -306,7 +324,7 @@ func (m Model) Init() tea.Cmd {
 // Cached domain aggregation accessors.
 
 func (m Model) cachedDashboard(now time.Time) domain.DashboardSummary {
-	return m.cache.Dashboard(m.diary, m.periodFilter, now, m.includeDrafts)
+	return m.cache.Dashboard(m.diary, m.periodFilter, now, m.includeDrafts, m.attendanceWarnThreshold())
 }
 
 func (m Model) cachedSubjectStats(now time.Time) []domain.SubjectStat {
@@ -354,7 +372,7 @@ func (m Model) cachedMonthCalendar(year int, month time.Month, now time.Time) do
 }
 
 func (m Model) cachedAttendanceAnalytics() domain.AttendanceSummary {
-	return m.cache.AttendanceAnalytics(m.diary, m.periodFilter)
+	return m.cache.AttendanceAnalytics(m.diary, m.periodFilter, m.attendanceWarnThreshold())
 }
 
 func (m Model) cachedScheduleConflicts() []domain.ScheduleConflict {
@@ -1062,7 +1080,7 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 	}
 	if unexcused := m.diary.UnexcusedAttendanceCount(m.periodFilter); unexcused > 0 {
 		st := m.theme.Soon
-		if unexcused >= domain.AttendanceUnexcusedWarnThreshold {
+		if unexcused >= m.attendanceWarnThreshold() {
 			st = m.theme.Urgent
 		}
 		secondaryItems = append(secondaryItems, headerSegment{
@@ -1562,6 +1580,15 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cmd := m.openPaletteOverlay()
 		return m, cmd
 
+	case "I":
+		subj := m.currentSelectedSubject()
+		if subj == "" {
+			m.setStatus(m.tr.Errors.NoSubjectPick, true)
+			return m, nil
+		}
+		cmd := m.openSubjectCardOverlay(subj)
+		return m, cmd
+
 	case "Y":
 		cmd := m.openYearsOverlay("")
 		return m, cmd
@@ -2027,10 +2054,15 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch m.tab {
 		case tabGrades:
 			entries := m.visibleGrades()
-			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && entries[m.gradeCursor].IsRemark {
-				r := entries[m.gradeCursor].Remark
-				m.setStatus(fmt.Sprintf(m.tr.Grades.RemarkPopupFmt, r.Subject, r.Date.Format("2006-01-02"), r.Text), false)
-				cmd := m.openRemarksOverlay(r.ID)
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
+				e := entries[m.gradeCursor]
+				if e.IsRemark {
+					r := e.Remark
+					m.setStatus(fmt.Sprintf(m.tr.Grades.RemarkPopupFmt, r.Subject, r.Date.Format("2006-01-02"), r.Text), false)
+					cmd := m.openRemarksOverlay(r.ID)
+					return m, cmd
+				}
+				cmd := m.openSubjectCardOverlay(e.Grade.Subject)
 				return m, cmd
 			}
 		case tabHomework:

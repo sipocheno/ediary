@@ -18,6 +18,8 @@ const (
 	quickCmdRemark
 	quickCmdAttendance
 	quickCmdStudy
+	quickCmdExam
+	quickCmdLesson
 )
 
 // parsedQuickCmd holds a validated one-line quick-entry command typed into the Command Palette.
@@ -31,6 +33,11 @@ type parsedQuickCmd struct {
 	priority   bool
 	recurrence string
 	dueDate    string
+	examKind   string
+	room       string
+	day        int
+	startTime  string
+	weekParity int
 	attKind    string
 	lessons    int
 	minutes    int
@@ -101,6 +108,25 @@ func parseRelativeDueToken(tok string, now time.Time) (string, bool) {
 		return low, true
 	}
 	return "", false
+}
+
+func parseWeekdayToken(tok string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(tok)) {
+	case "1", "mon", "monday", "пн", "понедельник":
+		return 0, true
+	case "2", "tue", "tues", "tuesday", "вт", "вторник":
+		return 1, true
+	case "3", "wed", "wednesday", "ср", "среда":
+		return 2, true
+	case "4", "thu", "thur", "thursday", "чт", "четверг":
+		return 3, true
+	case "5", "fri", "friday", "пт", "пятница":
+		return 4, true
+	case "6", "sat", "saturday", "сб", "суббота":
+		return 5, true
+	default:
+		return 0, false
+	}
 }
 
 func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuickCmd, string, bool) {
@@ -183,7 +209,7 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 		}
 
 		if !explicitWeight && category != domain.GradeCatNone {
-			if defW := domain.DefaultWeightForCategory(category); defW > 0 {
+			if defW := m.defaultWeightForCategory(category); defW > 0 {
 				weight = defW
 			}
 		}
@@ -272,6 +298,119 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			recurrence: recurrence,
 			text:       task,
 			preview:    fmt.Sprintf("+ %s %s%s (%s): %s", m.tr.Dash.QueueTagHW, subj, badges.String(), dueDate, task),
+		}, "", true
+
+	case "exam", "экз", "экзамен":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 3 {
+			return parsedQuickCmd{}, m.tr.Palette.HintExam, false
+		}
+		subj := m.resolveSubjectCasing(tokens[1])
+		if subj == "" {
+			return parsedQuickCmd{}, m.tr.Palette.HintExam, false
+		}
+		exDate := now.In(time.Local).AddDate(0, 0, 7).Format("2006-01-02")
+		dateExplicit := false
+		exKind := m.tr.Nav.DefaultKind
+		kindExplicit := false
+		room := ""
+		var titleParts []string
+
+		for _, tok := range tokens[2:] {
+			if len(titleParts) == 0 {
+				low := strings.ToLower(tok)
+				if !dateExplicit {
+					if parsedDate, ok := parseRelativeDueToken(tok, now); ok {
+						exDate = parsedDate
+						dateExplicit = true
+						continue
+					}
+				}
+				if !kindExplicit && strings.HasPrefix(tok, "@") && len(tok) > 1 {
+					exKind = strings.TrimSpace(tok[1:])
+					kindExplicit = true
+					continue
+				}
+				if room == "" && strings.HasPrefix(low, "room:") && len(tok) > 5 {
+					room = strings.TrimSpace(tok[5:])
+					continue
+				}
+				if room == "" && strings.HasPrefix(low, "каб:") && len([]rune(tok)) > 4 {
+					room = strings.TrimSpace(string([]rune(tok)[4:]))
+					continue
+				}
+			}
+			titleParts = append(titleParts, tok)
+		}
+		title := strings.TrimSpace(strings.Join(titleParts, " "))
+		if title == "" {
+			return parsedQuickCmd{}, m.tr.Palette.HintExam, false
+		}
+		preview := fmt.Sprintf("+ [%s] %s (%s): %s", exKind, subj, exDate, title)
+		if room != "" {
+			preview += fmt.Sprintf(" (%s %s)", m.tr.Dash.RoomShort, room)
+		}
+		return parsedQuickCmd{
+			kind:     quickCmdExam,
+			subject:  subj,
+			dueDate:  exDate,
+			examKind: exKind,
+			room:     room,
+			text:     title,
+			preview:  preview,
+		}, "", true
+
+	case "lesson", "урок":
+		if !hasSpace && len(tokens) == 1 {
+			return parsedQuickCmd{}, "", false
+		}
+		if len(tokens) < 4 {
+			return parsedQuickCmd{}, m.tr.Palette.HintLesson, false
+		}
+		dayIdx, okDay := parseWeekdayToken(tokens[1])
+		if !okDay {
+			return parsedQuickCmd{}, m.tr.Palette.HintLesson, false
+		}
+		parsedTime, errT := time.Parse("15:04", strings.TrimSpace(tokens[2]))
+		if errT != nil {
+			return parsedQuickCmd{}, m.tr.Errors.TimeFormat + " • " + m.tr.Palette.HintLesson, false
+		}
+		startStr := parsedTime.Format("15:04")
+		subj := m.resolveSubjectCasing(tokens[3])
+		if subj == "" {
+			return parsedQuickCmd{}, m.tr.Palette.HintLesson, false
+		}
+		parity := domain.WeekAll
+		paritySet := false
+		var roomParts []string
+		for _, tok := range tokens[4:] {
+			if !paritySet && len(roomParts) == 0 {
+				if p, ok := parseWeekParityInput(tok); ok {
+					parity = p
+					paritySet = true
+					continue
+				}
+			}
+			roomParts = append(roomParts, tok)
+		}
+		room := strings.TrimSpace(strings.Join(roomParts, " "))
+		preview := fmt.Sprintf("+ %s %s %s", m.tr.Nav.ShortWeekdays[dayIdx], startStr, subj)
+		if parity != domain.WeekAll {
+			preview += fmt.Sprintf(" [%s]", m.tr.Schedule.WeekParityShort[parity])
+		}
+		if room != "" {
+			preview += fmt.Sprintf(" (%s %s)", m.tr.Dash.RoomShort, room)
+		}
+		return parsedQuickCmd{
+			kind:       quickCmdLesson,
+			day:        dayIdx,
+			startTime:  startStr,
+			subject:    subj,
+			weekParity: parity,
+			room:       room,
+			preview:    preview,
 		}, "", true
 
 	case "rem", "remark", "замечание", "!":
@@ -404,6 +543,29 @@ func (m *Model) executeQuickCommand(cmd parsedQuickCmd, now time.Time) {
 		}, fmt.Sprintf(m.tr.Homework.StatusAdded, cmd.subject))
 		m.tab = tabHomework
 		m.selectHWByID(id)
+
+	case quickCmdExam:
+		var id int
+		m.commitMutation(func() {
+			id = m.diary.AddExam(domain.ExamInput{
+				Subject: cmd.subject, Title: cmd.text, Kind: cmd.examKind,
+				Date: cmd.dueDate, Room: cmd.room,
+			}, now)
+		}, fmt.Sprintf(m.tr.Status.ExamAdded, cmd.text, cmd.dueDate))
+		m.tab = tabExams
+		m.selectExamByID(id)
+
+	case quickCmdLesson:
+		var id int
+		m.commitMutation(func() {
+			id = m.diary.AddLesson(domain.LessonInput{
+				Day: cmd.day, StartTime: cmd.startTime, Subject: cmd.subject,
+				Room: cmd.room, WeekParity: cmd.weekParity,
+			}, now)
+		}, fmt.Sprintf(m.tr.Schedule.StatusAdded, cmd.subject, m.tr.Nav.Weekdays[cmd.day]))
+		m.tab = tabSchedule
+		m.dayCursor = cmd.day
+		m.selectLessonByID(id)
 
 	case quickCmdRemark:
 		var id int

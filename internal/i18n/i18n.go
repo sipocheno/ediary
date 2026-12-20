@@ -212,12 +212,15 @@ type BellStrings struct {
 type HomeworkStrings struct {
 	ModalSubtasks        string
 	ModalAddSubtask      string
+	ModalEditSubtask     string
 	SubtasksHeaderFmt    string
 	SubtasksEmpty        string
 	LblSubtaskTitle      string
 	PhSubtaskTitle       string
 	ErrSubtaskEmpty      string
 	StatusSubtaskAdded   string
+	StatusSubtaskUpdated string
+	StatusSubtaskMoved   string
 	StatusSubtaskToggled string
 	StatusSubtaskDeleted string
 	FooterSubtasks       string
@@ -273,45 +276,48 @@ type ScheduleStrings struct {
 }
 
 type DashStrings struct {
-	Title            string
-	ArchiveNote      string
-	FrozenPeriodNote string
-	Avg              string
-	Grades           string
-	Remarks          string
-	ActiveHW         string
-	Overdue          string
-	StudyMetric      string
-	StreakMetric     string
-	Schedule         string
-	ScheduleSun      string
-	NoLessons        string
-	QueueSec         string
-	QueueEmpty       string
-	Exams            string
-	NoExams          string
-	Focus            string
-	AllSafe          string
-	DriftSec         string
-	NoDrift          string
-	Distribution     string
-	NoGradesYet      string
-	RoomShort        string
-	ToTargetFmt      string
-	GoalMetTag       string
-	GoalMissFmt      string
-	QueueTagHW       string
-	QueueTagExam     string
-	QueueScoreFmt    string
-	ReasonOverdue    string
-	ReasonToday      string
-	ReasonSoon       string
-	ReasonPriority   string
-	ReasonExam       string
-	ReasonRisk       string
-	ReasonGoal       string
-	ReasonNearTop    string
-	ReasonDrift      string
+	Title              string
+	ArchiveNote        string
+	FrozenPeriodNote   string
+	Avg                string
+	CreditGPAFmt       string
+	Grades             string
+	Remarks            string
+	ActiveHW           string
+	Overdue            string
+	StudyMetric        string
+	StreakMetric       string
+	FocusGoalDailyFmt  string
+	FocusGoalWeeklyFmt string
+	Schedule           string
+	ScheduleSun        string
+	NoLessons          string
+	QueueSec           string
+	QueueEmpty         string
+	Exams              string
+	NoExams            string
+	Focus              string
+	AllSafe            string
+	DriftSec           string
+	NoDrift            string
+	Distribution       string
+	NoGradesYet        string
+	RoomShort          string
+	ToTargetFmt        string
+	GoalMetTag         string
+	GoalMissFmt        string
+	QueueTagHW         string
+	QueueTagExam       string
+	QueueScoreFmt      string
+	ReasonOverdue      string
+	ReasonToday        string
+	ReasonSoon         string
+	ReasonPriority     string
+	ReasonExam         string
+	ReasonRisk         string
+	ReasonGoal         string
+	ReasonNearTop      string
+	ReasonDrift        string
 }
 
 type ColStrings struct {
@@ -343,6 +349,7 @@ type ColStrings struct {
 	Room       string
 	Teacher    string
 	Target     string
+	Credits    string
 	Notes      string
 	Minutes    string
 }
@@ -386,33 +393,50 @@ type StatsStrings struct {
 	StatusChartWeek     string
 }
 
+type SubjectCardStrings struct {
+	ModalFmt        string
+	CreditsBadgeFmt string
+	NoGrades        string
+	SecGrades       string
+	SecRemarks      string
+	SecAttendance   string
+	SecHomework     string
+	SecExams        string
+	SecFocus        string
+	AttSummaryFmt   string
+	FocusTotalFmt   string
+	EmptyNone       string
+	Footer          string
+}
+
 type CalcStrings struct {
-	TitleFmt        string
-	ModeWhatIf      string
-	ModeScenarios   string
-	TabHint         string
-	ActualFmt       string
-	SimLabel        string
-	SimEmpty        string
-	SimHintFmt      string
-	ForecastFmt     string
-	WeightFmt       string
-	GoalFmt         string
-	Reached         string
-	ReachedTag      string
-	MarginZero      string
-	MarginAllow     string
-	Unreachable     string
-	NeedFmt         string
-	NeedItemFmt     string
-	OrWord          string
-	ScenHeaderFmt   string
-	ScenUnreachFmt  string
-	ScenAlreadyNote string
-	ScenNoMixes     string
-	StatusApplied   string
-	StatusEmpty     string
-	StatusNoData    string
+	TitleFmt          string
+	ModeWhatIf        string
+	ModeScenarios     string
+	TabHint           string
+	ActualFmt         string
+	SimLabel          string
+	SimEmpty          string
+	SimHintFmt        string
+	ForecastFmt       string
+	WeightFmt         string
+	GoalFmt           string
+	Reached           string
+	ReachedTag        string
+	MarginZero        string
+	MarginAllow       string
+	Unreachable       string
+	NeedFmt           string
+	NeedItemFmt       string
+	OrWord            string
+	ScenHeaderFmt     string
+	ScenUnreachFmt    string
+	ScenAlreadyNote   string
+	ScenNoMixes       string
+	StatusApplied     string
+	StatusEmpty       string
+	StatusNoData      string
+	StatusFrozenApply string
 }
 
 type FocusStrings struct {
@@ -431,6 +455,8 @@ type FocusStrings struct {
 	TodayLabel    string
 	WeekLabel     string
 	StreakLabel   string
+	GoalDailyFmt  string
+	GoalWeeklyFmt string
 	BySubjectSec  string
 	RecentSec     string
 	NoSessions    string
@@ -468,48 +494,51 @@ type FocusStrings struct {
 }
 
 type PaletteStrings struct {
-	Modal         string
-	Ph            string
-	Empty         string
-	CountFmt      string
-	CatNav        string
-	CatAction     string
-	CatFilter     string
-	CatSubject    string
-	CatHW         string
-	CatExam       string
-	CatQuick      string
-	QuickHint     string
-	HintGrade     string
-	HintHW        string
-	HintRem       string
-	HintAtt       string
-	HintStudy     string
-	ActCalc       string
-	ActScenarios  string
-	ActMatrix     string
-	ActSnapshots  string
-	ActYears      string
-	ActBells      string
-	ActScale      string
-	ActWeightProf string
-	ActRemarks    string
-	ActAttendance string
-	ActCalendar   string
-	ActYank       string
-	ActWeekCycle  string
-	ActDrafts     string
-	ActNotify     string
-	ActBackup     string
-	ActBackups    string
-	ActHistory    string
-	ActExport     string
-	ActImport     string
-	ActFocusTop   string
-	ActLang       string
-	ActTheme      string
-	ActClearFlt   string
-	SubjOpenFmt   string
+	Modal          string
+	Ph             string
+	Empty          string
+	CountFmt       string
+	CatNav         string
+	CatAction      string
+	CatFilter      string
+	CatSubject     string
+	CatHW          string
+	CatExam        string
+	CatQuick       string
+	QuickHint      string
+	HintGrade      string
+	HintHW         string
+	HintRem        string
+	HintAtt        string
+	HintStudy      string
+	HintExam       string
+	HintLesson     string
+	ActSubjectCard string
+	ActCalc        string
+	ActScenarios   string
+	ActMatrix      string
+	ActSnapshots   string
+	ActYears       string
+	ActBells       string
+	ActScale       string
+	ActWeightProf  string
+	ActRemarks     string
+	ActAttendance  string
+	ActCalendar    string
+	ActYank        string
+	ActWeekCycle   string
+	ActDrafts      string
+	ActNotify      string
+	ActBackup      string
+	ActBackups     string
+	ActHistory     string
+	ActExport      string
+	ActImport      string
+	ActFocusTop    string
+	ActLang        string
+	ActTheme       string
+	ActClearFlt    string
+	SubjOpenFmt    string
 }
 
 type HistoryStrings struct {
@@ -540,6 +569,7 @@ type ImportStrings struct {
 	KindJSON        string
 	KindCSV         string
 	Portal          string
+	EncodingFmt     string
 	DupsFmt         string
 	SkipOn          string
 	SkipOff         string
@@ -569,13 +599,16 @@ type SettingsStrings struct {
 	TitleFmt      string
 	Owner         string
 	Storage       string
+	ConfigPath    string
 	ActiveYear    string
 	PeriodMode    string
+	PeriodWeights string
 	GradingScale  string
 	Theme         string
 	Language      string
 	WeightProfile string
 	LessonDur     string
+	FocusGoals    string
 	Notify        string
 	ThreshFmt     string
 	UndoRedo      string
@@ -617,77 +650,85 @@ type StartupStrings struct {
 }
 
 type FormStrings struct {
-	ModalAddGrade     string
-	ModalEditGrade    string
-	ModalAddHW        string
-	ModalEditHW       string
-	ModalAddExam      string
-	ModalEditExam     string
-	ModalAddLesson    string
-	ModalEditLesson   string
-	ModalSubjectNote  string
-	ModalRenameSubj   string
-	ModalLogStudy     string
-	ModalSettings     string
-	ModalFilter       string
-	ModalExport       string
-	ModalImport       string
-	ModalBackups      string
-	HelpTitleFmt      string
-	HelpRows          []HelpRow
-	LblSubject        string
-	LblNewSubject     string
-	LblGradeValFmt    string
-	LblWeight         string
-	LblPeriodFmt      string
-	LblDate           string
-	LblComment        string
-	LblRemarkText     string
-	LblDraft          string
-	LblRemarkResolved string
-	LblTask           string
-	LblDueDate        string
-	LblPriority       string
-	LblExamTitle      string
-	LblExamKind       string
-	LblRoom           string
-	LblExamNotes      string
-	LblStartTime      string
-	LblTeacher        string
-	LblTargetGradeFmt string
-	LblNotes          string
-	LblStudyMin       string
-	LblOwner          string
-	LblLessonDur      string
-	LblThreshFmt      string
-	LblFilterQuery    string
-	LblExportFile     string
-	LblImportFile     string
-	PhSubject         string
-	PhGradeFmt        string
-	PhWeight          string
-	PhPeriodFmt       string
-	PhDate            string
-	PhComment         string
-	PhRemarkText      string
-	PhDraft           string
-	PhRemarkResolved  string
-	PhTask            string
-	PhYesNo           string
-	PhExamTitle       string
-	PhExamKind        string
-	PhRoom            string
-	PhExamNotes       string
-	PhStartTime       string
-	PhTeacher         string
-	PhTargetGradeFmt  string
-	PhNotes           string
-	PhStudyMin        string
-	PhOwner           string
-	PhLessonDur       string
-	PhFilter          string
-	PhExport          string
-	PhImport          string
+	ModalAddGrade      string
+	ModalEditGrade     string
+	ModalAddHW         string
+	ModalEditHW        string
+	ModalAddExam       string
+	ModalEditExam      string
+	ModalAddLesson     string
+	ModalEditLesson    string
+	ModalSubjectNote   string
+	ModalRenameSubj    string
+	ModalLogStudy      string
+	ModalSettings      string
+	ModalFilter        string
+	ModalExport        string
+	ModalImport        string
+	ModalBackups       string
+	HelpTitleFmt       string
+	HelpRows           []HelpRow
+	LblSubject         string
+	LblNewSubject      string
+	LblGradeValFmt     string
+	LblWeight          string
+	LblPeriodFmt       string
+	LblDate            string
+	LblComment         string
+	LblRemarkText      string
+	LblDraft           string
+	LblRemarkResolved  string
+	LblTask            string
+	LblDueDate         string
+	LblPriority        string
+	LblExamTitle       string
+	LblExamKind        string
+	LblRoom            string
+	LblExamNotes       string
+	LblStartTime       string
+	LblTeacher         string
+	LblTargetGradeFmt  string
+	LblCredits         string
+	LblNotes           string
+	LblStudyMin        string
+	LblOwner           string
+	LblLessonDur       string
+	LblThreshFmt       string
+	LblPeriodWeights   string
+	LblFocusDailyGoal  string
+	LblFocusWeeklyGoal string
+	LblFilterQuery     string
+	LblExportFile      string
+	LblImportFile      string
+	PhSubject          string
+	PhGradeFmt         string
+	PhWeight           string
+	PhPeriodFmt        string
+	PhDate             string
+	PhComment          string
+	PhRemarkText       string
+	PhDraft            string
+	PhRemarkResolved   string
+	PhTask             string
+	PhYesNo            string
+	PhExamTitle        string
+	PhExamKind         string
+	PhRoom             string
+	PhExamNotes        string
+	PhStartTime        string
+	PhTeacher          string
+	PhTargetGradeFmt   string
+	PhCredits          string
+	PhNotes            string
+	PhStudyMin         string
+	PhOwner            string
+	PhLessonDur        string
+	PhPeriodWeights    string
+	PhFocusDailyGoal   string
+	PhFocusWeeklyGoal  string
+	PhFilter           string
+	PhExport           string
+	PhImport           string
 }
 
 type StatusStrings struct {
@@ -734,10 +775,13 @@ type ErrorStrings struct {
 	CategoryInvalid string
 	RemarkText      string
 	TargetRange     string
+	CreditsRange    string
 	WeightRange     string
 	PeriodRange     string
+	PeriodWeights   string
 	MinutesRange    string
 	LessonDur       string
+	FocusGoalRange  string
 	DateFormat      string
 	TimeFormat      string
 	HWFields        string
@@ -769,6 +813,7 @@ type FooterStrings struct {
 type ReportStrings struct {
 	TitleFmt         string
 	OverallAvg       string
+	CreditGPALabel   string
 	Thresholds       string
 	ScaleLabel       string
 	DraftsMode       string
@@ -787,6 +832,8 @@ type ReportStrings struct {
 	GradesSec        string
 	RemarksSec       string
 	AttSec           string
+	HWSec            string
+	SubtasksCol      string
 	ExamsSec         string
 	NotesSec         string
 	StudySec         string
@@ -794,6 +841,7 @@ type ReportStrings struct {
 	Reached          string
 	SummaryHeaderFmt string
 	SummaryMetrics   string
+	SummaryCreditGPA string
 	SummaryAttLine   string
 	SummaryStudyLine string
 	SummaryQueue     string
@@ -805,32 +853,33 @@ type ReportStrings struct {
 
 // Catalog holds all localized UI, CLI, and report strings grouped by domain section.
 type Catalog struct {
-	LangCode   string
-	LangName   string
-	Nav        NavStrings
-	Periods    PeriodStrings
-	Scales     ScaleStrings
-	Grades     GradeStrings
-	Attendance AttendanceStrings
-	Bells      BellStrings
-	Homework   HomeworkStrings
-	Calendar   CalendarStrings
-	Schedule   ScheduleStrings
-	Dash       DashStrings
-	Cols       ColStrings
-	Stats      StatsStrings
-	Calc       CalcStrings
-	Focus      FocusStrings
-	Palette    PaletteStrings
-	History    HistoryStrings
-	Import     ImportStrings
-	Settings   SettingsStrings
-	Startup    StartupStrings
-	Forms      FormStrings
-	Status     StatusStrings
-	Errors     ErrorStrings
-	Footers    FooterStrings
-	Report     ReportStrings
+	LangCode    string
+	LangName    string
+	Nav         NavStrings
+	Periods     PeriodStrings
+	Scales      ScaleStrings
+	Grades      GradeStrings
+	Attendance  AttendanceStrings
+	Bells       BellStrings
+	Homework    HomeworkStrings
+	Calendar    CalendarStrings
+	Schedule    ScheduleStrings
+	Dash        DashStrings
+	Cols        ColStrings
+	Stats       StatsStrings
+	SubjectCard SubjectCardStrings
+	Calc        CalcStrings
+	Focus       FocusStrings
+	Palette     PaletteStrings
+	History     HistoryStrings
+	Import      ImportStrings
+	Settings    SettingsStrings
+	Startup     StartupStrings
+	Forms       FormStrings
+	Status      StatusStrings
+	Errors      ErrorStrings
+	Footers     FooterStrings
+	Report      ReportStrings
 }
 
 // Get returns the translation catalog for the given language code (defaults to English).

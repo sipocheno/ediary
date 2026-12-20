@@ -57,7 +57,7 @@ func (o *attendanceOverlay) headerBlock(m Model, innerW int) string {
 			}
 		}
 		b.WriteByte('\n')
-		b.WriteString(m.theme.Urgent.Render(truncate(fmt.Sprintf(m.tr.Attendance.WarnFmt, strings.Join(warns, ", ")), innerW)))
+		b.WriteString(m.theme.Urgent.Render(truncate(fmt.Sprintf(m.tr.Attendance.WarnFmt, m.attendanceWarnThreshold(), strings.Join(warns, ", ")), innerW)))
 	}
 	return b.String()
 }

@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/storage"
 )
@@ -71,7 +72,7 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 			{ID: 1, Subject: "Mathematics", Title: "Trigonometric equations", Kind: "Test", Date: "2026-12-21", Room: "304", Notes: "Identities", Created: fixedNow},
 		},
 		Notes: []domain.SubjectNote{
-			{AcademicYear: "2026/2027", Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on labs", UpdatedAt: fixedNow},
+			{AcademicYear: "2026/2027", Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Credits: 4.0, Notes: "Focus on labs", UpdatedAt: fixedNow},
 		},
 		StudySessions: []domain.StudySession{
 			{ID: 1, Subject: "Mathematics", Minutes: 50, Notes: "Equations", TargetKind: domain.TargetKindHW, TargetID: 1, TargetTitle: "Solve problems #12-18", CompletedAt: fixedNow.Add(-2 * time.Hour)},
@@ -87,6 +88,7 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 
 	m := NewModel(d, store,
 		WithThemeRegistry(NewEmptyThemeRegistry()),
+		WithAppConfig(config.Default()),
 		WithNotifyFunc(nil),
 		WithCopyFunc(func(string) error { return nil }),
 		WithNowFunc(func() time.Time { return fixedNow }),
@@ -286,7 +288,17 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			m = pressKey(m, "esc")
 
-			// 13. Calculator
+			// 13. Subject Card overlay
+			m.tab = tabStats
+			m = pressKey(m, "I")
+			cardFrame := stripANSI(m.View().Content)
+			if !strings.Contains(cardFrame, "SUBJECT CARD") {
+				t.Fatalf("Subject Card (%s) missing title", sz.label)
+			}
+			assertMaxWidth(t, "SubjectCard ("+sz.label+")", cardFrame, sz.width)
+			m = pressKey(m, "esc")
+
+			// 14. Calculator
 			m.tab = tabStats
 			m = pressKey(m, "c")
 			calcFrame := stripANSI(m.View().Content)

@@ -9,6 +9,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 	"ediary/internal/storage"
@@ -115,6 +116,40 @@ func (f *formOverlay) Resize(m *Model) {
 	}
 }
 
+func (f *formOverlay) headerBlock(m Model, innerW int) string {
+	return m.theme.SectionTitle.Render(truncate(f.title, innerW))
+}
+
+func (f *formOverlay) renderFieldBlock(m Model, idx int, innerW int, sugg string) string {
+	fld := f.fields[idx]
+	var b strings.Builder
+	b.WriteString(m.theme.Muted.Render(truncate(fld.label, innerW)))
+	b.WriteByte('\n')
+	b.WriteString(fld.input.View())
+	if idx == f.focusIdx && fld.isSubject && sugg != "" {
+		b.WriteByte('\n')
+		b.WriteString(m.theme.FilterBadge.Render(truncate(fmt.Sprintf("→ %s", sugg), innerW)))
+	}
+	return b.String()
+}
+
+func (f *formOverlay) fieldRowBounds(m Model) []struct{ idx, yStart, yEnd int } {
+	boxW := m.boxWidth(74)
+	innerW := max(20, boxW-6)
+	sugg := f.subjectSuggestion(m)
+	start, end := formFieldWindow(len(f.fields), f.focusIdx, f.maxVisibleFields(m))
+
+	y := m.overlayBodyStartY(f.headerBlock(m, innerW))
+	out := make([]struct{ idx, yStart, yEnd int }, 0, end-start)
+	for i := start; i < end; i++ {
+		block := f.renderFieldBlock(m, i, innerW, sugg)
+		h := lipgloss.Height(block)
+		out = append(out, struct{ idx, yStart, yEnd int }{idx: i, yStart: y, yEnd: y + h})
+		y += h + 1 // +1 for blank separator line between fields
+	}
+	return out
+}
+
 func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
@@ -188,7 +223,17 @@ func (f *formOverlay) UpdateMsg(_ *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (f *formOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
+func (f *formOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	for _, b := range f.fieldRowBounds(*m) {
+		if msg.Y >= b.yStart && msg.Y < b.yEnd {
+			return f.focusIndex(b.idx)
+		}
+	}
+	return nil
+}
 
 func (f *formOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	if len(f.fields) <= 1 {
@@ -242,21 +287,14 @@ func formFieldWindow(total, cursor, maxFields int) (int, int) {
 func (f *formOverlay) View(m Model) string {
 	boxW := m.boxWidth(74)
 	innerW := max(20, boxW-6)
-	header := m.theme.SectionTitle.Render(truncate(f.title, innerW))
+	header := f.headerBlock(m, innerW)
 	sugg := f.subjectSuggestion(m)
 
 	start, end := formFieldWindow(len(f.fields), f.focusIdx, f.maxVisibleFields(m))
 
 	var body strings.Builder
 	for i := start; i < end; i++ {
-		fld := f.fields[i]
-		body.WriteString(m.theme.Muted.Render(truncate(fld.label, innerW)))
-		body.WriteByte('\n')
-		body.WriteString(fld.input.View())
-		if i == f.focusIdx && fld.isSubject && sugg != "" {
-			body.WriteByte('\n')
-			body.WriteString(m.theme.FilterBadge.Render(truncate(fmt.Sprintf("→ %s", sugg), innerW)))
-		}
+		body.WriteString(f.renderFieldBlock(m, i, innerW, sugg))
 		body.WriteString("\n\n")
 	}
 	if start > 0 || end < len(f.fields) {
@@ -288,9 +326,44 @@ func parseWeekParityInput(s string) (int, bool) {
 	}
 }
 
+func formatPeriodWeights(yc domain.YearConfig) string {
+	n := yc.PeriodCount()
+	parts := make([]string, n)
+	for i := range n {
+		parts[i] = domain.FormatWeight(yc.PeriodWeight(i + 1))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func parsePeriodWeights(raw string, count int) ([4]float64, bool) {
+	out := [4]float64{1, 1, 1, 1}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out, true
+	}
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	if len(tokens) != count {
+		return out, false
+	}
+	for i, tok := range tokens {
+		v, err := parseDecimal(tok)
+		if err != nil || v < domain.MinWeight || v > domain.MaxWeight {
+			return out, false
+		}
+		out[i] = domain.NormalizeWeight(v)
+	}
+	return out, true
+}
+
 // ── 1. Grade Form (dedicated numeric grade form) ─────────────────────────────
 
 func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
+	return m.openGradeFormFor(existing, "", false)
+}
+
+func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, returnToCard bool) tea.Cmd {
 	now := m.now()
 	w, dark := m.inputWidth(), m.theme.IsDark
 	yc := m.diary.ActiveYearConfig()
@@ -308,6 +381,7 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 
 	title := m.tr.Forms.ModalAddGrade
 	editID := 0
+	startFocus := 0
 	if existing != nil {
 		title = m.tr.Forms.ModalEditGrade
 		editID = existing.ID
@@ -324,6 +398,10 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 			draft.SetValue(m.tr.Nav.NoWord)
 		}
 	} else {
+		if strings.TrimSpace(prefillSubj) != "" {
+			subj.SetValue(prefillSubj)
+			startFocus = 1
+		}
 		defaultP := m.periodFilter
 		if defaultP < 1 || defaultP > maxP {
 			defaultP = domain.DefaultPeriod(now, yc.PeriodMode)
@@ -345,9 +423,16 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 			{id: "comment", label: m.tr.Forms.LblComment, input: comm},
 			{id: "draft", label: m.tr.Forms.LblDraft, input: draft},
 		},
+		onCancel: func(m *Model) {
+			if returnToCard && prefillSubj != "" {
+				m.openSubjectCardOverlay(prefillSubj)
+			} else {
+				m.closeOverlay()
+			}
+		},
 		onStep: func(f *formOverlay, prevID, nextID string) {
 			if prevID == "category" && nextID == "weight" && strings.TrimSpace(f.value("weight")) == "" {
-				if defW := domain.DefaultWeightForCategory(f.value("category")); defW > 0 {
+				if defW := m.defaultWeightForCategory(f.value("category")); defW > 0 {
 					f.setValue("weight", domain.FormatWeight(defW))
 				}
 			}
@@ -378,7 +463,7 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 			}
 			wVal := 1.0
 			if rawW := strings.TrimSpace(f.value("weight")); rawW == "" {
-				if defW := domain.DefaultWeightForCategory(category); defW > 0 {
+				if defW := m.defaultWeightForCategory(category); defW > 0 {
 					wVal = defW
 				}
 			} else {
@@ -427,12 +512,15 @@ func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 				}, fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal, scale), domain.FormatWeight(wVal), subject))
 			}
 			m.selectEntryByID(false, targetID)
+			if returnToCard {
+				return m.openSubjectCardOverlay(subject)
+			}
 			m.closeOverlay()
 			return nil
 		},
 	}
 
-	cmd := form.focusIndex(0)
+	cmd := form.focusIndex(startFocus)
 	m.openOverlay(form)
 	return cmd
 }
@@ -834,6 +922,10 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 // ── 6. Subject Note, Rename, Log Study, Settings, Filter, Export, Import ─────
 
 func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
+	return m.openSubjectNoteFormFor(subject, false)
+}
+
+func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	yc := m.diary.ActiveYearConfig()
 	scale := yc.GradingScale
@@ -841,11 +933,15 @@ func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 
 	teacher := newTextInput(m.tr.Forms.PhTeacher, 60, w, dark)
 	goal := newTextInput(fmt.Sprintf(m.tr.Forms.PhTargetGradeFmt, domain.FormatGoalRange(scale)), 8, w, dark)
+	credits := newTextInput(m.tr.Forms.PhCredits, 6, w, dark)
 	notes := newTextInput(m.tr.Forms.PhNotes, 160, w, dark)
 	if existing, ok := m.diary.GetSubjectNote(subject); ok {
 		teacher.SetValue(existing.Teacher)
 		if existing.TargetGrade >= spec.MinGoal && existing.TargetGrade <= spec.Max {
 			goal.SetValue(domain.FormatGradeValue(existing.TargetGrade, scale))
+		}
+		if existing.Credits > 0 {
+			credits.SetValue(domain.FormatCredits(existing.Credits))
 		}
 		notes.SetValue(existing.Notes)
 	}
@@ -855,7 +951,15 @@ func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 		fields: []formField{
 			{id: "teacher", label: m.tr.Forms.LblTeacher, input: teacher},
 			{id: "goal", label: fmt.Sprintf(m.tr.Forms.LblTargetGradeFmt, domain.FormatGoalRange(scale)), input: goal},
+			{id: "credits", label: m.tr.Forms.LblCredits, input: credits},
 			{id: "notes", label: m.tr.Forms.LblNotes, input: notes},
+		},
+		onCancel: func(m *Model) {
+			if returnToCard {
+				m.openSubjectCardOverlay(subject)
+			} else {
+				m.closeOverlay()
+			}
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
@@ -871,11 +975,23 @@ func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 				}
 				targetGrade = g
 			}
+			credVal := 0.0
+			if credStr := strings.TrimSpace(f.value("credits")); credStr != "" {
+				c, errC := parseDecimal(credStr)
+				if errC != nil || c < domain.MinCredits || c > domain.MaxCredits {
+					m.setStatus(m.tr.Errors.CreditsRange, true)
+					return f.focusByID("credits")
+				}
+				credVal = domain.NormalizeCredits(c)
+			}
 
 			snap := m.diary.Clone()
-			changed, deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, now)
+			changed, deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, credVal, now)
 			if !changed {
 				m.setStatus(fmt.Sprintf(m.tr.Status.NoteUnchanged, subject), false)
+				if returnToCard {
+					return m.openSubjectCardOverlay(subject)
+				}
 				m.closeOverlay()
 				return nil
 			}
@@ -889,6 +1005,9 @@ func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
 			}
 			m.history.PushLabeled(snap, okMsg, now)
 			m.saveAndNotify(okMsg)
+			if returnToCard {
+				return m.openSubjectCardOverlay(subject)
+			}
 			m.closeOverlay()
 			return nil
 		},
@@ -949,7 +1068,7 @@ func (m *Model) openLogStudyForm() tea.Cmd {
 	subj := newTextInput(m.tr.Focus.GeneralSubj, 40, w, dark)
 	subj.SetValue(m.focus.subject)
 	mins := newTextInput(m.tr.Forms.PhStudyMin, 3, w, dark)
-	mins.SetValue(strconv.Itoa(m.focus.currentPreset().workMin))
+	mins.SetValue(strconv.Itoa(m.focus.currentPreset().Work))
 	notes := newTextInput(m.tr.Forms.PhComment, 80, w, dark)
 
 	form := &formOverlay{
@@ -1004,8 +1123,14 @@ func (m *Model) openSettingsForm() tea.Cmd {
 	t2.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[1]))
 	t3 := newTextInput(fmt.Sprintf("%.2f", spec.DefaultThresholds[2]), 6, w, dark)
 	t3.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[2]))
+	pw := newTextInput(m.tr.Forms.PhPeriodWeights, 32, w, dark)
+	pw.SetValue(formatPeriodWeights(yc))
 	dur := newTextInput(m.tr.Forms.PhLessonDur, 3, w, dark)
 	dur.SetValue(strconv.Itoa(m.diary.Settings.LessonDurationMin))
+	dailyGoal := newTextInput(m.tr.Forms.PhFocusDailyGoal, 4, w, dark)
+	dailyGoal.SetValue(strconv.Itoa(m.diary.Settings.FocusDailyGoalMin))
+	weeklyGoal := newTextInput(m.tr.Forms.PhFocusWeeklyGoal, 5, w, dark)
+	weeklyGoal.SetValue(strconv.Itoa(m.diary.Settings.FocusWeeklyGoalMin))
 
 	form := &formOverlay{
 		title: m.tr.Forms.ModalSettings,
@@ -1014,7 +1139,10 @@ func (m *Model) openSettingsForm() tea.Cmd {
 			{id: "t1", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[0], yc.GradingScale)), input: t1},
 			{id: "t2", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[1], yc.GradingScale)), input: t2},
 			{id: "t3", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[2], yc.GradingScale)), input: t3},
+			{id: "period_weights", label: m.tr.Forms.LblPeriodWeights, input: pw},
 			{id: "dur", label: m.tr.Forms.LblLessonDur, input: dur},
+			{id: "focus_daily", label: m.tr.Forms.LblFocusDailyGoal, input: dailyGoal},
+			{id: "focus_weekly", label: m.tr.Forms.LblFocusWeeklyGoal, input: weeklyGoal},
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
@@ -1043,17 +1171,36 @@ func (m *Model) openSettingsForm() tea.Cmd {
 				m.setStatus(m.tr.Errors.ThreshOrder, true)
 				return f.focusByID("t3")
 			}
+			pCount := probe.PeriodCount()
+			pWeights, okPW := parsePeriodWeights(f.value("period_weights"), pCount)
+			if !okPW {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodWeights, pCount), true)
+				return f.focusByID("period_weights")
+			}
 			durVal, errD := strconv.Atoi(strings.TrimSpace(f.value("dur")))
 			if errD != nil || durVal < 15 || durVal > 180 {
 				m.setStatus(m.tr.Errors.LessonDur, true)
 				return f.focusByID("dur")
 			}
+			dailyVal, errDaily := strconv.Atoi(strings.TrimSpace(f.value("focus_daily")))
+			if errDaily != nil || dailyVal < 0 || dailyVal > 1440 {
+				m.setStatus(m.tr.Errors.FocusGoalRange, true)
+				return f.focusByID("focus_daily")
+			}
+			weeklyVal, errWeekly := strconv.Atoi(strings.TrimSpace(f.value("focus_weekly")))
+			if errWeekly != nil || weeklyVal < 0 || weeklyVal > 10080 {
+				m.setStatus(m.tr.Errors.FocusGoalRange, true)
+				return f.focusByID("focus_weekly")
+			}
 
 			m.commitMutation(func() {
 				m.diary.Owner = ownerVal
 				m.diary.Settings.LessonDurationMin = durVal
+				m.diary.Settings.FocusDailyGoalMin = dailyVal
+				m.diary.Settings.FocusWeeklyGoalMin = weeklyVal
 				m.diary.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
 					yc.Thresholds = [3]float64{v1, v2, v3}
+					yc.PeriodWeights = pWeights
 				}, now)
 			}, m.tr.Settings.StatusSaved)
 			m.closeOverlay()
@@ -1139,7 +1286,7 @@ func (m *Model) openImportForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			path := strings.TrimSpace(f.value("path"))
-			preview, err := storage.PreviewImport(m.diary, path)
+			preview, err := storage.PreviewImport(m.diary, path, m.defaultWeightForCategory)
 			if err != nil {
 				m.setStatus(fmt.Sprintf(m.tr.Status.ImportErr, err), true)
 				return f.focusByID("path")

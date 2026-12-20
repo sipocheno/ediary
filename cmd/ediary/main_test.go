@@ -8,20 +8,27 @@ import (
 	"testing"
 	"time"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
 )
 
+func newTestCLIApp(out, errBuf *bytes.Buffer, now time.Time) *cliApp {
+	app := newCLIApp(out, errBuf)
+	app.cfg = config.Default()
+	app.now = func() time.Time { return now }
+	return app
+}
+
 func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 	dir := t.TempDir()
 	missingDB := filepath.Join(dir, "missing.db")
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 
 	var out, errBuf bytes.Buffer
-	app := newCLIApp(&out, &errBuf)
-	app.now = func() time.Time { return time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local) }
+	app := newTestCLIApp(&out, &errBuf, fixedNow)
 
-	// 1. Read-only -summary on missing file must fail and NOT create a DB file.
 	if code := app.run([]string{"-file", missingDB, "-summary"}); code == 0 {
 		t.Fatalf("expected non-zero exit code for -summary on missing file")
 	}
@@ -29,13 +36,11 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 		t.Fatalf("-summary must never create a missing database file")
 	}
 
-	// 2. -backup on missing file must also fail without creating a DB.
 	errBuf.Reset()
 	if code := app.run([]string{"-file", missingDB, "-backup"}); code == 0 || storage.FileExists(missingDB) {
 		t.Fatalf("-backup on missing file should fail without creating DB")
 	}
 
-	// 3. Create DB via -quick-grade (active year = 2026/2027), then log a grade into archive year 2025/2026.
 	dbPath := filepath.Join(dir, "diary.db")
 	out.Reset()
 	errBuf.Reset()
@@ -49,7 +54,6 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 		t.Fatalf("quick-grade in archive year failed: %s", errBuf.String())
 	}
 
-	// Stored Settings.ActiveYear must still be 2026/2027 (no permanent switch side effect).
 	ro, err := storage.OpenReadOnly(dbPath)
 	if err != nil {
 		t.Fatalf("OpenReadOnly failed: %v", err)
@@ -63,7 +67,6 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 		t.Fatalf("-year flag mutated stored ActiveYear: got %q want 2026/2027", loaded.ActiveYear())
 	}
 
-	// 4. Invalid -period must return non-zero exit code in both read-only and write modes.
 	errBuf.Reset()
 	if code := app.run([]string{"-file", dbPath, "-period", "9", "-summary"}); code == 0 {
 		t.Fatalf("expected invalid -period 9 to fail in -summary")
@@ -73,7 +76,6 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 		t.Fatalf("expected invalid -period 9 to fail in -quick-grade")
 	}
 
-	// 5. Combined flags (-export + -summary, and -quick-grade + -summary + -backup) all execute.
 	csvPath := filepath.Join(dir, "export.csv")
 	out.Reset()
 	errBuf.Reset()
@@ -94,21 +96,73 @@ func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
 	}
 }
 
+func TestCLIAddHWAddExamAndDefaultDBFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "cfg_default.db")
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+
+	var out, errBuf bytes.Buffer
+	app := newTestCLIApp(&out, &errBuf, fixedNow)
+	app.cfg.DefaultDB = dbPath
+
+	// Run without explicit -file: must use app.cfg.DefaultDB.
+	code := app.run([]string{
+		"-add-hw", "Mathematics:+3d:! @weekly Solve problems: ch. 4",
+		"-add-exam", "Physics:2026-12-25:Exam:room:212 Mechanics: final",
+		"-summary",
+	})
+	if code != 0 {
+		t.Fatalf("CLI -add-hw/-add-exam failed: %s", errBuf.String())
+	}
+	if !storage.FileExists(dbPath) {
+		t.Fatalf("expected DB to be created at config DefaultDB %s", dbPath)
+	}
+
+	ro, err := storage.OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	d, err := ro.Load()
+	_ = ro.Close()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	foundHW := false
+	for _, h := range d.Homeworks {
+		if h.Subject == "Mathematics" && h.DueDate == "2026-12-22" && h.Priority && h.Recurrence == domain.RecurrenceWeekly && h.Task == "Solve problems: ch. 4" {
+			foundHW = true
+		}
+	}
+	if !foundHW {
+		t.Fatalf("CLI -add-hw record not found or misparsed: %+v", d.Homeworks)
+	}
+
+	foundExam := false
+	for _, ex := range d.Exams {
+		if ex.Subject == "Physics" && ex.Date == "2026-12-25" && ex.Kind == "Exam" && ex.Room == "212" && ex.Title == "Mechanics: final" {
+			foundExam = true
+		}
+	}
+	if !foundExam {
+		t.Fatalf("CLI -add-exam record not found or misparsed: %+v", d.Exams)
+	}
+}
+
 func TestCLIRestoreCorruptedAndMissingDatabase(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "diary.db")
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 
 	var out, errBuf bytes.Buffer
-	app := newCLIApp(&out, &errBuf)
-	app.now = func() time.Time { return time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local) }
+	app := newTestCLIApp(&out, &errBuf, fixedNow)
 
-	// Seed a DB with a known owner & grade, then back it up.
 	st, err := storage.OpenSQLite(dbPath, "en")
 	if err != nil {
 		t.Fatalf("OpenSQLite: %v", err)
 	}
-	d := domain.NewEmptyDiary("BackupOwner", domain.DefaultSettings(app.now()), domain.DefaultYearConfig("2026/2027"), app.now())
-	d.AddGrade(domain.GradeInput{Subject: "Biology", Value: 5, Weight: 1, Period: 2, Date: app.now()}, app.now())
+	d := domain.NewEmptyDiary("BackupOwner", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
+	d.AddGrade(domain.GradeInput{Subject: "Biology", Value: 5, Weight: 1, Period: 2, Date: fixedNow}, fixedNow)
 	if err := st.Save(d); err != nil {
 		_ = st.Close()
 		t.Fatalf("Save: %v", err)
@@ -119,7 +173,6 @@ func TestCLIRestoreCorruptedAndMissingDatabase(t *testing.T) {
 		t.Fatalf("Backup: %v", err)
 	}
 
-	// 1. Corrupt the live DB and restore via CLI -restore.
 	if err := os.WriteFile(dbPath, []byte("CORRUPTED_HEADER_BYTES"), 0600); err != nil {
 		t.Fatalf("corrupt db: %v", err)
 	}
@@ -139,7 +192,6 @@ func TestCLIRestoreCorruptedAndMissingDatabase(t *testing.T) {
 		t.Fatalf("unexpected restored diary: owner=%q grades=%d err=%v", restored.Owner, len(restored.Grades), err)
 	}
 
-	// 2. Restore into a brand-new missing path must NOT create a spurious backup of demo data.
 	freshPath := filepath.Join(dir, "fresh.db")
 	out.Reset()
 	errBuf.Reset()
@@ -170,17 +222,15 @@ func TestCLISessionOverridesPassedCleanlyToInteractiveTUI(t *testing.T) {
 	_ = st.Close()
 
 	var out, errBuf bytes.Buffer
-	app := newCLIApp(&out, &errBuf)
-	app.now = func() time.Time { return now }
+	app := newTestCLIApp(&out, &errBuf, now)
 	launched := false
 	app.launchTUI = func(loaded *domain.Diary, store storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
 		launched = true
-		// Stored diary loaded from DB must still hold "2026/2027" & "en" prior to session opts.
 		if loaded.Settings.ActiveYear != "2026/2027" || loaded.Settings.Language != "en" {
 			t.Fatalf("expected untouched stored preferences before TUI opts, got year=%q lang=%q",
 				loaded.Settings.ActiveYear, loaded.Settings.Language)
 		}
-		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
+		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithAppConfig(app.cfg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
 		model := tui.NewModel(loaded, store, allOpts...)
 		if !strings.Contains(model.View().Content, "2025/2026") || !strings.Contains(model.View().Content, "RU") {
 			t.Fatalf("expected session -year/-lang overrides active inside TUI view")
@@ -259,7 +309,7 @@ func TestParseQuickGradeScalesColonsCategoriesAndFlags(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			subj, val, w, cat, comm, draft, isRem, err := parseQuickGrade(tc.spec, tc.scale)
+			subj, val, w, cat, comm, draft, isRem, err := parseQuickGrade(tc.spec, tc.scale, nil)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for %q, got nil", tc.spec)
@@ -293,7 +343,7 @@ func TestParseLogStudyAttendanceAndCompletion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("generateCompletion(%q) failed: %v", sh, err)
 		}
-		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "log-attendance", "completion"} {
+		for _, flagName := range []string{"ediary", "period", "freeze-period", "year", "skip-duplicates", "add-hw", "add-exam", "log-attendance", "completion"} {
 			if !strings.Contains(out, flagName) {
 				t.Fatalf("completion script for %q missing %q", sh, flagName)
 			}

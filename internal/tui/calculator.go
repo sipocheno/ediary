@@ -100,6 +100,51 @@ func (o *calcOverlay) subjectStats(m Model, now time.Time) []domain.SubjectStat 
 	return m.cachedSubjectStats(now)
 }
 
+type calcHeaderLayout struct {
+	rendered   string
+	whatIfX0   int
+	whatIfX1   int
+	scenX0     int
+	scenX1     int
+	headerRowY int
+}
+
+func (o *calcOverlay) buildHeaderLayout(m Model, base domain.SubjectStat, idx, total, boxW int) calcHeaderLayout {
+	title := fmt.Sprintf(m.tr.Calc.TitleFmt, strings.ToUpper(base.Subject), idx+1, total)
+	modeWhatIf := m.theme.TabInactive.Render(m.tr.Calc.ModeWhatIf)
+	modeScen := m.theme.TabInactive.Render(m.tr.Calc.ModeScenarios)
+	if o.scenarios {
+		modeScen = m.theme.TabActive.Render(m.tr.Calc.ModeScenarios)
+	} else {
+		modeWhatIf = m.theme.TabActive.Render(m.tr.Calc.ModeWhatIf)
+	}
+
+	reserve := 30
+	if base.Frozen {
+		reserve += lipgloss.Width(m.tr.Periods.FrozenBadge) + 4
+	}
+	titlePart := m.theme.SectionTitle.Render(truncate(title, max(14, boxW-reserve)))
+
+	parts := []string{titlePart, "  ", modeWhatIf, " ", modeScen}
+	if base.Frozen {
+		parts = append(parts, " ", m.theme.StatusOK.Padding(0, 1).Render(m.tr.Periods.FrozenBadge))
+	}
+
+	// Modal left padding: layoutLeftPad + Modal border (1) + Modal left padding (2).
+	x := layoutLeftPad + 3 + lipgloss.Width(titlePart) + 2
+	whatIfW := lipgloss.Width(modeWhatIf)
+	scenW := lipgloss.Width(modeScen)
+
+	return calcHeaderLayout{
+		rendered:   lipgloss.JoinHorizontal(lipgloss.Center, parts...),
+		whatIfX0:   x,
+		whatIfX1:   x + whatIfW,
+		scenX0:     x + whatIfW + 1,
+		scenX1:     x + whatIfW + 1 + scenW,
+		headerRowY: m.contentStartY() + 2,
+	}
+}
+
 func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	now := m.now()
 	stats := o.subjectStats(*m, now)
@@ -180,17 +225,29 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.scenarios || len(stats) == 0 {
 			return nil
 		}
+		idx := max(0, min(len(stats)-1, o.cursor))
+		base := stats[idx]
+		activeYC := m.diary.ActiveYearConfig()
+		if base.Frozen {
+			pLabel := m.tr.PeriodLabel(m.periodFilter, activeYC.PeriodMode)
+			m.setStatus(fmt.Sprintf(m.tr.Calc.StatusFrozenApply, pLabel), true)
+			return nil
+		}
 		if len(o.simGrades) == 0 {
 			m.setStatus(m.tr.Calc.StatusEmpty, true)
 			return nil
 		}
-		idx := max(0, min(len(stats)-1, o.cursor))
-		subj := stats[idx].Subject
-		activeYC := m.diary.ActiveYearConfig()
 		p := m.periodFilter
 		if p == 0 {
 			p = domain.DefaultPeriod(now, activeYC.PeriodMode)
 		}
+		if _, frozen := m.diary.GetPeriodSnapshot(p); frozen {
+			pLabel := m.tr.PeriodLabel(p, activeYC.PeriodMode)
+			m.setStatus(fmt.Sprintf(m.tr.Calc.StatusFrozenApply, pLabel), true)
+			return nil
+		}
+
+		subj := base.Subject
 		count := len(o.simGrades)
 		simCopy := append([]domain.SimulatedGrade(nil), o.simGrades...)
 		m.commitMutation(func() {
@@ -202,7 +259,6 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}, fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj))
 		o.simGrades = nil
 
-		// Keep calculator pointed at subj even if it exited the risk filter.
 		if o.filtered && len(m.visibleSubjectStats(now)) == 0 {
 			o.filtered = false
 		}
@@ -232,9 +288,28 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (o *calcOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *calcOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *calcOverlay) SyncTheme(*Model)                              {}
+func (o *calcOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *calcOverlay) SyncTheme(*Model)                  {}
+
+func (o *calcOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	stats := o.subjectStats(*m, m.now())
+	if len(stats) == 0 {
+		return nil
+	}
+	idx := max(0, min(len(stats)-1, o.cursor))
+	hdr := o.buildHeaderLayout(*m, stats[idx], idx, len(stats), m.boxWidth(92))
+	if msg.Y == hdr.headerRowY {
+		if msg.X >= hdr.whatIfX0 && msg.X < hdr.whatIfX1 {
+			o.scenarios = false
+		} else if msg.X >= hdr.scenX0 && msg.X < hdr.scenX1 {
+			o.scenarios = true
+		}
+	}
+	return nil
+}
 
 func (o *calcOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	stats := o.subjectStats(*m, m.now())
@@ -277,21 +352,7 @@ func (o *calcOverlay) View(m Model) string {
 	wStr := domain.FormatWeight(w)
 
 	boxW := m.boxWidth(92)
-	title := fmt.Sprintf(m.tr.Calc.TitleFmt, strings.ToUpper(base.Subject), idx+1, len(stats))
-	modeWhatIf := m.theme.TabInactive.Render(m.tr.Calc.ModeWhatIf)
-	modeScen := m.theme.TabInactive.Render(m.tr.Calc.ModeScenarios)
-	if o.scenarios {
-		modeScen = m.theme.TabActive.Render(m.tr.Calc.ModeScenarios)
-	} else {
-		modeWhatIf = m.theme.TabActive.Render(m.tr.Calc.ModeWhatIf)
-	}
-	header := lipgloss.JoinHorizontal(lipgloss.Center,
-		m.theme.SectionTitle.Render(truncate(title, max(18, boxW-30))),
-		"  ",
-		modeWhatIf,
-		" ",
-		modeScen,
-	)
+	hdr := o.buildHeaderLayout(m, base, idx, len(stats), boxW)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, m.tr.Calc.ActualFmt,
@@ -336,7 +397,7 @@ func (o *calcOverlay) View(m Model) string {
 
 		b.WriteByte('\n')
 		b.WriteString(m.theme.Muted.Render("  " + m.tr.Calc.TabHint))
-		return m.renderOverlayFrame(boxW, header, b.String())
+		return m.renderOverlayFrame(boxW, hdr.rendered, b.String())
 	}
 
 	quickHint := fmt.Sprintf(
@@ -411,5 +472,5 @@ func (o *calcOverlay) View(m Model) string {
 		}
 	}
 
-	return m.renderOverlayFrame(boxW, header, b.String())
+	return m.renderOverlayFrame(boxW, hdr.rendered, b.String())
 }

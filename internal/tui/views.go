@@ -7,6 +7,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 )
 
@@ -105,6 +106,14 @@ func (m Model) renderDashboard() string {
 	top.WriteString("\n\n")
 	fmt.Fprintf(&top, m.tr.Dash.Avg, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode))
 	top.WriteString(m.theme.TierStyle(dash.OverallTier).Render(domain.FormatAverage(dash.OverallAvg, scale)))
+	if dash.HasCreditGPA {
+		top.WriteString("  •  ")
+		top.WriteString(m.theme.TierStyle(dash.CreditGPATier).Render(fmt.Sprintf(
+			m.tr.Dash.CreditGPAFmt,
+			domain.FormatAverage(dash.CreditGPA, scale),
+			domain.FormatCredits(dash.TotalCredits),
+		)))
+	}
 	top.WriteString("  •  ")
 	fmt.Fprintf(&top, m.tr.Dash.Grades, dash.TotalGrades)
 	if dash.ActiveRemarks > 0 {
@@ -128,6 +137,33 @@ func (m Model) renderDashboard() string {
 	if dash.Study.StreakDays > 0 {
 		top.WriteString("  •  ")
 		top.WriteString(m.theme.TierStyle(3).Render(fmt.Sprintf(m.tr.Dash.StreakMetric, dash.Study.StreakDays)))
+	}
+
+	// Focus goals progress line on Dashboard.
+	if m.diary.Settings.FocusDailyGoalMin > 0 || m.diary.Settings.FocusWeeklyGoalMin > 0 {
+		barW := 8
+		if m.isCompact() {
+			barW = 5
+		}
+		var goalParts []string
+		if g := m.diary.Settings.FocusDailyGoalMin; g > 0 {
+			gb, pct := renderGoalBar(dash.Study.TodayMinutes, g, barW)
+			lbl := fmt.Sprintf(m.tr.Dash.FocusGoalDailyFmt, m.tr.FormatDuration(dash.Study.TodayMinutes), m.tr.FormatDuration(g), pct)
+			goalParts = append(goalParts, fmt.Sprintf("%s %s", gb, lbl))
+		}
+		if g := m.diary.Settings.FocusWeeklyGoalMin; g > 0 && !m.isCompact() {
+			gb, pct := renderGoalBar(dash.Study.WeekMinutes, g, barW)
+			lbl := fmt.Sprintf(m.tr.Dash.FocusGoalWeeklyFmt, m.tr.FormatDuration(dash.Study.WeekMinutes), m.tr.FormatDuration(g), pct)
+			goalParts = append(goalParts, fmt.Sprintf("%s %s", gb, lbl))
+		}
+		if len(goalParts) > 0 {
+			st := m.theme.TierStyle(2)
+			if m.diary.Settings.FocusDailyGoalMin > 0 && dash.Study.TodayMinutes >= m.diary.Settings.FocusDailyGoalMin {
+				st = m.theme.StatusOK
+			}
+			top.WriteByte('\n')
+			top.WriteString(st.Render(truncate("⏱ "+strings.Join(goalParts, "  •  "), innerW)))
+		}
 	}
 
 	if dash.PeriodFrozen {
@@ -882,6 +918,9 @@ func (m Model) renderStats() string {
 		domain.FormatAverage(summaryAvg, scale),
 		m.draftsStateLabel(),
 	)
+	if creditGPA, _, totalCredits, ok := domain.CreditWeightedGPA(stats, yc); ok {
+		summary += " • " + fmt.Sprintf(m.tr.Dash.CreditGPAFmt, domain.FormatAverage(creditGPA, scale), domain.FormatCredits(totalCredits))
+	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncate(summary, maxLine)))
 	b.WriteString("\n\n")
 
@@ -982,6 +1021,9 @@ func (m Model) renderStats() string {
 				default:
 					parts = append(parts, fmt.Sprintf("%s «%s»: %s", m.tr.Cols.Target, goalLbl, m.tr.Calc.Unreachable))
 				}
+			}
+			if note.Credits > 0 {
+				parts = append(parts, fmt.Sprintf(m.tr.SubjectCard.CreditsBadgeFmt, domain.FormatCredits(note.Credits)))
 			}
 			if note.Teacher != "" {
 				parts = append(parts, fmt.Sprintf("%s: %s", m.tr.Cols.Teacher, note.Teacher))
@@ -1347,18 +1389,34 @@ func (m Model) renderSettings() string {
 		notifyLabel = m.tr.Nav.YesWord
 	}
 
+	dailyGoalStr := m.tr.Nav.NoWord
+	if m.diary.Settings.FocusDailyGoalMin > 0 {
+		dailyGoalStr = m.tr.FormatDuration(m.diary.Settings.FocusDailyGoalMin)
+	}
+	weeklyGoalStr := m.tr.Nav.NoWord
+	if m.diary.Settings.FocusWeeklyGoalMin > 0 {
+		weeklyGoalStr = m.tr.FormatDuration(m.diary.Settings.FocusWeeklyGoalMin)
+	}
+	cfgPath := config.FilePath()
+	if cfgPath == "" {
+		cfgPath = "~/.config/ediary/config.json"
+	}
+
 	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.Settings.TitleFmt, Version)))
 	b.WriteString("\n\n")
 
 	fmt.Fprintf(&b, m.tr.Settings.Owner, m.diary.Owner)
 	fmt.Fprintf(&b, m.tr.Settings.Storage, m.store.Path(), m.store.Kind())
+	fmt.Fprintf(&b, m.tr.Settings.ConfigPath, cfgPath)
 	fmt.Fprintf(&b, m.tr.Settings.ActiveYear, m.diary.ActiveYear())
 	fmt.Fprintf(&b, m.tr.Settings.PeriodMode, m.tr.PeriodModeLabel(yc.PeriodMode))
+	fmt.Fprintf(&b, m.tr.Settings.PeriodWeights, formatPeriodWeights(yc))
 	fmt.Fprintf(&b, m.tr.Settings.GradingScale, m.tr.GradingScaleLabel(yc.GradingScale))
 	fmt.Fprintf(&b, m.tr.Settings.Theme, m.theme.Name)
 	fmt.Fprintf(&b, m.tr.Settings.Language, m.tr.LangName)
 	fmt.Fprintf(&b, m.tr.Settings.WeightProfile, m.tr.WeightProfileLabel(m.diary.Settings.WeightProfile))
 	fmt.Fprintf(&b, m.tr.Settings.LessonDur, m.diary.Settings.LessonDurationMin)
+	fmt.Fprintf(&b, m.tr.Settings.FocusGoals, dailyGoalStr, weeklyGoalStr)
 	fmt.Fprintf(&b, m.tr.Settings.Notify, notifyLabel)
 	fmt.Fprintf(&b, m.tr.Settings.ThreshFmt, yc.Thresholds[0], yc.Thresholds[1], yc.Thresholds[2])
 	fmt.Fprintf(&b, m.tr.Settings.UndoRedo, m.history.UndoLen(), m.history.RedoLen())

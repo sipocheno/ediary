@@ -53,22 +53,68 @@ func (m Model) renderOverlayFrame(boxW int, headerBlock, body string) string {
 	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
 }
 
-// ── Help Overlay ─────────────────────────────────────────────────────────────
+// ── Scrollable Help Overlay ──────────────────────────────────────────────────
 
-type helpOverlay struct{}
+type helpOverlay struct {
+	scroll int
+}
+
+func (o *helpOverlay) maxRows(m Model) int {
+	return max(5, m.height-m.contentStartY()-12)
+}
+
+func (o *helpOverlay) clampScroll(m Model) int {
+	total := len(m.tr.Forms.HelpRows)
+	maxR := o.maxRows(m)
+	maxScroll := max(0, total-maxR)
+	o.scroll = max(0, min(maxScroll, o.scroll))
+	return maxScroll
+}
 
 func (o *helpOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	maxScroll := o.clampScroll(*m)
+	maxR := o.maxRows(*m)
 	switch msg.String() {
 	case "esc", "?", "q", "enter":
 		m.closeOverlay()
+	case "up", "k":
+		if o.scroll > 0 {
+			o.scroll--
+		}
+	case "down", "j":
+		if o.scroll < maxScroll {
+			o.scroll++
+		}
+	case "pgup", "b":
+		o.scroll = max(0, o.scroll-maxR)
+	case "pgdown", "f", "space", " ":
+		o.scroll = min(maxScroll, o.scroll+maxR)
+	case "home", "g":
+		o.scroll = 0
+	case "end", "G":
+		o.scroll = maxScroll
 	}
 	return nil
 }
 
-func (o *helpOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *helpOverlay) HandleWheel(*Model, tea.MouseWheelMsg) tea.Cmd { return nil }
-func (o *helpOverlay) SyncTheme(*Model)                              {}
-func (o *helpOverlay) Footer(m Model) string                         { return m.tr.Footers.Help }
+func (o *helpOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *helpOverlay) SyncTheme(*Model)                  {}
+func (o *helpOverlay) Footer(m Model) string             { return m.tr.Footers.Help }
+
+func (o *helpOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	maxScroll := o.clampScroll(*m)
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.scroll > 0 {
+			o.scroll--
+		}
+	case tea.MouseWheelDown:
+		if o.scroll < maxScroll {
+			o.scroll++
+		}
+	}
+	return nil
+}
 
 func (o *helpOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button == tea.MouseLeft {
@@ -82,17 +128,27 @@ func (o *helpOverlay) View(m Model) string {
 	innerW := max(24, boxW-6)
 	header := m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.Forms.HelpTitleFmt, Version), innerW))
 
+	rows := m.tr.Forms.HelpRows
+	maxR := o.maxRows(m)
+	maxScroll := max(0, len(rows)-maxR)
+	start := max(0, min(maxScroll, o.scroll))
+	end := min(len(rows), start+maxR)
+
 	keyW := min(32, max(14, innerW*38/100))
 	descW := max(10, innerW-keyW)
 	colKey := lipgloss.NewStyle().Width(keyW).Bold(true)
 
 	var body strings.Builder
-	for _, r := range m.tr.Forms.HelpRows {
+	for i := start; i < end; i++ {
+		r := rows[i]
 		body.WriteString(lipgloss.JoinHorizontal(lipgloss.Top,
 			colKey.Render(truncate(r.Key, max(6, keyW-1))),
 			m.theme.RowNormal.Render(truncate(r.Desc, descW)),
 		))
 		body.WriteByte('\n')
+	}
+	if start > 0 || end < len(rows) {
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(rows))))
 	}
 	return m.renderOverlayFrame(boxW, header, body.String())
 }

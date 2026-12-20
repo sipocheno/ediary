@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ediary/internal/domain"
 )
@@ -17,6 +18,9 @@ import (
 const (
 	ImportKindJSON = "json"
 	ImportKindCSV  = "csv"
+
+	EncodingUTF8   = "UTF-8"
+	EncodingCP1251 = "Windows-1251"
 
 	PortalEdiary       = "ediary"
 	PortalDnevnikRu    = "dnevnik_ru"
@@ -27,9 +31,49 @@ const (
 	PortalGeneric      = "generic"
 )
 
-// CSVImportResult holds all parsed entries plus the auto-detected portal profile.
+// cp1251HighTable maps bytes 0x80..0xFF from Windows-1251 to Unicode code points.
+var cp1251HighTable = [128]rune{
+	0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+	0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+	0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+	0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+	0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+	0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+	0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+	0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+	0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+	0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+	0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+	0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+	0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+	0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
+}
+
+func decodeCSVBytes(raw []byte) ([]byte, string) {
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}), EncodingUTF8
+	}
+	if utf8.Valid(raw) {
+		return raw, EncodingUTF8
+	}
+	var b strings.Builder
+	b.Grow(len(raw) * 2)
+	for _, c := range raw {
+		if c < 0x80 {
+			b.WriteByte(c)
+		} else {
+			b.WriteRune(cp1251HighTable[c-0x80])
+		}
+	}
+	return []byte(b.String()), EncodingCP1251
+}
+
+// CSVImportResult holds all parsed entries plus the auto-detected portal profile and encoding.
 type CSVImportResult struct {
 	PortalProfile string
+	Encoding      string
 	Grades        []domain.Grade
 	Remarks       []domain.Remark
 	SkippedRows   int
@@ -40,6 +84,7 @@ type ImportPreview struct {
 	Path              string
 	Kind              string // ImportKindJSON or ImportKindCSV
 	PortalProfile     string
+	Encoding          string
 	ImportedDiary     *domain.Diary
 	CSVGrades         []domain.Grade
 	CSVRemarks        []domain.Remark
@@ -159,7 +204,7 @@ func DeduplicateAgainstDiary(d *domain.Diary, year string, incomingGrades []doma
 }
 
 // PreviewImport parses filename (.json or .csv) without mutating current and computes a detailed diff preview.
-func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, error) {
+func PreviewImport(current *domain.Diary, filename string, weightForCategory func(string) float64) (*ImportPreview, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return nil, fmt.Errorf("import file path is required")
@@ -180,7 +225,7 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 	}
 
 	if strings.EqualFold(filepath.Ext(filename), ".csv") {
-		res, err := ImportGradesCSVDetailed(filename, scale, periodMode)
+		res, err := ImportGradesCSVDetailed(filename, scale, periodMode, weightForCategory)
 		if err != nil {
 			return nil, err
 		}
@@ -208,6 +253,7 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 			Path:           filename,
 			Kind:           ImportKindCSV,
 			PortalProfile:  res.PortalProfile,
+			Encoding:       res.Encoding,
 			CSVGrades:      res.Grades,
 			CSVRemarks:     res.Remarks,
 			UniqueGrades:   uniqGrades,
@@ -267,18 +313,22 @@ type csvColMap struct {
 }
 
 // ImportGradesCSVDetailed parses numeric grades (validated against gradingScale) and remarks (!)
-// from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files.
-func ImportGradesCSVDetailed(filename, gradingScale, periodMode string) (CSVImportResult, error) {
+// from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files,
+// automatically decoding Windows-1251 (CP1251) files when raw bytes are not valid UTF-8.
+func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightForCategory func(string) float64) (CSVImportResult, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return CSVImportResult{}, fmt.Errorf("CSV file path is required")
 	}
+	if weightForCategory == nil {
+		weightForCategory = domain.DefaultWeightForCategory
+	}
 
-	raw, err := os.ReadFile(filename)
+	rawBytes, err := os.ReadFile(filename)
 	if err != nil {
 		return CSVImportResult{}, err
 	}
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	raw, encoding := decodeCSVBytes(rawBytes)
 
 	delim := detectCSVDelimiter(raw)
 	reader := csv.NewReader(bytes.NewReader(raw))
@@ -369,7 +419,7 @@ func ImportGradesCSVDetailed(filename, gradingScale, periodMode string) (CSVImpo
 			}
 			weight = w
 		} else if cat != domain.GradeCatNone {
-			if defW := domain.DefaultWeightForCategory(cat); defW > 0 {
+			if defW := weightForCategory(cat); defW > 0 {
 				weight = defW
 			}
 		}
@@ -396,6 +446,7 @@ func ImportGradesCSVDetailed(filename, gradingScale, periodMode string) (CSVImpo
 	}
 	return CSVImportResult{
 		PortalProfile: portal,
+		Encoding:      encoding,
 		Grades:        grades,
 		Remarks:       remarks,
 		SkippedRows:   skipped,

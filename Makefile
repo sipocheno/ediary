@@ -68,7 +68,7 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (v4.1.1: read-only check, year isolation, dedup CSV, archive, restore, .html/.zip)
+smoke: build ## Run headless CLI smoke test (v4.2.0: read-only, -add-hw/-add-exam, dedup CSV, archive, restore, .html/.zip)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
@@ -79,6 +79,8 @@ smoke: build ## Run headless CLI smoke test (v4.1.1: read-only check, year isola
 	test ! -f "$$tmp/missing.db"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -quick-grade "Physics:!:Make test remark"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -add-hw "Mathematics:+2d:! @weekly Make HW task"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -add-exam "Physics:+5d:Exam:room:212 Make Midterm"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -period 1 -log-attendance "Physics:sick:2:Make smoke note"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -freeze-period 1; \
@@ -90,6 +92,7 @@ smoke: build ## Run headless CLI smoke test (v4.1.1: read-only check, year isola
 	grep -q "Attendance:" "$$tmp/summary.txt"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/report.html"; \
 	grep -q "<svg" "$$tmp/report.html"; \
+	grep -q "Active Homework" "$$tmp/report.html"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "$$year" -export "$$tmp/bundle.zip"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "diary.json"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.md"; \

@@ -58,7 +58,7 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".csv":
-		data, err := buildCSVBytes(d, opts.Period, tr)
+		data, err := buildCSVBytes(d, opts.Period, opts.IncludeDrafts, tr)
 		if err != nil {
 			return "", err
 		}
@@ -85,7 +85,7 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 	if err != nil {
 		return nil, err
 	}
-	csvBytes, err := buildCSVBytes(d, period, tr)
+	csvBytes, err := buildCSVBytes(d, period, includeDrafts, tr)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +131,8 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 
 func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	yc := d.EffectiveYearConfig(period)
+	stats := d.SubjectStats(period, "", includeDrafts, now)
+	creditGPA, _, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
 	payload := domain.ExportPayload{
 		ExportedAt:    now,
 		AcademicYear:  d.ActiveYear(),
@@ -139,12 +141,16 @@ func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 		PeriodMode:    yc.PeriodMode,
 		IncludeDrafts: includeDrafts,
 		OverallAvg:    d.OverallAverage(period, includeDrafts),
-		Stats:         d.SubjectStats(period, "", includeDrafts, now),
+		Stats:         stats,
 		Categories:    d.CategoryStats(period, "", includeDrafts),
 		Annual:        d.AnnualMatrix("", includeDrafts),
 		Attendance:    d.AttendanceAnalytics(period),
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
+	}
+	if hasCreditGPA {
+		payload.CreditGPA = creditGPA
+		payload.TotalCredits = totalCredits
 	}
 	return json.MarshalIndent(payload, "", "  ")
 }
@@ -168,6 +174,7 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	pMode := yc.PeriodMode
 	pCount := yc.PeriodCount()
 	stats := d.SubjectStats(period, "", includeDrafts, now)
+	creditGPA, _, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
 
 	draftsState := tr.Report.DraftsExcl
 	if includeDrafts {
@@ -178,6 +185,9 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Nav.PeriodWord, tr.PeriodLabel(period, pMode))
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.ScaleLabel, tr.GradingScaleLabel(scale))
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.OverallAvg, domain.FormatAverage(d.OverallAverage(period, includeDrafts), scale))
+	if hasCreditGPA {
+		fmt.Fprintf(&b, "- **%s:** %s (%s)\n", tr.Report.CreditGPALabel, domain.FormatAverage(creditGPA, scale), domain.FormatCredits(totalCredits))
+	}
 	fmt.Fprintf(&b, "- **%s:** %.2f / %.2f / %.2f\n", tr.Report.Thresholds, yc.Thresholds[0], yc.Thresholds[1], yc.Thresholds[2])
 	fmt.Fprintf(&b, "- **%s:** %s\n", tr.Report.DraftsMode, draftsState)
 	fmt.Fprintf(&b, "- **%s:** %s\n\n", tr.Nav.GeneratedLabel, now.Format("2006-01-02 15:04"))
@@ -343,6 +353,35 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 		}
 	}
 
+	activeHW := d.FilterHomeworks("", true)
+	if len(activeHW) > 0 {
+		b.WriteString(tr.Report.HWSec)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.Cols.Due, tr.Cols.Subject, tr.Cols.Task, tr.Report.SubtasksCol)
+		b.WriteString("|---|---|---|---|\n")
+		for _, h := range activeHW {
+			taskLabel := escapeMDCell(h.Task)
+			if h.Priority {
+				taskLabel = "[!] " + taskLabel
+			}
+			if rec := tr.RecurrenceShort(h.Recurrence); rec != "" {
+				taskLabel += " " + rec
+			}
+			subCell := "—"
+			if doneSub, totalSub := h.SubtaskProgress(); totalSub > 0 {
+				items := make([]string, 0, totalSub)
+				for _, st := range h.Subtasks {
+					box := "[ ]"
+					if st.Done {
+						box = "[x]"
+					}
+					items = append(items, fmt.Sprintf("%s %s", box, escapeMDCell(st.Title)))
+				}
+				subCell = fmt.Sprintf("[%d/%d] %s", doneSub, totalSub, strings.Join(items, "; "))
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", h.DueDate, escapeMDCell(h.Subject), taskLabel, subCell)
+		}
+	}
+
 	exams := d.FilterExams("", true, now)
 	if len(exams) > 0 {
 		b.WriteString(tr.Report.ExamsSec)
@@ -362,14 +401,18 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 	notes := d.ActiveYearNotes()
 	if len(notes) > 0 {
 		b.WriteString(tr.Report.NotesSec)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", tr.Cols.Subject, tr.Cols.Teacher, tr.Cols.Target, tr.Cols.Notes)
-		b.WriteString("|---|---|---:|---|\n")
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", tr.Cols.Subject, tr.Cols.Teacher, tr.Cols.Target, tr.Cols.Credits, tr.Cols.Notes)
+		b.WriteString("|---|---|---:|---:|---|\n")
 		for _, n := range notes {
 			goal := "—"
 			if n.TargetGrade >= spec.MinGoal {
 				goal = domain.FormatGradeValue(n.TargetGrade, scale)
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeMDCell(n.Subject), escapeMDCell(n.Teacher), goal, escapeMDCell(n.Notes))
+			cred := "—"
+			if n.Credits > 0 {
+				cred = domain.FormatCredits(n.Credits)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", escapeMDCell(n.Subject), escapeMDCell(n.Teacher), goal, cred, escapeMDCell(n.Notes))
 		}
 	}
 
@@ -430,7 +473,7 @@ func formatMDTarget(req domain.TargetRequirement, scale string, tr i18n.Catalog)
 	return "—"
 }
 
-func buildCSVBytes(d *domain.Diary, period int, tr i18n.Catalog) ([]byte, error) {
+func buildCSVBytes(d *domain.Diary, period int, includeDrafts bool, tr i18n.Catalog) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
@@ -459,6 +502,9 @@ func buildCSVBytes(d *domain.Diary, period int, tr i18n.Catalog) ([]byte, error)
 			}
 		} else {
 			g := entry.Grade
+			if g.Draft && !includeDrafts {
+				continue
+			}
 			draftStr := tr.Nav.NoWord
 			if g.Draft {
 				draftStr = tr.Nav.YesWord
@@ -638,6 +684,17 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 			writeICSLine(&b, rr)
 		}
 		writeICSLine(&b, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+		if len(h.Subtasks) > 0 {
+			lines := make([]string, 0, len(h.Subtasks))
+			for _, st := range h.Subtasks {
+				box := "[ ]"
+				if st.Done {
+					box = "[x]"
+				}
+				lines = append(lines, fmt.Sprintf("%s %s", box, st.Title))
+			}
+			writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s", escapeICS(strings.Join(lines, "\n"))))
+		}
 		writeICSLine(&b, "BEGIN:VALARM")
 		writeICSLine(&b, "ACTION:DISPLAY")
 		writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.Report.ICSReminderDesc), escapeICS(summary)))
@@ -651,20 +708,26 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 }
 
 // FormatConsoleSummary builds a localized plain-text summary for the -summary CLI flag.
-func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDrafts bool, tr i18n.Catalog) string {
+func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	var b strings.Builder
-	dash := d.Dashboard(period, now, includeDrafts)
+	dash := d.DashboardWithWarnThreshold(period, now, includeDrafts, attWarnThreshold)
 
 	fmt.Fprintf(&b, tr.Report.SummaryHeaderFmt, d.Owner, d.ActiveYear(), tr.PeriodLabel(period, yc.PeriodMode))
 	fmt.Fprintf(&b, tr.Report.SummaryMetrics,
 		domain.FormatAverage(dash.OverallAvg, scale),
 		dash.TotalGrades, dash.ActiveRemarks, dash.ActiveHW, dash.OverdueHW,
 	)
+	if dash.HasCreditGPA {
+		fmt.Fprintf(&b, tr.Report.SummaryCreditGPA,
+			domain.FormatAverage(dash.CreditGPA, scale),
+			domain.FormatCredits(dash.TotalCredits),
+		)
+	}
 
 	switch dash.LiveLesson.State {
 	case domain.LiveLessonInClass:
@@ -684,11 +747,25 @@ func FormatConsoleSummary(d *domain.Diary, period int, now time.Time, includeDra
 			dash.Attendance.TotalLessons, dash.Attendance.AbsentLessons,
 			dash.Attendance.SickLessons, dash.Attendance.ExcusedLessons, dash.Attendance.LateCount)
 	}
-	fmt.Fprintf(&b, tr.Report.SummaryStudyLine,
-		tr.FormatDuration(dash.Study.TodayMinutes),
-		tr.FormatDuration(dash.Study.WeekMinutes),
-		dash.Study.StreakDays,
-	)
+
+	var goalParts []string
+	if g := d.Settings.FocusDailyGoalMin; g > 0 {
+		pct := min(999, (dash.Study.TodayMinutes*100)/g)
+		goalParts = append(goalParts, fmt.Sprintf(tr.Dash.FocusGoalDailyFmt, tr.FormatDuration(dash.Study.TodayMinutes), tr.FormatDuration(g), pct))
+	}
+	if g := d.Settings.FocusWeeklyGoalMin; g > 0 {
+		pct := min(999, (dash.Study.WeekMinutes*100)/g)
+		goalParts = append(goalParts, fmt.Sprintf(tr.Dash.FocusGoalWeeklyFmt, tr.FormatDuration(dash.Study.WeekMinutes), tr.FormatDuration(g), pct))
+	}
+	if len(goalParts) > 0 {
+		fmt.Fprintf(&b, "%s | %s\n\n", strings.Join(goalParts, " | "), fmt.Sprintf(tr.Focus.StreakLabel, dash.Study.StreakDays))
+	} else {
+		fmt.Fprintf(&b, tr.Report.SummaryStudyLine,
+			tr.FormatDuration(dash.Study.TodayMinutes),
+			tr.FormatDuration(dash.Study.WeekMinutes),
+			dash.Study.StreakDays,
+		)
+	}
 
 	if len(dash.Conflicts) > 0 {
 		b.WriteString(tr.Calendar.SummaryConflicts)

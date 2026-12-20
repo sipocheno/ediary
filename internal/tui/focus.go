@@ -2,25 +2,16 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 )
-
-type focusPreset struct {
-	workMin  int
-	breakMin int
-}
-
-var focusPresets = []focusPreset{
-	{workMin: 25, breakMin: 5},
-	{workMin: 50, breakMin: 10},
-	{workMin: 15, breakMin: 3},
-}
 
 type focusTarget struct {
 	kind    string // "", domain.TargetKindHW, or domain.TargetKindExam
@@ -41,6 +32,7 @@ func scheduleFocusTick(id int) tea.Cmd {
 }
 
 type focusState struct {
+	presets          []config.PomodoroPreset
 	presetIdx        int
 	onBreak          bool
 	running          bool
@@ -57,17 +49,26 @@ type focusState struct {
 	selectedDate     string
 }
 
-func newFocusState() focusState {
-	d := time.Duration(focusPresets[0].workMin) * time.Minute
+func newFocusState(presets []config.PomodoroPreset) focusState {
+	if len(presets) == 0 {
+		presets = config.Default().PomodoroPresets
+	} else {
+		presets = slices.Clone(presets)
+	}
+	d := time.Duration(presets[0].Work) * time.Minute
 	return focusState{
+		presets:   presets,
 		presetIdx: 0,
 		remaining: d,
 		total:     d,
 	}
 }
 
-func (f focusState) currentPreset() focusPreset {
-	return focusPresets[f.presetIdx%len(focusPresets)]
+func (f focusState) currentPreset() config.PomodoroPreset {
+	if len(f.presets) == 0 {
+		return config.PomodoroPreset{Work: 25, Break: 5}
+	}
+	return f.presets[f.presetIdx%len(f.presets)]
 }
 
 func (f focusState) formatClock() string {
@@ -81,9 +82,9 @@ func (f *focusState) resetPhase() {
 	f.tickID++
 	p := f.currentPreset()
 	if f.onBreak {
-		f.total = time.Duration(p.breakMin) * time.Minute
+		f.total = time.Duration(p.Break) * time.Minute
 	} else {
-		f.total = time.Duration(p.workMin) * time.Minute
+		f.total = time.Duration(p.Work) * time.Minute
 	}
 	f.remaining = f.total
 }
@@ -92,6 +93,15 @@ func (f *focusState) clearTarget() {
 	f.targetKind = ""
 	f.targetID = 0
 	f.targetTitle = ""
+}
+
+func renderGoalBar(done, goal, width int) (bar string, pct int) {
+	if goal <= 0 {
+		return "", 0
+	}
+	pct = min(999, (done*100)/goal)
+	filled := max(0, min(width, (done*width)/goal))
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled), pct
 }
 
 func (m *Model) syncFocusTarget() {
@@ -315,7 +325,7 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		m.syncFocusTarget()
 		storedSubj := m.focus.subject
 		displaySubj := m.currentFocusSubject()
-		mins := p.workMin
+		mins := p.Work
 		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
 		m.commitMutation(func() {
 			m.diary.AddStudySession(domain.StudySessionInput{
@@ -329,7 +339,7 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 			}, now)
 		}, fmt.Sprintf(m.tr.Focus.StatusDone, mins, displaySubj))
 		m.focus.onBreak = true
-		m.focus.total = time.Duration(p.breakMin) * time.Minute
+		m.focus.total = time.Duration(p.Break) * time.Minute
 		m.focus.remaining = m.focus.total
 
 		label := displaySubj
@@ -338,23 +348,26 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		}
 		return m.notifyCmd(
 			m.tr.Focus.NotifyWorkT,
-			fmt.Sprintf(m.tr.Focus.NotifyWorkB, mins, label, p.breakMin),
+			fmt.Sprintf(m.tr.Focus.NotifyWorkB, mins, label, p.Break),
 		)
 	}
 
 	m.focus.onBreak = false
-	m.focus.total = time.Duration(p.workMin) * time.Minute
+	m.focus.total = time.Duration(p.Work) * time.Minute
 	m.focus.remaining = m.focus.total
 	m.setStatus(m.tr.Focus.StatusBrkDone, false)
 	return m.notifyCmd(m.tr.Focus.NotifyBreakT, m.tr.Focus.NotifyBreakB)
 }
 
 func (m *Model) cycleFocusPreset() {
-	m.focus.presetIdx = (m.focus.presetIdx + 1) % len(focusPresets)
+	if len(m.focus.presets) == 0 {
+		m.focus.presets = config.Default().PomodoroPresets
+	}
+	m.focus.presetIdx = (m.focus.presetIdx + 1) % len(m.focus.presets)
 	m.focus.onBreak = false
 	m.focus.resetPhase()
 	p := m.focus.currentPreset()
-	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.workMin, p.breakMin), false)
+	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.Work, p.Break), false)
 }
 
 func (m *Model) skipFocusPhase() {
@@ -457,7 +470,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	top.WriteString("  ")
 	top.WriteString(clockStyle.Render(bar))
 	top.WriteString("  ")
-	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%d/%d%s", p.workMin, p.breakMin, m.tr.Focus.MinShort)))
+	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%d/%d%s", p.Work, p.Break, m.tr.Focus.MinShort)))
 	top.WriteString("\n\n")
 
 	subjLimit := max(8, min(20, innerW-48))
@@ -481,6 +494,43 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	top.WriteString(" • ")
 	top.WriteString(m.theme.TierStyle(3).Render(fmt.Sprintf(m.tr.Focus.StreakLabel, study.StreakDays)))
 	top.WriteByte('\n')
+
+	// Daily / weekly focus goal progress bars.
+	dailyGoal := m.diary.Settings.FocusDailyGoalMin
+	weeklyGoal := m.diary.Settings.FocusWeeklyGoalMin
+	if dailyGoal > 0 || weeklyGoal > 0 {
+		gBarW := 10
+		if m.isCompact() {
+			gBarW = 6
+		}
+		var goalSegs []string
+		if dailyGoal > 0 {
+			gb, pct := renderGoalBar(study.TodayMinutes, dailyGoal, gBarW)
+			st := m.theme.TierStyle(2)
+			if pct >= 100 {
+				st = m.theme.StatusOK
+			}
+			lbl := fmt.Sprintf(m.tr.Focus.GoalDailyFmt, m.tr.FormatDuration(study.TodayMinutes), m.tr.FormatDuration(dailyGoal), pct)
+			if m.isCompact() {
+				lbl = fmt.Sprintf(m.tr.Dash.FocusGoalDailyFmt, m.tr.FormatDuration(study.TodayMinutes), m.tr.FormatDuration(dailyGoal), pct)
+			}
+			goalSegs = append(goalSegs, st.Render(gb)+" "+m.theme.RowNormal.Render(lbl))
+		}
+		if weeklyGoal > 0 && !m.isCompact() {
+			gb, pct := renderGoalBar(study.WeekMinutes, weeklyGoal, gBarW)
+			st := m.theme.TierStyle(2)
+			if pct >= 100 {
+				st = m.theme.StatusOK
+			}
+			lbl := fmt.Sprintf(m.tr.Focus.GoalWeeklyFmt, m.tr.FormatDuration(study.WeekMinutes), m.tr.FormatDuration(weeklyGoal), pct)
+			goalSegs = append(goalSegs, st.Render(gb)+" "+m.theme.RowNormal.Render(lbl))
+		}
+		if len(goalSegs) > 0 {
+			top.WriteString("  ")
+			top.WriteString(strings.Join(goalSegs, "   "))
+			top.WriteByte('\n')
+		}
+	}
 
 	top.WriteString("  ")
 	top.WriteString(m.theme.Muted.Render(m.tr.Focus.TargetLabel))

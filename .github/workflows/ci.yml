@@ -182,9 +182,11 @@ jobs:
           ! "$bin" -file "$tmp/missing.db" -backup 2>/dev/null
           test ! -f "$tmp/missing.db"
 
-          # Write commands scoped to an explicit year
+          # Write commands scoped to an explicit year + v4.2.0 -add-hw & -add-exam
           "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Mathematics:5:1.5:@test CI Quiz 12:30"
           "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Physics:!:CI test remark"
+          "$bin" -file "$tmp/diary.db" -add-hw "Mathematics:+2d:! @weekly CI recurring task"
+          "$bin" -file "$tmp/diary.db" -add-exam "Physics:+5d:Exam:room:212 CI Midterm"
           "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -log-attendance "Physics:sick:2:CI smoke note"
           "$bin" -file "$tmp/diary.db" -log-study "Mathematics:30:CI focus"
           "$bin" -file "$tmp/diary.db" -year "$year" -freeze-period 1
@@ -199,9 +201,10 @@ jobs:
           import_out="$("$bin" -file "$tmp/diary.db" -year "$year" -import-csv "$tmp/grades.csv" -skip-duplicates)"
           assert_contains "$import_out" "duplicates"
 
-          # HTML SVG report and 5-file ZIP archive
+          # HTML SVG report with Active Homework and 5-file ZIP archive
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/report.html"
           grep -q "<svg" "$tmp/report.html"
+          grep -q "Active Homework" "$tmp/report.html"
 
           "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/bundle.zip"
           zip_list="$(unzip -l "$tmp/bundle.zip")"

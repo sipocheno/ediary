@@ -122,7 +122,8 @@ func notesEqual(a, b []SubjectNote) bool {
 	for i := range a {
 		if a[i].AcademicYear != b[i].AcademicYear || a[i].Subject != b[i].Subject ||
 			a[i].Teacher != b[i].Teacher || a[i].Notes != b[i].Notes ||
-			a[i].TargetGrade != b[i].TargetGrade || !a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
+			a[i].TargetGrade != b[i].TargetGrade || a[i].Credits != b[i].Credits ||
+			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
 			return false
 		}
 	}

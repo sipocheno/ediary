@@ -352,6 +352,11 @@ func (o *importPreviewOverlay) View(m Model) string {
 
 		body.WriteString("  • ")
 		body.WriteString(m.theme.PeriodBadge.Render(truncate(fmt.Sprintf(m.tr.Import.Portal, m.tr.PortalProfileLabel(p.PortalProfile)), max(12, innerW-4))))
+		if p.Encoding != "" {
+			body.WriteString("  • ")
+			body.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Import.EncodingFmt, p.Encoding), max(12, innerW-4))))
+			body.WriteByte('\n')
+		}
 		body.WriteByte('\n')
 
 		body.WriteString("  • ")

@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/storage"
@@ -20,17 +21,20 @@ import (
 type cliApp struct {
 	stdout    io.Writer
 	stderr    io.Writer
+	cfg       config.Config
 	now       func() time.Time
 	launchTUI func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error
 }
 
 func newCLIApp(stdout, stderr io.Writer) *cliApp {
+	cfg := config.Load()
 	return &cliApp{
 		stdout: stdout,
 		stderr: stderr,
+		cfg:    cfg,
 		now:    time.Now,
 		launchTUI: func(d *domain.Diary, st storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
-			allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg)}, opts...)
+			allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithAppConfig(cfg)}, opts...)
 			model := tui.NewModel(d, st, allOpts...)
 			_, err := tea.NewProgram(model).Run()
 			return err
@@ -45,22 +49,31 @@ func (a *cliApp) currentTime() time.Time {
 	return time.Now()
 }
 
+func (a *cliApp) defaultDBPath() string {
+	if strings.TrimSpace(a.cfg.DefaultDB) != "" {
+		return a.cfg.DefaultDB
+	}
+	return storage.DefaultDBFile
+}
+
 // run parses args and executes headless or interactive commands, returning an exit code (0 = OK).
 func (a *cliApp) run(args []string) int {
 	fs := flag.NewFlagSet("ediary", flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
 
-	dataPath := fs.String("file", storage.DefaultDBFile, "path to diary storage file (.db/.sqlite or .json)")
+	dataPath := fs.String("file", a.defaultDBPath(), "path to diary storage file (.db/.sqlite or .json)")
 	langFlag := fs.String("lang", "", "UI/report language override: en (default) or ru")
 	yearFlag := fs.String("year", "", "academic year target (e.g. 2026/2027); does not alter stored active year")
 	exportPath := fs.String("export", "", "export report/bundle without launching TUI (.json, .md, .html, .csv, .ics, .zip)")
-	importCSV := fs.String("import-csv", "", "append grades and remarks (!) from a CSV file without launching TUI")
+	importCSV := fs.String("import-csv", "", "append grades and remarks (!) from a CSV file (UTF-8 / Windows-1251) without launching TUI")
 	skipDuplicates := fs.Bool("skip-duplicates", true, "skip duplicate grades and remarks when running -import-csv")
 	period := fs.Int("period", 0, "period filter for CLI export/summary/quick-grade/log-attendance (0 = all / auto)")
 	freezePeriod := fs.Int("freeze-period", 0, "freeze a closed academic period snapshot (1–N) into archive and exit")
 	includeDrafts := fs.Bool("include-drafts", false, "include draft/forecast grades in statistics, summary, export, and TUI")
 	noNotify := fs.Bool("no-notify", false, "disable OS desktop notifications for Pomodoro timer in this session")
 	quickGrade := fs.String("quick-grade", "", "log a grade or remark (!) from CLI: \"Subject:Value[:Weight[:[@cat ]Comment[:draft]]]\" or \"Subject:!:Text\"")
+	addHW := fs.String("add-hw", "", "add homework from CLI: \"Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly|@biweekly|@weekdays ]Task\"")
+	addExam := fs.String("add-exam", "", "add exam/test from CLI: \"Subject:[Date|+Nd|today|tomorrow]:[Kind]:[room:Room ]Title\"")
 	logStudy := fs.String("log-study", "", "log a focus session from CLI without TUI: \"Subject:Minutes[:Notes]\"")
 	logAttendance := fs.String("log-attendance", "", "log an absence or tardiness from CLI: \"Subject:Kind[:Lessons[:Reason]]\"")
 	restorePath := fs.String("restore", "", "restore diary from a backup snapshot (.db or .json) and exit")
@@ -101,6 +114,8 @@ func (a *cliApp) run(args []string) int {
 	hasMutate := *freezePeriod != 0 ||
 		strings.TrimSpace(*importCSV) != "" ||
 		strings.TrimSpace(*quickGrade) != "" ||
+		strings.TrimSpace(*addHW) != "" ||
+		strings.TrimSpace(*addExam) != "" ||
 		strings.TrimSpace(*logStudy) != "" ||
 		strings.TrimSpace(*logAttendance) != ""
 	hasWrite := hasRestore || hasMutate || *runBackup
@@ -121,7 +136,6 @@ func (a *cliApp) run(args []string) int {
 			return 1
 		}
 
-		// Apply -year strictly in memory without promoting archive years to PrimaryYear.
 		if strings.TrimSpace(*yearFlag) != "" {
 			normYear := diary.EnsureAcademicYear(*yearFlag, now)
 			diary.Settings.ActiveYear = normYear
@@ -153,14 +167,13 @@ func (a *cliApp) run(args []string) int {
 			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
 		}
 		if *showSummary {
-			fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, tr))
+			fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, a.cfg.AttendanceWarnThreshold, tr))
 		}
 		return 0
 	}
 
 	// ── Headless write commands (and optional trailing backup/export/summary) ─
 	if hasWrite {
-		// Handle -restore before opening *dataPath so corrupted or missing targets recover cleanly.
 		if hasRestore {
 			if code := a.runRestore(*dataPath, *restorePath, *langFlag); code != 0 {
 				return code
@@ -170,7 +183,6 @@ func (a *cliApp) run(args []string) int {
 			}
 		}
 
-		// Standalone -backup must not create a brand-new demo DB for a missing path.
 		if *runBackup && !hasMutate && !hasRestore && *dataPath != ":memory:" && !storage.FileExists(*dataPath) {
 			fmt.Fprintf(a.stderr, "Backup failed: %v: %s\n", storage.ErrNotFound, storage.ExpandUserPath(*dataPath))
 			return 1
@@ -195,7 +207,6 @@ func (a *cliApp) run(args []string) int {
 		}
 		tr := i18n.Get(effectiveLang)
 
-		// Resolve target academic year WITHOUT permanently switching diary.Settings.ActiveYear.
 		targetYear := diary.ActiveYear()
 		if strings.TrimSpace(*yearFlag) != "" {
 			targetYear = diary.EnsureAcademicYear(*yearFlag, now)
@@ -214,7 +225,7 @@ func (a *cliApp) run(args []string) int {
 		mutated := false
 
 		if strings.TrimSpace(*importCSV) != "" {
-			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode)
+			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode, a.cfg.DefaultWeightForCategory)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "CSV import failed: %v\n", err)
 				return 1
@@ -256,7 +267,7 @@ func (a *cliApp) run(args []string) int {
 		}
 
 		if strings.TrimSpace(*quickGrade) != "" {
-			subj, val, weight, cat, comm, draft, isRemark, err := parseQuickGrade(*quickGrade, yc.GradingScale)
+			subj, val, weight, cat, comm, draft, isRemark, err := parseQuickGrade(*quickGrade, yc.GradingScale, a.cfg.DefaultWeightForCategory)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Invalid -quick-grade: %v\n", err)
 				return 1
@@ -289,6 +300,28 @@ func (a *cliApp) run(args []string) int {
 				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Grades.StatusAdded, domain.FormatGradeValue(val, yc.GradingScale), domain.FormatWeight(weight), subj))
 			}
 			mutated = true
+		}
+
+		if strings.TrimSpace(*addHW) != "" {
+			in, err := parseAddHW(*addHW, now)
+			if err != nil {
+				fmt.Fprintf(a.stderr, "Invalid -add-hw: %v\n", err)
+				return 1
+			}
+			diary.AddHomework(in, now)
+			mutated = true
+			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Homework.StatusAdded, in.Subject))
+		}
+
+		if strings.TrimSpace(*addExam) != "" {
+			in, err := parseAddExam(*addExam, tr.Nav.DefaultKind, now)
+			if err != nil {
+				fmt.Fprintf(a.stderr, "Invalid -add-exam: %v\n", err)
+				return 1
+			}
+			diary.AddExam(in, now)
+			mutated = true
+			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.ExamAdded, in.Title, in.Date))
 		}
 
 		if strings.TrimSpace(*logStudy) != "" {
@@ -357,7 +390,6 @@ func (a *cliApp) run(args []string) int {
 		}
 
 		if hasRead {
-			// Apply -year strictly in memory after saving so stored ActiveYear stays unchanged.
 			if strings.TrimSpace(*yearFlag) != "" {
 				diary.Settings.ActiveYear = targetYear
 			}
@@ -375,7 +407,7 @@ func (a *cliApp) run(args []string) int {
 				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, out))
 			}
 			if *showSummary {
-				fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, tr))
+				fmt.Fprint(a.stdout, storage.FormatConsoleSummary(diary, *period, now, *includeDrafts, a.cfg.AttendanceWarnThreshold, tr))
 			}
 		}
 		return 0
@@ -392,7 +424,7 @@ func (a *cliApp) run(args []string) int {
 
 	if *dataPath != ":memory:" && !storage.FileExists(*dataPath) {
 		var completed bool
-		diary, completed, err = runOnboardingWizard(*dataPath, initialLang, reg)
+		diary, completed, err = runOnboardingWizard(*dataPath, initialLang, reg, a.cfg)
 		if err != nil {
 			fmt.Fprintf(a.stderr, "Setup wizard error: %v\n", err)
 			return 1
@@ -422,7 +454,7 @@ func (a *cliApp) run(args []string) int {
 		if err != nil {
 			if errors.Is(err, storage.ErrDatabaseCorrupted) {
 				var ok bool
-				store, diary, startupStatus, ok, err = runRecoveryFlow(*dataPath, err, initialLang, reg)
+				store, diary, startupStatus, ok, err = runRecoveryFlow(*dataPath, err, initialLang, reg, a.cfg)
 				if err != nil {
 					fmt.Fprintf(a.stderr, "Recovery failed: %v\n", err)
 					return 1
@@ -438,7 +470,6 @@ func (a *cliApp) run(args []string) int {
 	}
 	defer store.Close()
 
-	// Session overrides applied cleanly in memory without overwriting stored preferences on exit/save.
 	var opts []tui.ModelOption
 	if strings.TrimSpace(*yearFlag) != "" {
 		opts = append(opts, tui.WithSessionYear(*yearFlag))
@@ -463,8 +494,6 @@ func (a *cliApp) run(args []string) int {
 	return 0
 }
 
-// runRestore validates backupPath first, safely backs up a healthy target or quarantines a corrupted one,
-// and writes the restored diary into targetPath without generating demo data.
 func (a *cliApp) runRestore(targetPath, backupPath, langFlag string) int {
 	restored, err := storage.LoadBackup(backupPath)
 	if err != nil {
@@ -533,8 +562,8 @@ func (a *cliApp) runRestore(targetPath, backupPath, langFlag string) int {
 	return 0
 }
 
-func runOnboardingWizard(path, initialLang string, reg *tui.ThemeRegistry) (*domain.Diary, bool, error) {
-	wiz := tui.NewOnboardingModel(path, initialLang, reg)
+func runOnboardingWizard(path, initialLang string, reg *tui.ThemeRegistry, appCfg config.Config) (*domain.Diary, bool, error) {
+	wiz := tui.NewOnboardingModel(path, initialLang, reg, appCfg)
 	finalModel, err := tea.NewProgram(wiz).Run()
 	if err != nil {
 		return nil, false, err
@@ -547,7 +576,7 @@ func runOnboardingWizard(path, initialLang string, reg *tui.ThemeRegistry) (*dom
 	return d, done, nil
 }
 
-func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.ThemeRegistry) (storage.Store, *domain.Diary, string, bool, error) {
+func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.ThemeRegistry, appCfg config.Config) (storage.Store, *domain.Diary, string, bool, error) {
 	rec := tui.NewRecoveryModel(path, openErr, initialLang, reg)
 	finalModel, err := tea.NewProgram(rec).Run()
 	if err != nil {
@@ -573,7 +602,7 @@ func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.Th
 		return st, d, note, true, nil
 
 	case tui.RecoveryStartFresh:
-		d, done, err := runOnboardingWizard(path, initialLang, reg)
+		d, done, err := runOnboardingWizard(path, initialLang, reg, appCfg)
 		if err != nil || !done || d == nil {
 			return nil, nil, "", false, err
 		}
@@ -593,6 +622,122 @@ func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.Th
 }
 
 // ── CLI Parsers & Shell Completion ───────────────────────────────────────────
+
+func parseCLIRelativeDate(raw string, defaultDays int, now time.Time) (string, error) {
+	localNow := now.In(time.Local)
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return localNow.AddDate(0, 0, defaultDays).Format("2006-01-02"), nil
+	}
+	switch s {
+	case "today", "сегодня":
+		return localNow.Format("2006-01-02"), nil
+	case "tomorrow", "tmrw", "завтра":
+		return localNow.AddDate(0, 0, 1).Format("2006-01-02"), nil
+	}
+	if strings.HasPrefix(s, "+") && (strings.HasSuffix(s, "d") || strings.HasSuffix(s, "д")) {
+		numStr := strings.TrimSuffix(strings.TrimSuffix(s[1:], "d"), "д")
+		if days, err := strconv.Atoi(numStr); err == nil && days >= 0 && days <= 365 {
+			return localNow.AddDate(0, 0, days).Format("2006-01-02"), nil
+		}
+	}
+	if _, err := time.Parse("2006-01-02", s); err == nil {
+		return s, nil
+	}
+	return "", fmt.Errorf("invalid date %q (use YYYY-MM-DD, +Nd, today, tomorrow, or blank)", raw)
+}
+
+func parseAddHW(spec string, now time.Time) (domain.HomeworkInput, error) {
+	parts := strings.SplitN(spec, ":", 3)
+	if len(parts) < 3 {
+		return domain.HomeworkInput{}, fmt.Errorf("expected format \"Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ]Task\"")
+	}
+	subject := strings.TrimSpace(parts[0])
+	if subject == "" {
+		return domain.HomeworkInput{}, fmt.Errorf("subject name cannot be empty")
+	}
+	dueStr, err := parseCLIRelativeDate(parts[1], 1, now)
+	if err != nil {
+		return domain.HomeworkInput{}, err
+	}
+
+	rest := strings.TrimSpace(parts[2])
+	priority := false
+	recurrence := domain.RecurrenceNone
+	for {
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			break
+		}
+		tok := fields[0]
+		if !priority && tok == "!" {
+			priority = true
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
+			continue
+		}
+		if recurrence == domain.RecurrenceNone && strings.HasPrefix(tok, "@") && len(tok) > 1 {
+			if rec := domain.NormalizeRecurrence(tok[1:]); rec != domain.RecurrenceNone {
+				recurrence = rec
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
+				continue
+			}
+		}
+		break
+	}
+	if rest == "" {
+		return domain.HomeworkInput{}, fmt.Errorf("homework task description cannot be empty")
+	}
+	return domain.HomeworkInput{
+		Subject:    subject,
+		Task:       rest,
+		DueDate:    dueStr,
+		Priority:   priority,
+		Recurrence: recurrence,
+	}, nil
+}
+
+func parseAddExam(spec, defaultKind string, now time.Time) (domain.ExamInput, error) {
+	parts := strings.SplitN(spec, ":", 4)
+	if len(parts) < 4 {
+		return domain.ExamInput{}, fmt.Errorf("expected format \"Subject:[Date|+Nd|today|tomorrow]:[Kind]:[room:Room ]Title\"")
+	}
+	subject := strings.TrimSpace(parts[0])
+	if subject == "" {
+		return domain.ExamInput{}, fmt.Errorf("subject name cannot be empty")
+	}
+	dateStr, err := parseCLIRelativeDate(parts[1], 7, now)
+	if err != nil {
+		return domain.ExamInput{}, err
+	}
+	kind := strings.TrimSpace(parts[2])
+	if kind == "" {
+		kind = defaultKind
+	}
+
+	rest := strings.TrimSpace(parts[3])
+	room := ""
+	if fields := strings.Fields(rest); len(fields) > 0 {
+		first := fields[0]
+		low := strings.ToLower(first)
+		if strings.HasPrefix(low, "room:") && len(first) > 5 {
+			room = strings.TrimSpace(first[5:])
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, first))
+		} else if strings.HasPrefix(low, "каб:") && len([]rune(first)) > 4 {
+			room = strings.TrimSpace(string([]rune(first)[4:]))
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, first))
+		}
+	}
+	if rest == "" {
+		return domain.ExamInput{}, fmt.Errorf("exam title cannot be empty")
+	}
+	return domain.ExamInput{
+		Subject: subject,
+		Date:    dateStr,
+		Kind:    kind,
+		Room:    room,
+		Title:   rest,
+	}, nil
+}
 
 func parseDraftFlag(token string, emptyComment bool) (draft bool, matched bool) {
 	switch strings.ToLower(strings.TrimSpace(token)) {
@@ -635,7 +780,10 @@ func extractCommentCategory(comment string) (cat, cleaned string) {
 	return norm, rest
 }
 
-func parseQuickGrade(spec, gradingScale string) (subject string, value int, weight float64, category, comment string, draft, isRemark bool, err error) {
+func parseQuickGrade(spec, gradingScale string, weightForCategory func(string) float64) (subject string, value int, weight float64, category, comment string, draft, isRemark bool, err error) {
+	if weightForCategory == nil {
+		weightForCategory = domain.DefaultWeightForCategory
+	}
 	parts := strings.SplitN(spec, ":", 4)
 	if len(parts) < 2 {
 		return "", 0, 0, "", "", false, false, fmt.Errorf("expected format \"Subject:Value[:Weight[:Comment[:draft]]]\" or \"Subject:!:Remark text\"")
@@ -692,7 +840,7 @@ func parseQuickGrade(spec, gradingScale string) (subject string, value int, weig
 
 	category, comment = extractCommentCategory(comment)
 	if !explicitWeight && category != domain.GradeCatNone {
-		if defW := domain.DefaultWeightForCategory(category); defW > 0 {
+		if defW := weightForCategory(category); defW > 0 {
 			weight = defW
 		}
 	}
@@ -756,7 +904,7 @@ _ediary_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    opts="-file -lang -year -period -freeze-period -export -import-csv -skip-duplicates -include-drafts -no-notify -quick-grade -log-study -log-attendance -backup -restore -summary -completion -version"
+    opts="-file -lang -year -period -freeze-period -export -import-csv -skip-duplicates -include-drafts -no-notify -quick-grade -add-hw -add-exam -log-study -log-attendance -backup -restore -summary -completion -version"
 
     case "${prev}" in
         -lang)
@@ -799,6 +947,8 @@ _ediary() {
         '-include-drafts[include draft/forecast grades in stats and exports]' \
         '-no-notify[disable OS desktop notifications for Pomodoro]' \
         '-quick-grade[log grade or remark from CLI]:spec:' \
+        '-add-hw[add homework from CLI]:spec:' \
+        '-add-exam[add test or exam from CLI]:spec:' \
         '-log-study[log focus session from CLI]:spec:' \
         '-log-attendance[log absence or tardiness from CLI]:spec:' \
         '-backup[create a timestamped backup and exit]' \
@@ -823,6 +973,8 @@ complete -c ediary -o skip-duplicates -d 'Skip duplicate rows during -import-csv
 complete -c ediary -o include-drafts -d 'Include draft/forecast grades in stats and exports'
 complete -c ediary -o no-notify -d 'Disable OS desktop notifications for Pomodoro'
 complete -c ediary -o quick-grade -x -d 'Log grade or remark: Subject:Value[:Weight[:Comment[:draft]]]'
+complete -c ediary -o add-hw -x -d 'Add homework: Subject:[DueDate|+Nd]:[! ][@weekly ]Task'
+complete -c ediary -o add-exam -x -d 'Add exam: Subject:[Date|+Nd]:[Kind]:[room:Room ]Title'
 complete -c ediary -o log-study -x -d 'Log focus session: Subject:Minutes[:Notes]'
 complete -c ediary -o log-attendance -x -d 'Log attendance: Subject:Kind[:Lessons[:Reason]]'
 complete -c ediary -o backup -d 'Create a timestamped backup and exit'

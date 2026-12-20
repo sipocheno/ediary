@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -56,8 +59,132 @@ func (o *paletteOverlay) Resize(m *Model) {
 	o.input.SetWidth(max(20, m.boxWidth(84)-10))
 }
 
+func isWordBoundaryRune(r rune) bool {
+	return unicode.IsSpace(r) || r == '/' || r == '-' || r == '_' || r == '(' || r == '[' || r == ':' || r == '.'
+}
+
+// fuzzyTokenScore scores a single lowercased token against a lowercased candidate string.
+// It supports both contiguous substring matches (highest score) and optimal subsequence fuzzy matches
+// that prefer word-boundary and consecutive-character alignments.
+func fuzzyTokenScore(token, text string) (int, bool) {
+	if token == "" {
+		return 0, true
+	}
+
+	// Exact substring fast-path with prefix/word-boundary bonuses.
+	if idx := strings.Index(text, token); idx >= 0 {
+		score := 140 + len([]rune(token))*6
+		if idx == 0 {
+			score += 45
+		} else {
+			prevRunes := []rune(text[:idx])
+			if len(prevRunes) > 0 && isWordBoundaryRune(prevRunes[len(prevRunes)-1]) {
+				score += 25
+			}
+		}
+		score -= min(30, idx)
+		return score, true
+	}
+
+	qRunes := []rune(token)
+	tRunes := []rune(text)
+	qLen, tLen := len(qRunes), len(tRunes)
+	if qLen > tLen {
+		return 0, false
+	}
+
+	const negInf = -1 << 20
+	prev := make([]int, tLen)
+	cur := make([]int, tLen)
+
+	matchedAny := false
+	for ti := range tLen {
+		if tRunes[ti] == qRunes[0] {
+			sc := 12 - min(20, ti)
+			if ti == 0 || isWordBoundaryRune(tRunes[ti-1]) {
+				sc += 24
+			}
+			prev[ti] = sc
+			matchedAny = true
+		} else {
+			prev[ti] = negInf
+		}
+	}
+	if !matchedAny {
+		return 0, false
+	}
+
+	for qi := 1; qi < qLen; qi++ {
+		matchedAny = false
+		for ti := range tLen {
+			cur[ti] = negInf
+			if tRunes[ti] != qRunes[qi] {
+				continue
+			}
+			boundaryBonus := 0
+			if ti == 0 || isWordBoundaryRune(tRunes[ti-1]) {
+				boundaryBonus = 24
+			}
+			best := negInf
+			for pi := 0; pi < ti; pi++ {
+				if prev[pi] == negInf {
+					continue
+				}
+				var cand int
+				if pi == ti-1 {
+					cand = prev[pi] + 12 + 18 + boundaryBonus
+				} else {
+					gap := ti - pi - 1
+					cand = prev[pi] + 12 - min(15, gap*2) + boundaryBonus
+				}
+				if cand > best {
+					best = cand
+				}
+			}
+			if best != negInf {
+				cur[ti] = best
+				matchedAny = true
+			}
+		}
+		if !matchedAny {
+			return 0, false
+		}
+		prev, cur = cur, prev
+	}
+
+	best := negInf
+	for _, sc := range prev {
+		if sc > best {
+			best = sc
+		}
+	}
+	if best == negInf {
+		return 0, false
+	}
+	return best, true
+}
+
+// fuzzyMatchItem scores a multi-token query against a palette item, prioritizing title hits over subtitle/category hits.
+func fuzzyMatchItem(tokens []string, it paletteItem) (int, bool) {
+	titleLow := strings.ToLower(it.title)
+	fullLow := strings.ToLower(it.cat + " " + it.title + " " + it.subtitle)
+	total := 0
+	for _, tok := range tokens {
+		if sc, ok := fuzzyTokenScore(tok, titleLow); ok {
+			total += sc + 30
+			continue
+		}
+		if sc, ok := fuzzyTokenScore(tok, fullLow); ok {
+			total += sc
+			continue
+		}
+		return 0, false
+	}
+	return total, true
+}
+
 func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
-	items := make([]paletteItem, 0, 72)
+	items := make([]paletteItem, 0, 76)
 	scale := m.diary.EffectiveYearConfig(m.periodFilter).GradingScale
 
 	for i, name := range m.tr.Nav.Tabs {
@@ -73,6 +200,7 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	actions := []struct {
 		id, title, hint string
 	}{
+		{"subject_card", m.tr.Palette.ActSubjectCard, "I"},
 		{"years", m.tr.Palette.ActYears, "Y"},
 		{"bells", m.tr.Palette.ActBells, "7 + g"},
 		{"scale", m.tr.Palette.ActScale, "S"},
@@ -181,19 +309,22 @@ func (o *paletteOverlay) filteredItems(m Model, now time.Time) (matched []palett
 		})
 	}
 
+	type scoredItem struct {
+		item  paletteItem
+		score int
+	}
 	tokens := strings.Fields(strings.ToLower(rawQuery))
+	scored := make([]scoredItem, 0, len(all))
 	for _, it := range all {
-		haystack := strings.ToLower(it.cat + " " + it.title + " " + it.subtitle)
-		ok := true
-		for _, tok := range tokens {
-			if !strings.Contains(haystack, tok) {
-				ok = false
-				break
-			}
+		if sc, ok := fuzzyMatchItem(tokens, it); ok {
+			scored = append(scored, scoredItem{item: it, score: sc})
 		}
-		if ok {
-			matched = append(matched, it)
-		}
+	}
+	slices.SortStableFunc(scored, func(a, b scoredItem) int {
+		return cmp.Compare(b.score, a.score)
+	})
+	for _, si := range scored {
+		matched = append(matched, si.item)
 	}
 	return matched, total
 }
@@ -243,6 +374,14 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 
 	case palKindAction:
 		switch it.actionID {
+		case "subject_card":
+			subj := m.currentSelectedSubject()
+			if subj == "" {
+				if all := m.diary.UniqueSubjects(); len(all) > 0 {
+					subj = all[0]
+				}
+			}
+			return m.openSubjectCardOverlay(subj)
 		case "years":
 			return m.openYearsOverlay("")
 		case "bells":

@@ -188,6 +188,7 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 	pMode := yc.PeriodMode
 	pCount := yc.PeriodCount()
 	stats := d.SubjectStats(period, "", includeDrafts, now)
+	creditGPA, creditTier, totalCredits, hasCreditGPA := domain.CreditWeightedGPA(stats, yc)
 	cats := d.CategoryStats(period, "", includeDrafts)
 	att := d.AttendanceAnalytics(period)
 	study := d.StudyAnalytics(now)
@@ -257,11 +258,13 @@ h1{margin:0;font-size:24px;color:var(--accent)}
 section{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:18px;break-inside:avoid}
 h2{margin:0 0 12px;font-size:16px;color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:7px 9px;border-bottom:1px solid var(--border);text-align:left}
+th,td{padding:7px 9px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
 th{font-weight:600;color:var(--muted);background:#f8fafc}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .badge{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600}
 .b-ok{background:#d1fae5;color:#065f46}.b-warn{background:#fef3c7;color:#92400e}.b-err{background:#fee2e2;color:#991b1b}.b-info{background:#e0e7ff;color:#3730a3}
+ul.subs{margin:4px 0 0;padding-left:18px;font-size:12px;color:var(--muted)}
+ul.subs li.done{text-decoration:line-through;opacity:.7}
 @media print{body{background:#fff;padding:0}.card,section{border-color:#cbd5e1;box-shadow:none}}
 </style>
 </head>
@@ -282,6 +285,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 	b.WriteString(`<div class="cards">`)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s</div></div>`,
 		html.EscapeString(tr.Report.OverallAvg), overallColor, html.EscapeString(domain.FormatAverage(overall, scale)))
+	if hasCreditGPA {
+		fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:%s">%s <span class="meta">(%s)</span></div></div>`,
+			html.EscapeString(tr.Report.CreditGPALabel), tierHexColor(creditTier),
+			html.EscapeString(domain.FormatAverage(creditGPA, scale)), html.EscapeString(domain.FormatCredits(totalCredits)))
+	}
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val">%d</div></div>`,
 		html.EscapeString(tr.Cols.Grade), totalGrades)
 	fmt.Fprintf(&b, `<div class="card"><div class="lbl">%s</div><div class="val" style="color:var(--err)">%d / %d</div></div>`,
@@ -327,8 +335,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 			if s.HasDrift {
 				driftStr = fmt.Sprintf("%+.2f", s.Drift30d)
 			}
+			subjHTML := html.EscapeString(s.Subject)
+			if s.Credits > 0 {
+				subjHTML += fmt.Sprintf(` <span class="badge b-info">%s</span>`, html.EscapeString(fmt.Sprintf(tr.SubjectCard.CreditsBadgeFmt, domain.FormatCredits(s.Credits))))
+			}
 			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td class=\"num\">%s</td><td class=\"num\" style=\"font-weight:700;color:%s\">%s</td><td class=\"num\">%s</td><td>%s</td><td>%s</td></tr>\n",
-				html.EscapeString(s.Subject), s.Count,
+				subjHTML, s.Count,
 				html.EscapeString(domain.FormatAverage(s.Average, scale)),
 				tierHexColor(s.Tier),
 				html.EscapeString(domain.FormatGradeValue(s.PeriodGrade, scale)),
@@ -381,6 +393,51 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 			}
 			b.WriteString("</tbody></table></section>\n")
 		}
+	}
+
+	activeHW := d.FilterHomeworks("", true)
+	if len(activeHW) > 0 {
+		b.WriteString("<section>")
+		fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>\n",
+			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.HWSec, "# \n"))),
+			html.EscapeString(tr.Cols.Due), html.EscapeString(tr.Cols.Subject),
+			html.EscapeString(tr.Cols.Task), html.EscapeString(tr.Report.SubtasksCol),
+		)
+		for _, h := range activeHW {
+			var badges strings.Builder
+			if h.Priority {
+				badges.WriteString(`<span class="badge b-err">!</span> `)
+			}
+			if rec := tr.RecurrenceShort(h.Recurrence); rec != "" {
+				fmt.Fprintf(&badges, `<span class="badge b-info">%s</span> `, html.EscapeString(rec))
+			}
+
+			var subHTML strings.Builder
+			if doneSub, totalSub := h.SubtaskProgress(); totalSub > 0 {
+				fmt.Fprintf(&subHTML, `<span class="badge b-ok">%d/%d</span><ul class="subs">`, doneSub, totalSub)
+				for _, st := range h.Subtasks {
+					cls := ""
+					mark := "☐ "
+					if st.Done {
+						cls = ` class="done"`
+						mark = "☑ "
+					}
+					fmt.Fprintf(&subHTML, `<li%s>%s%s</li>`, cls, mark, html.EscapeString(st.Title))
+				}
+				subHTML.WriteString("</ul>")
+			} else {
+				subHTML.WriteString("—")
+			}
+
+			fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td>%s%s</td><td>%s</td></tr>\n",
+				html.EscapeString(h.DueDate),
+				html.EscapeString(h.Subject),
+				badges.String(),
+				html.EscapeString(h.Task),
+				subHTML.String(),
+			)
+		}
+		b.WriteString("</tbody></table></section>\n")
 	}
 
 	attList := d.FilterAttendance(period, "")

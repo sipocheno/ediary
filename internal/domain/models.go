@@ -11,12 +11,14 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v4.1.1 SQLite/JSON schema (user_version = 7).
-	CurrentSchemaVersion = 7
+	// CurrentSchemaVersion identifies the v4.2.0 SQLite/JSON schema (user_version = 8).
+	CurrentSchemaVersion = 8
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
 	MaxWeight      = 10.0
+	MinCredits     = 0.5
+	MaxCredits     = 30.0
 	TargetKindHW   = "hw"
 	TargetKindExam = "exam"
 
@@ -60,6 +62,10 @@ const (
 
 	// DefaultLessonDurationMin is used when a lesson's start time does not match any BellSlot.
 	DefaultLessonDurationMin = 45
+
+	// Default Pomodoro focus goals (minutes).
+	DefaultFocusDailyGoalMin  = 60
+	DefaultFocusWeeklyGoalMin = 300
 )
 
 // GradeSortMode determines the ordering of entries in the grades table.
@@ -271,6 +277,28 @@ func FormatWeight(w float64) string {
 	return strconv.FormatFloat(NormalizeWeight(w), 'f', -1, 64)
 }
 
+// NormalizeCredits validates optional subject credits (0 = unset, otherwise clamped to [MinCredits, MaxCredits]).
+func NormalizeCredits(c float64) float64 {
+	if math.IsNaN(c) || math.IsInf(c, 0) || c <= 0 {
+		return 0
+	}
+	if c < MinCredits {
+		c = MinCredits
+	} else if c > MaxCredits {
+		c = MaxCredits
+	}
+	return math.Round(c*100) / 100
+}
+
+// FormatCredits renders subject credits concisely (3.0 -> "3", 4.5 -> "4.5").
+func FormatCredits(c float64) string {
+	c = NormalizeCredits(c)
+	if c <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(c, 'f', -1, 64)
+}
+
 // NormalizeGradeCategory maps EN/RU aliases to canonical grade categories.
 func NormalizeGradeCategory(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -395,22 +423,24 @@ func DefaultBellSchedule() []BellSlot {
 	}
 }
 
-// YearConfig owns the grading scale, period mode, and thresholds for one academic year
+// YearConfig owns the grading scale, period mode, thresholds, and period weights for one academic year
 // so switching scales or years never corrupts historical academic years.
 type YearConfig struct {
-	Year         string     `json:"year"`
-	GradingScale string     `json:"grading_scale"` // "5", "10", "12", "100", "gpa4"
-	PeriodMode   string     `json:"period_mode"`   // "quarters", "trimesters", "semesters"
-	Thresholds   [3]float64 `json:"thresholds"`    // [0]=Pass, [1]=Good, [2]=Excellent
+	Year          string     `json:"year"`
+	GradingScale  string     `json:"grading_scale"`            // "5", "10", "12", "100", "gpa4"
+	PeriodMode    string     `json:"period_mode"`              // "quarters", "trimesters", "semesters"
+	Thresholds    [3]float64 `json:"thresholds"`               // [0]=Pass, [1]=Good, [2]=Excellent
+	PeriodWeights [4]float64 `json:"period_weights,omitempty"` // relative weight of each period (default 1.0)
 }
 
 // DefaultYearConfig builds a canonical 5-point / 4-quarter YearConfig for year.
 func DefaultYearConfig(year string) YearConfig {
 	return YearConfig{
-		Year:         year,
-		GradingScale: Scale5,
-		PeriodMode:   PeriodModeQuarters,
-		Thresholds:   GetScaleSpec(Scale5).DefaultThresholds,
+		Year:          year,
+		GradingScale:  Scale5,
+		PeriodMode:    PeriodModeQuarters,
+		Thresholds:    GetScaleSpec(Scale5).DefaultThresholds,
+		PeriodWeights: [4]float64{1, 1, 1, 1},
 	}
 }
 
@@ -420,6 +450,24 @@ func (y YearConfig) ScaleSpec() ScaleSpec {
 
 func (y YearConfig) PeriodCount() int {
 	return PeriodCount(y.PeriodMode)
+}
+
+// PeriodWeight returns the normalized relative weight of period (1..4).
+func (y YearConfig) PeriodWeight(period int) float64 {
+	if period < 1 || period > 4 {
+		return 1.0
+	}
+	return NormalizeWeight(y.PeriodWeights[period-1])
+}
+
+// HasCustomPeriodWeights reports whether any active period has a weight != 1.0.
+func (y YearConfig) HasCustomPeriodWeights() bool {
+	for i := range y.PeriodCount() {
+		if NormalizeWeight(y.PeriodWeights[i]) != 1.0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyGradingScale switches this year's grading scale and resets its thresholds to canonical defaults.
@@ -464,7 +512,6 @@ func (y YearConfig) GoalThresholdHundredths(goal int) int {
 			return goal * 100
 		}
 	default:
-		// Continuous half-up scales (10, 12, 100): PeriodGrade >= goal iff avg >= goal - 0.50.
 		return max(0, goal*100-50)
 	}
 }
@@ -522,30 +569,37 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 	if !y.ValidThresholds() {
 		y.Thresholds = GetScaleSpec(y.GradingScale).DefaultThresholds
 	}
+	for i := range y.PeriodWeights {
+		y.PeriodWeights[i] = NormalizeWeight(y.PeriodWeights[i])
+	}
 }
 
 // Settings stores global application preferences independent of per-year grading rules.
 type Settings struct {
-	Language          string `json:"language"`            // "en" or "ru"
-	Theme             string `json:"theme"`               // built-in or custom theme name
-	ActiveYear        string `json:"active_year"`         // currently viewed academic year
-	PrimaryYear       string `json:"primary_year"`        // current operational year owning live HW/exams/schedule
-	WeightProfile     string `json:"weight_profile"`      // "school", "university", "flat"
-	LessonDurationMin int    `json:"lesson_duration_min"` // 15..180, default 45
-	Notifications     bool   `json:"notifications"`       // true = OS Pomodoro alerts enabled
+	Language           string `json:"language"`              // "en" or "ru"
+	Theme              string `json:"theme"`                 // built-in or custom theme name
+	ActiveYear         string `json:"active_year"`           // currently viewed academic year
+	PrimaryYear        string `json:"primary_year"`          // current operational year owning live HW/exams/schedule
+	WeightProfile      string `json:"weight_profile"`        // "school", "university", "flat"
+	LessonDurationMin  int    `json:"lesson_duration_min"`   // 15..180, default 45
+	Notifications      bool   `json:"notifications"`         // true = OS Pomodoro alerts enabled
+	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`  // 0 = disabled, default 60
+	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
 }
 
-// DefaultSettings returns default v4.1.1 global settings.
+// DefaultSettings returns default v4.2.0 global settings.
 func DefaultSettings(now time.Time) Settings {
 	year := DefaultAcademicYear(now)
 	return Settings{
-		Language:          "en",
-		Theme:             "auto",
-		ActiveYear:        year,
-		PrimaryYear:       year,
-		WeightProfile:     WeightProfileSchool,
-		LessonDurationMin: DefaultLessonDurationMin,
-		Notifications:     true,
+		Language:           "en",
+		Theme:              "auto",
+		ActiveYear:         year,
+		PrimaryYear:        year,
+		WeightProfile:      WeightProfileSchool,
+		LessonDurationMin:  DefaultLessonDurationMin,
+		Notifications:      true,
+		FocusDailyGoalMin:  DefaultFocusDailyGoalMin,
+		FocusWeeklyGoalMin: DefaultFocusWeeklyGoalMin,
 	}
 }
 
@@ -594,6 +648,12 @@ func (s *Settings) Normalize(now time.Time) {
 
 	if s.LessonDurationMin < 15 || s.LessonDurationMin > 180 {
 		s.LessonDurationMin = DefaultLessonDurationMin
+	}
+	if s.FocusDailyGoalMin < 0 || s.FocusDailyGoalMin > 1440 {
+		s.FocusDailyGoalMin = DefaultFocusDailyGoalMin
+	}
+	if s.FocusWeeklyGoalMin < 0 || s.FocusWeeklyGoalMin > 10080 {
+		s.FocusWeeklyGoalMin = DefaultFocusWeeklyGoalMin
 	}
 }
 
@@ -804,13 +864,15 @@ type LessonInput struct {
 	WeekParity int
 }
 
-// SubjectNote stores teacher info, personal target grade (0 = unset), and notes scoped to an academic year.
+// SubjectNote stores teacher info, personal target grade (0 = unset), optional ECTS/credits (0 = unset),
+// and notes scoped to an academic year.
 type SubjectNote struct {
 	AcademicYear string    `json:"academic_year"`
 	Subject      string    `json:"subject"`
 	Teacher      string    `json:"teacher,omitempty"`
 	Notes        string    `json:"notes,omitempty"`
 	TargetGrade  int       `json:"target_grade,omitempty"`
+	Credits      float64   `json:"credits,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
@@ -867,10 +929,11 @@ func (s PeriodSnapshot) YearConfig(fallback PeriodModeCarrier) YearConfig {
 		scale = fallback.GradingScale
 	}
 	yc := YearConfig{
-		Year:         s.AcademicYear,
-		GradingScale: NormalizeGradingScale(scale),
-		PeriodMode:   NormalizePeriodMode(fallback.PeriodMode),
-		Thresholds:   s.Thresholds,
+		Year:          s.AcademicYear,
+		GradingScale:  NormalizeGradingScale(scale),
+		PeriodMode:    NormalizePeriodMode(fallback.PeriodMode),
+		Thresholds:    s.Thresholds,
+		PeriodWeights: fallback.PeriodWeights,
 	}
 	if !yc.ValidThresholds() {
 		if fallback.GradingScale == yc.GradingScale && fallback.ValidThresholds() {
@@ -948,7 +1011,7 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	return d
 }
 
-// NewDemoDiary creates a starter v4.1.1 dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter v4.2.0 dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string, now time.Time) *Diary {
 	now = resolveNow(now)
 	cfg := DefaultSettings(now)
@@ -1006,7 +1069,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.1.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.2.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1091,7 +1154,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.1.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.2.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1270,7 +1333,7 @@ func (d *Diary) nextSessionID() int {
 	return id
 }
 
-// Normalize enforces non-destructive v4.1.1 data invariants: valid configs, unique positive IDs,
+// Normalize enforces non-destructive v4.2.0 data invariants: valid configs, unique positive IDs,
 // and consistent year registration — without clamping existing grade values or periods.
 func (d *Diary) Normalize(now time.Time) {
 	now = resolveNow(now)
@@ -1287,7 +1350,6 @@ func (d *Diary) Normalize(now time.Time) {
 
 	activeYear := d.Settings.ActiveYear
 
-	// Build normalized YearConfig map preserving explicit per-year configs.
 	yearMap := make(map[string]YearConfig, len(d.Years)+2)
 	for _, yc := range d.Years {
 		if strings.TrimSpace(yc.Year) == "" {
@@ -1632,6 +1694,7 @@ func (d *Diary) Normalize(now time.Time) {
 		if n.TargetGrade < 0 {
 			n.TargetGrade = 0
 		}
+		n.Credits = NormalizeCredits(n.Credits)
 		if n.UpdatedAt.IsZero() {
 			n.UpdatedAt = now
 		}
@@ -2313,6 +2376,9 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 			if d.Notes[newIdx].TargetGrade == 0 {
 				d.Notes[newIdx].TargetGrade = d.Notes[oldIdx].TargetGrade
 			}
+			if d.Notes[newIdx].Credits == 0 {
+				d.Notes[newIdx].Credits = d.Notes[oldIdx].Credits
+			}
 			if d.Notes[oldIdx].Notes != "" {
 				if d.Notes[newIdx].Notes == "" {
 					d.Notes[newIdx].Notes = d.Notes[oldIdx].Notes
@@ -2353,7 +2419,7 @@ func (d *Diary) ActiveYearNotes() []SubjectNote {
 	return out
 }
 
-// GetSubjectNote retrieves the note and personal goal attached to subject in the active academic year.
+// GetSubjectNote retrieves the note, goal, and credits attached to subject in the active academic year.
 func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
 	year := d.ActiveYear()
 	subject = strings.TrimSpace(subject)
@@ -2365,22 +2431,23 @@ func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
 	return SubjectNote{}, false
 }
 
-// UpsertSubjectNote creates or updates a subject note/goal in the active year, or deletes it if empty.
+// UpsertSubjectNote creates or updates a subject note/goal/credits in the active year, or deletes it if all empty.
 // Returns (changed, deleted).
-func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int, now time.Time) (changed, deleted bool) {
+func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int, credits float64, now time.Time) (changed, deleted bool) {
 	now = resolveNow(now)
 	year := d.ActiveYear()
 	spec := d.ActiveYearConfig().ScaleSpec()
 	subject = strings.TrimSpace(subject)
 	teacher = strings.TrimSpace(teacher)
 	notes = strings.TrimSpace(notes)
+	credits = NormalizeCredits(credits)
 	if targetGrade < spec.MinGoal || targetGrade > spec.Max {
 		targetGrade = 0
 	}
 	if subject == "" {
 		return false, false
 	}
-	if teacher == "" && notes == "" && targetGrade == 0 {
+	if teacher == "" && notes == "" && targetGrade == 0 && credits == 0 {
 		if d.DeleteSubjectNote(subject, now) {
 			return true, true
 		}
@@ -2392,6 +2459,7 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 			d.Notes[i].Teacher = teacher
 			d.Notes[i].Notes = notes
 			d.Notes[i].TargetGrade = targetGrade
+			d.Notes[i].Credits = credits
 			d.Notes[i].UpdatedAt = now
 			d.UpdatedAt = now
 			return true, false
@@ -2403,6 +2471,7 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 		Teacher:      teacher,
 		Notes:        notes,
 		TargetGrade:  targetGrade,
+		Credits:      credits,
 		UpdatedAt:    now,
 	})
 	slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
@@ -2797,6 +2866,56 @@ func (d *Diary) AddSubtask(hwID int, title string, now time.Time) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// UpdateSubtaskTitle renames an existing subtask inside a homework item.
+func (d *Diary) UpdateSubtaskTitle(hwID, subID int, title string, now time.Time) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false
+	}
+	for i := range d.Homeworks {
+		if d.Homeworks[i].ID == hwID {
+			for j := range d.Homeworks[i].Subtasks {
+				if d.Homeworks[i].Subtasks[j].ID == subID {
+					d.Homeworks[i].Subtasks[j].Title = title
+					d.UpdatedAt = resolveNow(now)
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// MoveSubtask shifts a subtask up (delta < 0) or down (delta > 0) by one position.
+func (d *Diary) MoveSubtask(hwID, subID, delta int, now time.Time) bool {
+	if delta == 0 {
+		return false
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	for i := range d.Homeworks {
+		if d.Homeworks[i].ID == hwID {
+			subs := d.Homeworks[i].Subtasks
+			for j := range subs {
+				if subs[j].ID == subID {
+					target := j + step
+					if target < 0 || target >= len(subs) {
+						return false
+					}
+					subs[j], subs[target] = subs[target], subs[j]
+					d.UpdatedAt = resolveNow(now)
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
 }
 
 func (d *Diary) ToggleSubtask(hwID, subID int, now time.Time) bool {

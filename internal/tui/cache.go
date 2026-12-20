@@ -8,24 +8,26 @@ import (
 )
 
 type diaryStamp struct {
-	ptr          *domain.Diary
-	rev          uint64
-	updatedAt    int64
-	activeYear   string
-	primaryYear  string
-	yearCfg      domain.YearConfig
-	lessonDurMin int
-	grades       int
-	remarks      int
-	attendance   int
-	hws          int
-	exams        int
-	schedule     int
-	bells        int
-	notes        int
-	sessions     int
-	snapshots    int
-	years        int
+	ptr             *domain.Diary
+	rev             uint64
+	updatedAt       int64
+	activeYear      string
+	primaryYear     string
+	yearCfg         domain.YearConfig
+	lessonDurMin    int
+	focusDailyGoal  int
+	focusWeeklyGoal int
+	grades          int
+	remarks         int
+	attendance      int
+	hws             int
+	exams           int
+	schedule        int
+	bells           int
+	notes           int
+	sessions        int
+	snapshots       int
+	years           int
 }
 
 func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
@@ -33,31 +35,45 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		return diaryStamp{rev: rev}
 	}
 	return diaryStamp{
-		ptr:          d,
-		rev:          rev,
-		updatedAt:    d.UpdatedAt.UnixNano(),
-		activeYear:   d.ActiveYear(),
-		primaryYear:  d.PrimaryYear(),
-		yearCfg:      d.ActiveYearConfig(),
-		lessonDurMin: d.Settings.LessonDurationMin,
-		grades:       len(d.Grades),
-		remarks:      len(d.Remarks),
-		attendance:   len(d.Attendance),
-		hws:          len(d.Homeworks),
-		exams:        len(d.Exams),
-		schedule:     len(d.Schedule),
-		bells:        len(d.BellSchedule),
-		notes:        len(d.Notes),
-		sessions:     len(d.StudySessions),
-		snapshots:    len(d.PeriodSnapshots),
-		years:        len(d.Years),
+		ptr:             d,
+		rev:             rev,
+		updatedAt:       d.UpdatedAt.UnixNano(),
+		activeYear:      d.ActiveYear(),
+		primaryYear:     d.PrimaryYear(),
+		yearCfg:         d.ActiveYearConfig(),
+		lessonDurMin:    d.Settings.LessonDurationMin,
+		focusDailyGoal:  d.Settings.FocusDailyGoalMin,
+		focusWeeklyGoal: d.Settings.FocusWeeklyGoalMin,
+		grades:          len(d.Grades),
+		remarks:         len(d.Remarks),
+		attendance:      len(d.Attendance),
+		hws:             len(d.Homeworks),
+		exams:           len(d.Exams),
+		schedule:        len(d.Schedule),
+		bells:           len(d.BellSchedule),
+		notes:           len(d.Notes),
+		sessions:        len(d.StudySessions),
+		snapshots:       len(d.PeriodSnapshots),
+		years:           len(d.Years),
 	}
 }
 
 type dashCacheKey struct {
 	period        int
 	includeDrafts bool
+	attWarn       int
 	minuteKey     string
+}
+
+type queueCacheKey struct {
+	period        int
+	includeDrafts bool
+	minuteKey     string
+}
+
+type attCacheKey struct {
+	period  int
+	attWarn int
 }
 
 type statsCacheKey struct {
@@ -115,13 +131,13 @@ type viewCache struct {
 	stats         map[statsCacheKey][]domain.SubjectStat
 	categories    map[categoryCacheKey][]domain.CategoryStat
 	matrices      map[matrixCacheKey][]domain.AnnualSubjectRow
-	queues        map[dashCacheKey][]domain.ActionItem
+	queues        map[queueCacheKey][]domain.ActionItem
 	studies       map[string]domain.StudySummary
 	averages      map[avgCacheKey]float64
 	weeklies      map[weeklyCacheKey][]domain.WeeklyPoint
 	heatmaps      map[heatmapCacheKey]domain.StudyHeatmap
 	calendars     map[calendarCacheKey]domain.MonthCalendarData
-	attendance    map[int]domain.AttendanceSummary
+	attendance    map[attCacheKey]domain.AttendanceSummary
 	liveLessons   map[string]domain.LiveLessonInfo
 	yearSummaries map[bool][]domain.YearSummary
 	conflicts     []domain.ScheduleConflict
@@ -144,13 +160,13 @@ func (c *viewCache) resetMapsLocked() {
 	c.stats = make(map[statsCacheKey][]domain.SubjectStat)
 	c.categories = make(map[categoryCacheKey][]domain.CategoryStat)
 	c.matrices = make(map[matrixCacheKey][]domain.AnnualSubjectRow)
-	c.queues = make(map[dashCacheKey][]domain.ActionItem)
+	c.queues = make(map[queueCacheKey][]domain.ActionItem)
 	c.studies = make(map[string]domain.StudySummary)
 	c.averages = make(map[avgCacheKey]float64)
 	c.weeklies = make(map[weeklyCacheKey][]domain.WeeklyPoint)
 	c.heatmaps = make(map[heatmapCacheKey]domain.StudyHeatmap)
 	c.calendars = make(map[calendarCacheKey]domain.MonthCalendarData)
-	c.attendance = make(map[int]domain.AttendanceSummary)
+	c.attendance = make(map[attCacheKey]domain.AttendanceSummary)
 	c.liveLessons = make(map[string]domain.LiveLessonInfo)
 	c.yearSummaries = make(map[bool][]domain.YearSummary)
 	c.conflicts = nil
@@ -210,12 +226,12 @@ func (c *viewCache) Metrics() (hits, misses uint64) {
 	return c.hits, c.misses
 }
 
-func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includeDrafts bool) domain.DashboardSummary {
+func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarn int) domain.DashboardSummary {
 	if c == nil {
-		return d.Dashboard(period, now, includeDrafts)
+		return d.DashboardWithWarnThreshold(period, now, includeDrafts, attWarn)
 	}
 	minKey := cacheMinuteKey(now)
-	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: minKey}
+	key := dashCacheKey{period: period, includeDrafts: includeDrafts, attWarn: attWarn, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	c.pruneMinuteMapsLocked(minKey)
@@ -227,7 +243,7 @@ func (c *viewCache) Dashboard(d *domain.Diary, period int, now time.Time, includ
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.Dashboard(period, now, includeDrafts)
+	v := d.DashboardWithWarnThreshold(period, now, includeDrafts, attWarn)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) && c.lastMinuteKey == minKey {
 		c.dashboards[key] = v
@@ -315,7 +331,7 @@ func (c *viewCache) SmartQueue(d *domain.Diary, period int, includeDrafts bool, 
 		return d.SmartQueue(period, includeDrafts, now)
 	}
 	minKey := cacheMinuteKey(now)
-	key := dashCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: minKey}
+	key := queueCacheKey{period: period, includeDrafts: includeDrafts, minuteKey: minKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
 	c.pruneMinuteMapsLocked(minKey)
@@ -461,13 +477,14 @@ func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, n
 	return v
 }
 
-func (c *viewCache) AttendanceAnalytics(d *domain.Diary, period int) domain.AttendanceSummary {
+func (c *viewCache) AttendanceAnalytics(d *domain.Diary, period, attWarn int) domain.AttendanceSummary {
 	if c == nil {
-		return d.AttendanceAnalytics(period)
+		return d.AttendanceAnalyticsWithThreshold(period, attWarn)
 	}
+	key := attCacheKey{period: period, attWarn: attWarn}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)
-	if v, ok := c.attendance[period]; ok {
+	if v, ok := c.attendance[key]; ok {
 		c.hits++
 		c.mu.Unlock()
 		return v
@@ -475,10 +492,10 @@ func (c *viewCache) AttendanceAnalytics(d *domain.Diary, period int) domain.Atte
 	c.misses++
 	c.mu.Unlock()
 
-	v := d.AttendanceAnalytics(period)
+	v := d.AttendanceAnalyticsWithThreshold(period, attWarn)
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
-		c.attendance[period] = v
+		c.attendance[key] = v
 	}
 	c.mu.Unlock()
 	return v

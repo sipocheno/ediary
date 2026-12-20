@@ -17,8 +17,39 @@ import (
 	"ediary/internal/domain"
 )
 
-// SQLiteStore persists diary data in a clean v4.1.1 SQLite database (PRAGMA user_version = 7)
-// using WAL mode, PRAGMA quick_check integrity checks, and generic incremental per-table Save diffs.
+const minSupportedSchemaVersion = 7
+
+type sqliteMigration struct {
+	fromVersion int
+	toVersion   int
+	apply       func(tx *sql.Tx) error
+}
+
+var sqliteMigrations = []sqliteMigration{
+	{
+		fromVersion: 7,
+		toVersion:   8,
+		apply:       migrateV7ToV8,
+	},
+}
+
+func migrateV7ToV8(tx *sql.Tx) error {
+	stmts := []string{
+		`ALTER TABLE academic_years ADD COLUMN period_weights TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE subject_notes ADD COLUMN credits REAL NOT NULL DEFAULT 0;`,
+		`PRAGMA user_version = 8;`,
+	}
+	for _, q := range stmts {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SQLiteStore persists diary data in a v4.2.0 SQLite database (PRAGMA user_version = 8)
+// using WAL mode, PRAGMA quick_check integrity checks, controlled schema migrations,
+// and generic incremental per-table Save diffs.
 type SQLiteStore struct {
 	db          *sql.DB
 	path        string
@@ -147,8 +178,6 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		return s, nil
 	}
 
-	// Open strictly read-only (mode=ro + query_only) first so live WAL changes remain visible
-	// without opening a write handle. Fall back to immutable=1 only on read-only directories.
 	primaryParams := url.Values{}
 	primaryParams.Set("mode", "ro")
 	primaryParams.Add("_pragma", "query_only(1)")
@@ -210,14 +239,57 @@ func (s *SQLiteStore) schemaVersion() (int, error) {
 	return ver, nil
 }
 
+func (s *SQLiteStore) runMigrations(curVer int) error {
+	if s.path != ":memory:" {
+		if _, err := s.Backup(); err != nil {
+			return fmt.Errorf("pre-migration backup failed: %w", err)
+		}
+	}
+
+	for curVer < domain.CurrentSchemaVersion {
+		var step *sqliteMigration
+		for i := range sqliteMigrations {
+			if sqliteMigrations[i].fromVersion == curVer {
+				step = &sqliteMigrations[i]
+				break
+			}
+		}
+		if step == nil {
+			return fmt.Errorf("%w: no migration path from v%d to v%d",
+				ErrUnsupportedSchema, curVer, domain.CurrentSchemaVersion)
+		}
+
+		tx, err := s.db.Begin()
+		if err != nil {
+			return classifySQLiteErr(err)
+		}
+		if err := step.apply(tx); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migrate schema v%d->v%d: %w", step.fromVersion, step.toVersion, classifySQLiteErr(err))
+		}
+		if err := tx.Commit(); err != nil {
+			return classifySQLiteErr(err)
+		}
+		curVer = step.toVersion
+	}
+	return nil
+}
+
 func (s *SQLiteStore) initSchema() error {
 	ver, err := s.schemaVersion()
 	if err != nil {
 		return err
 	}
-	if ver != 0 && ver != domain.CurrentSchemaVersion {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.1.1 backup)",
-			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
+	if ver != 0 && (ver < minSupportedSchemaVersion || ver > domain.CurrentSchemaVersion) {
+		return fmt.Errorf("%w: found schema v%d, expected v%d (or migratable v%d+)",
+			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion, minSupportedSchemaVersion)
+	}
+
+	if ver >= minSupportedSchemaVersion && ver < domain.CurrentSchemaVersion {
+		if err := s.runMigrations(ver); err != nil {
+			return err
+		}
+		ver = domain.CurrentSchemaVersion
 	}
 
 	stmts := []string{
@@ -232,12 +304,13 @@ func (s *SQLiteStore) initSchema() error {
 			updated_at    TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS academic_years (
-			year          TEXT PRIMARY KEY,
-			grading_scale TEXT NOT NULL DEFAULT '5',
-			period_mode   TEXT NOT NULL DEFAULT 'quarters',
-			threshold_1   REAL NOT NULL DEFAULT 2.50,
-			threshold_2   REAL NOT NULL DEFAULT 3.50,
-			threshold_3   REAL NOT NULL DEFAULT 4.50
+			year           TEXT PRIMARY KEY,
+			grading_scale  TEXT NOT NULL DEFAULT '5',
+			period_mode    TEXT NOT NULL DEFAULT 'quarters',
+			threshold_1    REAL NOT NULL DEFAULT 2.50,
+			threshold_2    REAL NOT NULL DEFAULT 3.50,
+			threshold_3    REAL NOT NULL DEFAULT 4.50,
+			period_weights TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS grades (
 			id            INTEGER PRIMARY KEY,
@@ -311,6 +384,7 @@ func (s *SQLiteStore) initSchema() error {
 			teacher       TEXT NOT NULL DEFAULT '',
 			notes         TEXT NOT NULL DEFAULT '',
 			target_grade  INTEGER NOT NULL DEFAULT 0,
+			credits       REAL NOT NULL DEFAULT 0,
 			updated_at    TEXT NOT NULL,
 			PRIMARY KEY (academic_year, subject)
 		);`,
@@ -408,15 +482,22 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		d.UpdatedAt = t
 	}
 
-	yRows, err := s.db.Query(`SELECT year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3 FROM academic_years ORDER BY year ASC`)
+	yRows, err := s.db.Query(`SELECT year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3, period_weights FROM academic_years ORDER BY year ASC`)
 	if err != nil {
 		return nil, classifySQLiteErr(err)
 	}
 	defer yRows.Close()
 	for yRows.Next() {
 		var yc domain.YearConfig
-		if err := yRows.Scan(&yc.Year, &yc.GradingScale, &yc.PeriodMode, &yc.Thresholds[0], &yc.Thresholds[1], &yc.Thresholds[2]); err != nil {
+		var pwJSON string
+		if err := yRows.Scan(&yc.Year, &yc.GradingScale, &yc.PeriodMode, &yc.Thresholds[0], &yc.Thresholds[1], &yc.Thresholds[2], &pwJSON); err != nil {
 			return nil, classifySQLiteErr(err)
+		}
+		yc.PeriodWeights = [4]float64{1, 1, 1, 1}
+		if strings.TrimSpace(pwJSON) != "" {
+			if err := json.Unmarshal([]byte(pwJSON), &yc.PeriodWeights); err != nil {
+				return nil, fmt.Errorf("%w: decode academic year %q period weights: %v", ErrDatabaseCorrupted, yc.Year, err)
+			}
 		}
 		d.Years = append(d.Years, yc)
 	}
@@ -570,7 +651,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 		return nil, classifySQLiteErr(err)
 	}
 
-	nRows, err := s.db.Query(`SELECT academic_year, subject, teacher, notes, target_grade, updated_at FROM subject_notes ORDER BY academic_year ASC, subject ASC`)
+	nRows, err := s.db.Query(`SELECT academic_year, subject, teacher, notes, target_grade, credits, updated_at FROM subject_notes ORDER BY academic_year ASC, subject ASC`)
 	if err != nil {
 		return nil, classifySQLiteErr(err)
 	}
@@ -578,7 +659,7 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	for nRows.Next() {
 		var n domain.SubjectNote
 		var updStr string
-		if err := nRows.Scan(&n.AcademicYear, &n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &updStr); err != nil {
+		if err := nRows.Scan(&n.AcademicYear, &n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &n.Credits, &updStr); err != nil {
 			return nil, classifySQLiteErr(err)
 		}
 		if t, err := parseStoredTime(updStr); err == nil {
@@ -706,7 +787,6 @@ func saveConfigTx(tx *sql.Tx, d *domain.Diary) error {
 	return err
 }
 
-// tableSyncSpec parameterizes the generic incremental table synchronizer.
 type tableSyncSpec[T any, K comparable] struct {
 	key        func(T) K
 	equal      func(a, b T) bool
@@ -806,16 +886,21 @@ func syncAllTablesTx(tx *sql.Tx, prev, cur *domain.Diary) error {
 		equal:      func(a, b domain.YearConfig) bool { return a == b },
 		deleteSQL:  `DELETE FROM academic_years WHERE year = ?`,
 		deleteArgs: func(k string) []any { return []any{k} },
-		upsertSQL: `INSERT INTO academic_years(year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3)
-			VALUES(?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO academic_years(year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3, period_weights)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(year) DO UPDATE SET
-				grading_scale = excluded.grading_scale,
-				period_mode   = excluded.period_mode,
-				threshold_1   = excluded.threshold_1,
-				threshold_2   = excluded.threshold_2,
-				threshold_3   = excluded.threshold_3`,
+				grading_scale  = excluded.grading_scale,
+				period_mode    = excluded.period_mode,
+				threshold_1    = excluded.threshold_1,
+				threshold_2    = excluded.threshold_2,
+				threshold_3    = excluded.threshold_3,
+				period_weights = excluded.period_weights`,
 		upsertArgs: func(y domain.YearConfig) ([]any, error) {
-			return []any{y.Year, y.GradingScale, y.PeriodMode, y.Thresholds[0], y.Thresholds[1], y.Thresholds[2]}, nil
+			pwRaw, err := json.Marshal(y.PeriodWeights)
+			if err != nil {
+				return nil, err
+			}
+			return []any{y.Year, y.GradingScale, y.PeriodMode, y.Thresholds[0], y.Thresholds[1], y.Thresholds[2], string(pwRaw)}, nil
 		},
 	}); err != nil {
 		return err
@@ -1015,19 +1100,20 @@ func syncAllTablesTx(tx *sql.Tx, prev, cur *domain.Diary) error {
 		equal: func(a, b domain.SubjectNote) bool {
 			return a.AcademicYear == b.AcademicYear && a.Subject == b.Subject &&
 				a.Teacher == b.Teacher && a.Notes == b.Notes &&
-				a.TargetGrade == b.TargetGrade && a.UpdatedAt.Equal(b.UpdatedAt)
+				a.TargetGrade == b.TargetGrade && a.Credits == b.Credits && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM subject_notes WHERE academic_year = ? AND subject = ?`,
 		deleteArgs: func(k noteCompositeKey) []any { return []any{k.year, k.subject} },
-		upsertSQL: `INSERT INTO subject_notes(academic_year, subject, teacher, notes, target_grade, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO subject_notes(academic_year, subject, teacher, notes, target_grade, credits, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(academic_year, subject) DO UPDATE SET
 				teacher      = excluded.teacher,
 				notes        = excluded.notes,
 				target_grade = excluded.target_grade,
+				credits      = excluded.credits,
 				updated_at   = excluded.updated_at`,
 		upsertArgs: func(n domain.SubjectNote) ([]any, error) {
-			return []any{n.AcademicYear, n.Subject, n.Teacher, n.Notes, n.TargetGrade, n.UpdatedAt.Format(time.RFC3339Nano)}, nil
+			return []any{n.AcademicYear, n.Subject, n.Teacher, n.Notes, n.TargetGrade, domain.NormalizeCredits(n.Credits), n.UpdatedAt.Format(time.RFC3339Nano)}, nil
 		},
 	}); err != nil {
 		return err
