@@ -4,43 +4,96 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 )
 
-func (m Model) yearsMaxRows() int {
-	return max(5, min(10, m.height-18))
+type yearsOverlay struct {
+	cursor int
 }
 
-func (m Model) yearsFirstRowY() int {
-	// contentStartY + Modal border(1) + pad(1) + title(1) + header(1) + blank(1) = +5.
-	return m.contentStartY() + 5
+func shortScaleBadge(scale string) string {
+	switch domain.NormalizeGradingScale(scale) {
+	case domain.Scale10:
+		return "10pt"
+	case domain.Scale12:
+		return "12pt"
+	case domain.Scale100:
+		return "100%"
+	case domain.ScaleGPA4:
+		return "GPA4"
+	default:
+		return "5pt"
+	}
 }
 
-func (m Model) openYearsModal() (tea.Model, tea.Cmd) {
+func (m *Model) openYearsOverlay(selectYear string) tea.Cmd {
 	summaries := m.cachedYearSummaries()
-	m.yearCursor = 0
+	cur := 0
 	for i, ys := range summaries {
-		if ys.Active {
-			m.yearCursor = i
+		if (selectYear != "" && ys.Year == selectYear) || (selectYear == "" && ys.Active) {
+			cur = i
 			break
 		}
 	}
-	m.mode = modeYears
-	return m, nil
+	m.openOverlay(&yearsOverlay{cursor: cur})
+	return nil
 }
 
-func (m Model) openAddYearModal() (tea.Model, tea.Cmd) {
-	m.mode = modeAddYear
-	m.focusIndex = 0
-	ti := newTextInput(m.tr.PhNewYear, 20, m.inputWidth(), m.theme.IsDark)
+func (o *yearsOverlay) maxRows(m Model) int {
+	return max(5, min(10, m.height-18))
+}
+
+func (o *yearsOverlay) headerBlock(m Model, innerW int) string {
+	yc := m.diary.ActiveYearConfig()
+	sub := fmt.Sprintf(
+		m.tr.Periods.YearsHeaderFmt,
+		m.diary.ActiveYear(),
+		m.tr.PeriodModeLabel(yc.PeriodMode),
+		m.tr.GradingScaleLabel(yc.GradingScale),
+	)
+	return m.theme.SectionTitle.Render(m.tr.Periods.ModalYears) + "\n" +
+		m.theme.Muted.Render(truncate(sub, innerW))
+}
+
+func (o *yearsOverlay) firstRowY(m Model) int {
+	innerW := max(24, m.boxWidth(86)-6)
+	return m.overlayBodyStartY(o.headerBlock(m, innerW))
+}
+
+func (m *Model) openAddYearForm() tea.Cmd {
+	ti := newTextInput(m.tr.Periods.PhNewYear, 20, m.inputWidth(), m.theme.IsDark)
 	ti.SetValue(domain.DefaultAcademicYear(m.now().AddDate(1, 0, 0)))
-	cmd := ti.Focus()
-	m.inputs = []textinput.Model{ti}
-	return m, cmd
+
+	form := &formOverlay{
+		title: m.tr.Periods.ModalAddYear,
+		fields: []formField{
+			{id: "year", label: m.tr.Periods.LblNewYear, input: ti},
+		},
+		onCancel: func(m *Model) {
+			m.openYearsOverlay("")
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			raw := strings.TrimSpace(f.value("year"))
+			if raw == "" {
+				m.setStatus(m.tr.Periods.ErrYearFormat, true)
+				return f.focusByID("year")
+			}
+			normYear := domain.NormalizeAcademicYear(raw, now)
+			m.commitMutation(func() {
+				_, _ = m.diary.AddAcademicYear(normYear, true, now)
+				m.periodFilter = 0
+			}, fmt.Sprintf(m.tr.Periods.StatusYearAdded, normYear))
+			return m.openYearsOverlay(normYear)
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
 }
 
 func (m *Model) activateAcademicYear(year string) {
@@ -48,88 +101,109 @@ func (m *Model) activateAcademicYear(year string) {
 		return
 	}
 	m.commitMutation(func() {
-		m.diary.SetActiveYear(year)
+		m.diary.SetActiveYear(year, m.now())
 		m.periodFilter = 0
-	}, fmt.Sprintf(m.tr.StatusYearSwitched, year))
+	}, fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year))
 }
 
 func (m *Model) cyclePeriodMode() {
-	next := domain.NextPeriodMode(m.diary.Settings.PeriodMode)
+	next := domain.NextPeriodMode(m.diary.ActiveYearConfig().PeriodMode)
 	maxP := domain.PeriodCount(next)
 	m.commitMutation(func() {
-		m.diary.Settings.PeriodMode = next
+		m.diary.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+			yc.PeriodMode = next
+		}, m.now())
 		if m.periodFilter > maxP {
 			m.periodFilter = 0
 		}
-	}, fmt.Sprintf(m.tr.StatusPeriodModeSet, m.tr.PeriodModeLabel(next)))
+	}, fmt.Sprintf(m.tr.Periods.StatusPeriodModeSet, m.tr.PeriodModeLabel(next)))
 }
 
-func (m Model) updateYears(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	summaries := m.cachedYearSummaries()
+	if len(summaries) > 0 && o.cursor >= len(summaries) {
+		o.cursor = len(summaries) - 1
+	}
 
 	switch msg.String() {
 	case "esc", "q", "Y":
-		m.mode = modeNormal
-
+		m.closeOverlay()
 	case "up", "k":
-		if m.yearCursor > 0 {
-			m.yearCursor--
+		if o.cursor > 0 {
+			o.cursor--
 		}
-
 	case "down", "j":
-		if m.yearCursor < len(summaries)-1 {
-			m.yearCursor++
+		if o.cursor < len(summaries)-1 {
+			o.cursor++
 		}
-
 	case "enter":
-		if len(summaries) > 0 && m.yearCursor < len(summaries) {
-			m.activateAcademicYear(summaries[m.yearCursor].Year)
-			m.mode = modeNormal
+		if len(summaries) > 0 {
+			m.activateAcademicYear(summaries[o.cursor].Year)
+			m.closeOverlay()
 		}
-
 	case "a":
-		return m.openAddYearModal()
-
+		return m.openAddYearForm()
 	case "p":
 		m.cyclePeriodMode()
 	}
-
-	return m, nil
+	return nil
 }
 
-func (m Model) renderYears() string {
-	summaries := m.cachedYearSummaries()
-	scale := m.diary.Settings.GradingScale
+func (o *yearsOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *yearsOverlay) SyncTheme(*Model)                  {}
+func (o *yearsOverlay) Footer(m Model) string             { return m.tr.Periods.FooterYears }
 
+func (o *yearsOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	summaries := m.cachedYearSummaries()
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.cursor > 0 {
+			o.cursor--
+		}
+	case tea.MouseWheelDown:
+		if o.cursor < len(summaries)-1 {
+			o.cursor++
+		}
+	}
+	return nil
+}
+
+func (o *yearsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	summaries := m.cachedYearSummaries()
+	start, end := visibleWindow(len(summaries), o.cursor, o.maxRows(*m))
+	relRow := msg.Y - o.firstRowY(*m)
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
+		o.cursor = idx
+		if alreadySel {
+			m.activateAcademicYear(summaries[idx].Year)
+			m.closeOverlay()
+		}
+	}
+	return nil
+}
+
+func (o *yearsOverlay) View(m Model) string {
+	summaries := m.cachedYearSummaries()
 	boxW := m.boxWidth(86)
 	innerW := max(24, boxW-6)
-
-	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalYears))
-	b.WriteByte('\n')
-	header := fmt.Sprintf(
-		m.tr.YearsHeaderFmt,
-		m.diary.ActiveYear(),
-		m.tr.PeriodModeLabel(m.diary.Settings.PeriodMode),
-		m.tr.GradingScaleLabel(scale),
-	)
-	b.WriteString(m.theme.Muted.Render(truncate(header, innerW)))
-	b.WriteString("\n\n")
+	header := o.headerBlock(m, innerW)
 
 	if len(summaries) == 0 {
-		return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+		return m.renderOverlayFrame(boxW, header, "")
 	}
 
-	if m.yearCursor >= len(summaries) {
-		m.yearCursor = len(summaries) - 1
-	}
-
-	start, end := visibleWindow(len(summaries), m.yearCursor, m.yearsMaxRows())
+	cur := max(0, min(len(summaries)-1, o.cursor))
+	start, end := visibleWindow(len(summaries), cur, o.maxRows(m))
 	metaW := max(18, innerW-20)
 
+	var body strings.Builder
 	for i := start; i < end; i++ {
 		ys := summaries[i]
-		sel := i == m.yearCursor
+		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
@@ -142,11 +216,11 @@ func (m Model) renderYears() string {
 		}
 		avgStr := "—"
 		if ys.GradeCount > 0 {
-			avgStr = domain.FormatAverage(ys.OverallAvg, scale)
+			avgStr = domain.FormatAverage(ys.OverallAvg, ys.GradingScale)
 		}
 		meta := fmt.Sprintf(
-			m.tr.YearRowMetaFmt,
-			avgStr, ys.GradeCount, ys.RemarkCount, ys.AttendanceCount, ys.FrozenPeriods,
+			m.tr.Periods.YearRowMetaFmt,
+			shortScaleBadge(ys.GradingScale), avgStr, ys.GradeCount, ys.RemarkCount, ys.AttendanceCount, ys.FrozenPeriods,
 		)
 		tierStyle := m.theme.Muted
 		if ys.GradeCount > 0 {
@@ -159,13 +233,12 @@ func (m Model) renderYears() string {
 			m.theme.Cell(13, sel, nil).Render(ys.Year),
 			m.theme.Cell(metaW, sel, &tierStyle).Render(truncate(meta, max(10, metaW-1))),
 		)
-		b.WriteString(row)
-		b.WriteByte('\n')
+		body.WriteString(row)
+		body.WriteByte('\n')
 	}
 
 	if end < len(summaries) || start > 0 {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(summaries))))
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(summaries))))
 	}
-
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }

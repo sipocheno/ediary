@@ -36,122 +36,118 @@ type paletteItem struct {
 	quick    parsedQuickCmd
 }
 
-func (m Model) openPaletteModal() (tea.Model, tea.Cmd) {
-	m.mode = modePalette
-	m.paletteCursor = 0
+type paletteOverlay struct {
+	input  textinput.Model
+	cursor int
+}
 
+func (m *Model) openPaletteOverlay() tea.Cmd {
 	ti := textinput.New()
-	ti.Placeholder = m.tr.PhPalette
+	ti.Placeholder = m.tr.Palette.Ph
 	ti.CharLimit = 140
 	ti.SetWidth(max(20, m.boxWidth(84)-10))
 	ti.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	cmd := ti.Focus()
-	m.paletteInput = ti
-	return m, cmd
+	m.openOverlay(&paletteOverlay{input: ti})
+	return cmd
 }
 
-func (m Model) buildPaletteItems(now time.Time) []paletteItem {
+func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	items := make([]paletteItem, 0, 72)
-	scale := m.diary.Settings.GradingScale
+	scale := m.diary.ActiveYearConfig().GradingScale
 
-	// 1. Navigation tabs.
-	for i, name := range m.tr.Tabs {
+	for i, name := range m.tr.Nav.Tabs {
 		items = append(items, paletteItem{
 			kind:     palKindTab,
-			cat:      m.tr.PalCatNav,
+			cat:      m.tr.Palette.CatNav,
 			title:    name,
 			subtitle: fmt.Sprintf("[%d]", i+1),
 			tab:      activeTab(i),
 		})
 	}
 
-	// 2. Global actions.
 	actions := []struct {
 		id, title, hint string
 	}{
-		{"years", m.tr.PalActYears, "Y"},
-		{"bells", m.tr.PalActBells, "7 + g"},
-		{"scale", m.tr.PalActScale, "S"},
-		{"calendar", m.tr.PalActCalendar, "K"},
-		{"attendance", m.tr.PalActAttendance, "A"},
-		{"remarks", m.tr.PalActRemarks, "M"},
-		{"yank", m.tr.PalActYank, "y"},
-		{"snapshots", m.tr.PalActSnapshots, "Z"},
-		{"week_cycle", m.tr.PalActWeekCycle, "7 + w"},
-		{"weight_profile", m.tr.PalActWeightProf, "W"},
-		{"focus_top", m.tr.PalActFocusTop, "F"},
-		{"calc", m.tr.PalActCalc, "c"},
-		{"scenarios", m.tr.PalActScenarios, "c + Tab"},
-		{"matrix", m.tr.PalActMatrix, "5 + v"},
-		{"drafts", m.tr.PalActDrafts, "P"},
-		{"history", m.tr.PalActHistory, "U"},
-		{"notify", m.tr.PalActNotify, "N"},
-		{"backup", m.tr.PalActBackup, "b"},
-		{"backups", m.tr.PalActBackups, "B"},
-		{"export", m.tr.PalActExport, "e"},
-		{"import", m.tr.PalActImport, "i"},
-		{"lang", m.tr.PalActLang, "L"},
-		{"theme", m.tr.PalActTheme, "t"},
-		{"clear_filters", m.tr.PalActClearFlt, "Esc"},
+		{"years", m.tr.Palette.ActYears, "Y"},
+		{"bells", m.tr.Palette.ActBells, "7 + g"},
+		{"scale", m.tr.Palette.ActScale, "S"},
+		{"calendar", m.tr.Palette.ActCalendar, "K"},
+		{"attendance", m.tr.Palette.ActAttendance, "A"},
+		{"remarks", m.tr.Palette.ActRemarks, "M"},
+		{"yank", m.tr.Palette.ActYank, "y"},
+		{"snapshots", m.tr.Palette.ActSnapshots, "Z"},
+		{"week_cycle", m.tr.Palette.ActWeekCycle, "7 + w"},
+		{"weight_profile", m.tr.Palette.ActWeightProf, "W"},
+		{"focus_top", m.tr.Palette.ActFocusTop, "F"},
+		{"calc", m.tr.Palette.ActCalc, "c"},
+		{"scenarios", m.tr.Palette.ActScenarios, "c + Tab"},
+		{"matrix", m.tr.Palette.ActMatrix, "5 + v"},
+		{"drafts", m.tr.Palette.ActDrafts, "P"},
+		{"history", m.tr.Palette.ActHistory, "U"},
+		{"notify", m.tr.Palette.ActNotify, "N"},
+		{"backup", m.tr.Palette.ActBackup, "b"},
+		{"backups", m.tr.Palette.ActBackups, "B"},
+		{"export", m.tr.Palette.ActExport, "e"},
+		{"import", m.tr.Palette.ActImport, "i"},
+		{"lang", m.tr.Palette.ActLang, "L"},
+		{"theme", m.tr.Palette.ActTheme, "t"},
+		{"clear_filters", m.tr.Palette.ActClearFlt, "Esc"},
 	}
 	for _, act := range actions {
 		items = append(items, paletteItem{
 			kind:     palKindAction,
-			cat:      m.tr.PalCatAction,
+			cat:      m.tr.Palette.CatAction,
 			title:    act.title,
 			subtitle: act.hint,
 			actionID: act.id,
 		})
 	}
 
-	// 3. Quick hot filters.
 	filters := []struct {
 		id, title, hint string
 	}{
-		{"flt_remarks", m.tr.QFilterRemarks, "2 + !"},
-		{"flt_overdue_hw", m.tr.QFilterOverdueHW, "3 + o"},
-		{"flt_prio_hw", m.tr.QFilterPrioHW, "3 + !"},
-		{"flt_risk_stats", m.tr.QFilterRiskStats, "5 + o"},
-		{"flt_exams_7d", m.tr.QFilterExams7d, "4 + o"},
-		{"flt_drafts", m.tr.QFilterDrafts, "2 + o"},
+		{"flt_remarks", m.tr.Grades.QFilterRemarks, "2 + !"},
+		{"flt_overdue_hw", m.tr.Stats.QFilterOverdueHW, "3 + o"},
+		{"flt_prio_hw", m.tr.Stats.QFilterPrioHW, "3 + !"},
+		{"flt_risk_stats", m.tr.Stats.QFilterRiskStats, "5 + o"},
+		{"flt_exams_7d", m.tr.Stats.QFilterExams7d, "4 + o"},
+		{"flt_drafts", m.tr.Stats.QFilterDrafts, "2 + o"},
 	}
 	for _, flt := range filters {
 		items = append(items, paletteItem{
 			kind:     palKindFilter,
-			cat:      m.tr.PalCatFilter,
+			cat:      m.tr.Palette.CatFilter,
 			title:    flt.title,
 			subtitle: flt.hint,
 			actionID: flt.id,
 		})
 	}
 
-	// 4. Subjects -> jump directly into calculator for that subject.
 	for _, st := range m.cachedSubjectStatsFor(m.periodFilter, "", m.includeDrafts, now) {
 		items = append(items, paletteItem{
 			kind:     palKindSubject,
-			cat:      m.tr.PalCatSubject,
+			cat:      m.tr.Palette.CatSubject,
 			title:    st.Subject,
-			subtitle: fmt.Sprintf("%s («%s») • %s", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale), fmt.Sprintf(m.tr.PalSubjOpenFmt, st.Subject)),
+			subtitle: fmt.Sprintf("%s («%s») • %s", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale), fmt.Sprintf(m.tr.Palette.SubjOpenFmt, st.Subject)),
 			subject:  st.Subject,
 		})
 	}
 
-	// 5. Active homework items -> jump and select in Homework tab.
 	for _, h := range m.diary.FilterHomeworks("", true) {
 		items = append(items, paletteItem{
 			kind:     palKindHW,
-			cat:      m.tr.PalCatHW,
+			cat:      m.tr.Palette.CatHW,
 			title:    fmt.Sprintf("%s — %s", h.Subject, h.Task),
 			subtitle: h.DueDate,
 			targetID: h.ID,
 		})
 	}
 
-	// 6. Upcoming exams -> jump and select in Exams tab.
 	for _, ex := range m.diary.FilterExams("", true, now) {
 		items = append(items, paletteItem{
 			kind:     palKindExam,
-			cat:      m.tr.PalCatExam,
+			cat:      m.tr.Palette.CatExam,
 			title:    fmt.Sprintf("%s — %s", ex.Subject, ex.Title),
 			subtitle: fmt.Sprintf("%s • %s", ex.Date, ex.Kind),
 			targetID: ex.ID,
@@ -161,11 +157,11 @@ func (m Model) buildPaletteItems(now time.Time) []paletteItem {
 	return items
 }
 
-func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total int) {
-	all := m.buildPaletteItems(now)
+func (o *paletteOverlay) filteredItems(m Model, now time.Time) (matched []paletteItem, total int) {
+	all := o.buildItems(m, now)
 	total = len(all)
 
-	rawQuery := strings.TrimSpace(m.paletteInput.Value())
+	rawQuery := strings.TrimSpace(o.input.Value())
 	if rawQuery == "" {
 		return all, total
 	}
@@ -174,9 +170,9 @@ func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total
 	if qCmd, _, ok := m.parseQuickCommandDetailed(rawQuery, now); ok {
 		matched = append(matched, paletteItem{
 			kind:     palKindQuick,
-			cat:      m.tr.PalCatQuick,
+			cat:      m.tr.Palette.CatQuick,
 			title:    qCmd.preview,
-			subtitle: m.tr.PalQuickHint,
+			subtitle: m.tr.Palette.QuickHint,
 			quick:    qCmd,
 		})
 	}
@@ -198,79 +194,67 @@ func (m Model) filteredPaletteItems(now time.Time) (matched []paletteItem, total
 	return matched, total
 }
 
-func (m Model) updatePalette(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	now := m.now()
-	items, _ := m.filteredPaletteItems(now)
-
-	switch msg.String() {
-	case "esc":
-		m.mode = modeNormal
-		return m, nil
-
-	case "up", "ctrl+p":
-		if len(items) > 0 {
-			m.paletteCursor = (m.paletteCursor + len(items) - 1) % len(items)
-		}
-		return m, nil
-
-	case "down", "ctrl+n":
-		if len(items) > 0 {
-			m.paletteCursor = (m.paletteCursor + 1) % len(items)
-		}
-		return m, nil
-
-	case "enter":
-		if len(items) == 0 {
-			if _, hint, ok := m.parseQuickCommandDetailed(m.paletteInput.Value(), now); !ok && hint != "" {
-				m.setStatus(hint, true)
-				return m, nil
-			}
-			m.mode = modeNormal
-			return m, nil
-		}
-		if m.paletteCursor >= len(items) {
-			m.paletteCursor = 0
-		}
-		return m.executePaletteItem(items[m.paletteCursor], now)
-	}
-
-	var cmd tea.Cmd
-	m.paletteInput, cmd = m.paletteInput.Update(msg)
-	m.paletteCursor = 0
-	return m, cmd
+func (o *paletteOverlay) maxRows(m Model) int {
+	return max(5, min(10, m.height-18))
 }
 
-func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea.Cmd) {
-	m.mode = modeNormal
+func (o *paletteOverlay) headerBlock(m Model, matchedCount, total int, innerW int, now time.Time) string {
+	_, quickHint, quickOK := m.parseQuickCommandDetailed(o.input.Value(), now)
+	cntText := fmt.Sprintf(m.tr.Palette.CountFmt, matchedCount, total)
+	titleMax := max(10, innerW-lipgloss.Width(cntText)-3)
+
+	var b strings.Builder
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
+		m.theme.SectionTitle.Render(truncate(m.tr.Palette.Modal, titleMax)),
+		"   ",
+		m.theme.Muted.Render(cntText),
+	))
+	b.WriteString("\n\n")
+	b.WriteString(o.input.View())
+	if !quickOK && quickHint != "" {
+		b.WriteString("\n\n")
+		b.WriteString(m.theme.Soon.Render("  " + truncate(quickHint, max(16, innerW-2))))
+	}
+	return b.String()
+}
+
+func (o *paletteOverlay) listFirstRowY(m Model, now time.Time) int {
+	items, total := o.filteredItems(m, now)
+	innerW := max(20, m.boxWidth(86)-6)
+	return m.overlayBodyStartY(o.headerBlock(m, len(items), total, innerW, now))
+}
+
+func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) tea.Cmd {
+	m.closeOverlay()
 
 	switch it.kind {
 	case palKindQuick:
 		m.executeQuickCommand(it.quick, now)
-		return m, nil
+		return nil
 
 	case palKindTab:
 		m.tab = it.tab
 		m.clampCursors()
-		return m, nil
+		return nil
 
 	case palKindAction:
 		switch it.actionID {
 		case "years":
-			return m.openYearsModal()
+			return m.openYearsOverlay("")
 		case "bells":
-			return m.openBellsModal()
+			return m.openBellsOverlay(0)
 		case "scale":
 			m.cycleGradingScale()
 		case "calendar":
-			return m.openCalendarModal()
+			return m.openCalendarOverlay()
 		case "attendance":
-			return m.openAttendanceModal()
+			return m.openAttendanceOverlay(0)
 		case "remarks":
-			return m.openRemarksModal()
+			return m.openRemarksOverlay(0)
 		case "yank":
-			return m, m.yankCurrentContext()
+			return m.yankCurrentContext()
 		case "snapshots":
-			return m.openSnapshotsModal()
+			return m.openSnapshotsOverlay()
 		case "week_cycle":
 			m.tab = tabSchedule
 			m.cycleScheduleWeek()
@@ -279,117 +263,201 @@ func (m Model) executePaletteItem(it paletteItem, now time.Time) (tea.Model, tea
 		case "focus_top":
 			queue := m.cachedSmartQueue(now)
 			if len(queue) == 0 {
-				m.setStatus(m.tr.StatusFocusNoItem, true)
+				m.setStatus(m.tr.Focus.StatusNoItem, true)
 			} else {
 				top := queue[0]
 				m.focusOnTarget(top.Kind, top.ID, top.Subject, top.Title)
 			}
 		case "calc":
-			m.calcScenarios = false
-			return m.openCalculator()
+			return m.openCalculatorForSubject(m.currentSelectedSubject(), false)
 		case "scenarios":
-			m.calcScenarios = true
-			return m.openCalculator()
+			return m.openCalculatorForSubject(m.currentSelectedSubject(), true)
 		case "matrix":
 			m.tab = tabStats
 			m.statsMatrix = !m.statsMatrix
 			m.clampCursors()
 			if m.statsMatrix {
-				m.setStatus(m.tr.StatusStatsMatrix, false)
+				m.setStatus(m.tr.Stats.StatusMatrix, false)
 			} else {
-				m.setStatus(m.tr.StatusStatsTargets, false)
+				m.setStatus(m.tr.Stats.StatusTargets, false)
 			}
 		case "drafts":
 			m.toggleDraftPreview()
 		case "history":
-			return m.openHistoryModal()
+			return m.openHistoryOverlay()
 		case "notify":
 			m.toggleNotifications()
 		case "backup":
 			m.createBackup()
 		case "backups":
-			return m.openBackupsModal()
+			return m.openBackupsOverlay()
 		case "export":
-			return m.openExportModal()
+			return m.openExportForm()
 		case "import":
-			return m.openImportModal()
+			return m.openImportForm()
 		case "lang":
 			m.toggleLanguage()
 		case "theme":
 			m.cycleTheme()
 		case "clear_filters":
 			m.clearAllFilters()
-			m.setStatus(m.tr.StatusAllFiltersClr, false)
+			m.setStatus(m.tr.Stats.StatusAllFiltersClr, false)
 		}
-		return m, nil
+		return nil
 
 	case palKindFilter:
 		switch it.actionID {
 		case "flt_remarks":
 			m.tab = tabGrades
-			m.onlyRemarks = !m.onlyRemarks
-			if m.onlyRemarks {
-				m.onlyDraftGrades = false
+			m.filters.onlyRemarks = !m.filters.onlyRemarks
+			if m.filters.onlyRemarks {
+				m.filters.onlyDraftGrades = false
 			}
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterRemarks, m.onlyRemarks)
+			m.notifyQuickFilter(m.tr.Grades.QFilterRemarks, m.filters.onlyRemarks)
 		case "flt_overdue_hw":
 			m.tab = tabHomework
-			m.onlyOverdueHW = !m.onlyOverdueHW
+			m.filters.onlyOverdueHW = !m.filters.onlyOverdueHW
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterOverdueHW, m.onlyOverdueHW)
+			m.notifyQuickFilter(m.tr.Stats.QFilterOverdueHW, m.filters.onlyOverdueHW)
 		case "flt_prio_hw":
 			m.tab = tabHomework
-			m.onlyPriorityHW = !m.onlyPriorityHW
+			m.filters.onlyPriorityHW = !m.filters.onlyPriorityHW
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterPrioHW, m.onlyPriorityHW)
+			m.notifyQuickFilter(m.tr.Stats.QFilterPrioHW, m.filters.onlyPriorityHW)
 		case "flt_risk_stats":
 			m.tab = tabStats
-			m.onlyRiskStats = !m.onlyRiskStats
+			m.filters.onlyRiskStats = !m.filters.onlyRiskStats
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterRiskStats, m.onlyRiskStats)
+			m.notifyQuickFilter(m.tr.Stats.QFilterRiskStats, m.filters.onlyRiskStats)
 		case "flt_exams_7d":
 			m.tab = tabExams
-			m.onlyExams7d = !m.onlyExams7d
+			m.filters.onlyExams7d = !m.filters.onlyExams7d
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterExams7d, m.onlyExams7d)
+			m.notifyQuickFilter(m.tr.Stats.QFilterExams7d, m.filters.onlyExams7d)
 		case "flt_drafts":
 			m.tab = tabGrades
-			m.onlyDraftGrades = !m.onlyDraftGrades
-			if m.onlyDraftGrades {
-				m.onlyRemarks = false
+			m.filters.onlyDraftGrades = !m.filters.onlyDraftGrades
+			if m.filters.onlyDraftGrades {
+				m.filters.onlyRemarks = false
 			}
 			m.clampCursors()
-			m.notifyQuickFilter(m.tr.QFilterDrafts, m.onlyDraftGrades)
+			m.notifyQuickFilter(m.tr.Stats.QFilterDrafts, m.filters.onlyDraftGrades)
 		}
-		return m, nil
+		return nil
 
 	case palKindSubject:
 		m.tab = tabStats
 		m.statsMatrix = false
-		m.onlyRiskStats = false
-		m.searchQuery = ""
-		return m.openCalculatorForSubject(it.subject)
+		m.filters.onlyRiskStats = false
+		m.filters.searchQuery = ""
+		return m.openCalculatorForSubject(it.subject, false)
 
 	case palKindHW:
 		m.tab = tabHomework
-		m.searchQuery = ""
-		m.onlyOverdueHW = false
-		m.onlyPriorityHW = false
+		m.filters.searchQuery = ""
+		m.filters.onlyOverdueHW = false
+		m.filters.onlyPriorityHW = false
 		m.hideDoneHW = false
 		m.selectHWByID(it.targetID)
-		return m, nil
+		return nil
 
 	case palKindExam:
 		m.tab = tabExams
-		m.searchQuery = ""
-		m.onlyExams7d = false
+		m.filters.searchQuery = ""
+		m.filters.onlyExams7d = false
 		m.hidePastExams = false
 		m.selectExamByID(it.targetID)
-		return m, nil
+		return nil
+	}
+	return nil
+}
+
+func (o *paletteOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	now := m.now()
+	items, _ := o.filteredItems(*m, now)
+
+	switch msg.String() {
+	case "esc":
+		m.closeOverlay()
+		return nil
+
+	case "up", "ctrl+p":
+		if len(items) > 0 {
+			o.cursor = (o.cursor + len(items) - 1) % len(items)
+		}
+		return nil
+
+	case "down", "ctrl+n":
+		if len(items) > 0 {
+			o.cursor = (o.cursor + 1) % len(items)
+		}
+		return nil
+
+	case "enter":
+		if len(items) == 0 {
+			if _, hint, ok := m.parseQuickCommandDetailed(o.input.Value(), now); !ok && hint != "" {
+				m.setStatus(hint, true)
+				return nil
+			}
+			m.closeOverlay()
+			return nil
+		}
+		if o.cursor >= len(items) {
+			o.cursor = 0
+		}
+		return o.executeItem(m, items[o.cursor], now)
 	}
 
-	return m, nil
+	var cmd tea.Cmd
+	o.input, cmd = o.input.Update(msg)
+	o.cursor = 0
+	return cmd
+}
+
+func (o *paletteOverlay) UpdateMsg(_ *Model, msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	o.input, cmd = o.input.Update(msg)
+	return cmd
+}
+
+func (o *paletteOverlay) SyncTheme(m *Model) {
+	o.input.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
+}
+
+func (o *paletteOverlay) Footer(m Model) string { return m.tr.Footers.Palette }
+
+func (o *paletteOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	items, _ := o.filteredItems(*m, m.now())
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.cursor > 0 {
+			o.cursor--
+		}
+	case tea.MouseWheelDown:
+		if o.cursor < len(items)-1 {
+			o.cursor++
+		}
+	}
+	return nil
+}
+
+func (o *paletteOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	now := m.now()
+	items, _ := o.filteredItems(*m, now)
+	start, end := visibleWindow(len(items), o.cursor, o.maxRows(*m))
+	relRow := msg.Y - o.listFirstRowY(*m, now)
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
+		o.cursor = idx
+		if alreadySel {
+			return o.executeItem(m, items[idx], now)
+		}
+	}
+	return nil
 }
 
 func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
@@ -397,15 +465,15 @@ func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 	case palKindQuick:
 		return m.theme.StatusOK
 	case palKindTab:
-		return m.theme.QuarterBadge
+		return m.theme.PeriodBadge
 	case palKindAction:
 		return m.theme.SimBadge
 	case palKindFilter:
 		return m.theme.FilterBadge
 	case palKindSubject:
-		return m.theme.Grade5
+		return m.theme.TierStyle(3)
 	case palKindHW:
-		return m.theme.Grade4
+		return m.theme.TierStyle(2)
 	case palKindExam:
 		return m.theme.Urgent
 	default:
@@ -413,58 +481,28 @@ func (m Model) paletteCategoryStyle(kind paletteItemKind) lipgloss.Style {
 	}
 }
 
-func (m Model) paletteMaxRows() int {
-	return max(5, min(10, m.height-18))
-}
-
-func (m Model) paletteListFirstRowY(now time.Time) int {
-	// contentStartY + Modal border(1) + Modal pad(1) + title(1) + blank(1) + input(1) + blank(1) = +6.
-	y := m.contentStartY() + 6
-	if _, hint, ok := m.parseQuickCommandDetailed(m.paletteInput.Value(), now); !ok && hint != "" {
-		y += 2
-	}
-	return y
-}
-
-func (m Model) renderPalette() string {
+func (o *paletteOverlay) View(m Model) string {
 	now := m.now()
-	items, total := m.filteredPaletteItems(now)
-	_, quickHint, quickOK := m.parseQuickCommandDetailed(m.paletteInput.Value(), now)
+	items, total := o.filteredItems(m, now)
 
 	boxW := m.boxWidth(86)
 	innerW := max(20, boxW-6)
-
-	var b strings.Builder
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center,
-		m.theme.SectionTitle.Render(m.tr.ModalPalette),
-		"   ",
-		m.theme.Muted.Render(fmt.Sprintf(m.tr.PaletteCountFmt, len(items), total)),
-	))
-	b.WriteString("\n\n")
-	b.WriteString(m.paletteInput.View())
-	b.WriteString("\n\n")
-
-	if !quickOK && quickHint != "" {
-		b.WriteString(m.theme.Soon.Render("  " + truncate(quickHint, max(16, innerW-2))))
-		b.WriteString("\n\n")
-	}
+	header := o.headerBlock(m, len(items), total, innerW, now)
 
 	if len(items) == 0 {
-		b.WriteString(m.theme.Muted.Render(m.tr.PaletteEmpty))
-		return m.theme.Modal.Width(boxW).Render(b.String())
+		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(m.tr.Palette.Empty))
 	}
 
-	if m.paletteCursor >= len(items) {
-		m.paletteCursor = 0
-	}
-	start, end := visibleWindow(len(items), m.paletteCursor, m.paletteMaxRows())
+	cur := max(0, min(len(items)-1, o.cursor))
+	start, end := visibleWindow(len(items), cur, o.maxRows(m))
 
 	titleW := max(14, (innerW-12)*60/100)
 	subW := max(8, innerW-12-titleW)
 
+	var body strings.Builder
 	for i := start; i < end; i++ {
 		it := items[i]
-		sel := i == m.paletteCursor
+		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
@@ -477,13 +515,12 @@ func (m Model) renderPalette() string {
 			m.theme.Cell(titleW, sel, nil).Render(truncate(it.title, max(6, titleW-2))),
 			m.theme.Cell(subW, sel, &subStyle).Render(truncate(it.subtitle, max(4, subW-1))),
 		)
-		b.WriteString(row)
-		b.WriteByte('\n')
+		body.WriteString(row)
+		body.WriteByte('\n')
 	}
 
 	if end < len(items) || start > 0 {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(items))))
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(items))))
 	}
-
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }

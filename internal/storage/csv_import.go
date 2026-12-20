@@ -35,8 +35,7 @@ type CSVImportResult struct {
 	SkippedRows   int
 }
 
-// ImportPreview summarizes all changes that applying a JSON or CSV import would make,
-// including detected portal profile, duplicate count, and toggleable duplicate skipping.
+// ImportPreview summarizes all changes that applying a JSON or CSV import would make.
 type ImportPreview struct {
 	Path              string
 	Kind              string // ImportKindJSON or ImportKindCSV
@@ -56,7 +55,6 @@ type ImportPreview struct {
 	NewThresholds     [3]float64
 }
 
-// EffectiveGrades returns the grades that will be appended given the current SkipDuplicates toggle.
 func (p *ImportPreview) EffectiveGrades() []domain.Grade {
 	if p == nil {
 		return nil
@@ -67,7 +65,6 @@ func (p *ImportPreview) EffectiveGrades() []domain.Grade {
 	return p.CSVGrades
 }
 
-// EffectiveRemarks returns the remarks that will be appended given the current SkipDuplicates toggle.
 func (p *ImportPreview) EffectiveRemarks() []domain.Remark {
 	if p == nil {
 		return nil
@@ -110,15 +107,15 @@ func makeRemarkDupKey(r domain.Remark) remarkDupKey {
 	}
 }
 
-// DeduplicateAgainstDiary performs count-based duplicate filtering against active-year records.
-// Repeated imports skip already-present rows, while two genuine identical grades on the same day
-// inside a fresh CSV remain intact.
-func DeduplicateAgainstDiary(d *domain.Diary, incomingGrades []domain.Grade, incomingRemarks []domain.Remark) (uniqueGrades []domain.Grade, uniqueRemarks []domain.Remark, duplicateCount int) {
+// DeduplicateAgainstDiary performs count-based duplicate filtering against the target year's records.
+func DeduplicateAgainstDiary(d *domain.Diary, year string, incomingGrades []domain.Grade, incomingRemarks []domain.Remark) (uniqueGrades []domain.Grade, uniqueRemarks []domain.Remark, duplicateCount int) {
 	gradeBudget := make(map[gradeDupKey]int)
 	remarkBudget := make(map[remarkDupKey]int)
 
 	if d != nil {
-		year := d.ActiveYear()
+		if strings.TrimSpace(year) == "" {
+			year = d.ActiveYear()
+		}
 		for _, g := range d.Grades {
 			if g.AcademicYear == year {
 				gradeBudget[makeGradeDupKey(g)]++
@@ -165,9 +162,12 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 	existingSubj := make(map[string]struct{})
 	scale := domain.Scale5
 	periodMode := domain.PeriodModeQuarters
+	activeYear := ""
 	if current != nil {
-		scale = current.Settings.GradingScale
-		periodMode = current.Settings.PeriodMode
+		yc := current.ActiveYearConfig()
+		scale = yc.GradingScale
+		periodMode = yc.PeriodMode
+		activeYear = yc.Year
 		for _, s := range current.UniqueSubjects() {
 			existingSubj[s] = struct{}{}
 		}
@@ -179,7 +179,7 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 			return nil, err
 		}
 
-		uniqGrades, uniqRemarks, dups := DeduplicateAgainstDiary(current, res.Grades, res.Remarks)
+		uniqGrades, uniqRemarks, dups := DeduplicateAgainstDiary(current, activeYear, res.Grades, res.Remarks)
 
 		newSubjSet := make(map[string]struct{})
 		for _, g := range res.Grades {
@@ -232,8 +232,8 @@ func PreviewImport(current *domain.Diary, filename string) (*ImportPreview, erro
 	var oldT, newT [3]float64
 	threshChanged := false
 	if current != nil {
-		oldT = current.Settings.Thresholds
-		newT = imported.Settings.Thresholds
+		oldT = current.ActiveYearConfig().Thresholds
+		newT = imported.ActiveYearConfig().Thresholds
 		threshChanged = oldT != newT
 	}
 
@@ -494,14 +494,11 @@ func inferHeaderlessColumns(firstRow []string) csvColMap {
 	return csvColMap{date: -1, period: -1, subject: 0, value: 1, weight: 2, comment: 3, draft: 4, category: 5}
 }
 
-// parseFlexiblePeriod accepts digits ("1".."4"), prefixes ("Q2", "T1", "S2", "Ч3"),
-// Roman numerals ("I".."IV"), or phrases like "1 триместр" / "2 четверть".
 func parseFlexiblePeriod(raw string, maxPeriod int) (int, bool) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return 0, false
 	}
-	// Strip known textual wrappers.
 	for _, word := range []string{"четверть", "триместр", "семестр", "четв", "quarter", "trimester", "semester", "term", "period", "ч", "т", "с", "q", "t", "s", "p"} {
 		s = strings.ReplaceAll(s, word, " ")
 	}

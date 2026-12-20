@@ -26,27 +26,19 @@ func stripANSI(s string) string {
 
 func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.Time) {
 	t.Helper()
-	SetCustomThemes(nil)
 	fixedNow := time.Date(2026, 12, 19, 10, 30, 0, 0, time.Local)
-	cfg := domain.DefaultSettings()
+	cfg := domain.DefaultSettings(fixedNow)
 	cfg.Theme = "dark"
 	cfg.Language = "en"
 	cfg.ActiveYear = "2026/2027"
 
 	d := &domain.Diary{
-		SchemaVersion:    domain.CurrentSchemaVersion,
-		Owner:            "Alex",
-		Settings:         cfg,
-		Years:            []string{"2026/2027"},
-		UpdatedAt:        fixedNow,
-		NextGradeID:      6,
-		NextRemarkID:     2,
-		NextAttendanceID: 3,
-		NextHWID:         3,
-		NextLessonID:     4,
-		NextExamID:       2,
-		NextSessionID:    3,
-		BellSchedule:     domain.DefaultBellSchedule(),
+		SchemaVersion: domain.CurrentSchemaVersion,
+		Owner:         "Alex",
+		Settings:      cfg,
+		Years:         []domain.YearConfig{domain.DefaultYearConfig("2026/2027")},
+		UpdatedAt:     fixedNow,
+		BellSchedule:  domain.DefaultBellSchedule(),
 		Grades: []domain.Grade{
 			{ID: 1, AcademicYear: "2026/2027", Subject: "Mathematics", Value: 5, Weight: 2.0, Period: 2, Category: domain.GradeCatTest, Comment: "Unit test", Date: fixedNow.AddDate(0, 0, -9)},
 			{ID: 2, AcademicYear: "2026/2027", Subject: "Mathematics", Value: 4, Weight: 1.0, Period: 2, Category: domain.GradeCatQuiz, Comment: "Quiz", Date: fixedNow.AddDate(0, 0, -2)},
@@ -78,25 +70,28 @@ func newDeterministicGoldenModel(t *testing.T, width, height int) (Model, time.T
 			{ID: 1, Subject: "Mathematics", Title: "Trigonometric equations", Kind: "Test", Date: "2026-12-21", Room: "304", Notes: "Identities", Created: fixedNow},
 		},
 		Notes: []domain.SubjectNote{
-			{Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on labs", UpdatedAt: fixedNow},
+			{AcademicYear: "2026/2027", Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on labs", UpdatedAt: fixedNow},
 		},
 		StudySessions: []domain.StudySession{
 			{ID: 1, Subject: "Mathematics", Minutes: 50, Notes: "Equations", TargetKind: domain.TargetKindHW, TargetID: 1, TargetTitle: "Solve problems #12-18", CompletedAt: fixedNow.Add(-2 * time.Hour)},
 			{ID: 2, Subject: "Physics", Minutes: 25, Notes: "Mechanics", CompletedAt: fixedNow.AddDate(0, 0, -1)},
 		},
 	}
+	d.Normalize(fixedNow)
 
 	store := storage.NewJSONStore(filepath.Join(t.TempDir(), "golden.json"), "en")
 	if err := store.Save(d); err != nil {
 		t.Fatalf("save golden diary: %v", err)
 	}
 
-	m := NewModel(d, store)
-	m.SetNotifyFunc(nil)
-	m.SetCopyFunc(func(string) error { return nil })
-	m.SetNowFunc(func() time.Time { return fixedNow })
+	m := NewModel(d, store,
+		WithThemeRegistry(NewEmptyThemeRegistry()),
+		WithNotifyFunc(nil),
+		WithCopyFunc(func(string) error { return nil }),
+		WithNowFunc(func() time.Time { return fixedNow }),
+		WithInitialStatus("Ready"),
+	)
 	m.dayCursor = 0
-	m.statusMsg = "Ready"
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return updated.(Model), fixedNow
 }
@@ -140,7 +135,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 		t.Run(sz.label, func(t *testing.T) {
 			m, fixedNow := newDeterministicGoldenModel(t, sz.width, sz.height)
 
-			// 1. Dashboard: deterministic output + golden check.
+			// 1. Dashboard
 			m.tab = tabDashboard
 			dash1 := stripANSI(m.View().Content)
 			dash2 := stripANSI(m.View().Content)
@@ -154,7 +149,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "dashboard_"+sz.label, dash1)
 
-			// 2. Grades: verify tableFirstRowRowY() lands on the first entry line ("▸ ").
+			// 2. Grades
 			m.tab = tabGrades
 			gradesFrame := stripANSI(m.View().Content)
 			gradesLines := strings.Split(gradesFrame, "\n")
@@ -165,7 +160,7 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "grades_"+sz.label, gradesFrame)
 
-			// 3. Schedule: verify scheduleDayRowY() lands on "Mon" and tableFirstRowRowY() lands on "▸ 1.".
+			// 3. Schedule
 			m.tab = tabSchedule
 			schedFrame := stripANSI(m.View().Content)
 			schedLines := strings.Split(schedFrame, "\n")
@@ -181,92 +176,102 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 			}
 			assertGoldenOrUpdate(t, "schedule_"+sz.label, schedFrame)
 
-			// 4. Focus: verify focusHeatmapOrigin() lands on first square "■" on "Mon" row.
+			// 4. Focus
 			m.tab = tabFocus
 			focusFrame := stripANSI(m.View().Content)
 			focusLines := strings.Split(focusFrame, "\n")
 			gridX, gridY := m.focusHeatmapOrigin(fixedNow)
 			if gridY < 0 || gridY >= len(focusLines) {
-				t.Fatalf("Focus (%s) focusHeatmapOrigin gridY=%d out of range (lines=%d)", sz.label, gridY, len(focusLines))
+				t.Fatalf("Focus (%s) focusHeatmapOrigin gridY=%d out of range", sz.label, gridY)
 			}
 			monLine := focusLines[gridY]
-			if !strings.Contains(monLine, "Mon") || !strings.Contains(monLine, "■") {
-				t.Fatalf("Focus (%s) gridY=%d does not point to Mon heatmap row; line=%q", sz.label, gridY, monLine)
-			}
 			monRunes := []rune(monLine)
-			if gridX < 0 || gridX >= len(monRunes) || monRunes[gridX] != '■' {
-				t.Fatalf("Focus (%s) gridX=%d on gridY=%d does not point to first square '■'; got %q in %q",
-					sz.label, gridX, gridY, safeRune(monRunes, gridX), monLine)
+			if !strings.Contains(monLine, "Mon") || gridX < 0 || gridX >= len(monRunes) || monRunes[gridX] != '■' {
+				t.Fatalf("Focus (%s) gridX=%d gridY=%d mismatch; line=%q", sz.label, gridX, gridY, monLine)
 			}
 			assertGoldenOrUpdate(t, "focus_"+sz.label, focusFrame)
 
-			// 5. Verify tabBarRowY() points to the rendered tab bar row.
+			// 5. Tab bar
 			tabY := m.tabBarRowY()
 			if tabY < 0 || tabY >= len(focusLines) || !strings.Contains(focusLines[tabY], "1") {
-				t.Fatalf("tabBarRowY=%d (%s) does not match rendered tab bar; line=%q",
-					tabY, sz.label, safeLine(focusLines, tabY))
+				t.Fatalf("tabBarRowY=%d (%s) mismatch; line=%q", tabY, sz.label, safeLine(focusLines, tabY))
 			}
 
-			// 6. Calendar overlay grid alignment.
+			// 6. Calendar overlay
 			m = pressKey(m, "K")
 			calFrame := stripANSI(m.View().Content)
 			calLines := strings.Split(calFrame, "\n")
-			_, calGridY := m.calendarGridOrigin()
+			_, calGridY := m.activeOverlay.(*calendarOverlay).gridOrigin(m, fixedNow)
 			if calGridY < 0 || calGridY >= len(calLines) || !strings.Contains(calLines[calGridY], "30") {
-				t.Fatalf("Calendar (%s) calGridY=%d does not point to first week row; line=%q",
-					sz.label, calGridY, safeLine(calLines, calGridY))
+				t.Fatalf("Calendar (%s) calGridY=%d mismatch; line=%q", sz.label, calGridY, safeLine(calLines, calGridY))
 			}
 			assertGoldenOrUpdate(t, "calendar_"+sz.label, calFrame)
 			m = pressKey(m, "esc")
 
-			// 7. Attendance overlay first row alignment.
+			// 7. Attendance overlay
 			m = pressKey(m, "A")
 			attFrame := stripANSI(m.View().Content)
 			attLines := strings.Split(attFrame, "\n")
-			attRowY := m.attendanceFirstRowY()
+			attRowY := m.activeOverlay.(*attendanceOverlay).firstRowY(m)
 			if attRowY < 0 || attRowY >= len(attLines) || !strings.Contains(attLines[attRowY], "▸ ") {
-				t.Fatalf("Attendance (%s) attendanceFirstRowY=%d does not match selected row; line=%q",
-					sz.label, attRowY, safeLine(attLines, attRowY))
+				t.Fatalf("Attendance (%s) firstRowY=%d mismatch; line=%q", sz.label, attRowY, safeLine(attLines, attRowY))
 			}
 			assertGoldenOrUpdate(t, "attendance_"+sz.label, attFrame)
 			m = pressKey(m, "esc")
 
-			// 8. Years overlay first row alignment.
+			// 8. Years overlay
 			m = pressKey(m, "Y")
 			yrFrame := stripANSI(m.View().Content)
 			yrLines := strings.Split(yrFrame, "\n")
-			yrRowY := m.yearsFirstRowY()
+			yrRowY := m.activeOverlay.(*yearsOverlay).firstRowY(m)
 			if yrRowY < 0 || yrRowY >= len(yrLines) || !strings.Contains(yrLines[yrRowY], "▸ ") {
-				t.Fatalf("Years (%s) yearsFirstRowY=%d does not match selected row; line=%q",
-					sz.label, yrRowY, safeLine(yrLines, yrRowY))
+				t.Fatalf("Years (%s) firstRowY=%d mismatch; line=%q", sz.label, yrRowY, safeLine(yrLines, yrRowY))
 			}
 			m = pressKey(m, "esc")
 
-			// 9. Bells overlay first row alignment.
+			// 9. Bells overlay
 			m.tab = tabSchedule
 			m = pressKey(m, "g")
 			bellFrame := stripANSI(m.View().Content)
 			bellLines := strings.Split(bellFrame, "\n")
-			bellRowY := m.bellsFirstRowY()
+			bellRowY := m.activeOverlay.(*bellsOverlay).firstRowY(m)
 			if bellRowY < 0 || bellRowY >= len(bellLines) || !strings.Contains(bellLines[bellRowY], "▸ ") {
-				t.Fatalf("Bells (%s) bellsFirstRowY=%d does not match selected row; line=%q",
-					sz.label, bellRowY, safeLine(bellLines, bellRowY))
+				t.Fatalf("Bells (%s) firstRowY=%d mismatch; line=%q", sz.label, bellRowY, safeLine(bellLines, bellRowY))
 			}
 			m = pressKey(m, "esc")
 
-			// 10. Subtasks overlay first row alignment.
+			// 10. Subtasks overlay
 			m.tab = tabHomework
 			m = pressKey(m, "s")
 			subFrame := stripANSI(m.View().Content)
 			subLines := strings.Split(subFrame, "\n")
-			subRowY := m.subtasksFirstRowY()
+			subRowY := m.activeOverlay.(*subtasksOverlay).firstRowY(m)
 			if subRowY < 0 || subRowY >= len(subLines) || !strings.Contains(subLines[subRowY], "▸ ") {
-				t.Fatalf("Subtasks (%s) subtasksFirstRowY=%d does not match selected row; line=%q",
-					sz.label, subRowY, safeLine(subLines, subRowY))
+				t.Fatalf("Subtasks (%s) firstRowY=%d mismatch; line=%q", sz.label, subRowY, safeLine(subLines, subRowY))
 			}
 			m = pressKey(m, "esc")
 
-			// 11. Calculator check.
+			// 11. Remarks overlay
+			m = pressKey(m, "M")
+			remFrame := stripANSI(m.View().Content)
+			remLines := strings.Split(remFrame, "\n")
+			remRowY := m.activeOverlay.(*remarksOverlay).firstRowY(m, m.diary.FilterRemarks(0, ""))
+			if remRowY < 0 || remRowY >= len(remLines) || !strings.Contains(remLines[remRowY], "▸ ") {
+				t.Fatalf("Remarks (%s) firstRowY=%d mismatch; line=%q", sz.label, remRowY, safeLine(remLines, remRowY))
+			}
+			m = pressKey(m, "esc")
+
+			// 12. Palette overlay
+			m = pressKey(m, ":")
+			palFrame := stripANSI(m.View().Content)
+			palLines := strings.Split(palFrame, "\n")
+			palRowY := m.activeOverlay.(*paletteOverlay).listFirstRowY(m, fixedNow)
+			if palRowY < 0 || palRowY >= len(palLines) || !strings.Contains(palLines[palRowY], "▸ ") {
+				t.Fatalf("Palette (%s) listFirstRowY=%d mismatch; line=%q", sz.label, palRowY, safeLine(palLines, palRowY))
+			}
+			m = pressKey(m, "esc")
+
+			// 13. Calculator
 			m.tab = tabStats
 			m = pressKey(m, "c")
 			calcFrame := stripANSI(m.View().Content)
@@ -285,8 +290,8 @@ func TestGoldenViewsAndCoordinateAlignment(t *testing.T) {
 }
 
 func TestGoldenScheduleConflictBanner(t *testing.T) {
-	m, _ := newDeterministicGoldenModel(t, 112, 40)
-	m.diary.AddLesson(0, "09:25", "History", "205", domain.WeekAll)
+	m, fixedNow := newDeterministicGoldenModel(t, 112, 40)
+	m.diary.AddLesson(domain.LessonInput{Day: 0, StartTime: "09:25", Subject: "History", Room: "205", WeekParity: domain.WeekAll}, fixedNow)
 	m.cache.Invalidate()
 
 	m.tab = tabSchedule
@@ -307,11 +312,4 @@ func safeLine(lines []string, idx int) string {
 		return "<out of range>"
 	}
 	return lines[idx]
-}
-
-func safeRune(r []rune, idx int) string {
-	if idx < 0 || idx >= len(r) {
-		return "<out of range>"
-	}
-	return string(r[idx])
 }

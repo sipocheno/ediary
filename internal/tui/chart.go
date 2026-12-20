@@ -24,25 +24,26 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 	const colWidth = 7
 	maxWeeks := max(3, (boxW-12)/colWidth)
 
-	scale := m.diary.Settings.GradingScale
-	spec := m.diary.Settings.ScaleSpec()
+	yc := m.diary.ActiveYearConfig()
+	scale := yc.GradingScale
+	spec := yc.ScaleSpec()
 
 	scopeSubject := selectedSubject
 	scopeLabel := selectedSubject
 	if m.chartOverall || scopeSubject == "" {
 		scopeSubject = ""
-		scopeLabel = m.tr.ChartAllSubj
+		scopeLabel = m.tr.Stats.ChartAllSubj
 	}
 
-	modeLabel := m.tr.ChartModeCum
+	modeLabel := m.tr.Stats.ChartModeCum
 	if !m.chartCumulative {
-		modeLabel = m.tr.ChartModeWeek
+		modeLabel = m.tr.Stats.ChartModeWeek
 	}
 
 	points := m.cachedWeeklyAverages(scopeSubject, maxWeeks)
 
 	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.ChartTitleFmt, scopeLabel, modeLabel)))
+	b.WriteString(m.theme.SectionTitle.Render(fmt.Sprintf(m.tr.Stats.ChartTitleFmt, scopeLabel, modeLabel)))
 
 	if len(points) >= 2 {
 		firstVal := chartPointValue(points[0], m.chartCumulative)
@@ -61,11 +62,10 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 	b.WriteString("\n\n")
 
 	if len(points) == 0 {
-		b.WriteString(m.theme.Muted.Render(m.tr.ChartEmpty))
+		b.WriteString(m.theme.Muted.Render(m.tr.Stats.ChartEmpty))
 		return m.theme.Box.Width(boxW).Render(b.String())
 	}
 
-	// Dynamic Y-axis driven by the active grading scale specification.
 	chartRows := max(3, spec.ChartRows)
 	step := spec.ChartStep
 	for r := chartRows - 1; r >= 0; r-- {
@@ -79,7 +79,7 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 			if !m.chartCumulative {
 				sum, weight = pt.WeekSum, pt.WeekWeight
 			}
-			tier := domain.ScaleTierFromWeighted(sum, weight, m.diary.Settings)
+			tier := domain.ScaleTierFromWeighted(sum, weight, yc)
 			barStyle := m.theme.TierStyle(tier)
 
 			b.WriteString("  ")
@@ -96,19 +96,16 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		b.WriteByte('\n')
 	}
 
-	// Horizontal axis.
 	b.WriteString(m.theme.Muted.Render("    └"))
 	b.WriteString(m.theme.Muted.Render(strings.Repeat("─", len(points)*colWidth+1)))
 	b.WriteByte('\n')
 
-	// Week start dates (DD.MM).
 	b.WriteString("     ")
 	for _, pt := range points {
 		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(" %-6s", pt.Label)))
 	}
 	b.WriteByte('\n')
 
-	// Exact average values beneath each bar.
 	b.WriteString("     ")
 	for _, pt := range points {
 		val := chartPointValue(pt, m.chartCumulative)
@@ -116,12 +113,12 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		if !m.chartCumulative {
 			sum, weight = pt.WeekSum, pt.WeekWeight
 		}
-		tier := domain.ScaleTierFromWeighted(sum, weight, m.diary.Settings)
+		tier := domain.ScaleTierFromWeighted(sum, weight, yc)
 		valStr := truncate(domain.FormatAverage(val, scale), 6)
 		b.WriteString(m.theme.TierStyle(tier).Render(fmt.Sprintf(" %-6s", valStr)))
 	}
 	b.WriteString("\n\n")
-	b.WriteString(m.theme.Muted.Render(m.tr.ChartHint))
+	b.WriteString(m.theme.Muted.Render(m.tr.Stats.ChartHint))
 
 	return m.theme.Box.Width(boxW).Render(b.String())
 }

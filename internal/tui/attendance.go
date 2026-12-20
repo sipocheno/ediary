@@ -4,59 +4,102 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 )
 
-func (m Model) attendanceMaxRows() int {
+type attendanceOverlay struct {
+	cursor int
+}
+
+func (m *Model) openAttendanceOverlay(selectID int) tea.Cmd {
+	ov := &attendanceOverlay{}
+	if selectID > 0 {
+		for i, a := range m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery) {
+			if a.ID == selectID {
+				ov.cursor = i
+				break
+			}
+		}
+	}
+	m.openOverlay(ov)
+	return nil
+}
+
+func (o *attendanceOverlay) maxRows(m Model) int {
 	return max(5, min(10, m.height-20))
 }
 
-func (m Model) attendanceFirstRowY() int {
-	// contentStartY + Modal border(1) + pad(1) + title(1) + header(1) + blank(1) = +5 (+1 when warning banner shown).
-	y := m.contentStartY() + 5
-	if m.cachedAttendanceAnalytics().WarningSubjects > 0 {
-		y++
+func (o *attendanceOverlay) headerBlock(m Model, innerW int) string {
+	summary := m.cachedAttendanceAnalytics()
+	pMode := m.diary.ActiveYearConfig().PeriodMode
+
+	var b strings.Builder
+	b.WriteString(m.theme.SectionTitle.Render(m.tr.Attendance.Modal))
+	b.WriteByte('\n')
+	header := fmt.Sprintf(
+		m.tr.Attendance.HeaderFmt,
+		m.tr.PeriodLabel(m.periodFilter, pMode),
+		summary.TotalLessons, summary.AbsentLessons,
+		summary.SickLessons, summary.ExcusedLessons, summary.LateCount,
+	)
+	b.WriteString(m.theme.Muted.Render(truncate(header, innerW)))
+
+	if summary.WarningSubjects > 0 {
+		warns := make([]string, 0, summary.WarningSubjects)
+		for _, st := range summary.BySubject {
+			if st.Warning {
+				warns = append(warns, fmt.Sprintf("%s (%d)", st.Subject, st.AbsentLessons))
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(m.theme.Urgent.Render(truncate(fmt.Sprintf(m.tr.Attendance.WarnFmt, strings.Join(warns, ", ")), innerW)))
 	}
-	return y
+	return b.String()
 }
 
-func (m Model) openAttendanceModal() (tea.Model, tea.Cmd) {
-	m.attendanceCursor = 0
-	m.mode = modeAttendance
-	return m, nil
+func (o *attendanceOverlay) firstRowY(m Model) int {
+	innerW := max(24, m.boxWidth(88)-6)
+	return m.overlayBodyStartY(o.headerBlock(m, innerW))
 }
 
-func (m *Model) selectAttendanceByID(id int) {
-	for i, a := range m.diary.FilterAttendance(m.periodFilter, m.searchQuery) {
+func (o *attendanceOverlay) selectID(m Model, id int) {
+	items := m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery)
+	for i, a := range items {
 		if a.ID == id {
-			m.attendanceCursor = i
+			o.cursor = i
 			return
 		}
 	}
-	m.clampCursors()
+	if len(items) == 0 {
+		o.cursor = 0
+	} else if o.cursor >= len(items) {
+		o.cursor = len(items) - 1
+	}
 }
 
-func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, tea.Cmd) {
+func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 	now := m.now()
-	m.focusIndex = 0
 	w, dark := m.inputWidth(), m.theme.IsDark
-	maxP := m.diary.Settings.PeriodCount()
+	yc := m.diary.ActiveYearConfig()
+	maxP := yc.PeriodCount()
 
-	subj := newTextInput(m.tr.PhSubject, 40, w, dark)
-	kind := newTextInput(m.tr.PhAttKind, 16, w, dark)
-	lessons := newTextInput(m.tr.PhAttLessons, 2, w, dark)
-	period := newTextInput(fmt.Sprintf(m.tr.PhPeriodFmt, maxP), 1, w, dark)
-	dateIn := newTextInput(m.tr.PhDate, 10, w, dark)
-	reason := newTextInput(m.tr.PhAttReason, 120, w, dark)
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	kind := newTextInput(m.tr.Attendance.PhKind, 16, w, dark)
+	lessons := newTextInput(m.tr.Attendance.PhLessons, 2, w, dark)
+	period := newTextInput(fmt.Sprintf(m.tr.Forms.PhPeriodFmt, maxP), 1, w, dark)
+	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	reason := newTextInput(m.tr.Attendance.PhReason, 120, w, dark)
 
+	title := m.tr.Attendance.ModalAdd
+	editID := 0
 	if existing != nil {
-		m.mode = modeEditAttendance
-		m.editID = existing.ID
+		title = m.tr.Attendance.ModalEdit
+		editID = existing.ID
 		subj.SetValue(existing.Subject)
 		kind.SetValue(existing.Kind)
 		lessons.SetValue(strconv.Itoa(existing.Lessons))
@@ -64,8 +107,6 @@ func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, 
 		dateIn.SetValue(existing.Date.Format("2006-01-02"))
 		reason.SetValue(existing.Reason)
 	} else {
-		m.mode = modeAddAttendance
-		m.editID = 0
 		if curSubj := m.currentSelectedSubject(); curSubj != "" {
 			subj.SetValue(curSubj)
 		}
@@ -73,70 +114,181 @@ func (m Model) openAttendanceFormModal(existing *domain.Attendance) (tea.Model, 
 		lessons.SetValue("1")
 		p := m.periodFilter
 		if p < 1 || p > maxP {
-			p = domain.DefaultPeriod(now, m.diary.Settings.PeriodMode)
+			p = domain.DefaultPeriod(now, yc.PeriodMode)
 		}
 		period.SetValue(strconv.Itoa(p))
 		dateIn.SetValue(now.Format("2006-01-02"))
 	}
 
-	cmd := subj.Focus()
-	m.inputs = []textinput.Model{subj, kind, lessons, period, dateIn, reason}
-	return m, cmd
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "kind", label: m.tr.Attendance.LblKind, input: kind},
+			{id: "lessons", label: m.tr.Attendance.LblLessons, input: lessons},
+			{id: "period", label: fmt.Sprintf(m.tr.Forms.LblPeriodFmt, maxP), input: period},
+			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
+			{id: "reason", label: m.tr.Attendance.LblReason, input: reason},
+		},
+		onCancel: func(m *Model) {
+			m.openAttendanceOverlay(editID)
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			maxP := m.diary.ActiveYearConfig().PeriodCount()
+
+			subject := strings.TrimSpace(f.value("subject"))
+			if subject == "" {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			kindVal, okKind := domain.ParseAttendanceKind(f.value("kind"))
+			if !okKind {
+				m.setStatus(m.tr.Attendance.ErrKind, true)
+				return f.focusByID("kind")
+			}
+			lessonsVal, errL := strconv.Atoi(strings.TrimSpace(f.value("lessons")))
+			if errL != nil || lessonsVal < 1 || lessonsVal > 10 {
+				m.setStatus(m.tr.Attendance.ErrLessons, true)
+				return f.focusByID("lessons")
+			}
+			pVal, errP := strconv.Atoi(strings.TrimSpace(f.value("period")))
+			if errP != nil || pVal < 1 || pVal > maxP {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, maxP), true)
+				return f.focusByID("period")
+			}
+			attDate := now
+			if ds := strings.TrimSpace(f.value("date")); ds != "" {
+				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				if err != nil {
+					m.setStatus(m.tr.Errors.DateFormat, true)
+					return f.focusByID("date")
+				}
+				attDate = parsed
+			}
+
+			in := domain.AttendanceInput{
+				Subject: subject,
+				Kind:    kindVal,
+				Lessons: lessonsVal,
+				Period:  pVal,
+				Reason:  strings.TrimSpace(f.value("reason")),
+				Date:    attDate,
+			}
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateAttendanceByID(targetID, in, now)
+				}, m.tr.Attendance.StatusUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddAttendance(in, now)
+				}, fmt.Sprintf(m.tr.Attendance.StatusAdded, m.tr.FormatAttendanceKind(kindVal), lessonsVal, subject))
+			}
+			return m.openAttendanceOverlay(targetID)
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
 }
 
-func (m Model) updateAttendance(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	items := m.diary.FilterAttendance(m.periodFilter, m.searchQuery)
+func (o *attendanceOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	items := m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery)
+	if len(items) > 0 && o.cursor >= len(items) {
+		o.cursor = len(items) - 1
+	}
 
 	switch msg.String() {
 	case "esc", "q", "A":
-		m.mode = modeNormal
+		m.closeOverlay()
 
 	case "up", "k":
-		if m.attendanceCursor > 0 {
-			m.attendanceCursor--
+		if o.cursor > 0 {
+			o.cursor--
 		}
 
 	case "down", "j":
-		if m.attendanceCursor < len(items)-1 {
-			m.attendanceCursor++
+		if o.cursor < len(items)-1 {
+			o.cursor++
 		}
 
 	case "space", " ":
-		if len(items) > 0 && m.attendanceCursor < len(items) {
-			id := items[m.attendanceCursor].ID
+		if len(items) > 0 {
+			id := items[o.cursor].ID
 			m.commitMutation(func() {
-				m.diary.CycleAttendanceKindByID(id)
-			}, m.tr.StatusAttCycled)
-			m.selectAttendanceByID(id)
+				m.diary.CycleAttendanceKindByID(id, m.now())
+			}, m.tr.Attendance.StatusCycled)
+			o.selectID(*m, id)
 		}
 
 	case "a":
-		return m.openAttendanceFormModal(nil)
+		return m.openAttendanceForm(nil)
 
 	case "r":
-		if len(items) > 0 && m.attendanceCursor < len(items) {
-			a := items[m.attendanceCursor]
-			return m.openAttendanceFormModal(&a)
+		if len(items) > 0 {
+			a := items[o.cursor]
+			return m.openAttendanceForm(&a)
 		}
 
 	case "d", "delete":
-		if len(items) > 0 && m.attendanceCursor < len(items) {
-			id := items[m.attendanceCursor].ID
+		if len(items) > 0 {
+			id := items[o.cursor].ID
 			m.commitMutation(func() {
-				m.diary.DeleteAttendanceByID(id)
-			}, m.tr.StatusAttDeleted)
+				m.diary.DeleteAttendanceByID(id, m.now())
+			}, m.tr.Attendance.StatusDeleted)
+			o.selectID(*m, 0)
 		}
 
 	case "y":
-		if len(items) > 0 && m.attendanceCursor < len(items) {
-			a := items[m.attendanceCursor]
+		if len(items) > 0 {
+			a := items[o.cursor]
 			text := fmt.Sprintf("%s [%s ×%d] %s — %s",
 				a.Date.Format("2006-01-02"), m.tr.FormatAttendanceKind(a.Kind), a.Lessons, a.Subject, a.Reason)
-			return m, m.yankText(a.Subject, strings.TrimSpace(text))
+			return m.yankText(a.Subject, strings.TrimSpace(text))
 		}
 	}
+	return nil
+}
 
-	return m, nil
+func (o *attendanceOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *attendanceOverlay) SyncTheme(*Model)                  {}
+func (o *attendanceOverlay) Footer(m Model) string             { return m.tr.Attendance.Footer }
+
+func (o *attendanceOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	items := m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery)
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.cursor > 0 {
+			o.cursor--
+		}
+	case tea.MouseWheelDown:
+		if o.cursor < len(items)-1 {
+			o.cursor++
+		}
+	}
+	return nil
+}
+
+func (o *attendanceOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+		return nil
+	}
+	items := m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery)
+	start, end := visibleWindow(len(items), o.cursor, o.maxRows(*m))
+	relRow := msg.Y - o.firstRowY(*m)
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
+		o.cursor = idx
+		if alreadySel || msg.Button == tea.MouseRight {
+			id := items[idx].ID
+			m.commitMutation(func() { m.diary.CycleAttendanceKindByID(id, m.now()) }, m.tr.Attendance.StatusCycled)
+			o.selectID(*m, id)
+		}
+	}
+	return nil
 }
 
 func (m Model) attendanceKindStyle(kind string) lipgloss.Style {
@@ -146,61 +298,34 @@ func (m Model) attendanceKindStyle(kind string) lipgloss.Style {
 	case domain.AttendLate:
 		return m.theme.Soon
 	case domain.AttendExcused:
-		return m.theme.Grade4
+		return m.theme.TierStyle(2)
 	default:
 		return m.theme.StatusOK
 	}
 }
 
-func (m Model) renderAttendance() string {
-	items := m.diary.FilterAttendance(m.periodFilter, m.searchQuery)
-	summary := m.cachedAttendanceAnalytics()
-	pMode := m.diary.Settings.PeriodMode
+func (o *attendanceOverlay) View(m Model) string {
+	items := m.diary.FilterAttendance(m.periodFilter, m.filters.searchQuery)
+	pMode := m.diary.ActiveYearConfig().PeriodMode
 
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
-
-	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalAttendance))
-	b.WriteByte('\n')
-	header := fmt.Sprintf(
-		m.tr.AttendanceHeaderFmt,
-		m.tr.PeriodLabel(m.periodFilter, pMode),
-		summary.TotalLessons, summary.AbsentLessons,
-		summary.SickLessons, summary.ExcusedLessons, summary.LateCount,
-	)
-	b.WriteString(m.theme.Muted.Render(truncate(header, innerW)))
-	b.WriteByte('\n')
-
-	if summary.WarningSubjects > 0 {
-		warns := make([]string, 0, summary.WarningSubjects)
-		for _, st := range summary.BySubject {
-			if st.Warning {
-				warns = append(warns, fmt.Sprintf("%s (%d)", st.Subject, st.AbsentLessons))
-			}
-		}
-		b.WriteString(m.theme.Urgent.Render(truncate(fmt.Sprintf(m.tr.AttendanceWarnFmt, strings.Join(warns, ", ")), innerW)))
-		b.WriteByte('\n')
-	}
-	b.WriteByte('\n')
+	header := o.headerBlock(m, innerW)
 
 	if len(items) == 0 {
-		b.WriteString(m.theme.StatusOK.Render(m.tr.AttendanceEmpty))
-		return m.theme.Modal.Width(boxW).Render(b.String())
+		return m.renderOverlayFrame(boxW, header, m.theme.StatusOK.Render(m.tr.Attendance.Empty))
 	}
 
-	if m.attendanceCursor >= len(items) {
-		m.attendanceCursor = len(items) - 1
-	}
-
-	start, end := visibleWindow(len(items), m.attendanceCursor, m.attendanceMaxRows())
+	cur := max(0, min(len(items)-1, o.cursor))
+	start, end := visibleWindow(len(items), cur, o.maxRows(m))
 
 	subjW := 16
 	reasonW := max(10, innerW-2-11-5-7-5-subjW)
 
+	var body strings.Builder
 	for i := start; i < end; i++ {
 		a := items[i]
-		sel := i == m.attendanceCursor
+		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
@@ -216,13 +341,12 @@ func (m Model) renderAttendance() string {
 			m.theme.Cell(subjW, sel, nil).Render(truncate(a.Subject, subjW-2)),
 			m.theme.Cell(reasonW, sel, nil).Render(truncate(a.Reason, max(6, reasonW-2))),
 		)
-		b.WriteString(row)
-		b.WriteByte('\n')
+		body.WriteString(row)
+		body.WriteByte('\n')
 	}
 
 	if end < len(items) || start > 0 {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(items))))
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(items))))
 	}
-
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }

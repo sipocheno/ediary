@@ -4,117 +4,192 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"ediary/internal/domain"
 )
 
-func (m Model) subtasksMaxRows() int {
+type subtasksOverlay struct {
+	hwID   int
+	cursor int
+}
+
+func (m *Model) openSubtasksOverlay(hwID, selectIdx int) tea.Cmd {
+	hw, ok := m.diary.GetHomeworkByID(hwID)
+	if !ok {
+		return nil
+	}
+	cur := 0
+	if len(hw.Subtasks) > 0 {
+		cur = max(0, min(len(hw.Subtasks)-1, selectIdx))
+	}
+	m.openOverlay(&subtasksOverlay{hwID: hwID, cursor: cur})
+	return nil
+}
+
+func (o *subtasksOverlay) maxRows(m Model) int {
 	return max(5, min(12, m.height-18))
 }
 
-func (m Model) subtasksFirstRowY() int {
-	// contentStartY + Modal border(1) + pad(1) + title(1) + header(1) + blank(1) = +5.
-	return m.contentStartY() + 5
+func (o *subtasksOverlay) headerBlock(m Model, hw domain.Homework, innerW int) string {
+	done, total := hw.SubtaskProgress()
+	sub := fmt.Sprintf(m.tr.Homework.SubtasksHeaderFmt, hw.Subject, hw.Task, done, total)
+	return m.theme.SectionTitle.Render(m.tr.Homework.ModalSubtasks) + "\n" +
+		m.theme.Muted.Render(truncate(sub, innerW))
 }
 
-func (m Model) openSubtasksModal(hwID int) (tea.Model, tea.Cmd) {
-	if _, ok := m.diary.GetHomeworkByID(hwID); !ok {
-		return m, nil
-	}
-	m.subtaskHWID = hwID
-	m.subtaskCursor = 0
-	m.mode = modeSubtasks
-	return m, nil
-}
-
-func (m Model) openAddSubtaskModal() (tea.Model, tea.Cmd) {
-	m.mode = modeAddSubtask
-	m.focusIndex = 0
-	ti := newTextInput(m.tr.PhSubtaskTitle, 100, m.inputWidth(), m.theme.IsDark)
-	cmd := ti.Focus()
-	m.inputs = []textinput.Model{ti}
-	return m, cmd
-}
-
-func (m Model) updateSubtasks(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	hw, ok := m.diary.GetHomeworkByID(m.subtaskHWID)
+func (o *subtasksOverlay) firstRowY(m Model) int {
+	hw, ok := m.diary.GetHomeworkByID(o.hwID)
 	if !ok {
-		m.mode = modeNormal
-		return m, nil
+		return m.contentStartY() + 2
+	}
+	innerW := max(24, m.boxWidth(82)-6)
+	return m.overlayBodyStartY(o.headerBlock(m, hw, innerW))
+}
+
+func (m *Model) openAddSubtaskForm(hwID int) tea.Cmd {
+	ti := newTextInput(m.tr.Homework.PhSubtaskTitle, 100, m.inputWidth(), m.theme.IsDark)
+	form := &formOverlay{
+		title: m.tr.Homework.ModalAddSubtask,
+		fields: []formField{
+			{id: "title", label: m.tr.Homework.LblSubtaskTitle, input: ti},
+		},
+		onCancel: func(m *Model) {
+			m.openSubtasksOverlay(hwID, 0)
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			title := strings.TrimSpace(f.value("title"))
+			if title == "" {
+				m.setStatus(m.tr.Homework.ErrSubtaskEmpty, true)
+				return f.focusByID("title")
+			}
+			m.commitMutation(func() {
+				_, _ = m.diary.AddSubtask(hwID, title, m.now())
+			}, m.tr.Homework.StatusSubtaskAdded)
+			idx := 0
+			if hw, ok := m.diary.GetHomeworkByID(hwID); ok && len(hw.Subtasks) > 0 {
+				idx = len(hw.Subtasks) - 1
+			}
+			return m.openSubtasksOverlay(hwID, idx)
+		},
+	}
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (o *subtasksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	hw, ok := m.diary.GetHomeworkByID(o.hwID)
+	if !ok {
+		m.closeOverlay()
+		return nil
+	}
+	if len(hw.Subtasks) > 0 && o.cursor >= len(hw.Subtasks) {
+		o.cursor = len(hw.Subtasks) - 1
 	}
 
 	switch msg.String() {
 	case "esc", "q", "s":
-		m.mode = modeNormal
-
+		m.closeOverlay()
 	case "up", "k":
-		if m.subtaskCursor > 0 {
-			m.subtaskCursor--
+		if o.cursor > 0 {
+			o.cursor--
 		}
-
 	case "down", "j":
-		if m.subtaskCursor < len(hw.Subtasks)-1 {
-			m.subtaskCursor++
+		if o.cursor < len(hw.Subtasks)-1 {
+			o.cursor++
 		}
-
 	case "space", " ", "enter":
-		if len(hw.Subtasks) > 0 && m.subtaskCursor < len(hw.Subtasks) {
-			subID := hw.Subtasks[m.subtaskCursor].ID
-			hwID := hw.ID
+		if len(hw.Subtasks) > 0 {
+			subID := hw.Subtasks[o.cursor].ID
 			m.commitMutation(func() {
-				m.diary.ToggleSubtask(hwID, subID)
-			}, m.tr.StatusSubtaskToggled)
+				m.diary.ToggleSubtask(o.hwID, subID, m.now())
+			}, m.tr.Homework.StatusSubtaskToggled)
 		}
-
 	case "a":
-		return m.openAddSubtaskModal()
-
+		return m.openAddSubtaskForm(o.hwID)
 	case "d", "delete":
-		if len(hw.Subtasks) > 0 && m.subtaskCursor < len(hw.Subtasks) {
-			subID := hw.Subtasks[m.subtaskCursor].ID
-			hwID := hw.ID
+		if len(hw.Subtasks) > 0 {
+			subID := hw.Subtasks[o.cursor].ID
 			m.commitMutation(func() {
-				m.diary.DeleteSubtask(hwID, subID)
-			}, m.tr.StatusSubtaskDeleted)
+				m.diary.DeleteSubtask(o.hwID, subID, m.now())
+			}, m.tr.Homework.StatusSubtaskDeleted)
+			if updated, ok := m.diary.GetHomeworkByID(o.hwID); ok && o.cursor >= len(updated.Subtasks) && o.cursor > 0 {
+				o.cursor--
+			}
 		}
 	}
-
-	return m, nil
+	return nil
 }
 
-func (m Model) renderSubtasks() string {
-	hw, ok := m.diary.GetHomeworkByID(m.subtaskHWID)
+func (o *subtasksOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *subtasksOverlay) SyncTheme(*Model)                  {}
+func (o *subtasksOverlay) Footer(m Model) string             { return m.tr.Homework.FooterSubtasks }
+
+func (o *subtasksOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	hw, ok := m.diary.GetHomeworkByID(o.hwID)
+	if !ok {
+		return nil
+	}
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.cursor > 0 {
+			o.cursor--
+		}
+	case tea.MouseWheelDown:
+		if o.cursor < len(hw.Subtasks)-1 {
+			o.cursor++
+		}
+	}
+	return nil
+}
+
+func (o *subtasksOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+		return nil
+	}
+	hw, ok := m.diary.GetHomeworkByID(o.hwID)
+	if !ok {
+		return nil
+	}
+	start, end := visibleWindow(len(hw.Subtasks), o.cursor, o.maxRows(*m))
+	relRow := msg.Y - o.firstRowY(*m)
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
+		o.cursor = idx
+		if alreadySel || msg.Button == tea.MouseRight {
+			subID := hw.Subtasks[idx].ID
+			m.commitMutation(func() {
+				m.diary.ToggleSubtask(o.hwID, subID, m.now())
+			}, m.tr.Homework.StatusSubtaskToggled)
+		}
+	}
+	return nil
+}
+
+func (o *subtasksOverlay) View(m Model) string {
+	hw, ok := m.diary.GetHomeworkByID(o.hwID)
 	if !ok {
 		return ""
 	}
-	done, total := hw.SubtaskProgress()
-
 	boxW := m.boxWidth(82)
 	innerW := max(24, boxW-6)
+	header := o.headerBlock(m, hw, innerW)
 
-	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalSubtasks))
-	b.WriteByte('\n')
-	header := fmt.Sprintf(m.tr.SubtasksHeaderFmt, hw.Subject, hw.Task, done, total)
-	b.WriteString(m.theme.Muted.Render(truncate(header, innerW)))
-	b.WriteString("\n\n")
-
+	total := len(hw.Subtasks)
 	if total == 0 {
-		b.WriteString(m.theme.Muted.Render(truncate(m.tr.SubtasksEmpty, innerW)))
-		return m.theme.Modal.Width(boxW).Render(b.String())
+		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.Homework.SubtasksEmpty, innerW)))
 	}
 
-	if m.subtaskCursor >= total {
-		m.subtaskCursor = total - 1
-	}
-
-	start, end := visibleWindow(total, m.subtaskCursor, m.subtasksMaxRows())
+	cur := max(0, min(total-1, o.cursor))
+	start, end := visibleWindow(total, cur, o.maxRows(m))
 	titleW := max(14, innerW-8)
 
+	var body strings.Builder
 	for i := start; i < end; i++ {
 		st := hw.Subtasks[i]
-		sel := i == m.subtaskCursor
+		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
@@ -136,13 +211,12 @@ func (m Model) renderSubtasks() string {
 			m.theme.Cell(5, sel, &boxStyle).Render(box),
 			m.theme.Cell(titleW, sel, textAccent).Render(truncate(st.Title, max(6, titleW-1))),
 		)
-		b.WriteString(row)
-		b.WriteByte('\n')
+		body.WriteString(row)
+		body.WriteByte('\n')
 	}
 
 	if end < total || start > 0 {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, total)))
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, total)))
 	}
-
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }

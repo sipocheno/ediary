@@ -14,10 +14,15 @@ import (
 type JSONStore struct {
 	path        string
 	defaultLang string
+	readOnly    bool
 }
 
 func NewJSONStore(path, defaultLang string) *JSONStore {
 	return &JSONStore{path: ExpandUserPath(path), defaultLang: defaultLang}
+}
+
+func NewReadOnlyJSONStore(path string) *JSONStore {
+	return &JSONStore{path: ExpandUserPath(path), readOnly: true}
 }
 
 func (s *JSONStore) Path() string { return s.path }
@@ -28,7 +33,10 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			d := domain.NewDemoDiary(s.defaultLang)
+			if s.readOnly {
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, s.path)
+			}
+			d := domain.NewDemoDiary(s.defaultLang, time.Now())
 			if saveErr := s.Save(d); saveErr != nil {
 				return nil, saveErr
 			}
@@ -40,6 +48,9 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 }
 
 func (s *JSONStore) Save(d *domain.Diary) error {
+	if s.readOnly {
+		return fmt.Errorf("cannot save to read-only JSON store")
+	}
 	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
 	data, err := json.MarshalIndent(d, "", "  ")
@@ -106,6 +117,6 @@ func decodeDiaryJSON(raw []byte) (*domain.Diary, error) {
 	if err := json.Unmarshal(payload, &d); err != nil {
 		return nil, fmt.Errorf("decode diary JSON: %w", err)
 	}
-	d.Normalize()
+	d.Normalize(time.Now())
 	return &d, nil
 }

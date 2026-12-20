@@ -24,6 +24,10 @@ var (
 	ErrDatabaseCorrupted = errors.New("database corrupted")
 	// ErrUnsupportedSchema is returned when an existing SQLite DB has an incompatible PRAGMA user_version.
 	ErrUnsupportedSchema = errors.New("unsupported database schema version")
+	// ErrNotFound is returned by read-only operations when the storage file does not exist.
+	ErrNotFound = errors.New("diary file not found")
+	// ErrUninitializedDB is returned when opening an existing SQLite file in read-only mode that has no diary data.
+	ErrUninitializedDB = errors.New("database is empty or uninitialized")
 )
 
 // Store defines the persistence contract implemented by SQLiteStore and JSONStore.
@@ -70,7 +74,7 @@ func FileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// Open opens either a JSONStore (when path ends with .json) or a pure-Go SQLiteStore.
+// Open opens either a JSONStore (when path ends with .json) or a pure-Go SQLiteStore (read-write).
 func Open(path, defaultLang string) (Store, error) {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultDBFile
@@ -79,6 +83,21 @@ func Open(path, defaultLang string) (Store, error) {
 		return NewJSONStore(path, defaultLang), nil
 	}
 	return OpenSQLite(path, defaultLang)
+}
+
+// OpenReadOnly opens an existing JSON or SQLite storage file strictly without creating or mutating it.
+func OpenReadOnly(path string) (Store, error) {
+	if strings.TrimSpace(path) == "" {
+		path = DefaultDBFile
+	}
+	expanded := ExpandUserPath(path)
+	if expanded != ":memory:" && !FileExists(expanded) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, expanded)
+	}
+	if strings.EqualFold(filepath.Ext(expanded), ".json") {
+		return NewReadOnlyJSONStore(expanded), nil
+	}
+	return OpenSQLiteReadOnly(expanded)
 }
 
 // ListBackups returns all .db/.sqlite/.json backup snapshots next to storagePath, newest first.
@@ -125,19 +144,23 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 	return out, nil
 }
 
-// LoadBackup reads a diary snapshot from a .db/.sqlite or .json backup file without modifying it.
+// LoadBackup reads a diary snapshot from a .db/.sqlite or .json backup file strictly in read-only mode.
 func LoadBackup(backupPath string) (*domain.Diary, error) {
 	backupPath = ExpandUserPath(backupPath)
 	if backupPath == "" {
 		return nil, fmt.Errorf("backup file path is required")
 	}
-	if _, err := os.Stat(backupPath); err != nil {
+	info, err := os.Stat(backupPath)
+	if err != nil {
 		return nil, err
+	}
+	if info.Size() == 0 {
+		return nil, fmt.Errorf("%w: backup file is empty", ErrDatabaseCorrupted)
 	}
 	if strings.EqualFold(filepath.Ext(backupPath), ".json") {
 		return ImportJSON(backupPath)
 	}
-	st, err := OpenSQLite(backupPath, "en")
+	st, err := OpenSQLiteReadOnly(backupPath)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +168,7 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 	return st.Load()
 }
 
-// ValidateBackup verifies that a backup file can be opened and decoded cleanly.
+// ValidateBackup verifies that a backup file can be opened and decoded cleanly without modifying it.
 func ValidateBackup(backupPath string) error {
 	_, err := LoadBackup(backupPath)
 	return err

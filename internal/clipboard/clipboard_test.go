@@ -2,7 +2,6 @@ package clipboard
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -40,11 +39,7 @@ func TestSelectCommandPlatforms(t *testing.T) {
 	}
 }
 
-func TestOSC52SequenceAndEmptyWrite(t *testing.T) {
-	seq := OSC52Sequence("ediary")
-	if !strings.HasPrefix(seq, "\x1b]52;c;") || !strings.HasSuffix(seq, "\x07") || !strings.Contains(seq, "ZWRpYXJ5") {
-		t.Fatalf("unexpected OSC 52 sequence: %q", seq)
-	}
+func TestEmptyWriteErrors(t *testing.T) {
 	if err := Write(""); err == nil {
 		t.Fatalf("expected error on empty clipboard Write")
 	}

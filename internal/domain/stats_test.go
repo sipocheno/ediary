@@ -11,28 +11,28 @@ func TestGradingScalesExactMathAndFormatting(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 
 	// 1. 100-point percentage scale
-	cfg100 := DefaultSettings()
-	cfg100.ApplyGradingScale(Scale100)
+	yc100 := DefaultYearConfig("2026/2027")
+	yc100.ApplyGradingScale(Scale100)
 	if v, ok := ParseGradeValue("92%", Scale100); !ok || v != 92 {
 		t.Fatalf("expected ParseGradeValue('92%%', Scale100) = 92, got %d ok=%v", v, ok)
 	}
 	if got := FormatGradeValue(92, Scale100); got != "92%" {
 		t.Fatalf("expected '92%%', got %q", got)
 	}
-	if got := PeriodGrade(8950, 100, cfg100); got != 90 {
+	if got := PeriodGrade(8950, 100, yc100); got != 90 {
 		t.Fatalf("expected exact half-up rounding 89.5 -> 90, got %d", got)
 	}
-	if tier := ScaleTierFromWeighted(8950, 100, cfg100); tier != 2 {
+	if tier := ScaleTierFromWeighted(8950, 100, yc100); tier != 2 {
 		t.Fatalf("89.50 must stay tier 2 below 90.00 threshold, got %d", tier)
 	}
-	rep100 := SolvePeriodScenarios(8000, 100, 3, cfg100, 2, 1.0)
+	rep100 := SolvePeriodScenarios(8000, 100, 3, yc100, 2, 1.0)
 	if !rep100.Reachable || len(rep100.Scenarios) == 0 {
 		t.Fatalf("expected reachable 100-point scenarios: %+v", rep100)
 	}
 
 	// 2. 4.0 GPA / ECTS letter scale
-	cfgGPA := DefaultSettings()
-	cfgGPA.ApplyGradingScale(ScaleGPA4)
+	ycGPA := DefaultYearConfig("2026/2027")
+	ycGPA.ApplyGradingScale(ScaleGPA4)
 	if v, ok := ParseGradeValue("A", ScaleGPA4); !ok || v != 4 {
 		t.Fatalf("expected A -> 4, got %d ok=%v", v, ok)
 	}
@@ -42,9 +42,9 @@ func TestGradingScalesExactMathAndFormatting(t *testing.T) {
 	if got := FormatGradeValue(3, ScaleGPA4); got != "B" {
 		t.Fatalf("expected 3 -> 'B', got %q", got)
 	}
-	dGPA := NewEmptyDiary("Alex", cfgGPA)
-	dGPA.AddGrade("CS", 4, 1.0, 2, "Project", now, false)
-	dGPA.AddGrade("CS", 3, 1.0, 2, "Quiz", now, false)
+	dGPA := NewEmptyDiary("Alex", DefaultSettings(now), ycGPA, now)
+	dGPA.AddGrade(GradeInput{Subject: "CS", Value: 4, Weight: 1.0, Period: 2, Comment: "Project", Date: now}, now)
+	dGPA.AddGrade(GradeInput{Subject: "CS", Value: 3, Weight: 1.0, Period: 2, Comment: "Quiz", Date: now}, now)
 	statsGPA := dGPA.SubjectStats(2, "", false, now)
 	if len(statsGPA) != 1 || statsGPA[0].PeriodGrade != 4 || statsGPA[0].Tier != 3 {
 		t.Fatalf("expected 3.50 GPA -> A (4, tier 3), got %+v", statsGPA)
@@ -52,31 +52,61 @@ func TestGradingScalesExactMathAndFormatting(t *testing.T) {
 
 	// 3. 10-point and 12-point scales
 	for _, sc := range []string{Scale10, Scale12} {
-		cfg := DefaultSettings()
-		cfg.ApplyGradingScale(sc)
-		spec := cfg.ScaleSpec()
-		if !cfg.ValidThresholds() {
+		yc := DefaultYearConfig("2026/2027")
+		yc.ApplyGradingScale(sc)
+		spec := yc.ScaleSpec()
+		if !yc.ValidThresholds() {
 			t.Fatalf("default thresholds invalid for scale %s", sc)
 		}
 		if _, ok := ParseGradeValue(fmt.Sprintf("%d", spec.Max+1), sc); ok {
 			t.Fatalf("expected out-of-range value to fail for scale %s", sc)
 		}
-		rep := SolvePeriodScenarios(spec.QuickMarks[1]*200, 200, 3, cfg, 5, 1.0)
+		rep := SolvePeriodScenarios(spec.QuickMarks[1]*200, 200, 3, yc, 5, 1.0)
 		if !rep.Reachable || len(rep.Scenarios) == 0 {
 			t.Fatalf("expected reachable scenarios for scale %s: %+v", sc, rep)
 		}
 	}
 }
 
+func TestNonDestructiveScaleAndPeriodSwitching(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	yc100 := DefaultYearConfig("2026/2027")
+	yc100.ApplyGradingScale(Scale100)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), yc100, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value: 92, Weight: 1, Period: 4, Date: now}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value: 85, Weight: 1, Period: 3, Date: now}, now)
+
+	// Accidentally switch to 5-point scale & 2 semesters and normalize -> original values must survive!
+	d.UpdateActiveYearConfig(func(yc *YearConfig) {
+		yc.ApplyGradingScale(Scale5)
+		yc.PeriodMode = PeriodModeSemesters
+	}, now)
+	d.Normalize(now)
+
+	if d.Grades[0].Value != 92 || d.Grades[0].Period != 4 || d.Grades[1].Value != 85 || d.Grades[1].Period != 3 {
+		t.Fatalf("Normalize destructively modified grade values/periods: %+v", d.Grades)
+	}
+
+	// Switching back restores exact 100-point stats.
+	d.UpdateActiveYearConfig(func(yc *YearConfig) {
+		yc.ApplyGradingScale(Scale100)
+		yc.PeriodMode = PeriodModeQuarters
+	}, now)
+	if avg := d.OverallAverage(0, false); avg != 88.5 {
+		t.Fatalf("expected restored 100-point average 88.5, got %.2f", avg)
+	}
+}
+
 func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
-	cfg := DefaultSettings()
+	now := time.Date(2026, 12, 21, 8, 0, 0, 0, time.Local)
+	cfg := DefaultSettings(now)
 	cfg.LessonDurationMin = 50
-	d := NewEmptyDiary("Alex", cfg)
+	d := NewEmptyDiary("Alex", cfg, DefaultYearConfig("2026/2027"), now)
 	// Monday (2026-12-21 is ISO week 52 -> Even).
-	d.AddLesson(0, "08:30", "Mathematics", "304", WeekAll)
-	d.AddLesson(0, "09:25", "Physics", "212", WeekEven)
-	d.AddLesson(0, "09:25", "CS", "401", WeekOdd)
-	d.AddLesson(0, "16:00", "Club", "105", WeekAll) // not in BellSchedule -> uses LessonDurationMin=50
+	d.AddLesson(LessonInput{Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304", WeekParity: WeekAll}, now)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212", WeekParity: WeekEven}, now)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "CS", Room: "401", WeekParity: WeekOdd}, now)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "16:00", Subject: "Club", Room: "105", WeekParity: WeekAll}, now)
 
 	if got := d.LessonEndTime("08:30"); got != "09:15" {
 		t.Fatalf("expected BellSchedule end time 09:15, got %q", got)
@@ -89,19 +119,15 @@ func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
 		return time.Date(2026, 12, 21, h, m, 0, 0, time.Local)
 	}
 
-	// 08:00 -> upcoming (30 min before 08:30)
 	if st := d.LiveLessonStatus(mon(8, 0)); st.State != LiveLessonUpcoming || st.MinutesLeft != 30 || st.NextLesson.Subject != "Mathematics" {
 		t.Fatalf("unexpected upcoming status: %+v", st)
 	}
-	// 08:50 -> in_class (25 min left, next is Physics on Even week)
 	if st := d.LiveLessonStatus(mon(8, 50)); st.State != LiveLessonInClass || st.CurrentLesson.Subject != "Mathematics" || st.MinutesLeft != 25 || st.NextLesson == nil || st.NextLesson.Subject != "Physics" {
 		t.Fatalf("unexpected in_class status: %+v", st)
 	}
-	// 09:18 -> break (7 min until Physics at 09:25)
 	if st := d.LiveLessonStatus(mon(9, 18)); st.State != LiveLessonBreak || st.MinutesLeft != 7 || st.NextLesson.Subject != "Physics" {
 		t.Fatalf("unexpected break status: %+v", st)
 	}
-	// Sunday -> none
 	sun := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
 	if st := d.LiveLessonStatus(sun); st.State != LiveLessonNone {
 		t.Fatalf("expected no live lesson on Sunday, got %+v", st)
@@ -110,17 +136,19 @@ func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
 
 func TestHomeworkSubtasksAndRecurrenceAtomicSpawn(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local) // Friday
-	d := NewEmptyDiary("Alex", DefaultSettings())
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
 
-	hwID := d.AddHomeworkWithRecurrence("Mathematics", "Practice sheet", "2026-12-18", true, RecurrenceWeekdays)
-	s1, ok1 := d.AddSubtask(hwID, "Part A")
-	_, ok2 := d.AddSubtask(hwID, "Part B")
+	hwID := d.AddHomework(HomeworkInput{
+		Subject: "Mathematics", Task: "Practice sheet", DueDate: "2026-12-18",
+		Priority: true, Recurrence: RecurrenceWeekdays,
+	}, now)
+	s1, ok1 := d.AddSubtask(hwID, "Part A", now)
+	_, ok2 := d.AddSubtask(hwID, "Part B", now)
 	if !ok1 || !ok2 {
 		t.Fatalf("failed to add subtasks")
 	}
-	d.ToggleSubtask(hwID, s1)
+	d.ToggleSubtask(hwID, s1, now)
 
-	// Subtask titles must be searchable via FilterHomeworks.
 	if res := d.FilterHomeworks("Part B", true); len(res) != 1 || res[0].ID != hwID {
 		t.Fatalf("expected subtask search match, got %+v", res)
 	}
@@ -131,9 +159,8 @@ func TestHomeworkSubtasksAndRecurrenceAtomicSpawn(t *testing.T) {
 		t.Fatalf("expected subtask progress 1/2, got %d/%d", done, total)
 	}
 
-	// Completing Friday weekdays-recurring HW must spawn Monday 2026-12-21 with reset subtasks.
 	hist := NewHistory(10)
-	hist.PushLabeled(d, "Complete recurring HW")
+	hist.PushLabeled(d, "Complete recurring HW", now)
 	ok, spawned, newID := d.ToggleHomeworkByID(hwID, now)
 	if !ok || !spawned || newID == 0 {
 		t.Fatalf("expected recurring HW completion to spawn next occurrence")
@@ -143,24 +170,25 @@ func TestHomeworkSubtasksAndRecurrenceAtomicSpawn(t *testing.T) {
 		t.Fatalf("unexpected spawned recurring HW: %+v", nextHW)
 	}
 
-	// Single Undo must revert both completion and spawned occurrence.
-	prev, okUndo := hist.Undo(d)
+	prev, okUndo := hist.Undo(d, now)
 	if !okUndo || len(prev.Homeworks) != 1 || prev.Homeworks[0].Done {
 		t.Fatalf("single Undo must revert recurring HW completion + spawn: %+v", prev.Homeworks)
 	}
 }
 
-func TestMultiYearIsolationAndPeriodModes(t *testing.T) {
+func TestMultiYearIsolationArchiveRenameAndPeriodModes(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	cfg := DefaultSettings()
-	cfg.PeriodMode = PeriodModeTrimesters
+	cfg := DefaultSettings(now)
 	cfg.ActiveYear = "2025/2026"
-	d := NewEmptyDiary("Alex", cfg)
+	ycOld := DefaultYearConfig("2025/2026")
+	ycOld.PeriodMode = PeriodModeTrimesters
+	d := NewEmptyDiary("Alex", cfg, ycOld, now)
 
-	d.AddGrade("Physics", 5, 1.0, 1, "T1", now.AddDate(-1, 0, 0), false)
-	d.AddGrade("Physics", 4, 1.0, 2, "T2", now.AddDate(-1, 0, 0), false)
-	d.AddRemark("Physics", 1, "Old remark", now.AddDate(-1, 0, 0))
-	d.AddAttendance("Physics", AttendAbsent, 2, 1, "Old absence", now.AddDate(-1, 0, 0))
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 5, Weight: 1.0, Period: 1, Comment: "T1", Date: now.AddDate(-1, 0, 0)}, now)
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 4, Weight: 1.0, Period: 2, Comment: "T2", Date: now.AddDate(-1, 0, 0)}, now)
+	d.AddRemark(RemarkInput{Subject: "Physics", Period: 1, Text: "Old remark", Date: now.AddDate(-1, 0, 0)}, now)
+	d.AddAttendance(AttendanceInput{Subject: "Physics", Kind: AttendAbsent, Lessons: 2, Period: 1, Reason: "Old absence", Date: now.AddDate(-1, 0, 0)}, now)
+	d.UpsertSubjectNote("Physics", "Old Teacher", "Old note", 5, now)
 	if _, ok := d.FreezePeriod(1, now); !ok {
 		t.Fatalf("FreezePeriod(1) failed for 2025/2026")
 	}
@@ -168,55 +196,72 @@ func TestMultiYearIsolationAndPeriodModes(t *testing.T) {
 		t.Fatalf("trimester mode must reject period 4")
 	}
 
-	// Switch to 2026/2027 -> old year records must be completely isolated.
-	d.SetActiveYear("2026/2027")
-	d.AddGrade("Physics", 3, 1.0, 1, "New T1", now, false)
+	// Switch to 2026/2027 with 10-point scale & 4 quarters.
+	d.SetActiveYear("2026/2027", now)
+	d.UpdateActiveYearConfig(func(yc *YearConfig) {
+		yc.ApplyGradingScale(Scale10)
+		yc.PeriodMode = PeriodModeQuarters
+	}, now)
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 9, Weight: 1.0, Period: 1, Comment: "New Q1", Date: now}, now)
+	d.AddHomework(HomeworkInput{Subject: "Physics", Task: "Current HW", DueDate: "2026-12-20"}, now)
+	d.UpsertSubjectNote("Physics", "New Teacher", "Current note", 9, now)
 
-	if got := d.OverallAverage(0, false); got != 3.0 {
-		t.Fatalf("expected isolated 2026/2027 avg 3.0, got %.2f", got)
+	if got := d.OverallAverage(0, false); got != 9.0 {
+		t.Fatalf("expected isolated 2026/2027 avg 9.0, got %.2f", got)
 	}
 	if d.RemarkCount(0) != 0 || d.UnexcusedAttendanceCount(0) != 0 || d.ActiveYearSnapshotsCount() != 0 {
 		t.Fatalf("2026/2027 should not see 2025/2026 remarks/attendance/snapshots")
 	}
 
 	rows := d.AnnualMatrix("", false)
-	if len(rows) != 1 || rows[0].PeriodCount != 3 || rows[0].Periods[0].Frozen {
-		t.Fatalf("expected 3-period unfrozen matrix for 2026/2027: %+v", rows)
+	if len(rows) != 1 || len(rows[0].Periods) != 4 || rows[0].Periods[0].Frozen {
+		t.Fatalf("expected 4-period unfrozen matrix for 2026/2027: %+v", rows)
 	}
 
-	// Switch back to 2025/2026 -> frozen T1 snapshot must still be intact.
-	d.SetActiveYear("2025/2026")
-	rowsOld := d.AnnualMatrix("", false)
-	if len(rowsOld) != 1 || !rowsOld[0].Periods[0].Frozen || rowsOld[0].Periods[0].PeriodGrade != 5 {
-		t.Fatalf("expected frozen T1 snapshot intact for 2025/2026: %+v", rowsOld)
+	// Switch back to archive year 2025/2026 -> scale/mode stay 5-point/trimesters,
+	// Dashboard marks IsArchiveYear and hides current HW, and RenameSubject must NOT alter current HW!
+	d.SetActiveYear("2025/2026", now)
+	if yc := d.ActiveYearConfig(); yc.GradingScale != Scale5 || yc.PeriodMode != PeriodModeTrimesters {
+		t.Fatalf("expected 2025/2026 to keep its own YearConfig, got %+v", yc)
+	}
+	dashArch := d.Dashboard(0, now, false)
+	if !dashArch.IsArchiveYear || dashArch.ActiveHW != 0 || len(dashArch.SmartQueue) != 0 {
+		t.Fatalf("archive year dashboard should hide current operational HW/SmartQueue: %+v", dashArch)
+	}
+	d.RenameSubject("Physics", "Old Physics", now)
+	if d.Homeworks[0].Subject != "Physics" {
+		t.Fatalf("renaming subject in archive year must not modify current year's homework")
+	}
+	if note, ok := d.GetSubjectNote("Old Physics"); !ok || note.Teacher != "Old Teacher" {
+		t.Fatalf("archive note should be renamed independently")
 	}
 
 	summaries := d.YearSummaries(false)
-	if len(summaries) != 2 {
-		t.Fatalf("expected 2 academic year summaries, got %+v", summaries)
+	if len(summaries) != 2 || summaries[0].GradingScale != Scale5 || summaries[1].GradingScale != Scale10 {
+		t.Fatalf("unexpected multi-year summaries: %+v", summaries)
 	}
 }
 
 func TestRemarksAttendanceIsolationAndNormalizeIDs(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	d := NewEmptyDiary("Alex", DefaultSettings())
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
 	d.Grades = []Grade{
 		{ID: 1, AcademicYear: d.ActiveYear(), Subject: "Physics", Value: 5, Weight: 1, Period: 2, Date: now},
 		{ID: 1, AcademicYear: d.ActiveYear(), Subject: "Physics", Value: 4, Weight: 1, Period: 2, Date: now},
 	}
-	d.Normalize()
+	d.Normalize(now)
 	if d.Grades[0].ID == d.Grades[1].ID {
 		t.Fatalf("Normalize must deduplicate colliding grade IDs")
 	}
 
 	avgBefore := d.OverallAverage(2, false)
-	remID := d.AddRemark("Physics", 2, "Forgot notebook", now)
-	d.AddAttendance("Physics", AttendAbsent, 3, 2, "Skipped", now)
+	remID := d.AddRemark(RemarkInput{Subject: "Physics", Period: 2, Text: "Forgot notebook", Date: now}, now)
+	d.AddAttendance(AttendanceInput{Subject: "Physics", Kind: AttendAbsent, Lessons: 3, Period: 2, Reason: "Skipped", Date: now}, now)
 
 	if got := d.OverallAverage(2, false); got != avgBefore {
 		t.Fatalf("remarks and attendance must never affect OverallAverage")
 	}
-	d.ToggleRemarkResolvedByID(remID)
+	d.ToggleRemarkResolvedByID(remID, now)
 	if d.ActiveRemarkCount(2) != 0 || d.RemarkCount(2) != 1 {
 		t.Fatalf("expected 0 active / 1 total remarks after resolve")
 	}
@@ -229,34 +274,34 @@ func TestRemarksAttendanceIsolationAndNormalizeIDs(t *testing.T) {
 
 func TestScheduleConflictsOverloadsAndHistoryBellsDiff(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	d := NewEmptyDiary("Alex", DefaultSettings())
-	d.AddLesson(0, "08:30", "CS", "401", WeekOdd)
-	d.AddLesson(0, "08:30", "Physics Lab", "214", WeekEven)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "08:30", Subject: "CS", Room: "401", WeekParity: WeekOdd}, now)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "08:30", Subject: "Physics Lab", Room: "214", WeekParity: WeekEven}, now)
 	if len(d.ScheduleConflicts()) != 0 {
 		t.Fatalf("odd/even bi-weekly lessons should not conflict")
 	}
-	d.AddLesson(0, "08:30", "Mathematics", "304", WeekAll)
+	d.AddLesson(LessonInput{Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304", WeekParity: WeekAll}, now)
 	if len(d.ScheduleConflicts()) != 2 {
 		t.Fatalf("expected 2 schedule conflicts")
 	}
 
 	h := NewHistory(10)
-	h.PushLabeled(d, "Added bell slot")
-	d.UpsertBellSlot(8, "15:10", "15:55")
+	h.PushLabeled(d, "Added bell slot", now)
+	d.UpsertBellSlot(8, "15:10", "15:55", now)
 	entries := h.UndoEntries(d, 5)
 	if len(entries) != 1 || entries[0].Diff.BellsDelta != -1 {
 		t.Fatalf("expected BellsDelta=-1 in undo diff, got %+v", entries[0].Diff)
 	}
 
-	d.AddExam("Mathematics", "T1", "Test", "2026-12-21", "304", "")
-	d.AddExam("Physics", "T2", "Quiz", "2026-12-21", "212", "")
+	d.AddExam(ExamInput{Subject: "Mathematics", Title: "T1", Kind: "Test", Date: "2026-12-21", Room: "304"}, now)
+	d.AddExam(ExamInput{Subject: "Physics", Title: "T2", Kind: "Quiz", Date: "2026-12-21", Room: "212"}, now)
 	if ov := d.OverloadedDays(now); len(ov) != 1 || ov[0].Exams != 2 {
 		t.Fatalf("expected 1 overloaded day on 2026-12-21, got %+v", ov)
 	}
 
-	d.AddGrade("Physics", 5, 1, 2, "Old", now.AddDate(0, 0, -40), false)
-	d.AddGrade("Physics", 2, 2, 2, "Drop", now.AddDate(0, 0, -2), false)
-	d.AddHomework("Physics", "Review", now.AddDate(0, 0, 1).Format("2006-01-02"), true)
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 5, Weight: 1, Period: 2, Comment: "Old", Date: now.AddDate(0, 0, -40)}, now)
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 2, Weight: 2, Period: 2, Comment: "Drop", Date: now.AddDate(0, 0, -2)}, now)
+	d.AddHomework(HomeworkInput{Subject: "Physics", Task: "Review", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: true}, now)
 	queue := d.SmartQueue(2, false, now)
 	if len(queue) == 0 || !slices.Contains(queue[0].Reasons, "risk") {
 		t.Fatalf("expected risk reason in SmartQueue: %+v", queue)
@@ -267,7 +312,7 @@ func TestScheduleConflictsOverloadsAndHistoryBellsDiff(t *testing.T) {
 
 func newLargeBenchmarkDiary(gradeCount, sessionCount int) (*Diary, time.Time) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local)
-	d := NewEmptyDiary("Bench", DefaultSettings())
+	d := NewEmptyDiary("Bench", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
 	subjects := []string{"Mathematics", "Physics", "Computer Science", "Literature", "History", "Chemistry", "Biology", "English"}
 	cats := []string{GradeCatHW, GradeCatClasswork, GradeCatQuiz, GradeCatTest}
 
@@ -276,15 +321,25 @@ func newLargeBenchmarkDiary(gradeCount, sessionCount int) (*Diary, time.Time) {
 		val := 2 + (i % 4)
 		weight := []float64{0.5, 1.0, 1.5, 2.0}[i%4]
 		period := 1 + (i % 4)
-		d.AddGradeWithCategory(subj, val, weight, period, cats[i%len(cats)], "Benchmark grade", now.AddDate(0, 0, -(i%120)), i%17 == 0)
+		d.AddGrade(GradeInput{
+			Subject: subj, Value: val, Weight: weight, Period: period,
+			Category: cats[i%len(cats)], Comment: "Benchmark grade",
+			Date: now.AddDate(0, 0, -(i % 120)), Draft: i%17 == 0,
+		}, now)
 	}
 	for i := range 40 {
 		subj := subjects[i%len(subjects)]
-		d.AddHomework(subj, fmt.Sprintf("Task #%d", i), now.AddDate(0, 0, (i%10)-3).Format("2006-01-02"), i%3 == 0)
+		d.AddHomework(HomeworkInput{
+			Subject: subj, Task: fmt.Sprintf("Task #%d", i),
+			DueDate: now.AddDate(0, 0, (i%10)-3).Format("2006-01-02"), Priority: i%3 == 0,
+		}, now)
 	}
 	for i := range sessionCount {
 		subj := subjects[i%len(subjects)]
-		d.AddStudySession(subj, 25+(i%3)*25, "Pomodoro", now.AddDate(0, 0, -(i%90)))
+		d.AddStudySession(StudySessionInput{
+			Subject: subj, Minutes: 25 + (i%3)*25, Notes: "Pomodoro",
+			CompletedAt: now.AddDate(0, 0, -(i % 90)),
+		}, now)
 	}
 	return d, now
 }
@@ -302,6 +357,14 @@ func BenchmarkAnnualMatrix2000Grades(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		_ = d.AnnualMatrix("", false)
+	}
+}
+
+func BenchmarkDashboard2000Grades(b *testing.B) {
+	d, now := newLargeBenchmarkDiary(2000, 500)
+	b.ResetTimer()
+	for range b.N {
+		_ = d.Dashboard(0, now, false)
 	}
 }
 

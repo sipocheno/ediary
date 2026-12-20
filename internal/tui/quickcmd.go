@@ -38,39 +38,6 @@ type parsedQuickCmd struct {
 	preview    string
 }
 
-// formatScaleRange returns a concise human-readable range hint for the active grading scale.
-func formatScaleRange(scale string) string {
-	switch domain.NormalizeGradingScale(scale) {
-	case domain.Scale10:
-		return "1–10"
-	case domain.Scale12:
-		return "1–12"
-	case domain.Scale100:
-		return "0–100%"
-	case domain.ScaleGPA4:
-		return "F–A / 0–4"
-	default:
-		return "1–5"
-	}
-}
-
-// formatGoalRange returns a concise personal-goal range hint for the active grading scale.
-func formatGoalRange(scale string) string {
-	switch domain.NormalizeGradingScale(scale) {
-	case domain.Scale10:
-		return "5–10"
-	case domain.Scale12:
-		return "5–12"
-	case domain.Scale100:
-		return "60–100%"
-	case domain.ScaleGPA4:
-		return "C–A / 2–4"
-	default:
-		return "3–5"
-	}
-}
-
-// splitQuickArgs splits a command line into tokens while respecting double and single quotes.
 func splitQuickArgs(input string) []string {
 	var args []string
 	var cur strings.Builder
@@ -135,7 +102,6 @@ func parseRelativeDueToken(tok string, now time.Time) (string, bool) {
 	return "", false
 }
 
-// parseQuickCommandDetailed parses a quick-add command and returns a syntax hint when incomplete/invalid.
 func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuickCmd, string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -148,7 +114,7 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 
 	verb := strings.ToLower(strings.TrimPrefix(tokens[0], ":"))
 	hasSpace := strings.ContainsAny(trimmed, " \t")
-	scale := m.diary.Settings.GradingScale
+	scale := m.diary.ActiveYearConfig().GradingScale
 
 	switch verb {
 	case "add", "grade", "оценка":
@@ -156,19 +122,19 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			return parsedQuickCmd{}, "", false
 		}
 		if len(tokens) < 3 {
-			return parsedQuickCmd{}, m.tr.QuickHintGrade, false
+			return parsedQuickCmd{}, m.tr.Palette.HintGrade, false
 		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, m.tr.QuickHintGrade, false
+			return parsedQuickCmd{}, m.tr.Palette.HintGrade, false
 		}
 		if tokens[2] == "!" {
 			if len(tokens) < 4 {
-				return parsedQuickCmd{}, m.tr.QuickHintRem, false
+				return parsedQuickCmd{}, m.tr.Palette.HintRem, false
 			}
 			text := strings.TrimSpace(strings.Join(tokens[3:], " "))
 			if text == "" {
-				return parsedQuickCmd{}, m.tr.QuickHintRem, false
+				return parsedQuickCmd{}, m.tr.Palette.HintRem, false
 			}
 			return parsedQuickCmd{
 				kind:    quickCmdRemark,
@@ -180,8 +146,8 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 
 		val, okVal := domain.ParseGradeValue(tokens[2], scale)
 		if !okVal {
-			errMsg := fmt.Sprintf(m.tr.ErrGradeRangeFmt, formatScaleRange(scale))
-			return parsedQuickCmd{}, errMsg + " • " + m.tr.QuickHintGrade, false
+			errMsg := fmt.Sprintf(m.tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale))
+			return parsedQuickCmd{}, errMsg + " • " + m.tr.Palette.HintGrade, false
 		}
 
 		weight := 1.0
@@ -247,11 +213,11 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			return parsedQuickCmd{}, "", false
 		}
 		if len(tokens) < 3 {
-			return parsedQuickCmd{}, m.tr.QuickHintHW, false
+			return parsedQuickCmd{}, m.tr.Palette.HintHW, false
 		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, m.tr.QuickHintHW, false
+			return parsedQuickCmd{}, m.tr.Palette.HintHW, false
 		}
 		dueDate := now.AddDate(0, 0, 1).Format("2006-01-02")
 		priority := false
@@ -279,7 +245,7 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 		}
 		task := strings.TrimSpace(strings.Join(taskParts, " "))
 		if task == "" {
-			return parsedQuickCmd{}, m.tr.QuickHintHW, false
+			return parsedQuickCmd{}, m.tr.Palette.HintHW, false
 		}
 
 		var badges strings.Builder
@@ -296,7 +262,7 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			priority:   priority,
 			recurrence: recurrence,
 			text:       task,
-			preview:    fmt.Sprintf("+ %s %s%s (%s): %s", m.tr.QueueTagHW, subj, badges.String(), dueDate, task),
+			preview:    fmt.Sprintf("+ %s %s%s (%s): %s", m.tr.Dash.QueueTagHW, subj, badges.String(), dueDate, task),
 		}, "", true
 
 	case "rem", "remark", "замечание", "!":
@@ -304,12 +270,12 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			return parsedQuickCmd{}, "", false
 		}
 		if len(tokens) < 3 {
-			return parsedQuickCmd{}, m.tr.QuickHintRem, false
+			return parsedQuickCmd{}, m.tr.Palette.HintRem, false
 		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		text := strings.TrimSpace(strings.Join(tokens[2:], " "))
 		if subj == "" || text == "" {
-			return parsedQuickCmd{}, m.tr.QuickHintRem, false
+			return parsedQuickCmd{}, m.tr.Palette.HintRem, false
 		}
 		return parsedQuickCmd{
 			kind:    quickCmdRemark,
@@ -323,22 +289,22 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			return parsedQuickCmd{}, "", false
 		}
 		if len(tokens) < 3 {
-			return parsedQuickCmd{}, m.tr.QuickHintAtt, false
+			return parsedQuickCmd{}, m.tr.Palette.HintAtt, false
 		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		if subj == "" {
-			return parsedQuickCmd{}, m.tr.QuickHintAtt, false
+			return parsedQuickCmd{}, m.tr.Palette.HintAtt, false
 		}
 		attKind, ok := domain.ParseAttendanceKind(tokens[2])
 		if !ok {
-			return parsedQuickCmd{}, m.tr.ErrAttKind + " • " + m.tr.QuickHintAtt, false
+			return parsedQuickCmd{}, m.tr.Attendance.ErrKind + " • " + m.tr.Palette.HintAtt, false
 		}
 		lessons := 1
 		reasonIdx := 3
 		if len(tokens) >= 4 {
 			if n, err := strconv.Atoi(tokens[3]); err == nil {
 				if n < 1 || n > 10 {
-					return parsedQuickCmd{}, m.tr.ErrAttLessons, false
+					return parsedQuickCmd{}, m.tr.Attendance.ErrLessons, false
 				}
 				lessons = n
 				reasonIdx = 4
@@ -366,12 +332,12 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 			return parsedQuickCmd{}, "", false
 		}
 		if len(tokens) < 3 {
-			return parsedQuickCmd{}, m.tr.QuickHintStudy, false
+			return parsedQuickCmd{}, m.tr.Palette.HintStudy, false
 		}
 		subj := m.resolveSubjectCasing(tokens[1])
 		mins, err := strconv.Atoi(tokens[2])
 		if subj == "" || err != nil || mins < 1 || mins > 600 {
-			return parsedQuickCmd{}, m.tr.ErrMinutesRange + " • " + m.tr.QuickHintStudy, false
+			return parsedQuickCmd{}, m.tr.Errors.MinutesRange + " • " + m.tr.Palette.HintStudy, false
 		}
 		notes := ""
 		if len(tokens) >= 4 {
@@ -394,49 +360,61 @@ func (m Model) parseQuickCommandDetailed(raw string, now time.Time) (parsedQuick
 }
 
 func (m *Model) executeQuickCommand(cmd parsedQuickCmd, now time.Time) {
+	yc := m.diary.ActiveYearConfig()
 	p := m.periodFilter
-	maxP := m.diary.Settings.PeriodCount()
-	if p < 1 || p > maxP {
-		p = domain.DefaultPeriod(now, m.diary.Settings.PeriodMode)
+	if p < 1 || p > yc.PeriodCount() {
+		p = domain.DefaultPeriod(now, yc.PeriodMode)
 	}
-	scale := m.diary.Settings.GradingScale
+	scale := yc.GradingScale
 
 	switch cmd.kind {
 	case quickCmdGrade:
 		var id int
 		m.commitMutation(func() {
-			id = m.diary.AddGradeWithCategory(cmd.subject, cmd.value, cmd.weight, p, cmd.category, cmd.text, now, cmd.draft)
-		}, fmt.Sprintf(m.tr.StatusGradeAdded, domain.FormatGradeValue(cmd.value, scale), domain.FormatWeight(cmd.weight), cmd.subject))
+			id = m.diary.AddGrade(domain.GradeInput{
+				Subject: cmd.subject, Value: cmd.value, Weight: cmd.weight,
+				Period: p, Category: cmd.category, Comment: cmd.text,
+				Date: now, Draft: cmd.draft,
+			}, now)
+		}, fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(cmd.value, scale), domain.FormatWeight(cmd.weight), cmd.subject))
 		m.tab = tabGrades
 		m.selectEntryByID(false, id)
 
 	case quickCmdHW:
 		var id int
 		m.commitMutation(func() {
-			id = m.diary.AddHomeworkWithRecurrence(cmd.subject, cmd.text, cmd.dueDate, cmd.priority, cmd.recurrence)
-		}, fmt.Sprintf(m.tr.StatusHWAdded, cmd.subject))
+			id = m.diary.AddHomework(domain.HomeworkInput{
+				Subject: cmd.subject, Task: cmd.text, DueDate: cmd.dueDate,
+				Priority: cmd.priority, Recurrence: cmd.recurrence,
+			}, now)
+		}, fmt.Sprintf(m.tr.Homework.StatusAdded, cmd.subject))
 		m.tab = tabHomework
 		m.selectHWByID(id)
 
 	case quickCmdRemark:
 		var id int
 		m.commitMutation(func() {
-			id = m.diary.AddRemark(cmd.subject, p, cmd.text, now)
-		}, fmt.Sprintf(m.tr.StatusRemarkAdded, cmd.subject))
+			id = m.diary.AddRemark(domain.RemarkInput{
+				Subject: cmd.subject, Period: p, Text: cmd.text, Date: now,
+			}, now)
+		}, fmt.Sprintf(m.tr.Grades.StatusRemarkAdded, cmd.subject))
 		m.tab = tabGrades
 		m.selectEntryByID(true, id)
 
 	case quickCmdAttendance:
-		var id int
 		m.commitMutation(func() {
-			id = m.diary.AddAttendance(cmd.subject, cmd.attKind, cmd.lessons, p, cmd.text, now)
-		}, fmt.Sprintf(m.tr.StatusAttAdded, m.tr.FormatAttendanceKind(cmd.attKind), cmd.lessons, cmd.subject))
-		m.selectAttendanceByID(id)
+			m.diary.AddAttendance(domain.AttendanceInput{
+				Subject: cmd.subject, Kind: cmd.attKind, Lessons: cmd.lessons,
+				Period: p, Reason: cmd.text, Date: now,
+			}, now)
+		}, fmt.Sprintf(m.tr.Attendance.StatusAdded, m.tr.FormatAttendanceKind(cmd.attKind), cmd.lessons, cmd.subject))
 
 	case quickCmdStudy:
 		m.commitMutation(func() {
-			m.diary.AddStudySession(cmd.subject, cmd.minutes, cmd.text, now)
-		}, fmt.Sprintf(m.tr.StatusFocusLogged, cmd.minutes, cmd.subject))
+			m.diary.AddStudySession(domain.StudySessionInput{
+				Subject: cmd.subject, Minutes: cmd.minutes, Notes: cmd.text, CompletedAt: now,
+			}, now)
+		}, fmt.Sprintf(m.tr.Focus.StatusLogged, cmd.minutes, cmd.subject))
 		m.tab = tabFocus
 		m.focus.sessionCursor = 0
 	}

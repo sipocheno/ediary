@@ -29,14 +29,12 @@ type DiaryDiff struct {
 	ContentEdited   bool
 }
 
-// HasCountDeltas reports whether any collection size differs between snapshots.
 func (d DiaryDiff) HasCountDeltas() bool {
 	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
 		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.BellsDelta != 0 ||
 		d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0 || d.YearsDelta != 0
 }
 
-// IsEmpty reports whether no differences were detected between the two snapshots.
 func (d DiaryDiff) IsEmpty() bool {
 	return !d.HasCountDeltas() && !d.SettingsChanged && !d.ContentEdited
 }
@@ -120,8 +118,9 @@ func notesEqual(a, b []SubjectNote) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Subject != b[i].Subject || a[i].Teacher != b[i].Teacher ||
-			a[i].Notes != b[i].Notes || a[i].TargetGrade != b[i].TargetGrade {
+		if a[i].AcademicYear != b[i].AcademicYear || a[i].Subject != b[i].Subject ||
+			a[i].Teacher != b[i].Teacher || a[i].Notes != b[i].Notes ||
+			a[i].TargetGrade != b[i].TargetGrade {
 			return false
 		}
 	}
@@ -177,7 +176,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		SessionsDelta:   len(target.StudySessions) - len(base.StudySessions),
 		SnapshotsDelta:  len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
 		YearsDelta:      len(target.Years) - len(base.Years),
-		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings,
+		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings || !slices.Equal(base.Years, target.Years),
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
@@ -190,18 +189,17 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 			!slices.Equal(base.BellSchedule, target.BellSchedule) ||
 			!notesEqual(base.Notes, target.Notes) ||
 			!sessionsEqual(base.StudySessions, target.StudySessions) ||
-			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots) ||
-			!slices.Equal(base.Years, target.Years)
+			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots)
 	}
 	return diff
 }
 
 // HistoryEntryInfo describes one undoable mutation entry for the Undo History Log view.
 type HistoryEntryInfo struct {
-	StepsBack int // 1 = top of undo stack, 2 = two steps back, etc.
+	StepsBack int
 	Label     string
 	Timestamp time.Time
-	Diff      DiaryDiff // delta if reverting from current diary back to this snapshot
+	Diff      DiaryDiff
 }
 
 // History maintains a bounded stack of labeled diary snapshots for Undo/Redo and diff inspection.
@@ -218,20 +216,15 @@ func NewHistory(maxSize int) *History {
 	return &History{maxSize: maxSize}
 }
 
-// Push records an unlabeled snapshot before a mutation.
-func (h *History) Push(snapshot *Diary) {
-	h.PushLabeled(snapshot, "")
-}
-
 // PushLabeled records a timestamped, human-labeled snapshot before a mutation and clears redo history.
-func (h *History) PushLabeled(snapshot *Diary, label string) {
+func (h *History) PushLabeled(snapshot *Diary, label string, now time.Time) {
 	if snapshot == nil {
 		return
 	}
 	h.undoStack = append(h.undoStack, historyEntry{
 		snapshot:  snapshot.Clone(),
 		label:     strings.TrimSpace(label),
-		timestamp: time.Now(),
+		timestamp: resolveNow(now),
 	})
 	if len(h.undoStack) > h.maxSize {
 		h.undoStack = h.undoStack[1:]
@@ -240,7 +233,7 @@ func (h *History) PushLabeled(snapshot *Diary, label string) {
 }
 
 // Undo pops the previous snapshot and pushes current onto the redo stack.
-func (h *History) Undo(current *Diary) (*Diary, bool) {
+func (h *History) Undo(current *Diary, now time.Time) (*Diary, bool) {
 	if len(h.undoStack) == 0 {
 		return nil, false
 	}
@@ -250,14 +243,14 @@ func (h *History) Undo(current *Diary) (*Diary, bool) {
 		h.redoStack = append(h.redoStack, historyEntry{
 			snapshot:  current.Clone(),
 			label:     prev.label,
-			timestamp: time.Now(),
+			timestamp: resolveNow(now),
 		})
 	}
 	return prev.snapshot, true
 }
 
 // Redo re-applies the most recently undone snapshot.
-func (h *History) Redo(current *Diary) (*Diary, bool) {
+func (h *History) Redo(current *Diary, now time.Time) (*Diary, bool) {
 	if len(h.redoStack) == 0 {
 		return nil, false
 	}
@@ -267,7 +260,7 @@ func (h *History) Redo(current *Diary) (*Diary, bool) {
 		h.undoStack = append(h.undoStack, historyEntry{
 			snapshot:  current.Clone(),
 			label:     next.label,
-			timestamp: time.Now(),
+			timestamp: resolveNow(now),
 		})
 	}
 	return next.snapshot, true
@@ -295,16 +288,15 @@ func (h *History) UndoEntries(current *Diary, limit int) []HistoryEntryInfo {
 	return out
 }
 
-// RestoreUndoAt reverts stepsBack mutations (1 = top of undo stack), preserving every
-// intermediate state on the redo stack so Ctrl+R can step forward cleanly.
-func (h *History) RestoreUndoAt(stepsBack int, current *Diary) (*Diary, int, bool) {
+// RestoreUndoAt reverts stepsBack mutations, preserving intermediate states on the redo stack.
+func (h *History) RestoreUndoAt(stepsBack int, current *Diary, now time.Time) (*Diary, int, bool) {
 	if stepsBack <= 0 || stepsBack > len(h.undoStack) {
 		return nil, 0, false
 	}
 	cur := current
 	applied := 0
 	for range stepsBack {
-		prev, ok := h.Undo(cur)
+		prev, ok := h.Undo(cur, now)
 		if !ok {
 			break
 		}

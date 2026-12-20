@@ -1,0 +1,1077 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+
+	"ediary/internal/domain"
+	"ediary/internal/storage"
+)
+
+type formField struct {
+	id        string
+	label     string
+	input     textinput.Model
+	isSubject bool
+}
+
+// formOverlay is a generic declarative multi-field modal form implementing overlay.
+// Fields are addressed by semantic ID rather than positional array indices.
+type formOverlay struct {
+	title    string
+	fields   []formField
+	focusIdx int
+	onCancel func(m *Model)
+	onStep   func(f *formOverlay, prevID, nextID string)
+	onSubmit func(m *Model, f *formOverlay) tea.Cmd
+}
+
+func (m Model) inputWidth() int {
+	return max(24, m.boxWidth(74)-10)
+}
+
+func newTextInput(placeholder string, charLimit, width int, isDark bool) textinput.Model {
+	ti := textinput.New()
+	ti.Placeholder = placeholder
+	ti.CharLimit = charLimit
+	ti.SetWidth(width)
+	ti.SetStyles(textinput.DefaultStyles(isDark))
+	return ti
+}
+
+func (f *formOverlay) indexOf(id string) int {
+	for i := range f.fields {
+		if f.fields[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *formOverlay) value(id string) string {
+	if idx := f.indexOf(id); idx >= 0 {
+		return f.fields[idx].input.Value()
+	}
+	return ""
+}
+
+func (f *formOverlay) setValue(id, val string) {
+	if idx := f.indexOf(id); idx >= 0 {
+		f.fields[idx].input.SetValue(val)
+	}
+}
+
+func (f *formOverlay) focusIndex(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(f.fields) {
+		return nil
+	}
+	prevID := ""
+	if f.focusIdx >= 0 && f.focusIdx < len(f.fields) {
+		prevID = f.fields[f.focusIdx].id
+		f.fields[f.focusIdx].input.Blur()
+	}
+	f.focusIdx = idx
+	if f.onStep != nil {
+		f.onStep(f, prevID, f.fields[idx].id)
+	}
+	return f.fields[idx].input.Focus()
+}
+
+func (f *formOverlay) focusByID(id string) tea.Cmd {
+	if idx := f.indexOf(id); idx >= 0 {
+		return f.focusIndex(idx)
+	}
+	return nil
+}
+
+func (f *formOverlay) subjectSuggestion(m Model) string {
+	if f.focusIdx < 0 || f.focusIdx >= len(f.fields) || !f.fields[f.focusIdx].isSubject {
+		return ""
+	}
+	cur := strings.TrimSpace(f.fields[f.focusIdx].input.Value())
+	if cur == "" {
+		return ""
+	}
+	low := strings.ToLower(cur)
+	for _, subj := range m.diary.UniqueSubjects() {
+		sLow := strings.ToLower(subj)
+		if strings.HasPrefix(sLow, low) && sLow != low {
+			return subj
+		}
+	}
+	return ""
+}
+
+func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		if f.onCancel != nil {
+			f.onCancel(m)
+		} else {
+			m.closeOverlay()
+		}
+		m.setStatus(m.tr.Status.Canceled, false)
+		return nil
+
+	case "ctrl+e":
+		if sugg := f.subjectSuggestion(*m); sugg != "" {
+			f.fields[f.focusIdx].input.SetValue(sugg)
+			f.fields[f.focusIdx].input.CursorEnd()
+			return nil
+		}
+
+	case "right":
+		if sugg := f.subjectSuggestion(*m); sugg != "" {
+			curRunes := len([]rune(f.fields[f.focusIdx].input.Value()))
+			if f.fields[f.focusIdx].input.Position() >= curRunes {
+				f.fields[f.focusIdx].input.SetValue(sugg)
+				f.fields[f.focusIdx].input.CursorEnd()
+				return nil
+			}
+		}
+
+	case "tab", "down":
+		if len(f.fields) > 1 {
+			return f.focusIndex((f.focusIdx + 1) % len(f.fields))
+		}
+		return nil
+
+	case "shift+tab", "up":
+		if len(f.fields) > 1 {
+			return f.focusIndex((f.focusIdx + len(f.fields) - 1) % len(f.fields))
+		}
+		return nil
+
+	case "enter":
+		if f.focusIdx+1 < len(f.fields) {
+			return f.focusIndex(f.focusIdx + 1)
+		}
+		if f.onSubmit != nil {
+			return f.onSubmit(m, f)
+		}
+		return nil
+
+	case "ctrl+s":
+		if f.onSubmit != nil {
+			return f.onSubmit(m, f)
+		}
+		return nil
+	}
+
+	if f.focusIdx >= 0 && f.focusIdx < len(f.fields) {
+		var cmd tea.Cmd
+		f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
+		return cmd
+	}
+	return nil
+}
+
+func (f *formOverlay) UpdateMsg(_ *Model, msg tea.Msg) tea.Cmd {
+	if f.focusIdx >= 0 && f.focusIdx < len(f.fields) {
+		var cmd tea.Cmd
+		f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
+		return cmd
+	}
+	return nil
+}
+
+func (f *formOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
+func (f *formOverlay) HandleWheel(*Model, tea.MouseWheelMsg) tea.Cmd { return nil }
+func (f *formOverlay) Footer(m Model) string                         { return m.tr.Footers.Modal }
+
+func (f *formOverlay) SyncTheme(m *Model) {
+	for i := range f.fields {
+		f.fields[i].input.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
+	}
+}
+
+func (f *formOverlay) View(m Model) string {
+	header := m.theme.SectionTitle.Render(f.title)
+	sugg := f.subjectSuggestion(m)
+
+	var body strings.Builder
+	for i, fld := range f.fields {
+		body.WriteString(m.theme.Muted.Render(fld.label))
+		body.WriteByte('\n')
+		body.WriteString(fld.input.View())
+		if i == f.focusIdx && fld.isSubject && sugg != "" {
+			body.WriteByte('\n')
+			body.WriteString(m.theme.FilterBadge.Render(fmt.Sprintf("→ %s", sugg)))
+		}
+		body.WriteString("\n\n")
+	}
+	return m.renderOverlayFrame(m.boxWidth(74), header, body.String())
+}
+
+func parseYesNo(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s == "yes" || s == "y" || s == "да" || s == "д" || s == "1" || s == "!" || s == "+" || s == "~" || s == "true"
+}
+
+func parseDecimal(s string) (float64, error) {
+	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
+	return strconv.ParseFloat(s, 64)
+}
+
+func parseWeekParityInput(s string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "0", "all", "every", "все", "обе":
+		return domain.WeekAll, true
+	case "1", "odd", "num", "numerator", "числ", "числитель", "неч", "нечетная":
+		return domain.WeekOdd, true
+	case "2", "even", "den", "denominator", "знам", "знаменатель", "чет", "четная":
+		return domain.WeekEven, true
+	default:
+		return domain.WeekAll, false
+	}
+}
+
+// ── 1. Grade Form (dedicated numeric grade form) ─────────────────────────────
+
+func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
+	now := m.now()
+	w, dark := m.inputWidth(), m.theme.IsDark
+	yc := m.diary.ActiveYearConfig()
+	scale := yc.GradingScale
+	maxP := yc.PeriodCount()
+
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	val := newTextInput(fmt.Sprintf(m.tr.Forms.PhGradeFmt, domain.FormatScaleRange(scale)), 12, w, dark)
+	cat := newTextInput(m.tr.Grades.PhCategory, 20, w, dark)
+	weight := newTextInput(m.tr.Forms.PhWeight, 5, w, dark)
+	period := newTextInput(fmt.Sprintf(m.tr.Forms.PhPeriodFmt, maxP), 1, w, dark)
+	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	comm := newTextInput(m.tr.Forms.PhComment, 140, w, dark)
+	draft := newTextInput(m.tr.Forms.PhDraft, 5, w, dark)
+
+	title := m.tr.Forms.ModalAddGrade
+	editID := 0
+	if existing != nil {
+		title = m.tr.Forms.ModalEditGrade
+		editID = existing.ID
+		subj.SetValue(existing.Subject)
+		val.SetValue(domain.FormatGradeValue(existing.Value, scale))
+		cat.SetValue(existing.Category)
+		weight.SetValue(domain.FormatWeight(existing.Weight))
+		period.SetValue(strconv.Itoa(existing.Period))
+		dateIn.SetValue(existing.Date.Format("2006-01-02"))
+		comm.SetValue(existing.Comment)
+		if existing.Draft {
+			draft.SetValue(m.tr.Nav.YesWord)
+		} else {
+			draft.SetValue(m.tr.Nav.NoWord)
+		}
+	} else {
+		defaultP := m.periodFilter
+		if defaultP < 1 || defaultP > maxP {
+			defaultP = domain.DefaultPeriod(now, yc.PeriodMode)
+		}
+		period.SetValue(strconv.Itoa(defaultP))
+		dateIn.SetValue(now.Format("2006-01-02"))
+		draft.SetValue(m.tr.Nav.NoWord)
+	}
+
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "value", label: fmt.Sprintf(m.tr.Forms.LblGradeValFmt, domain.FormatScaleRange(scale)), input: val},
+			{id: "category", label: m.tr.Grades.LblCategory, input: cat},
+			{id: "weight", label: m.tr.Forms.LblWeight, input: weight},
+			{id: "period", label: fmt.Sprintf(m.tr.Forms.LblPeriodFmt, maxP), input: period},
+			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
+			{id: "comment", label: m.tr.Forms.LblComment, input: comm},
+			{id: "draft", label: m.tr.Forms.LblDraft, input: draft},
+		},
+		onStep: func(f *formOverlay, prevID, nextID string) {
+			if prevID == "category" && nextID == "weight" && strings.TrimSpace(f.value("weight")) == "" {
+				if defW := domain.DefaultWeightForCategory(f.value("category")); defW > 0 {
+					f.setValue("weight", domain.FormatWeight(defW))
+				}
+			}
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			yc := m.diary.ActiveYearConfig()
+			scale := yc.GradingScale
+			maxP := yc.PeriodCount()
+
+			subject := strings.TrimSpace(f.value("subject"))
+			if subject == "" {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			parsedVal, okVal := domain.ParseGradeValue(f.value("value"), scale)
+			if !okVal {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale)), true)
+				return f.focusByID("value")
+			}
+			category := domain.NormalizeGradeCategory(f.value("category"))
+			wVal := 1.0
+			if rawW := strings.TrimSpace(f.value("weight")); rawW == "" {
+				if defW := domain.DefaultWeightForCategory(category); defW > 0 {
+					wVal = defW
+				}
+			} else {
+				var errW error
+				wVal, errW = parseDecimal(rawW)
+				if errW != nil || wVal < domain.MinWeight || wVal > domain.MaxWeight {
+					m.setStatus(m.tr.Errors.WeightRange, true)
+					return f.focusByID("weight")
+				}
+			}
+			pVal, errP := strconv.Atoi(strings.TrimSpace(f.value("period")))
+			if errP != nil || pVal < 1 || pVal > maxP {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, maxP), true)
+				return f.focusByID("period")
+			}
+			gradeDate := now
+			if ds := strings.TrimSpace(f.value("date")); ds != "" {
+				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				if err != nil {
+					m.setStatus(m.tr.Errors.DateFormat, true)
+					return f.focusByID("date")
+				}
+				gradeDate = parsed
+			}
+
+			in := domain.GradeInput{
+				Subject:  subject,
+				Value:    parsedVal,
+				Weight:   wVal,
+				Period:   pVal,
+				Category: category,
+				Comment:  strings.TrimSpace(f.value("comment")),
+				Draft:    parseYesNo(f.value("draft")),
+				Date:     gradeDate,
+			}
+
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateGradeByID(targetID, in, now)
+				}, m.tr.Grades.StatusUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddGrade(in, now)
+				}, fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal, scale), domain.FormatWeight(wVal), subject))
+			}
+			m.selectEntryByID(false, targetID)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 2. Dedicated Remark (!) Form ─────────────────────────────────────────────
+
+func (m *Model) openRemarkForm(existing *domain.Remark, returnToRemarks bool) tea.Cmd {
+	now := m.now()
+	w, dark := m.inputWidth(), m.theme.IsDark
+	yc := m.diary.ActiveYearConfig()
+	maxP := yc.PeriodCount()
+
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	period := newTextInput(fmt.Sprintf(m.tr.Forms.PhPeriodFmt, maxP), 1, w, dark)
+	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	textIn := newTextInput(m.tr.Forms.PhRemarkText, 140, w, dark)
+	resIn := newTextInput(m.tr.Forms.PhRemarkResolved, 5, w, dark)
+
+	title := m.tr.Grades.ModalAddRemark
+	editID := 0
+	var fields []formField
+	if existing != nil {
+		title = m.tr.Grades.ModalEditRemark
+		editID = existing.ID
+		subj.SetValue(existing.Subject)
+		period.SetValue(strconv.Itoa(existing.Period))
+		dateIn.SetValue(existing.Date.Format("2006-01-02"))
+		textIn.SetValue(existing.Text)
+		if existing.Resolved {
+			resIn.SetValue(m.tr.Nav.YesWord)
+		} else {
+			resIn.SetValue(m.tr.Nav.NoWord)
+		}
+		fields = []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "period", label: fmt.Sprintf(m.tr.Forms.LblPeriodFmt, maxP), input: period},
+			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
+			{id: "text", label: m.tr.Forms.LblRemarkText, input: textIn},
+			{id: "resolved", label: m.tr.Forms.LblRemarkResolved, input: resIn},
+		}
+	} else {
+		if curSubj := m.currentSelectedSubject(); curSubj != "" {
+			subj.SetValue(curSubj)
+		}
+		defaultP := m.periodFilter
+		if defaultP < 1 || defaultP > maxP {
+			defaultP = domain.DefaultPeriod(now, yc.PeriodMode)
+		}
+		period.SetValue(strconv.Itoa(defaultP))
+		dateIn.SetValue(now.Format("2006-01-02"))
+		fields = []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "period", label: fmt.Sprintf(m.tr.Forms.LblPeriodFmt, maxP), input: period},
+			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
+			{id: "text", label: m.tr.Forms.LblRemarkText, input: textIn},
+		}
+	}
+
+	form := &formOverlay{
+		title:  title,
+		fields: fields,
+		onCancel: func(m *Model) {
+			if returnToRemarks {
+				m.openRemarksOverlay(0)
+			} else {
+				m.closeOverlay()
+			}
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			maxP := m.diary.ActiveYearConfig().PeriodCount()
+
+			subject := strings.TrimSpace(f.value("subject"))
+			if subject == "" {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			pVal, errP := strconv.Atoi(strings.TrimSpace(f.value("period")))
+			if errP != nil || pVal < 1 || pVal > maxP {
+				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, maxP), true)
+				return f.focusByID("period")
+			}
+			remDate := now
+			if ds := strings.TrimSpace(f.value("date")); ds != "" {
+				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				if err != nil {
+					m.setStatus(m.tr.Errors.DateFormat, true)
+					return f.focusByID("date")
+				}
+				remDate = parsed
+			}
+			text := strings.TrimSpace(f.value("text"))
+			if text == "" {
+				m.setStatus(m.tr.Errors.RemarkText, true)
+				return f.focusByID("text")
+			}
+
+			in := domain.RemarkInput{
+				Subject:  subject,
+				Period:   pVal,
+				Text:     text,
+				Resolved: editID > 0 && parseYesNo(f.value("resolved")),
+				Date:     remDate,
+			}
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateRemarkByID(targetID, in, now)
+				}, m.tr.Grades.StatusRemarkUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddRemark(in, now)
+				}, fmt.Sprintf(m.tr.Grades.StatusRemarkAdded, subject))
+			}
+
+			if returnToRemarks {
+				m.openRemarksOverlay(targetID)
+			} else {
+				m.selectEntryByID(true, targetID)
+				m.closeOverlay()
+			}
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 3. Homework Form ─────────────────────────────────────────────────────────
+
+func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
+	now := m.now()
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	task := newTextInput(m.tr.Forms.PhTask, 100, w, dark)
+	due := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	prio := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
+	rec := newTextInput(m.tr.Homework.PhRecurrence, 16, w, dark)
+
+	title := m.tr.Forms.ModalAddHW
+	editID := 0
+	if existing != nil {
+		title = m.tr.Forms.ModalEditHW
+		editID = existing.ID
+		subj.SetValue(existing.Subject)
+		task.SetValue(existing.Task)
+		due.SetValue(existing.DueDate)
+		if existing.Priority {
+			prio.SetValue(m.tr.Nav.YesWord)
+		} else {
+			prio.SetValue(m.tr.Nav.NoWord)
+		}
+		rec.SetValue(existing.Recurrence)
+	} else {
+		due.SetValue(now.AddDate(0, 0, 1).Format("2006-01-02"))
+		prio.SetValue(m.tr.Nav.NoWord)
+	}
+
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "task", label: m.tr.Forms.LblTask, input: task},
+			{id: "due", label: m.tr.Forms.LblDueDate, input: due},
+			{id: "priority", label: m.tr.Forms.LblPriority, input: prio},
+			{id: "recurrence", label: m.tr.Homework.LblRecurrence, input: rec},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			subject := strings.TrimSpace(f.value("subject"))
+			taskText := strings.TrimSpace(f.value("task"))
+			dueStr := strings.TrimSpace(f.value("due"))
+			rawRec := strings.TrimSpace(f.value("recurrence"))
+			recVal := domain.NormalizeRecurrence(rawRec)
+
+			if subject == "" {
+				m.setStatus(m.tr.Errors.HWFields, true)
+				return f.focusByID("subject")
+			}
+			if taskText == "" {
+				m.setStatus(m.tr.Errors.HWFields, true)
+				return f.focusByID("task")
+			}
+			if dueStr == "" {
+				dueStr = now.AddDate(0, 0, 1).Format("2006-01-02")
+			} else if _, err := time.Parse("2006-01-02", dueStr); err != nil {
+				m.setStatus(m.tr.Errors.DateFormat, true)
+				return f.focusByID("due")
+			}
+			if rawRec != "" && recVal == domain.RecurrenceNone &&
+				!strings.EqualFold(rawRec, "none") && !strings.EqualFold(rawRec, "нет") {
+				m.setStatus(m.tr.Homework.ErrRecurrence, true)
+				return f.focusByID("recurrence")
+			}
+
+			in := domain.HomeworkInput{
+				Subject:    subject,
+				Task:       taskText,
+				DueDate:    dueStr,
+				Priority:   parseYesNo(f.value("priority")),
+				Recurrence: recVal,
+			}
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateHomeworkByID(targetID, in, now)
+				}, m.tr.Homework.StatusUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddHomework(in, now)
+				}, fmt.Sprintf(m.tr.Homework.StatusAdded, subject))
+			}
+			m.selectHWByID(targetID)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 4. Exam Form ─────────────────────────────────────────────────────────────
+
+func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
+	now := m.now()
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	titleIn := newTextInput(m.tr.Forms.PhExamTitle, 80, w, dark)
+	kind := newTextInput(m.tr.Forms.PhExamKind, 24, w, dark)
+	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	room := newTextInput(m.tr.Forms.PhRoom, 15, w, dark)
+	notes := newTextInput(m.tr.Forms.PhExamNotes, 100, w, dark)
+
+	title := m.tr.Forms.ModalAddExam
+	editID := 0
+	if existing != nil {
+		title = m.tr.Forms.ModalEditExam
+		editID = existing.ID
+		subj.SetValue(existing.Subject)
+		titleIn.SetValue(existing.Title)
+		kind.SetValue(existing.Kind)
+		dateIn.SetValue(existing.Date)
+		room.SetValue(existing.Room)
+		notes.SetValue(existing.Notes)
+	} else {
+		kind.SetValue(m.tr.Nav.DefaultKind)
+		dateIn.SetValue(now.AddDate(0, 0, 7).Format("2006-01-02"))
+	}
+
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "title", label: m.tr.Forms.LblExamTitle, input: titleIn},
+			{id: "kind", label: m.tr.Forms.LblExamKind, input: kind},
+			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
+			{id: "room", label: m.tr.Forms.LblRoom, input: room},
+			{id: "notes", label: m.tr.Forms.LblExamNotes, input: notes},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			subject := strings.TrimSpace(f.value("subject"))
+			exTitle := strings.TrimSpace(f.value("title"))
+			dateStr := strings.TrimSpace(f.value("date"))
+
+			if subject == "" {
+				m.setStatus(m.tr.Errors.ExamFields, true)
+				return f.focusByID("subject")
+			}
+			if exTitle == "" {
+				m.setStatus(m.tr.Errors.ExamFields, true)
+				return f.focusByID("title")
+			}
+			if _, err := time.Parse("2006-01-02", dateStr); err != nil {
+				m.setStatus(m.tr.Errors.DateFormat, true)
+				return f.focusByID("date")
+			}
+
+			in := domain.ExamInput{
+				Subject: subject,
+				Title:   exTitle,
+				Kind:    strings.TrimSpace(f.value("kind")),
+				Date:    dateStr,
+				Room:    strings.TrimSpace(f.value("room")),
+				Notes:   strings.TrimSpace(f.value("notes")),
+			}
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateExamByID(targetID, in, now)
+				}, m.tr.Status.ExamUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddExam(in, now)
+				}, fmt.Sprintf(m.tr.Status.ExamAdded, exTitle, dateStr))
+			}
+			m.selectExamByID(targetID)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 5. Lesson Form ───────────────────────────────────────────────────────────
+
+func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	start := newTextInput(m.tr.Forms.PhStartTime, 5, w, dark)
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	room := newTextInput(m.tr.Forms.PhRoom, 15, w, dark)
+	parity := newTextInput(m.tr.Schedule.PhWeekParity, 16, w, dark)
+
+	title := fmt.Sprintf(m.tr.Forms.ModalAddLesson, m.tr.Nav.Weekdays[m.dayCursor])
+	editID := 0
+	day := m.dayCursor
+	if existing != nil {
+		title = fmt.Sprintf(m.tr.Forms.ModalEditLesson, m.tr.Nav.Weekdays[m.dayCursor])
+		editID = existing.ID
+		day = existing.Day
+		start.SetValue(existing.StartTime)
+		subj.SetValue(existing.Subject)
+		room.SetValue(existing.Room)
+		parity.SetValue(strconv.Itoa(existing.WeekParity))
+	} else {
+		start.SetValue("08:30")
+		parity.SetValue(strconv.Itoa(m.scheduleWeek))
+	}
+
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "start", label: m.tr.Forms.LblStartTime, input: start},
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "room", label: m.tr.Forms.LblRoom, input: room},
+			{id: "parity", label: m.tr.Schedule.LblWeekParity, input: parity},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			startStr := strings.TrimSpace(f.value("start"))
+			subject := strings.TrimSpace(f.value("subject"))
+			parityVal, okParity := parseWeekParityInput(f.value("parity"))
+
+			if _, err := time.Parse("15:04", startStr); err != nil {
+				m.setStatus(m.tr.Errors.TimeFormat, true)
+				return f.focusByID("start")
+			}
+			if subject == "" {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			if !okParity {
+				m.setStatus(m.tr.Schedule.ErrWeekParity, true)
+				return f.focusByID("parity")
+			}
+
+			in := domain.LessonInput{
+				Day:        day,
+				StartTime:  startStr,
+				Subject:    subject,
+				Room:       strings.TrimSpace(f.value("room")),
+				WeekParity: parityVal,
+			}
+			var targetID int
+			if editID > 0 {
+				targetID = editID
+				m.commitMutation(func() {
+					m.diary.UpdateLessonByID(targetID, in, now)
+				}, m.tr.Schedule.StatusUpdated)
+			} else {
+				m.commitMutation(func() {
+					targetID = m.diary.AddLesson(in, now)
+				}, fmt.Sprintf(m.tr.Schedule.StatusAdded, subject, m.tr.Nav.Weekdays[day]))
+			}
+			m.selectLessonByID(targetID)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+// ── 6. Subject Note, Rename, Log Study, Settings, Filter, Export, Import ─────
+
+func (m *Model) openSubjectNoteForm(subject string) tea.Cmd {
+	w, dark := m.inputWidth(), m.theme.IsDark
+	yc := m.diary.ActiveYearConfig()
+	scale := yc.GradingScale
+	spec := yc.ScaleSpec()
+
+	teacher := newTextInput(m.tr.Forms.PhTeacher, 60, w, dark)
+	goal := newTextInput(fmt.Sprintf(m.tr.Forms.PhTargetGradeFmt, domain.FormatGoalRange(scale)), 8, w, dark)
+	notes := newTextInput(m.tr.Forms.PhNotes, 160, w, dark)
+	if existing, ok := m.diary.GetSubjectNote(subject); ok {
+		teacher.SetValue(existing.Teacher)
+		if existing.TargetGrade >= spec.MinGoal && existing.TargetGrade <= spec.Max {
+			goal.SetValue(domain.FormatGradeValue(existing.TargetGrade, scale))
+		}
+		notes.SetValue(existing.Notes)
+	}
+
+	form := &formOverlay{
+		title: fmt.Sprintf(m.tr.Forms.ModalSubjectNote, subject),
+		fields: []formField{
+			{id: "teacher", label: m.tr.Forms.LblTeacher, input: teacher},
+			{id: "goal", label: fmt.Sprintf(m.tr.Forms.LblTargetGradeFmt, domain.FormatGoalRange(scale)), input: goal},
+			{id: "notes", label: m.tr.Forms.LblNotes, input: notes},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			yc := m.diary.ActiveYearConfig()
+			spec := yc.ScaleSpec()
+			goalStr := strings.TrimSpace(f.value("goal"))
+			targetGrade := 0
+			if goalStr != "" {
+				g, ok := domain.ParseGradeValue(goalStr, yc.GradingScale)
+				if !ok || g < spec.MinGoal || g > spec.Max {
+					m.setStatus(m.tr.Errors.TargetRange, true)
+					return f.focusByID("goal")
+				}
+				targetGrade = g
+			}
+
+			snap := m.diary.Clone()
+			deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, now)
+			if m.cache != nil {
+				m.cache.Invalidate()
+			}
+			m.clampCursors()
+			okMsg := fmt.Sprintf(m.tr.Status.NoteSaved, subject)
+			if deleted {
+				okMsg = fmt.Sprintf(m.tr.Status.NoteDeleted, subject)
+			}
+			m.history.PushLabeled(snap, okMsg, now)
+			m.saveAndNotify(okMsg)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
+	in := newTextInput(m.tr.Forms.PhSubject, 40, m.inputWidth(), m.theme.IsDark)
+	in.SetValue(oldName)
+	in.CursorEnd()
+
+	form := &formOverlay{
+		title: fmt.Sprintf(m.tr.Forms.ModalRenameSubj, oldName),
+		fields: []formField{
+			{id: "name", label: m.tr.Forms.LblNewSubject, input: in, isSubject: true},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			newName := strings.TrimSpace(f.value("name"))
+			if newName == "" || newName == oldName {
+				m.setStatus(m.tr.Errors.SameSubject, true)
+				return f.focusByID("name")
+			}
+			snap := m.diary.Clone()
+			count := m.diary.RenameSubject(oldName, newName, now)
+			if m.focus.subject == oldName && m.diary.IsLatestYear() {
+				m.focus.subject = newName
+			}
+			if m.cache != nil {
+				m.cache.Invalidate()
+			}
+			m.clampCursors()
+			msg := fmt.Sprintf(m.tr.Status.SubjRenamed, oldName, newName, count)
+			m.history.PushLabeled(snap, msg, now)
+			m.saveAndNotify(msg)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openLogStudyForm() tea.Cmd {
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	subj.SetValue(m.currentFocusSubject())
+	mins := newTextInput(m.tr.Forms.PhStudyMin, 3, w, dark)
+	mins.SetValue(strconv.Itoa(m.focus.currentPreset().workMin))
+	notes := newTextInput(m.tr.Forms.PhComment, 80, w, dark)
+
+	form := &formOverlay{
+		title: m.tr.Forms.ModalLogStudy,
+		fields: []formField{
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subj, isSubject: true},
+			{id: "minutes", label: m.tr.Forms.LblStudyMin, input: mins},
+			{id: "notes", label: m.tr.Forms.LblComment, input: notes},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			subject := strings.TrimSpace(f.value("subject"))
+			if subject == "" {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			minsVal, errM := strconv.Atoi(strings.TrimSpace(f.value("minutes")))
+			if errM != nil || minsVal < 1 || minsVal > 600 {
+				m.setStatus(m.tr.Errors.MinutesRange, true)
+				return f.focusByID("minutes")
+			}
+			m.commitMutation(func() {
+				m.diary.AddStudySession(domain.StudySessionInput{
+					Subject:     subject,
+					Minutes:     minsVal,
+					Notes:       strings.TrimSpace(f.value("notes")),
+					CompletedAt: now,
+				}, now)
+			}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, subject))
+			m.focus.sessionCursor = 0
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openSettingsForm() tea.Cmd {
+	w, dark := m.inputWidth(), m.theme.IsDark
+	yc := m.diary.ActiveYearConfig()
+	spec := yc.ScaleSpec()
+
+	owner := newTextInput(m.tr.Forms.PhOwner, 40, w, dark)
+	owner.SetValue(m.diary.Owner)
+	t1 := newTextInput("2.50", 6, w, dark)
+	t1.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[0]))
+	t2 := newTextInput("3.50", 6, w, dark)
+	t2.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[1]))
+	t3 := newTextInput("4.50", 6, w, dark)
+	t3.SetValue(fmt.Sprintf("%.2f", yc.Thresholds[2]))
+	dur := newTextInput(m.tr.Forms.PhLessonDur, 3, w, dark)
+	dur.SetValue(strconv.Itoa(m.diary.Settings.LessonDurationMin))
+
+	form := &formOverlay{
+		title: m.tr.Forms.ModalSettings,
+		fields: []formField{
+			{id: "owner", label: m.tr.Forms.LblOwner, input: owner},
+			{id: "t1", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[0], yc.GradingScale)), input: t1},
+			{id: "t2", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[1], yc.GradingScale)), input: t2},
+			{id: "t3", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[2], yc.GradingScale)), input: t3},
+			{id: "dur", label: m.tr.Forms.LblLessonDur, input: dur},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			ownerVal := strings.TrimSpace(f.value("owner"))
+			if ownerVal == "" {
+				m.setStatus(m.tr.Errors.OwnerEmpty, true)
+				return f.focusByID("owner")
+			}
+			v1, err1 := parseDecimal(f.value("t1"))
+			if err1 != nil {
+				m.setStatus(m.tr.Errors.ThreshOrder, true)
+				return f.focusByID("t1")
+			}
+			v2, err2 := parseDecimal(f.value("t2"))
+			if err2 != nil {
+				m.setStatus(m.tr.Errors.ThreshOrder, true)
+				return f.focusByID("t2")
+			}
+			v3, err3 := parseDecimal(f.value("t3"))
+			probe := m.diary.ActiveYearConfig()
+			probe.Thresholds = [3]float64{v1, v2, v3}
+			if err3 != nil || !probe.ValidThresholds() {
+				m.setStatus(m.tr.Errors.ThreshOrder, true)
+				return f.focusByID("t3")
+			}
+			durVal, errD := strconv.Atoi(strings.TrimSpace(f.value("dur")))
+			if errD != nil || durVal < 15 || durVal > 180 {
+				m.setStatus(m.tr.Errors.LessonDur, true)
+				return f.focusByID("dur")
+			}
+
+			m.commitMutation(func() {
+				m.diary.Owner = ownerVal
+				m.diary.Settings.LessonDurationMin = durVal
+				m.diary.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+					yc.Thresholds = [3]float64{v1, v2, v3}
+				}, now)
+			}, m.tr.Settings.StatusSaved)
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openFilterForm() tea.Cmd {
+	q := newTextInput(m.tr.Forms.PhFilter, 50, m.inputWidth(), m.theme.IsDark)
+	q.SetValue(m.filters.searchQuery)
+
+	form := &formOverlay{
+		title: m.tr.Forms.ModalFilter,
+		fields: []formField{
+			{id: "query", label: m.tr.Forms.LblFilterQuery, input: q},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			m.filters.searchQuery = strings.TrimSpace(f.value("query"))
+			m.clampCursors()
+			if m.filters.searchQuery == "" {
+				m.setStatus(m.tr.Status.FilterCleared, false)
+			} else {
+				m.setStatus(fmt.Sprintf(m.tr.Status.FilterSet, m.filters.searchQuery), false)
+			}
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openExportForm() tea.Cmd {
+	now := m.now()
+	fIn := newTextInput(m.tr.Forms.PhExport, 1024, m.inputWidth(), m.theme.IsDark)
+	if m.tab == tabSchedule || m.tab == tabExams {
+		fIn.SetValue(fmt.Sprintf("ediary_calendar_%s.ics", now.Format("2006-01-02")))
+	} else {
+		fIn.SetValue(fmt.Sprintf("diary_export_%s.json", now.Format("2006-01-02_15-04-05")))
+	}
+
+	form := &formOverlay{
+		title: m.tr.Forms.ModalExport,
+		fields: []formField{
+			{id: "path", label: m.tr.Forms.LblExportFile, input: fIn},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			outFile, err := storage.Export(m.diary, storage.ExportOptions{
+				Period:        m.periodFilter,
+				Filename:      f.value("path"),
+				IncludeDrafts: m.includeDrafts,
+				Now:           m.now(),
+			}, m.tr)
+			if err != nil {
+				m.setStatus(fmt.Sprintf(m.tr.Status.ExportErr, err), true)
+				return f.focusByID("path")
+			}
+			m.closeOverlay()
+			m.setStatus(fmt.Sprintf(m.tr.Status.Exported, outFile), false)
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openImportForm() tea.Cmd {
+	fIn := newTextInput(m.tr.Forms.PhImport, 1024, m.inputWidth(), m.theme.IsDark)
+
+	form := &formOverlay{
+		title: m.tr.Forms.ModalImport,
+		fields: []formField{
+			{id: "path", label: m.tr.Forms.LblImportFile, input: fIn},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			path := strings.TrimSpace(f.value("path"))
+			preview, err := storage.PreviewImport(m.diary, path)
+			if err != nil {
+				m.setStatus(fmt.Sprintf(m.tr.Status.ImportErr, err), true)
+				return f.focusByID("path")
+			}
+			m.openImportPreviewOverlay(preview)
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"charm.land/lipgloss/v2"
@@ -67,19 +66,65 @@ type themePalette struct {
 	cSelBg, cSelFg       color.Color
 	cText, cMuted        color.Color
 	cBadgeFg             color.Color
-	cQBg, cQFg           color.Color
-	cFBg, cFFg           color.Color
+	cPeriodBg, cPeriodFg color.Color
+	cFilterBg, cFilterFg color.Color
 	cGreen, cBlue        color.Color
 	cAmber, cRed         color.Color
 	cSimBg, cSimFg       color.Color
 	cHeat                [5]color.Color
 }
 
-var (
-	customThemesMu     sync.RWMutex
-	customThemesLoaded bool
-	customThemesList   []CustomTheme
-)
+// ThemeRegistry holds built-in and custom themes without package-global mutable state.
+type ThemeRegistry struct {
+	custom []CustomTheme
+}
+
+// NewThemeRegistry loads custom themes from ~/.config/ediary/themes.json (ignoring invalid files).
+func NewThemeRegistry() *ThemeRegistry {
+	p := customThemesFilePath()
+	if p == "" {
+		return &ThemeRegistry{}
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return &ThemeRegistry{}
+	}
+	return &ThemeRegistry{custom: ParseCustomThemesJSON(raw)}
+}
+
+// NewEmptyThemeRegistry creates a registry containing only the 8 built-in themes (ideal for tests).
+func NewEmptyThemeRegistry() *ThemeRegistry {
+	return &ThemeRegistry{}
+}
+
+// NewThemeRegistryWith creates a registry with the 8 built-in themes plus explicit custom themes.
+func NewThemeRegistryWith(custom []CustomTheme) *ThemeRegistry {
+	return &ThemeRegistry{custom: slices.Clone(custom)}
+}
+
+func (r *ThemeRegistry) Names() []string {
+	out := make([]string, 0, len(BuiltinThemes)+4)
+	out = append(out, BuiltinThemes...)
+	if r != nil {
+		for _, ct := range r.custom {
+			out = append(out, ct.Name)
+		}
+	}
+	return out
+}
+
+func (r *ThemeRegistry) findCustom(name string) (CustomTheme, bool) {
+	if r == nil {
+		return CustomTheme{}, false
+	}
+	trimmed := strings.TrimSpace(name)
+	for _, ct := range r.custom {
+		if strings.EqualFold(ct.Name, trimmed) {
+			return ct, true
+		}
+	}
+	return CustomTheme{}, false
+}
 
 func isValidHexColor(s string) bool {
 	s = strings.TrimSpace(s)
@@ -112,7 +157,6 @@ func customThemesFilePath() string {
 func ParseCustomThemesJSON(raw []byte) []CustomTheme {
 	var parsed []CustomTheme
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		// Also accept {"themes": [...]} wrapper.
 		var wrapped struct {
 			Themes []CustomTheme `json:"themes"`
 		}
@@ -139,52 +183,7 @@ func ParseCustomThemesJSON(raw []byte) []CustomTheme {
 		seen[strings.ToLower(name)] = struct{}{}
 		valid = append(valid, ct)
 	}
-	return valid
-}
-
-// SetCustomThemes overrides loaded custom themes (passing nil disables ~/.config/ediary/themes.json for tests).
-func SetCustomThemes(themes []CustomTheme) {
-	customThemesMu.Lock()
-	customThemesLoaded = true
-	customThemesList = slices.Clone(themes)
-	customThemesMu.Unlock()
-}
-
-func ensureCustomThemesLoaded() []CustomTheme {
-	customThemesMu.RLock()
-	if customThemesLoaded {
-		out := customThemesList
-		customThemesMu.RUnlock()
-		return out
-	}
-	customThemesMu.RUnlock()
-
-	var loaded []CustomTheme
-	if p := customThemesFilePath(); p != "" {
-		if raw, err := os.ReadFile(p); err == nil {
-			loaded = ParseCustomThemesJSON(raw)
-		}
-	}
-
-	customThemesMu.Lock()
-	if !customThemesLoaded {
-		customThemesList = loaded
-		customThemesLoaded = true
-	}
-	out := customThemesList
-	customThemesMu.Unlock()
-	return out
-}
-
-// AllThemeNames returns the 8 built-in themes followed by any valid custom themes from themes.json.
-func AllThemeNames() []string {
-	custom := ensureCustomThemesLoaded()
-	out := make([]string, 0, len(BuiltinThemes)+len(custom))
-	out = append(out, BuiltinThemes...)
-	for _, ct := range custom {
-		out = append(out, ct.Name)
-	}
-	return out
+	return slices.Clone(valid)
 }
 
 // Theme bundles all Lip Gloss v2 styles for a single color scheme.
@@ -197,7 +196,7 @@ type Theme struct {
 
 	AppTitle     lipgloss.Style
 	Badge        lipgloss.Style
-	QuarterBadge lipgloss.Style
+	PeriodBadge  lipgloss.Style
 	FilterBadge  lipgloss.Style
 	TabActive    lipgloss.Style
 	TabInactive  lipgloss.Style
@@ -213,10 +212,7 @@ type Theme struct {
 	Urgent       lipgloss.Style
 	Soon         lipgloss.Style
 	Help         lipgloss.Style
-	Grade5       lipgloss.Style
-	Grade4       lipgloss.Style
-	Grade3       lipgloss.Style
-	Grade2       lipgloss.Style
+	TierStyles   [4]lipgloss.Style // 0=fail, 1=pass, 2=good, 3=excellent
 	HeatLevels   [5]lipgloss.Style
 	SimBadge     lipgloss.Style
 	ContainerPad lipgloss.Style
@@ -225,7 +221,6 @@ type Theme struct {
 func builtinPalette(name string, terminalDark bool) (string, themePalette, bool) {
 	switch name {
 	case "light":
-		// Warm high-contrast Gruvbox Light palette.
 		return "light", themePalette{
 			isDark:       false,
 			cAccentBg:    lipgloss.Color("#AF3A03"),
@@ -240,10 +235,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#3C3836"),
 			cMuted:       lipgloss.Color("#7C6F64"),
 			cBadgeFg:     lipgloss.Color("#B57614"),
-			cQBg:         lipgloss.Color("#D5C4A1"),
-			cQFg:         lipgloss.Color("#076678"),
-			cFBg:         lipgloss.Color("#DCE8D5"),
-			cFFg:         lipgloss.Color("#427B58"),
+			cPeriodBg:    lipgloss.Color("#D5C4A1"),
+			cPeriodFg:    lipgloss.Color("#076678"),
+			cFilterBg:    lipgloss.Color("#DCE8D5"),
+			cFilterFg:    lipgloss.Color("#427B58"),
 			cGreen:       lipgloss.Color("#79740E"),
 			cBlue:        lipgloss.Color("#076678"),
 			cAmber:       lipgloss.Color("#B57614"),
@@ -274,10 +269,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#E4E4E7"),
 			cMuted:       lipgloss.Color("#71717A"),
 			cBadgeFg:     lipgloss.Color("#FDE68A"),
-			cQBg:         lipgloss.Color("#1E3A8A"),
-			cQFg:         lipgloss.Color("#93C5FD"),
-			cFBg:         lipgloss.Color("#064E3B"),
-			cFFg:         lipgloss.Color("#6EE7B7"),
+			cPeriodBg:    lipgloss.Color("#1E3A8A"),
+			cPeriodFg:    lipgloss.Color("#93C5FD"),
+			cFilterBg:    lipgloss.Color("#064E3B"),
+			cFilterFg:    lipgloss.Color("#6EE7B7"),
 			cGreen:       lipgloss.Color("#34D399"),
 			cBlue:        lipgloss.Color("#38BDF8"),
 			cAmber:       lipgloss.Color("#FBBF24"),
@@ -308,10 +303,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#EBDBB2"),
 			cMuted:       lipgloss.Color("#928374"),
 			cBadgeFg:     lipgloss.Color("#FABD2F"),
-			cQBg:         lipgloss.Color("#458588"),
-			cQFg:         lipgloss.Color("#FBF1C7"),
-			cFBg:         lipgloss.Color("#3C3836"),
-			cFFg:         lipgloss.Color("#B8BB26"),
+			cPeriodBg:    lipgloss.Color("#458588"),
+			cPeriodFg:    lipgloss.Color("#FBF1C7"),
+			cFilterBg:    lipgloss.Color("#3C3836"),
+			cFilterFg:    lipgloss.Color("#B8BB26"),
 			cGreen:       lipgloss.Color("#B8BB26"),
 			cBlue:        lipgloss.Color("#83A598"),
 			cAmber:       lipgloss.Color("#FABD2F"),
@@ -342,10 +337,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#4C4F69"),
 			cMuted:       lipgloss.Color("#6C6F85"),
 			cBadgeFg:     lipgloss.Color("#DF8E1D"),
-			cQBg:         lipgloss.Color("#DCE0E8"),
-			cQFg:         lipgloss.Color("#1E66F5"),
-			cFBg:         lipgloss.Color("#D5EFE0"),
-			cFFg:         lipgloss.Color("#40A02B"),
+			cPeriodBg:    lipgloss.Color("#DCE0E8"),
+			cPeriodFg:    lipgloss.Color("#1E66F5"),
+			cFilterBg:    lipgloss.Color("#D5EFE0"),
+			cFilterFg:    lipgloss.Color("#40A02B"),
 			cGreen:       lipgloss.Color("#40A02B"),
 			cBlue:        lipgloss.Color("#1E66F5"),
 			cAmber:       lipgloss.Color("#DF8E1D"),
@@ -376,10 +371,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#CDD6F4"),
 			cMuted:       lipgloss.Color("#7F849C"),
 			cBadgeFg:     lipgloss.Color("#F9E2AF"),
-			cQBg:         lipgloss.Color("#313244"),
-			cQFg:         lipgloss.Color("#89B4FA"),
-			cFBg:         lipgloss.Color("#1E3A2F"),
-			cFFg:         lipgloss.Color("#A6E3A1"),
+			cPeriodBg:    lipgloss.Color("#313244"),
+			cPeriodFg:    lipgloss.Color("#89B4FA"),
+			cFilterBg:    lipgloss.Color("#1E3A2F"),
+			cFilterFg:    lipgloss.Color("#A6E3A1"),
 			cGreen:       lipgloss.Color("#A6E3A1"),
 			cBlue:        lipgloss.Color("#89B4FA"),
 			cAmber:       lipgloss.Color("#F9E2AF"),
@@ -410,10 +405,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#E5E9F0"),
 			cMuted:       lipgloss.Color("#81A1C1"),
 			cBadgeFg:     lipgloss.Color("#EBCB8B"),
-			cQBg:         lipgloss.Color("#3B4252"),
-			cQFg:         lipgloss.Color("#88C0D0"),
-			cFBg:         lipgloss.Color("#2E4440"),
-			cFFg:         lipgloss.Color("#A3BE8C"),
+			cPeriodBg:    lipgloss.Color("#3B4252"),
+			cPeriodFg:    lipgloss.Color("#88C0D0"),
+			cFilterBg:    lipgloss.Color("#2E4440"),
+			cFilterFg:    lipgloss.Color("#A3BE8C"),
 			cGreen:       lipgloss.Color("#A3BE8C"),
 			cBlue:        lipgloss.Color("#88C0D0"),
 			cAmber:       lipgloss.Color("#EBCB8B"),
@@ -444,10 +439,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        lipgloss.Color("#C0CAF5"),
 			cMuted:       lipgloss.Color("#565F89"),
 			cBadgeFg:     lipgloss.Color("#E0AF68"),
-			cQBg:         lipgloss.Color("#24283B"),
-			cQFg:         lipgloss.Color("#7AA2F7"),
-			cFBg:         lipgloss.Color("#1F3A36"),
-			cFFg:         lipgloss.Color("#9ECE6A"),
+			cPeriodBg:    lipgloss.Color("#24283B"),
+			cPeriodFg:    lipgloss.Color("#7AA2F7"),
+			cFilterBg:    lipgloss.Color("#1F3A36"),
+			cFilterFg:    lipgloss.Color("#9ECE6A"),
 			cGreen:       lipgloss.Color("#9ECE6A"),
 			cBlue:        lipgloss.Color("#7AA2F7"),
 			cAmber:       lipgloss.Color("#E0AF68"),
@@ -479,10 +474,10 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 			cText:        ld(lipgloss.Color("#1F2937"), lipgloss.Color("#E4E4E7")),
 			cMuted:       ld(lipgloss.Color("#6B7280"), lipgloss.Color("#71717A")),
 			cBadgeFg:     ld(lipgloss.Color("#92400E"), lipgloss.Color("#FDE68A")),
-			cQBg:         ld(lipgloss.Color("#DBEAFE"), lipgloss.Color("#1E3A8A")),
-			cQFg:         ld(lipgloss.Color("#1E40AF"), lipgloss.Color("#93C5FD")),
-			cFBg:         ld(lipgloss.Color("#D1FAE5"), lipgloss.Color("#064E3B")),
-			cFFg:         ld(lipgloss.Color("#065F46"), lipgloss.Color("#6EE7B7")),
+			cPeriodBg:    ld(lipgloss.Color("#DBEAFE"), lipgloss.Color("#1E3A8A")),
+			cPeriodFg:    ld(lipgloss.Color("#1E40AF"), lipgloss.Color("#93C5FD")),
+			cFilterBg:    ld(lipgloss.Color("#D1FAE5"), lipgloss.Color("#064E3B")),
+			cFilterFg:    ld(lipgloss.Color("#065F46"), lipgloss.Color("#6EE7B7")),
 			cGreen:       ld(lipgloss.Color("#059669"), lipgloss.Color("#34D399")),
 			cBlue:        ld(lipgloss.Color("#0284C7"), lipgloss.Color("#38BDF8")),
 			cAmber:       ld(lipgloss.Color("#D97706"), lipgloss.Color("#FBBF24")),
@@ -520,10 +515,10 @@ func applyCustomOverrides(base themePalette, ct CustomTheme) themePalette {
 	setColor(&base.cText, ct.Text)
 	setColor(&base.cMuted, ct.Muted)
 	setColor(&base.cBadgeFg, ct.BadgeFg)
-	setColor(&base.cQBg, ct.PeriodBg)
-	setColor(&base.cQFg, ct.PeriodFg)
-	setColor(&base.cFBg, ct.FilterBg)
-	setColor(&base.cFFg, ct.FilterFg)
+	setColor(&base.cPeriodBg, ct.PeriodBg)
+	setColor(&base.cPeriodFg, ct.PeriodFg)
+	setColor(&base.cFilterBg, ct.FilterBg)
+	setColor(&base.cFilterFg, ct.FilterFg)
 	setColor(&base.cGreen, ct.Green)
 	setColor(&base.cBlue, ct.Blue)
 	setColor(&base.cAmber, ct.Amber)
@@ -536,22 +531,19 @@ func applyCustomOverrides(base themePalette, ct CustomTheme) themePalette {
 	return base
 }
 
-// NewTheme builds a Theme for any of the 8 built-in palettes or a custom theme from themes.json.
-func NewTheme(name string, terminalDark bool) Theme {
+// NewTheme builds a Theme using reg (or built-ins only when reg is nil).
+func NewTheme(name string, terminalDark bool, reg *ThemeRegistry) Theme {
 	resolvedName, pal, ok := builtinPalette(strings.TrimSpace(name), terminalDark)
 	if !ok {
-		for _, ct := range ensureCustomThemesLoaded() {
-			if strings.EqualFold(ct.Name, strings.TrimSpace(name)) {
-				baseKind := "light"
-				if ct.Dark {
-					baseKind = "dark"
-				}
-				_, basePal, _ := builtinPalette(baseKind, ct.Dark)
-				resolvedName = ct.Name
-				pal = applyCustomOverrides(basePal, ct)
-				ok = true
-				break
+		if ct, found := reg.findCustom(name); found {
+			baseKind := "light"
+			if ct.Dark {
+				baseKind = "dark"
 			}
+			_, basePal, _ := builtinPalette(baseKind, ct.Dark)
+			resolvedName = ct.Name
+			pal = applyCustomOverrides(basePal, ct)
+			ok = true
 		}
 	}
 	if !ok {
@@ -564,16 +556,17 @@ func NewTheme(name string, terminalDark bool) Theme {
 	}
 
 	return Theme{
-		Name:         resolvedName,
-		IsDark:       pal.isDark,
-		SelBg:        pal.cSelBg,
-		SelFg:        pal.cSelFg,
-		Border:       pal.cBorder,
-		AppTitle:     lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cAccentBg).Padding(0, 2),
-		Badge:        lipgloss.NewStyle().Bold(true).Foreground(pal.cBadgeFg).Padding(0, 1),
-		QuarterBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cQFg).Background(pal.cQBg).Padding(0, 1),
-		FilterBadge:  lipgloss.NewStyle().Bold(true).Foreground(pal.cFFg).Background(pal.cFBg).Padding(0, 1),
-		TabActive:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(pal.cTabActiveBg).Padding(0, 1),
+		Name:        resolvedName,
+		IsDark:      pal.isDark,
+		SelBg:       pal.cSelBg,
+		SelFg:       pal.cSelFg,
+		Border:      pal.cBorder,
+		AppTitle:    lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cAccentBg).Padding(0, 2),
+		Badge:       lipgloss.NewStyle().Bold(true).Foreground(pal.cBadgeFg).Padding(0, 1),
+		PeriodBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cPeriodFg).Background(pal.cPeriodBg).Padding(0, 1),
+		FilterBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cFilterFg).Background(pal.cFilterBg).Padding(0, 1),
+		TabActive:   lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cTabActiveBg).Padding(0, 1),
+
 		TabInactive:  lipgloss.NewStyle().Foreground(pal.cTabInactFg).Background(pal.cTabInactBg).Padding(0, 1),
 		TableHeader:  lipgloss.NewStyle().Bold(true).Foreground(pal.cHeaderFg).BorderBottom(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(pal.cBorder),
 		RowSelected:  lipgloss.NewStyle().Bold(true).Background(pal.cSelBg).Foreground(pal.cSelFg),
@@ -587,22 +580,22 @@ func NewTheme(name string, terminalDark bool) Theme {
 		Urgent:       lipgloss.NewStyle().Bold(true).Foreground(pal.cRed),
 		Soon:         lipgloss.NewStyle().Bold(true).Foreground(pal.cAmber),
 		Help:         lipgloss.NewStyle().Foreground(pal.cMuted).MarginTop(1),
-		Grade5:       lipgloss.NewStyle().Bold(true).Foreground(pal.cGreen),
-		Grade4:       lipgloss.NewStyle().Bold(true).Foreground(pal.cBlue),
-		Grade3:       lipgloss.NewStyle().Bold(true).Foreground(pal.cAmber),
-		Grade2:       lipgloss.NewStyle().Bold(true).Foreground(pal.cRed),
+		TierStyles: [4]lipgloss.Style{
+			lipgloss.NewStyle().Bold(true).Foreground(pal.cRed),
+			lipgloss.NewStyle().Bold(true).Foreground(pal.cAmber),
+			lipgloss.NewStyle().Bold(true).Foreground(pal.cBlue),
+			lipgloss.NewStyle().Bold(true).Foreground(pal.cGreen),
+		},
 		HeatLevels:   heatStyles,
 		SimBadge:     lipgloss.NewStyle().Bold(true).Foreground(pal.cSimFg).Background(pal.cSimBg).Padding(0, 1),
 		ContainerPad: lipgloss.NewStyle().Padding(1, 2),
 	}
 }
 
-// HeatmapStyle returns the color style for a study heatmap intensity level (0..4).
 func (t Theme) HeatmapStyle(level int) lipgloss.Style {
 	return t.HeatLevels[max(0, min(4, level))]
 }
 
-// Cell builds a table cell style while preserving a continuous selection background across ANSI resets.
 func (t Theme) Cell(width int, selected bool, accent *lipgloss.Style) lipgloss.Style {
 	var st lipgloss.Style
 	switch {
@@ -620,26 +613,14 @@ func (t Theme) Cell(width int, selected bool, accent *lipgloss.Style) lipgloss.S
 	return st
 }
 
-// TierStyle maps semantic tier (0=fail, 1=pass, 2=good, 3=excellent) to its color style.
 func (t Theme) TierStyle(tier int) lipgloss.Style {
-	switch {
-	case tier >= 3:
-		return t.Grade5
-	case tier == 2:
-		return t.Grade4
-	case tier == 1:
-		return t.Grade3
-	default:
-		return t.Grade2
-	}
+	return t.TierStyles[max(0, min(3, tier))]
 }
 
-// GradeStyle maps a discrete mark value on cfg.GradingScale to its semantic color style.
-func (t Theme) GradeStyle(val int, cfg domain.Settings) lipgloss.Style {
-	return t.TierStyle(domain.ScaleTierForValue(val, cfg))
+func (t Theme) GradeStyle(val int, yc domain.YearConfig) lipgloss.Style {
+	return t.TierStyle(domain.ScaleTierForValue(val, yc))
 }
 
-// DeadlineStyle returns a localized due-date label and urgency style for a homework item.
 func (t Theme) DeadlineStyle(dueStr string, done bool, now time.Time, tr i18n.Catalog) (string, lipgloss.Style) {
 	if done {
 		return dueStr, t.Muted
@@ -659,7 +640,6 @@ func (t Theme) DeadlineStyle(dueStr string, done bool, now time.Time, tr i18n.Ca
 	}
 }
 
-// ExamCountdownStyle returns a localized countdown string and urgency style for an exam.
 func (t Theme) ExamCountdownStyle(dateStr string, prepared bool, now time.Time, tr i18n.Catalog) (string, lipgloss.Style) {
 	days, ok := domain.DaysUntilDue(dateStr, now)
 	label := tr.FormatCountdown(dateStr, days, ok)
@@ -678,7 +658,7 @@ func (t Theme) ExamCountdownStyle(dateStr string, prepared bool, now time.Time, 
 	case days <= 7:
 		return label, t.Soon
 	default:
-		return label, t.Grade4
+		return label, t.TierStyle(2)
 	}
 }
 

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -22,10 +23,13 @@ type OnboardingModel struct {
 	modeCursor   int // 0 = Demo, 1 = Clean
 	cfgCursor    int // 0 = PeriodMode, 1 = GradingScale, 2 = WeightProfile, 3 = Language
 	cfg          domain.Settings
+	yearCfg      domain.YearConfig
 	ownerInput   textinput.Model
 	tr           i18n.Catalog
+	themeReg     *ThemeRegistry
 	theme        Theme
 	terminalDark bool
+	nowFn        func() time.Time
 	width        int
 	height       int
 
@@ -35,14 +39,16 @@ type OnboardingModel struct {
 }
 
 // NewOnboardingModel initializes the 3-step onboarding wizard.
-func NewOnboardingModel(targetPath, initialLang string) OnboardingModel {
-	cfg := domain.DefaultSettings()
+func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry) OnboardingModel {
+	now := time.Now()
+	cfg := domain.DefaultSettings(now)
 	cfg.Language = i18n.NormalizeLang(initialLang)
-	cfg.Normalize()
+	cfg.Normalize(now)
+	yc := domain.DefaultYearConfig(cfg.ActiveYear)
 	tr := i18n.Get(cfg.Language)
 	const defaultDark = true
 
-	ownerIn := newTextInput(tr.PhOwner, 40, 40, defaultDark)
+	ownerIn := newTextInput(tr.Forms.PhOwner, 40, 40, defaultDark)
 	if cfg.Language == i18n.LangRU {
 		ownerIn.SetValue("Ученик")
 	} else {
@@ -53,13 +59,23 @@ func NewOnboardingModel(targetPath, initialLang string) OnboardingModel {
 		targetPath:   targetPath,
 		step:         0,
 		cfg:          cfg,
+		yearCfg:      yc,
 		ownerInput:   ownerIn,
 		tr:           tr,
-		theme:        NewTheme("auto", defaultDark),
+		themeReg:     reg,
+		theme:        NewTheme("auto", defaultDark, reg),
 		terminalDark: defaultDark,
+		nowFn:        time.Now,
 		width:        96,
 		height:       30,
 	}
+}
+
+func (m OnboardingModel) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
 }
 
 // Result returns the newly created diary and true if the wizard completed (false if user quit via Ctrl+C).
@@ -77,7 +93,7 @@ func (m *OnboardingModel) syncLang() {
 		prevDefault = "Ученик"
 	}
 	m.tr = i18n.Get(m.cfg.Language)
-	m.ownerInput.Placeholder = m.tr.PhOwner
+	m.ownerInput.Placeholder = m.tr.Forms.PhOwner
 	if cur := strings.TrimSpace(m.ownerInput.Value()); cur == "" || cur == prevDefault {
 		if m.cfg.Language == i18n.LangRU {
 			m.ownerInput.SetValue("Ученик")
@@ -96,7 +112,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.BackgroundColorMsg:
 		m.terminalDark = msg.IsDark()
-		m.theme = NewTheme("auto", m.terminalDark)
+		m.theme = NewTheme("auto", m.terminalDark, m.themeReg)
 		m.ownerInput.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 		return m, nil
 
@@ -119,13 +135,12 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cfg.Language = i18n.NextLang(m.cfg.Language)
 				m.syncLang()
 			case "esc":
-				// Quick demo start.
-				m.resultDiary = domain.NewDemoDiary(m.cfg.Language)
+				m.resultDiary = domain.NewDemoDiary(m.cfg.Language, m.now())
 				m.completed = true
 				return m, tea.Quit
 			case "enter":
 				if m.modeCursor == 0 {
-					m.resultDiary = domain.NewDemoDiary(m.cfg.Language)
+					m.resultDiary = domain.NewDemoDiary(m.cfg.Language, m.now())
 					m.completed = true
 					return m, tea.Quit
 				}
@@ -158,7 +173,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.step = 1
 				return m, nil
 			case "enter":
-				m.resultDiary = domain.NewEmptyDiary(m.ownerInput.Value(), m.cfg)
+				m.resultDiary = domain.NewEmptyDiary(m.ownerInput.Value(), m.cfg, m.yearCfg, m.now())
 				m.completed = true
 				return m, tea.Quit
 			}
@@ -179,9 +194,9 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *OnboardingModel) cycleWizardOption() {
 	switch m.cfgCursor {
 	case 0:
-		m.cfg.PeriodMode = domain.NextPeriodMode(m.cfg.PeriodMode)
+		m.yearCfg.PeriodMode = domain.NextPeriodMode(m.yearCfg.PeriodMode)
 	case 1:
-		m.cfg.ApplyGradingScale(domain.NextGradingScale(m.cfg.GradingScale))
+		m.yearCfg.ApplyGradingScale(domain.NextGradingScale(m.yearCfg.GradingScale))
 	case 2:
 		m.cfg.WeightProfile = domain.NextWeightProfile(m.cfg.WeightProfile)
 	case 3:
@@ -195,18 +210,18 @@ func (m OnboardingModel) View() tea.View {
 	innerW := max(24, boxW-6)
 
 	var b strings.Builder
-	b.WriteString(m.theme.AppTitle.Render(fmt.Sprintf(m.tr.WizTitle, Version)))
+	b.WriteString(m.theme.AppTitle.Render(fmt.Sprintf(m.tr.Startup.WizTitle, Version)))
 	b.WriteString("\n\n")
 
 	var footer string
 	switch m.step {
 	case 0:
-		b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.WizStep1Prompt, m.targetPath), innerW)))
+		b.WriteString(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Startup.WizStep1Prompt, m.targetPath), innerW)))
 		b.WriteString("\n\n")
 
 		opts := [2][2]string{
-			{m.tr.WizOptDemo, m.tr.WizOptDemoDesc},
-			{m.tr.WizOptClean, m.tr.WizOptCleanDesc},
+			{m.tr.Startup.WizOptDemo, m.tr.Startup.WizOptDemoDesc},
+			{m.tr.Startup.WizOptClean, m.tr.Startup.WizOptCleanDesc},
 		}
 		for i, opt := range opts {
 			sel := i == m.modeCursor
@@ -221,16 +236,16 @@ func (m OnboardingModel) View() tea.View {
 			b.WriteString(m.theme.Muted.Render("    " + truncate(opt[1], max(16, innerW-4))))
 			b.WriteString("\n\n")
 		}
-		footer = m.tr.WizStep1Footer
+		footer = m.tr.Startup.WizStep1Footer
 
 	case 1:
-		b.WriteString(m.theme.SectionTitle.Render(m.tr.WizStep2Title))
+		b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.WizStep2Title))
 		b.WriteString("\n\n")
 		rows := [4][2]string{
-			{m.tr.WizLblPeriodMode, m.tr.PeriodModeLabel(m.cfg.PeriodMode)},
-			{m.tr.WizLblGradingScale, m.tr.GradingScaleLabel(m.cfg.GradingScale)},
-			{m.tr.WizLblWeightProfile, m.tr.WeightProfileLabel(m.cfg.WeightProfile)},
-			{m.tr.WizLblLanguage, m.tr.LangName},
+			{m.tr.Startup.WizLblPeriodMode, m.tr.PeriodModeLabel(m.yearCfg.PeriodMode)},
+			{m.tr.Startup.WizLblGradingScale, m.tr.GradingScaleLabel(m.yearCfg.GradingScale)},
+			{m.tr.Startup.WizLblWeightProfile, m.tr.WeightProfileLabel(m.cfg.WeightProfile)},
+			{m.tr.Startup.WizLblLanguage, m.tr.LangName},
 		}
 		for i, r := range rows {
 			sel := i == m.cfgCursor
@@ -238,7 +253,7 @@ func (m OnboardingModel) View() tea.View {
 			if sel {
 				prefix = "▸ "
 			}
-			valStyle := m.theme.QuarterBadge
+			valStyle := m.theme.PeriodBadge
 			line := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
 				m.theme.Cell(22, sel, nil).Render(r[0]),
@@ -247,24 +262,24 @@ func (m OnboardingModel) View() tea.View {
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
-		footer = m.tr.WizStep2Footer
+		footer = m.tr.Startup.WizStep2Footer
 
 	case 2:
-		b.WriteString(m.theme.SectionTitle.Render(m.tr.WizStep3Title))
+		b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.WizStep3Title))
 		b.WriteString("\n\n")
-		b.WriteString(m.theme.Muted.Render(m.tr.WizLblOwner))
+		b.WriteString(m.theme.Muted.Render(m.tr.Startup.WizLblOwner))
 		b.WriteByte('\n')
 		b.WriteString(m.ownerInput.View())
 		b.WriteString("\n\n")
 		summary := fmt.Sprintf(
-			m.tr.WizSummaryFmt,
-			m.tr.PeriodModeLabel(m.cfg.PeriodMode),
-			m.tr.GradingScaleLabel(m.cfg.GradingScale),
+			m.tr.Startup.WizSummaryFmt,
+			m.tr.PeriodModeLabel(m.yearCfg.PeriodMode),
+			m.tr.GradingScaleLabel(m.yearCfg.GradingScale),
 			m.tr.WeightProfileLabel(m.cfg.WeightProfile),
 			m.tr.LangName,
 		)
 		b.WriteString(m.theme.RowNormal.Render(truncate(summary, innerW)))
-		footer = m.tr.WizStep3Footer
+		footer = m.tr.Startup.WizStep3Footer
 	}
 
 	b.WriteString("\n\n")
@@ -301,6 +316,7 @@ type RecoveryModel struct {
 	candidates   []recoveryCandidate
 	cursor       int
 	tr           i18n.Catalog
+	themeReg     *ThemeRegistry
 	theme        Theme
 	terminalDark bool
 	statusErr    string
@@ -312,8 +328,8 @@ type RecoveryModel struct {
 	statusNote    string
 }
 
-// NewRecoveryModel scans and validates available backups next to dbPath.
-func NewRecoveryModel(dbPath string, openErr error, lang string) RecoveryModel {
+// NewRecoveryModel scans and validates available backups next to dbPath in strict read-only mode.
+func NewRecoveryModel(dbPath string, openErr error, lang string, reg *ThemeRegistry) RecoveryModel {
 	tr := i18n.Get(lang)
 	const defaultDark = true
 
@@ -334,14 +350,14 @@ func NewRecoveryModel(dbPath string, openErr error, lang string) RecoveryModel {
 		openErr:      openErr,
 		candidates:   cands,
 		tr:           tr,
-		theme:        NewTheme("auto", defaultDark),
+		themeReg:     reg,
+		theme:        NewTheme("auto", defaultDark, reg),
 		terminalDark: defaultDark,
 		width:        96,
 		height:       32,
 	}
 }
 
-// Result reports the chosen recovery outcome, restored diary (when RecoveryRestored), and status note.
 func (m RecoveryModel) Result() (RecoveryAction, *domain.Diary, string) {
 	return m.action, m.restoredDiary, m.statusNote
 }
@@ -359,7 +375,7 @@ func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.BackgroundColorMsg:
 		m.terminalDark = msg.IsDark()
-		m.theme = NewTheme("auto", m.terminalDark)
+		m.theme = NewTheme("auto", m.terminalDark, m.themeReg)
 		return m, nil
 
 	case tea.KeyPressMsg:
@@ -417,7 +433,7 @@ func (m RecoveryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_ = st.Close()
 			m.restoredDiary = loaded
 			m.action = RecoveryRestored
-			m.statusNote = fmt.Sprintf(m.tr.RecRestoredNote, cand.info.Name)
+			m.statusNote = fmt.Sprintf(m.tr.Startup.RecRestoredNote, cand.info.Name)
 			return m, tea.Quit
 		}
 	}
@@ -429,15 +445,15 @@ func (m RecoveryModel) View() tea.View {
 	innerW := max(24, boxW-6)
 
 	var b strings.Builder
-	b.WriteString(m.theme.Urgent.Render(m.tr.RecTitle))
+	b.WriteString(m.theme.Urgent.Render(m.tr.Startup.RecTitle))
 	b.WriteString("\n\n")
-	b.WriteString(m.theme.StatusErr.Render(truncate(fmt.Sprintf(m.tr.RecErrorFmt, m.dbPath, m.openErr), innerW)))
+	b.WriteString(m.theme.StatusErr.Render(truncate(fmt.Sprintf(m.tr.Startup.RecErrorFmt, m.dbPath, m.openErr), innerW)))
 	b.WriteString("\n\n")
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.RecBackupsHeader))
+	b.WriteString(m.theme.SectionTitle.Render(m.tr.Startup.RecBackupsHeader))
 	b.WriteString("\n\n")
 
 	if len(m.candidates) == 0 {
-		b.WriteString(m.theme.Muted.Render(truncate(m.tr.RecNoBackups, innerW)))
+		b.WriteString(m.theme.Muted.Render(truncate(m.tr.Startup.RecNoBackups, innerW)))
 	} else {
 		for i, c := range m.candidates {
 			sel := i == m.cursor
@@ -445,10 +461,10 @@ func (m RecoveryModel) View() tea.View {
 			if sel {
 				prefix = "▸ "
 			}
-			badge := m.tr.RecStatusOK
+			badge := m.tr.Startup.RecStatusOK
 			badgeStyle := m.theme.StatusOK
 			if !c.valid {
-				badge = m.tr.RecStatusBad
+				badge = m.tr.Startup.RecStatusBad
 				badgeStyle = m.theme.StatusErr
 			}
 			sizeKB := float64(c.info.Size) / 1024.0
@@ -470,7 +486,7 @@ func (m RecoveryModel) View() tea.View {
 	}
 
 	b.WriteString("\n\n")
-	b.WriteString(m.theme.Help.Render(truncate(m.tr.RecFooter, innerW)))
+	b.WriteString(m.theme.Help.Render(truncate(m.tr.Startup.RecFooter, innerW)))
 
 	v := tea.NewView(m.theme.ContainerPad.Render(m.theme.Modal.Width(boxW).Render(b.String())))
 	v.AltScreen = true

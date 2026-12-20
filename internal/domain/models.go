@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v4.0 SQLite/JSON schema (user_version = 5).
-	CurrentSchemaVersion = 5
+	// CurrentSchemaVersion identifies the clean v4.1 SQLite/JSON schema (user_version = 6).
+	CurrentSchemaVersion = 6
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -72,6 +72,13 @@ const (
 	SortByWeightDesc
 )
 
+func resolveNow(now time.Time) time.Time {
+	if now.IsZero() {
+		return time.Now()
+	}
+	return now
+}
+
 // NormalizeWeekParity ensures week parity is one of WeekAll (0), WeekOdd (1), or WeekEven (2).
 func NormalizeWeekParity(p int) int {
 	switch p {
@@ -84,7 +91,7 @@ func NormalizeWeekParity(p int) int {
 
 // CurrentWeekParity returns WeekOdd for odd ISO calendar weeks and WeekEven for even ISO weeks.
 func CurrentWeekParity(t time.Time) int {
-	_, isoWeek := t.In(time.Local).ISOWeek()
+	_, isoWeek := resolveNow(t).In(time.Local).ISOWeek()
 	if isoWeek%2 == 1 {
 		return WeekOdd
 	}
@@ -129,7 +136,7 @@ func PeriodCount(mode string) int {
 
 // DefaultPeriod infers the active academic period index (1..PeriodCount) from a calendar date.
 func DefaultPeriod(t time.Time, mode string) int {
-	mo := t.In(time.Local).Month()
+	mo := resolveNow(t).In(time.Local).Month()
 	switch NormalizePeriodMode(mode) {
 	case PeriodModeTrimesters:
 		switch mo {
@@ -163,10 +170,7 @@ func DefaultPeriod(t time.Time, mode string) int {
 
 // DefaultAcademicYear returns the academic year label (e.g. "2026/2027") for timestamp t.
 func DefaultAcademicYear(t time.Time) string {
-	if t.IsZero() {
-		t = time.Now()
-	}
-	local := t.In(time.Local)
+	local := resolveNow(t).In(time.Local)
 	y := local.Year()
 	if local.Month() >= time.September {
 		return fmt.Sprintf("%d/%d", y, y+1)
@@ -180,8 +184,7 @@ func NormalizeAcademicYear(raw string, fallback time.Time) string {
 	if s == "" {
 		return DefaultAcademicYear(fallback)
 	}
-	s = strings.ReplaceAll(s, "-", "/")
-	return s
+	return strings.ReplaceAll(s, "-", "/")
 }
 
 // NormalizeRecurrence maps EN/RU aliases to canonical homework recurrence modes.
@@ -202,10 +205,7 @@ func NormalizeRecurrence(s string) string {
 func NextRecurrenceDate(dueStr, recurrence string, now time.Time) string {
 	base, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dueStr), time.Local)
 	if err != nil {
-		if now.IsZero() {
-			now = time.Now()
-		}
-		localNow := now.In(time.Local)
+		localNow := resolveNow(now).In(time.Local)
 		base = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
 	}
 
@@ -355,48 +355,123 @@ func DefaultBellSchedule() []BellSlot {
 	}
 }
 
-// Settings stores user-configurable preferences, grading scale, period mode, thresholds, and OS alerts.
-type Settings struct {
-	Language          string     `json:"language"`            // "en" or "ru"
-	Theme             string     `json:"theme"`               // built-in or custom theme name
-	GradingScale      string     `json:"grading_scale"`       // "5", "10", "12", "100", "gpa4"
-	PeriodMode        string     `json:"period_mode"`         // "quarters", "trimesters", "semesters"
-	ActiveYear        string     `json:"active_year"`         // e.g. "2026/2027"
-	WeightProfile     string     `json:"weight_profile"`      // "school", "university", "flat"
-	Thresholds        [3]float64 `json:"thresholds"`          // [0]=Pass, [1]=Good, [2]=Excellent
-	LessonDurationMin int        `json:"lesson_duration_min"` // 15..180, default 45
-	Notifications     bool       `json:"notifications"`       // true = OS Pomodoro alerts enabled
+// YearConfig owns the grading scale, period mode, and thresholds for one academic year
+// so switching scales or years never corrupts historical academic years.
+type YearConfig struct {
+	Year         string     `json:"year"`
+	GradingScale string     `json:"grading_scale"` // "5", "10", "12", "100", "gpa4"
+	PeriodMode   string     `json:"period_mode"`   // "quarters", "trimesters", "semesters"
+	Thresholds   [3]float64 `json:"thresholds"`    // [0]=Pass, [1]=Good, [2]=Excellent
 }
 
-// DefaultSettings returns default v4.0 settings (English, 5-point scale, 4 quarters, alerts ON).
-func DefaultSettings() Settings {
-	return Settings{
-		Language:          "en",
-		Theme:             "auto",
-		GradingScale:      Scale5,
-		PeriodMode:        PeriodModeQuarters,
-		ActiveYear:        DefaultAcademicYear(time.Now()),
-		WeightProfile:     WeightProfileSchool,
-		Thresholds:        GetScaleSpec(Scale5).DefaultThresholds,
-		LessonDurationMin: DefaultLessonDurationMin,
-		Notifications:     true,
+// DefaultYearConfig builds a canonical 5-point / 4-quarter YearConfig for year.
+func DefaultYearConfig(year string) YearConfig {
+	return YearConfig{
+		Year:         year,
+		GradingScale: Scale5,
+		PeriodMode:   PeriodModeQuarters,
+		Thresholds:   GetScaleSpec(Scale5).DefaultThresholds,
 	}
 }
 
-// ScaleSpec returns the ScaleSpec for the currently configured grading scale.
-func (s Settings) ScaleSpec() ScaleSpec {
-	return GetScaleSpec(s.GradingScale)
+func (y YearConfig) ScaleSpec() ScaleSpec {
+	return GetScaleSpec(y.GradingScale)
 }
 
-// PeriodCount returns the number of periods per academic year (4, 3, or 2).
-func (s Settings) PeriodCount() int {
-	return PeriodCount(s.PeriodMode)
+func (y YearConfig) PeriodCount() int {
+	return PeriodCount(y.PeriodMode)
 }
 
-// ApplyGradingScale switches the grading scale and resets thresholds to that scale's canonical defaults.
-func (s *Settings) ApplyGradingScale(scale string) {
-	s.GradingScale = NormalizeGradingScale(scale)
-	s.Thresholds = GetScaleSpec(s.GradingScale).DefaultThresholds
+// ApplyGradingScale switches this year's grading scale and resets its thresholds to canonical defaults.
+func (y *YearConfig) ApplyGradingScale(scale string) {
+	y.GradingScale = NormalizeGradingScale(scale)
+	y.Thresholds = GetScaleSpec(y.GradingScale).DefaultThresholds
+}
+
+// ThresholdHundredths converts tier threshold (1=Pass, 2=Good, 3=Excellent) to exact integer hundredths.
+func (y YearConfig) ThresholdHundredths(tier int) int {
+	if tier < 1 || tier > 3 {
+		return 0
+	}
+	return int(math.Round(y.Thresholds[tier-1] * 100))
+}
+
+// GoalThresholdHundredths returns the exact hundredths threshold required to achieve a personal goal mark.
+func (y YearConfig) GoalThresholdHundredths(goal int) int {
+	if y.GradingScale == Scale5 || y.GradingScale == ScaleGPA4 {
+		tier := ScaleTierForValue(goal, y)
+		if tier >= 1 && tier <= 3 {
+			return y.ThresholdHundredths(tier)
+		}
+	}
+	return goal * 100
+}
+
+// ValidThresholds reports whether Thresholds satisfy strict ascending order inside the scale bounds.
+func (y YearConfig) ValidThresholds() bool {
+	spec := GetScaleSpec(y.GradingScale)
+	t := y.Thresholds
+	return t[0] > float64(spec.Min) && t[0] < t[1] && t[1] < t[2] && t[2] <= float64(spec.Max)
+}
+
+// TierSpecs returns the 3 target threshold specifications used by the calculator and scenarios solver.
+func (y YearConfig) TierSpecs() [3]TierSpec {
+	spec := y.ScaleSpec()
+	return [3]TierSpec{
+		{
+			Tier:       1,
+			TargetMark: spec.TargetMarks[0],
+			Threshold:  y.Thresholds[0],
+			Options:    []int{spec.QuickMarks[3], spec.QuickMarks[2], spec.QuickMarks[1]},
+			MarginMark: spec.MarginMarks[0],
+		},
+		{
+			Tier:       2,
+			TargetMark: spec.TargetMarks[1],
+			Threshold:  y.Thresholds[1],
+			Options:    []int{spec.QuickMarks[3], spec.QuickMarks[2]},
+			MarginMark: spec.MarginMarks[1],
+		},
+		{
+			Tier:       3,
+			TargetMark: spec.TargetMarks[2],
+			Threshold:  y.Thresholds[2],
+			Options:    []int{spec.QuickMarks[3]},
+			MarginMark: spec.MarginMarks[2],
+		},
+	}
+}
+
+// Normalize enforces valid invariants for one YearConfig.
+func (y *YearConfig) Normalize(fallback time.Time) {
+	y.Year = NormalizeAcademicYear(y.Year, fallback)
+	y.GradingScale = NormalizeGradingScale(y.GradingScale)
+	y.PeriodMode = NormalizePeriodMode(y.PeriodMode)
+	if !y.ValidThresholds() {
+		y.Thresholds = GetScaleSpec(y.GradingScale).DefaultThresholds
+	}
+}
+
+// Settings stores global application preferences independent of per-year grading rules.
+type Settings struct {
+	Language          string `json:"language"`            // "en" or "ru"
+	Theme             string `json:"theme"`               // built-in or custom theme name
+	ActiveYear        string `json:"active_year"`         // e.g. "2026/2027"
+	WeightProfile     string `json:"weight_profile"`      // "school", "university", "flat"
+	LessonDurationMin int    `json:"lesson_duration_min"` // 15..180, default 45
+	Notifications     bool   `json:"notifications"`       // true = OS Pomodoro alerts enabled
+}
+
+// DefaultSettings returns default v4.1 global settings.
+func DefaultSettings(now time.Time) Settings {
+	return Settings{
+		Language:          "en",
+		Theme:             "auto",
+		ActiveYear:        DefaultAcademicYear(now),
+		WeightProfile:     WeightProfileSchool,
+		LessonDurationMin: DefaultLessonDurationMin,
+		Notifications:     true,
+	}
 }
 
 // WeightPresets returns the active weight scale values for the calculator and scenarios solver.
@@ -411,23 +486,8 @@ func (s Settings) WeightPresets() []float64 {
 	}
 }
 
-// ThresholdHundredths converts tier threshold (1=Pass, 2=Good, 3=Excellent) to exact integer hundredths.
-func (s Settings) ThresholdHundredths(tier int) int {
-	if tier < 1 || tier > 3 {
-		return 0
-	}
-	return int(math.Round(s.Thresholds[tier-1] * 100))
-}
-
-// ValidThresholds reports whether Thresholds satisfy strict ascending order inside the scale bounds.
-func (s Settings) ValidThresholds() bool {
-	spec := GetScaleSpec(s.GradingScale)
-	t := s.Thresholds
-	return t[0] > float64(spec.Min) && t[0] < t[1] && t[1] < t[2] && t[2] <= float64(spec.Max)
-}
-
-// Normalize enforces valid invariants across all settings fields.
-func (s *Settings) Normalize() {
+// Normalize enforces valid invariants across global settings fields.
+func (s *Settings) Normalize(now time.Time) {
 	switch strings.ToLower(strings.TrimSpace(s.Language)) {
 	case "ru":
 		s.Language = "ru"
@@ -441,9 +501,7 @@ func (s *Settings) Normalize() {
 		s.Theme = strings.TrimSpace(s.Theme)
 	}
 
-	s.GradingScale = NormalizeGradingScale(s.GradingScale)
-	s.PeriodMode = NormalizePeriodMode(s.PeriodMode)
-	s.ActiveYear = NormalizeAcademicYear(s.ActiveYear, time.Now())
+	s.ActiveYear = NormalizeAcademicYear(s.ActiveYear, now)
 
 	switch strings.ToLower(strings.TrimSpace(s.WeightProfile)) {
 	case WeightProfileUniversity:
@@ -454,23 +512,18 @@ func (s *Settings) Normalize() {
 		s.WeightProfile = WeightProfileSchool
 	}
 
-	if !s.ValidThresholds() {
-		s.Thresholds = GetScaleSpec(s.GradingScale).DefaultThresholds
-	}
-
 	if s.LessonDurationMin < 15 || s.LessonDurationMin > 180 {
 		s.LessonDurationMin = DefaultLessonDurationMin
 	}
 }
 
 // DaysUntilDue returns calendar days from now (evaluated in local timezone) until dueStr (YYYY-MM-DD).
-// Negative values indicate the date has already passed.
 func DaysUntilDue(dueStr string, now time.Time) (int, bool) {
 	due, err := time.Parse("2006-01-02", dueStr)
 	if err != nil {
 		return 0, false
 	}
-	localNow := now.In(time.Local)
+	localNow := resolveNow(now).In(time.Local)
 	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
 	dueUTC := time.Date(due.Year(), due.Month(), due.Day(), 0, 0, 0, 0, time.UTC)
 	return int(dueUTC.Sub(today).Hours() / 24), true
@@ -490,15 +543,38 @@ type Grade struct {
 	Date         time.Time `json:"date"`
 }
 
+// GradeInput carries parameters for adding or updating a Grade without telescopic method overloads.
+type GradeInput struct {
+	AcademicYear string // optional; defaults to active year
+	Subject      string
+	Value        int
+	Weight       float64
+	Period       int
+	Category     string
+	Comment      string
+	Draft        bool
+	Date         time.Time
+}
+
 // Remark represents a teacher remark (!) stored separately from grades so it never affects averages.
 type Remark struct {
 	ID           int       `json:"id"`
 	AcademicYear string    `json:"academic_year"`
 	Subject      string    `json:"subject"`
-	Period       int       `json:"period"` // 1..PeriodCount
+	Period       int       `json:"period"`
 	Text         string    `json:"text"`
 	Resolved     bool      `json:"resolved,omitempty"`
 	Date         time.Time `json:"date"`
+}
+
+// RemarkInput carries parameters for adding or updating a Remark.
+type RemarkInput struct {
+	AcademicYear string // optional; defaults to active year
+	Subject      string
+	Period       int
+	Text         string
+	Resolved     bool
+	Date         time.Time
 }
 
 // Attendance represents an absence or tardiness record stored separately from grades.
@@ -506,11 +582,22 @@ type Attendance struct {
 	ID           int       `json:"id"`
 	AcademicYear string    `json:"academic_year"`
 	Subject      string    `json:"subject"`
-	Period       int       `json:"period"`  // 1..PeriodCount
+	Period       int       `json:"period"`
 	Kind         string    `json:"kind"`    // "absent", "excused", "sick", "late"
-	Lessons      int       `json:"lessons"` // class periods affected (1..10)
+	Lessons      int       `json:"lessons"` // 1..10
 	Reason       string    `json:"reason,omitempty"`
 	Date         time.Time `json:"date"`
+}
+
+// AttendanceInput carries parameters for adding or updating an Attendance record.
+type AttendanceInput struct {
+	AcademicYear string // optional; defaults to active year
+	Subject      string
+	Period       int
+	Kind         string
+	Lessons      int
+	Reason       string
+	Date         time.Time
 }
 
 // GradeListEntry is a unified display item for the Grades tab (either a numeric Grade or a Remark !).
@@ -575,6 +662,15 @@ type Homework struct {
 	Created    time.Time `json:"created"`
 }
 
+// HomeworkInput carries parameters for adding or updating a Homework item.
+type HomeworkInput struct {
+	Subject    string
+	Task       string
+	DueDate    string
+	Priority   bool
+	Recurrence string
+}
+
 // SubtaskProgress returns the number of completed subtasks and total subtasks.
 func (h Homework) SubtaskProgress() (done, total int) {
 	total = len(h.Subtasks)
@@ -599,6 +695,16 @@ type Exam struct {
 	Created  time.Time `json:"created"`
 }
 
+// ExamInput carries parameters for adding or updating an Exam.
+type ExamInput struct {
+	Subject string
+	Title   string
+	Kind    string
+	Date    string
+	Room    string
+	Notes   string
+}
+
 // Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).
 type Lesson struct {
 	ID         int    `json:"id"`
@@ -609,13 +715,23 @@ type Lesson struct {
 	WeekParity int    `json:"week_parity,omitempty"` // 0=all, 1=odd, 2=even
 }
 
-// SubjectNote stores teacher info, personal target grade (0 = unset), and notes for a subject.
+// LessonInput carries parameters for adding or updating a Lesson.
+type LessonInput struct {
+	Day        int
+	StartTime  string
+	Subject    string
+	Room       string
+	WeekParity int
+}
+
+// SubjectNote stores teacher info, personal target grade (0 = unset), and notes scoped to an academic year.
 type SubjectNote struct {
-	Subject     string    `json:"subject"`
-	Teacher     string    `json:"teacher,omitempty"`
-	Notes       string    `json:"notes,omitempty"`
-	TargetGrade int       `json:"target_grade,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	AcademicYear string    `json:"academic_year"`
+	Subject      string    `json:"subject"`
+	Teacher      string    `json:"teacher,omitempty"`
+	Notes        string    `json:"notes,omitempty"`
+	TargetGrade  int       `json:"target_grade,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // StudySession records a completed Pomodoro or manual study block, optionally linked to a HW or Exam.
@@ -624,10 +740,21 @@ type StudySession struct {
 	Subject     string    `json:"subject"`
 	Minutes     int       `json:"minutes"`
 	Notes       string    `json:"notes,omitempty"`
-	TargetKind  string    `json:"target_kind,omitempty"`  // "", "hw", or "exam"
-	TargetID    int       `json:"target_id,omitempty"`    // Homework.ID or Exam.ID
-	TargetTitle string    `json:"target_title,omitempty"` // Snapshot of task/exam title
+	TargetKind  string    `json:"target_kind,omitempty"`
+	TargetID    int       `json:"target_id,omitempty"`
+	TargetTitle string    `json:"target_title,omitempty"`
 	CompletedAt time.Time `json:"completed_at"`
+}
+
+// StudySessionInput carries parameters for recording a study session.
+type StudySessionInput struct {
+	Subject     string
+	Minutes     int
+	Notes       string
+	TargetKind  string
+	TargetID    int
+	TargetTitle string
+	CompletedAt time.Time
 }
 
 // PeriodSnapshotSubject stores frozen per-subject stats captured at the end of an academic period.
@@ -643,42 +770,54 @@ type PeriodSnapshotSubject struct {
 // PeriodSnapshot archives a closed academic period so retroactive edits never alter historical results.
 type PeriodSnapshot struct {
 	AcademicYear string                  `json:"academic_year"`
-	Period       int                     `json:"period"` // 1..PeriodCount
+	Period       int                     `json:"period"`
 	FrozenAt     time.Time               `json:"frozen_at"`
 	OverallAvg   float64                 `json:"overall_avg"`
 	Subjects     []PeriodSnapshotSubject `json:"subjects"`
 }
 
-// Diary is the root aggregate holding all user records, bell schedule, snapshots, and settings.
+// idCounters keeps monotonic in-memory IDs without polluting JSON or SQLite metadata.
+type idCounters struct {
+	grade      int
+	remark     int
+	attendance int
+	hw         int
+	lesson     int
+	exam       int
+	session    int
+}
+
+// Diary is the root aggregate holding all user records, per-year configs, bells, snapshots, and settings.
 type Diary struct {
-	SchemaVersion    int              `json:"schema_version"`
-	Owner            string           `json:"owner"`
-	Settings         Settings         `json:"settings"`
-	Years            []string         `json:"years,omitempty"`
-	UpdatedAt        time.Time        `json:"updated_at"`
-	NextGradeID      int              `json:"next_grade_id"`
-	NextRemarkID     int              `json:"next_remark_id"`
-	NextAttendanceID int              `json:"next_attendance_id"`
-	NextHWID         int              `json:"next_hw_id"`
-	NextLessonID     int              `json:"next_lesson_id"`
-	NextExamID       int              `json:"next_exam_id"`
-	NextSessionID    int              `json:"next_session_id"`
-	Grades           []Grade          `json:"grades"`
-	Remarks          []Remark         `json:"remarks,omitempty"`
-	Attendance       []Attendance     `json:"attendance,omitempty"`
-	Homeworks        []Homework       `json:"homeworks"`
-	Schedule         []Lesson         `json:"schedule"`
-	BellSchedule     []BellSlot       `json:"bell_schedule,omitempty"`
-	Exams            []Exam           `json:"exams"`
-	Notes            []SubjectNote    `json:"subject_notes,omitempty"`
-	StudySessions    []StudySession   `json:"study_sessions,omitempty"`
-	PeriodSnapshots  []PeriodSnapshot `json:"period_snapshots,omitempty"`
+	SchemaVersion   int              `json:"schema_version"`
+	Owner           string           `json:"owner"`
+	Settings        Settings         `json:"settings"`
+	Years           []YearConfig     `json:"years"`
+	UpdatedAt       time.Time        `json:"updated_at"`
+	Grades          []Grade          `json:"grades"`
+	Remarks         []Remark         `json:"remarks,omitempty"`
+	Attendance      []Attendance     `json:"attendance,omitempty"`
+	Homeworks       []Homework       `json:"homeworks"`
+	Schedule        []Lesson         `json:"schedule"`
+	BellSchedule    []BellSlot       `json:"bell_schedule,omitempty"`
+	Exams           []Exam           `json:"exams"`
+	Notes           []SubjectNote    `json:"subject_notes,omitempty"`
+	StudySessions   []StudySession   `json:"study_sessions,omitempty"`
+	PeriodSnapshots []PeriodSnapshot `json:"period_snapshots,omitempty"`
+
+	ids idCounters
 }
 
 // NewEmptyDiary creates a clean personal diary initialized with the user's chosen settings and default bells.
-func NewEmptyDiary(owner string, cfg Settings) *Diary {
-	now := time.Now()
-	cfg.Normalize()
+func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Diary {
+	now = resolveNow(now)
+	cfg.Normalize(now)
+	if strings.TrimSpace(yc.Year) == "" {
+		yc.Year = cfg.ActiveYear
+	}
+	yc.Normalize(now)
+	cfg.ActiveYear = yc.Year
+
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
 		if cfg.Language == "ru" {
@@ -688,54 +827,41 @@ func NewEmptyDiary(owner string, cfg Settings) *Diary {
 		}
 	}
 	d := &Diary{
-		SchemaVersion:    CurrentSchemaVersion,
-		Owner:            owner,
-		Settings:         cfg,
-		Years:            []string{cfg.ActiveYear},
-		UpdatedAt:        now,
-		NextGradeID:      1,
-		NextRemarkID:     1,
-		NextAttendanceID: 1,
-		NextHWID:         1,
-		NextLessonID:     1,
-		NextExamID:       1,
-		NextSessionID:    1,
-		BellSchedule:     DefaultBellSchedule(),
+		SchemaVersion: CurrentSchemaVersion,
+		Owner:         owner,
+		Settings:      cfg,
+		Years:         []YearConfig{yc},
+		UpdatedAt:     now,
+		BellSchedule:  DefaultBellSchedule(),
 	}
-	d.Normalize()
+	d.Normalize(now)
 	return d
 }
 
-// NewDemoDiary creates a starter v4.0 dataset localized to lang ("en" default or "ru"),
-// showcasing categories, fractional weights, draft forecast, remarks (!), attendance,
-// subtasks, recurring homework, bell schedule, bi-weekly lessons, linked sessions, and multi-year history.
-func NewDemoDiary(lang string) *Diary {
-	now := time.Now()
-	cfg := DefaultSettings()
+// NewDemoDiary creates a starter v4.1 dataset localized to lang ("en" default or "ru").
+func NewDemoDiary(lang string, now time.Time) *Diary {
+	now = resolveNow(now)
+	cfg := DefaultSettings(now)
 	cfg.Language = lang
 	cfg.ActiveYear = DefaultAcademicYear(now)
-	cfg.Normalize()
+	cfg.Normalize(now)
 
 	year := cfg.ActiveYear
 	prevYear := DefaultAcademicYear(now.AddDate(-1, 0, 0))
-	p := DefaultPeriod(now, cfg.PeriodMode)
+	ycCur := DefaultYearConfig(year)
+	ycPrev := DefaultYearConfig(prevYear)
+	p := DefaultPeriod(now, ycCur.PeriodMode)
 	prevP := max(1, p-1)
 
+	var d *Diary
 	if cfg.Language == "ru" {
-		return &Diary{
-			SchemaVersion:    CurrentSchemaVersion,
-			Owner:            "Ученик",
-			Settings:         cfg,
-			Years:            []string{prevYear, year},
-			UpdatedAt:        now,
-			NextGradeID:      16,
-			NextRemarkID:     2,
-			NextAttendanceID: 3,
-			NextHWID:         4,
-			NextLessonID:     14,
-			NextExamID:       4,
-			NextSessionID:    15,
-			BellSchedule:     DefaultBellSchedule(),
+		d = &Diary{
+			SchemaVersion: CurrentSchemaVersion,
+			Owner:         "Ученик",
+			Settings:      cfg,
+			Years:         []YearConfig{ycPrev, ycCur},
+			UpdatedAt:     now,
+			BellSchedule:  DefaultBellSchedule(),
 			Grades: []Grade{
 				{ID: 1, AcademicYear: year, Subject: "Математика", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Входная работа", Date: now.AddDate(0, 0, -44)},
 				{ID: 2, AcademicYear: year, Subject: "Математика", Value: 4, Weight: 0.5, Period: p, Category: GradeCatHW, Comment: "Домашняя работа", Date: now.AddDate(0, 0, -24)},
@@ -769,7 +895,7 @@ func NewDemoDiary(lang string) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -793,8 +919,8 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 3, Subject: "Информатика", Title: "Итоговая работа за период", Kind: "Экзамен", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Графы и ДП", Prepared: false, Created: now},
 			},
 			Notes: []SubjectNote{
-				{Subject: "Математика", Teacher: "Иванова Е.В.", TargetGrade: 5, Notes: "Контрольные имеют вес ×2, домашние ×0.5", UpdatedAt: now},
-				{Subject: "Физика", Teacher: "Петров А.С.", TargetGrade: 5, Notes: "Добирать баллы на задачах и лабораторных", UpdatedAt: now},
+				{AcademicYear: year, Subject: "Математика", Teacher: "Иванова Е.В.", TargetGrade: 5, Notes: "Контрольные имеют вес ×2, домашние ×0.5", UpdatedAt: now},
+				{AcademicYear: year, Subject: "Физика", Teacher: "Петров А.С.", TargetGrade: 5, Notes: "Добирать баллы на задачах и лабораторных", UpdatedAt: now},
 			},
 			StudySessions: []StudySession{
 				{ID: 1, Subject: "Математика", Minutes: 20, Notes: "Повторение формул", CompletedAt: now.AddDate(0, 0, -64)},
@@ -813,99 +939,94 @@ func NewDemoDiary(lang string) *Diary {
 				{ID: 14, Subject: "Математика", Minutes: 25, Notes: "Номера 12–15", TargetKind: TargetKindHW, TargetID: 1, TargetTitle: "Решить задачи №12–18", CompletedAt: now.Add(-30 * time.Minute)},
 			},
 		}
-	}
-
-	return &Diary{
-		SchemaVersion:    CurrentSchemaVersion,
-		Owner:            "Student",
-		Settings:         cfg,
-		Years:            []string{prevYear, year},
-		UpdatedAt:        now,
-		NextGradeID:      16,
-		NextRemarkID:     2,
-		NextAttendanceID: 3,
-		NextHWID:         4,
-		NextLessonID:     14,
-		NextExamID:       4,
-		NextSessionID:    15,
-		BellSchedule:     DefaultBellSchedule(),
-		Grades: []Grade{
-			{ID: 1, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Baseline test", Date: now.AddDate(0, 0, -44)},
-			{ID: 2, AcademicYear: year, Subject: "Mathematics", Value: 4, Weight: 0.5, Period: p, Category: GradeCatHW, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
-			{ID: 3, AcademicYear: year, Subject: "Mathematics", Value: 4, Weight: 1, Period: p, Category: GradeCatQuiz, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
-			{ID: 4, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
-			{ID: 5, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 1, Period: p, Category: GradeCatClasswork, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
-			{ID: 6, AcademicYear: year, Subject: "Computer Science", Value: 4, Weight: 1, Period: p, Category: GradeCatQuiz, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
-			{ID: 7, AcademicYear: year, Subject: "Computer Science", Value: 5, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
-			{ID: 8, AcademicYear: year, Subject: "Physics", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Mechanics", Date: now.AddDate(0, 0, -41)},
-			{ID: 9, AcademicYear: year, Subject: "Physics", Value: 3, Weight: 1.5, Period: p, Category: GradeCatQuiz, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
-			{ID: 10, AcademicYear: year, Subject: "Physics", Value: 4, Weight: 1, Period: p, Category: GradeCatClasswork, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
-			{ID: 11, AcademicYear: year, Subject: "Physics", Value: 5, Weight: 2, Period: p, Category: GradeCatExam, Comment: "Forecast exam", Draft: true, Date: now},
-			{ID: 12, AcademicYear: year, Subject: "Literature", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
-			{ID: 13, AcademicYear: year, Subject: "Literature", Value: 3, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
-			{ID: 14, AcademicYear: prevYear, Subject: "Mathematics", Value: 5, Weight: 2, Period: 4, Category: GradeCatExam, Comment: "Year final", Date: now.AddDate(-1, 0, 0)},
-			{ID: 15, AcademicYear: prevYear, Subject: "Physics", Value: 4, Weight: 2, Period: 4, Category: GradeCatTest, Comment: "Year test", Date: now.AddDate(-1, 0, 0)},
-		},
-		Remarks: []Remark{
-			{ID: 1, AcademicYear: year, Subject: "Physics", Period: p, Text: "Forgot lab notebook — bring signed copy to the next class", Date: now.AddDate(0, 0, -2)},
-		},
-		Attendance: []Attendance{
-			{ID: 1, AcademicYear: year, Subject: "Physics", Period: p, Kind: AttendSick, Lessons: 2, Reason: "Medical note", Date: now.AddDate(0, 0, -11)},
-			{ID: 2, AcademicYear: year, Subject: "History", Period: p, Kind: AttendLate, Lessons: 1, Reason: "Late by 10 min", Date: now.AddDate(0, 0, -3)},
-		},
-		Homeworks: []Homework{
-			{
-				ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Recurrence: RecurrenceWeekly,
-				Subtasks: []Subtask{
-					{ID: 1, Title: "Problems 12–14", Done: true},
-					{ID: 2, Title: "Problems 15–18", Done: false},
-				},
-				Created: now,
+	} else {
+		d = &Diary{
+			SchemaVersion: CurrentSchemaVersion,
+			Owner:         "Student",
+			Settings:      cfg,
+			Years:         []YearConfig{ycPrev, ycCur},
+			UpdatedAt:     now,
+			BellSchedule:  DefaultBellSchedule(),
+			Grades: []Grade{
+				{ID: 1, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Baseline test", Date: now.AddDate(0, 0, -44)},
+				{ID: 2, AcademicYear: year, Subject: "Mathematics", Value: 4, Weight: 0.5, Period: p, Category: GradeCatHW, Comment: "Homework check", Date: now.AddDate(0, 0, -24)},
+				{ID: 3, AcademicYear: year, Subject: "Mathematics", Value: 4, Weight: 1, Period: p, Category: GradeCatQuiz, Comment: "Quiz", Date: now.AddDate(0, 0, -17)},
+				{ID: 4, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Unit test", Date: now.AddDate(0, 0, -9)},
+				{ID: 5, AcademicYear: year, Subject: "Mathematics", Value: 5, Weight: 1, Period: p, Category: GradeCatClasswork, Comment: "Board work", Date: now.AddDate(0, 0, -1)},
+				{ID: 6, AcademicYear: year, Subject: "Computer Science", Value: 4, Weight: 1, Period: p, Category: GradeCatQuiz, Comment: "Algorithms lab", Date: now.AddDate(0, 0, -19)},
+				{ID: 7, AcademicYear: year, Subject: "Computer Science", Value: 5, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Go TUI project", Date: now.AddDate(0, 0, -4)},
+				{ID: 8, AcademicYear: year, Subject: "Physics", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Mechanics", Date: now.AddDate(0, 0, -41)},
+				{ID: 9, AcademicYear: year, Subject: "Physics", Value: 3, Weight: 1.5, Period: p, Category: GradeCatQuiz, Comment: "Oral quiz", Date: now.AddDate(0, 0, -15)},
+				{ID: 10, AcademicYear: year, Subject: "Physics", Value: 4, Weight: 1, Period: p, Category: GradeCatClasswork, Comment: "Lab report", Date: now.AddDate(0, 0, -7)},
+				{ID: 11, AcademicYear: year, Subject: "Physics", Value: 5, Weight: 2, Period: p, Category: GradeCatExam, Comment: "Forecast exam", Draft: true, Date: now},
+				{ID: 12, AcademicYear: year, Subject: "Literature", Value: 5, Weight: 1, Period: prevP, Category: GradeCatClasswork, Comment: "Reading log", Date: now.AddDate(0, 0, -38)},
+				{ID: 13, AcademicYear: year, Subject: "Literature", Value: 3, Weight: 2, Period: p, Category: GradeCatTest, Comment: "Essay", Date: now.AddDate(0, 0, -10)},
+				{ID: 14, AcademicYear: prevYear, Subject: "Mathematics", Value: 5, Weight: 2, Period: 4, Category: GradeCatExam, Comment: "Year final", Date: now.AddDate(-1, 0, 0)},
+				{ID: 15, AcademicYear: prevYear, Subject: "Physics", Value: 4, Weight: 2, Period: 4, Category: GradeCatTest, Comment: "Year test", Date: now.AddDate(-1, 0, 0)},
 			},
-			{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
-			{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
-		},
-		Schedule: []Lesson{
-			{ID: 1, Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304", WeekParity: WeekAll},
-			{ID: 2, Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212", WeekParity: WeekAll},
-			{ID: 3, Day: 0, StartTime: "10:25", Subject: "Computer Science", Room: "401", WeekParity: WeekOdd},
-			{ID: 13, Day: 0, StartTime: "10:25", Subject: "Physics Lab", Room: "214", WeekParity: WeekEven},
-			{ID: 4, Day: 1, StartTime: "08:30", Subject: "Literature", Room: "108"},
-			{ID: 5, Day: 1, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
-			{ID: 6, Day: 2, StartTime: "08:30", Subject: "Physics", Room: "212"},
-			{ID: 7, Day: 2, StartTime: "09:25", Subject: "History", Room: "205"},
-			{ID: 8, Day: 3, StartTime: "08:30", Subject: "Mathematics", Room: "304"},
-			{ID: 9, Day: 3, StartTime: "09:25", Subject: "Computer Science", Room: "401"},
-			{ID: 10, Day: 4, StartTime: "08:30", Subject: "Literature", Room: "108"},
-			{ID: 11, Day: 4, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
-			{ID: 12, Day: 4, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
-		},
-		Exams: []Exam{
-			{ID: 1, Subject: "Mathematics", Title: "Trigonometric equations", Kind: "Test", Date: now.AddDate(0, 0, 2).Format("2006-01-02"), Room: "304", Notes: "Double-angle identities", Prepared: false, Created: now},
-			{ID: 2, Subject: "Physics", Title: "Conservation laws", Kind: "Quiz", Date: now.AddDate(0, 0, 6).Format("2006-01-02"), Room: "212", Notes: "Momentum and energy", Prepared: true, Created: now},
-			{ID: 3, Subject: "Computer Science", Title: "Period final exam", Kind: "Exam", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Graphs and dynamic programming", Prepared: false, Created: now},
-		},
-		Notes: []SubjectNote{
-			{Subject: "Mathematics", Teacher: "Dr. Smith", TargetGrade: 5, Notes: "Unit tests carry ×2 weight, homework ×0.5", UpdatedAt: now},
-			{Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on lab reports and problem sets", UpdatedAt: now},
-		},
-		StudySessions: []StudySession{
-			{ID: 1, Subject: "Mathematics", Minutes: 20, Notes: "Formula review", CompletedAt: now.AddDate(0, 0, -64)},
-			{ID: 2, Subject: "Computer Science", Minutes: 50, Notes: "Sorting algorithms", CompletedAt: now.AddDate(0, 0, -57)},
-			{ID: 3, Subject: "Physics", Minutes: 75, Notes: "Kinematics", CompletedAt: now.AddDate(0, 0, -49)},
-			{ID: 4, Subject: "Mathematics", Minutes: 125, Notes: "Mock unit test", CompletedAt: now.AddDate(0, 0, -42)},
-			{ID: 5, Subject: "Literature", Minutes: 15, Notes: "Essay outline", CompletedAt: now.AddDate(0, 0, -36)},
-			{ID: 6, Subject: "Computer Science", Minutes: 50, Notes: "Trees and heaps", CompletedAt: now.AddDate(0, 0, -29)},
-			{ID: 7, Subject: "Mathematics", Minutes: 90, Notes: "Logarithms", CompletedAt: now.AddDate(0, 0, -21)},
-			{ID: 8, Subject: "Physics", Minutes: 45, Notes: "Dynamics", CompletedAt: now.AddDate(0, 0, -14)},
-			{ID: 9, Subject: "Computer Science", Minutes: 130, Notes: "Contest problem set", CompletedAt: now.AddDate(0, 0, -9)},
-			{ID: 10, Subject: "Mathematics", Minutes: 50, Notes: "Equations", CompletedAt: now.AddDate(0, 0, -5)},
-			{ID: 11, Subject: "Physics", Minutes: 25, Notes: "Problem set", CompletedAt: now.AddDate(0, 0, -2)},
-			{ID: 12, Subject: "Mathematics", Minutes: 65, Notes: "Trigonometry identities", TargetKind: TargetKindExam, TargetID: 1, TargetTitle: "Trigonometric equations", CompletedAt: now.AddDate(0, 0, -1)},
-			{ID: 13, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", TargetKind: TargetKindExam, TargetID: 3, TargetTitle: "Period final exam", CompletedAt: now.Add(-2 * time.Hour)},
-			{ID: 14, Subject: "Mathematics", Minutes: 25, Notes: "Problems 12–15", TargetKind: TargetKindHW, TargetID: 1, TargetTitle: "Solve problems #12–18", CompletedAt: now.Add(-30 * time.Minute)},
-		},
+			Remarks: []Remark{
+				{ID: 1, AcademicYear: year, Subject: "Physics", Period: p, Text: "Forgot lab notebook — bring signed copy to the next class", Date: now.AddDate(0, 0, -2)},
+			},
+			Attendance: []Attendance{
+				{ID: 1, AcademicYear: year, Subject: "Physics", Period: p, Kind: AttendSick, Lessons: 2, Reason: "Medical note", Date: now.AddDate(0, 0, -11)},
+				{ID: 2, AcademicYear: year, Subject: "History", Period: p, Kind: AttendLate, Lessons: 1, Reason: "Late by 10 min", Date: now.AddDate(0, 0, -3)},
+			},
+			Homeworks: []Homework{
+				{
+					ID: 1, Subject: "Mathematics", Task: "Solve problems #12–18", DueDate: now.Format("2006-01-02"), Priority: true, Done: false, Recurrence: RecurrenceWeekly,
+					Subtasks: []Subtask{
+						{ID: 1, Title: "Problems 12–14", Done: true},
+						{ID: 2, Title: "Problems 15–18", Done: false},
+					},
+					Created: now,
+				},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
+			},
+			Schedule: []Lesson{
+				{ID: 1, Day: 0, StartTime: "08:30", Subject: "Mathematics", Room: "304", WeekParity: WeekAll},
+				{ID: 2, Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212", WeekParity: WeekAll},
+				{ID: 3, Day: 0, StartTime: "10:25", Subject: "Computer Science", Room: "401", WeekParity: WeekOdd},
+				{ID: 13, Day: 0, StartTime: "10:25", Subject: "Physics Lab", Room: "214", WeekParity: WeekEven},
+				{ID: 4, Day: 1, StartTime: "08:30", Subject: "Literature", Room: "108"},
+				{ID: 5, Day: 1, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
+				{ID: 6, Day: 2, StartTime: "08:30", Subject: "Physics", Room: "212"},
+				{ID: 7, Day: 2, StartTime: "09:25", Subject: "History", Room: "205"},
+				{ID: 8, Day: 3, StartTime: "08:30", Subject: "Mathematics", Room: "304"},
+				{ID: 9, Day: 3, StartTime: "09:25", Subject: "Computer Science", Room: "401"},
+				{ID: 10, Day: 4, StartTime: "08:30", Subject: "Literature", Room: "108"},
+				{ID: 11, Day: 4, StartTime: "09:25", Subject: "Mathematics", Room: "304"},
+				{ID: 12, Day: 4, StartTime: "10:25", Subject: "Computer Science", Room: "401"},
+			},
+			Exams: []Exam{
+				{ID: 1, Subject: "Mathematics", Title: "Trigonometric equations", Kind: "Test", Date: now.AddDate(0, 0, 2).Format("2006-01-02"), Room: "304", Notes: "Double-angle identities", Prepared: false, Created: now},
+				{ID: 2, Subject: "Physics", Title: "Conservation laws", Kind: "Quiz", Date: now.AddDate(0, 0, 6).Format("2006-01-02"), Room: "212", Notes: "Momentum and energy", Prepared: true, Created: now},
+				{ID: 3, Subject: "Computer Science", Title: "Period final exam", Kind: "Exam", Date: now.AddDate(0, 0, 14).Format("2006-01-02"), Room: "401", Notes: "Graphs and dynamic programming", Prepared: false, Created: now},
+			},
+			Notes: []SubjectNote{
+				{AcademicYear: year, Subject: "Mathematics", Teacher: "Dr. Smith", TargetGrade: 5, Notes: "Unit tests carry ×2 weight, homework ×0.5", UpdatedAt: now},
+				{AcademicYear: year, Subject: "Physics", Teacher: "Prof. Clark", TargetGrade: 5, Notes: "Focus on lab reports and problem sets", UpdatedAt: now},
+			},
+			StudySessions: []StudySession{
+				{ID: 1, Subject: "Mathematics", Minutes: 20, Notes: "Formula review", CompletedAt: now.AddDate(0, 0, -64)},
+				{ID: 2, Subject: "Computer Science", Minutes: 50, Notes: "Sorting algorithms", CompletedAt: now.AddDate(0, 0, -57)},
+				{ID: 3, Subject: "Physics", Minutes: 75, Notes: "Kinematics", CompletedAt: now.AddDate(0, 0, -49)},
+				{ID: 4, Subject: "Mathematics", Minutes: 125, Notes: "Mock unit test", CompletedAt: now.AddDate(0, 0, -42)},
+				{ID: 5, Subject: "Literature", Minutes: 15, Notes: "Essay outline", CompletedAt: now.AddDate(0, 0, -36)},
+				{ID: 6, Subject: "Computer Science", Minutes: 50, Notes: "Trees and heaps", CompletedAt: now.AddDate(0, 0, -29)},
+				{ID: 7, Subject: "Mathematics", Minutes: 90, Notes: "Logarithms", CompletedAt: now.AddDate(0, 0, -21)},
+				{ID: 8, Subject: "Physics", Minutes: 45, Notes: "Dynamics", CompletedAt: now.AddDate(0, 0, -14)},
+				{ID: 9, Subject: "Computer Science", Minutes: 130, Notes: "Contest problem set", CompletedAt: now.AddDate(0, 0, -9)},
+				{ID: 10, Subject: "Mathematics", Minutes: 50, Notes: "Equations", CompletedAt: now.AddDate(0, 0, -5)},
+				{ID: 11, Subject: "Physics", Minutes: 25, Notes: "Problem set", CompletedAt: now.AddDate(0, 0, -2)},
+				{ID: 12, Subject: "Mathematics", Minutes: 65, Notes: "Trigonometry identities", TargetKind: TargetKindExam, TargetID: 1, TargetTitle: "Trigonometric equations", CompletedAt: now.AddDate(0, 0, -1)},
+				{ID: 13, Subject: "Computer Science", Minutes: 50, Notes: "Graph algorithms", TargetKind: TargetKindExam, TargetID: 3, TargetTitle: "Period final exam", CompletedAt: now.Add(-2 * time.Hour)},
+				{ID: 14, Subject: "Mathematics", Minutes: 25, Notes: "Problems 12–15", TargetKind: TargetKindHW, TargetID: 1, TargetTitle: "Solve problems #12–18", CompletedAt: now.Add(-30 * time.Minute)},
+			},
+		}
 	}
+	d.Normalize(now)
+	return d
 }
 
 // Clone creates a deep copy of the diary for immutable Undo/Redo snapshots.
@@ -940,11 +1061,110 @@ func (d *Diary) Clone() *Diary {
 	return &cp
 }
 
-// Normalize enforces v4.0 data invariants: defaults, valid ranges, sorted lists, and unique positive IDs.
-func (d *Diary) Normalize() {
-	now := time.Now()
+func (d *Diary) nextGradeID() int {
+	if d.ids.grade <= 0 {
+		d.ids.grade = 1
+		for _, g := range d.Grades {
+			if g.ID >= d.ids.grade {
+				d.ids.grade = g.ID + 1
+			}
+		}
+	}
+	id := d.ids.grade
+	d.ids.grade++
+	return id
+}
+
+func (d *Diary) nextRemarkID() int {
+	if d.ids.remark <= 0 {
+		d.ids.remark = 1
+		for _, r := range d.Remarks {
+			if r.ID >= d.ids.remark {
+				d.ids.remark = r.ID + 1
+			}
+		}
+	}
+	id := d.ids.remark
+	d.ids.remark++
+	return id
+}
+
+func (d *Diary) nextAttendanceID() int {
+	if d.ids.attendance <= 0 {
+		d.ids.attendance = 1
+		for _, a := range d.Attendance {
+			if a.ID >= d.ids.attendance {
+				d.ids.attendance = a.ID + 1
+			}
+		}
+	}
+	id := d.ids.attendance
+	d.ids.attendance++
+	return id
+}
+
+func (d *Diary) nextHWID() int {
+	if d.ids.hw <= 0 {
+		d.ids.hw = 1
+		for _, h := range d.Homeworks {
+			if h.ID >= d.ids.hw {
+				d.ids.hw = h.ID + 1
+			}
+		}
+	}
+	id := d.ids.hw
+	d.ids.hw++
+	return id
+}
+
+func (d *Diary) nextLessonID() int {
+	if d.ids.lesson <= 0 {
+		d.ids.lesson = 1
+		for _, l := range d.Schedule {
+			if l.ID >= d.ids.lesson {
+				d.ids.lesson = l.ID + 1
+			}
+		}
+	}
+	id := d.ids.lesson
+	d.ids.lesson++
+	return id
+}
+
+func (d *Diary) nextExamID() int {
+	if d.ids.exam <= 0 {
+		d.ids.exam = 1
+		for _, ex := range d.Exams {
+			if ex.ID >= d.ids.exam {
+				d.ids.exam = ex.ID + 1
+			}
+		}
+	}
+	id := d.ids.exam
+	d.ids.exam++
+	return id
+}
+
+func (d *Diary) nextSessionID() int {
+	if d.ids.session <= 0 {
+		d.ids.session = 1
+		for _, s := range d.StudySessions {
+			if s.ID >= d.ids.session {
+				d.ids.session = s.ID + 1
+			}
+		}
+	}
+	id := d.ids.session
+	d.ids.session++
+	return id
+}
+
+// Normalize enforces non-destructive v4.1 data invariants: valid configs, unique positive IDs,
+// and consistent year registration — without clamping existing grade values or periods.
+func (d *Diary) Normalize(now time.Time) {
+	now = resolveNow(now)
 	d.SchemaVersion = CurrentSchemaVersion
-	d.Settings.Normalize()
+	d.Settings.Normalize(now)
 
 	if strings.TrimSpace(d.Owner) == "" {
 		if d.Settings.Language == "ru" {
@@ -954,19 +1174,34 @@ func (d *Diary) Normalize() {
 		}
 	}
 
-	spec := d.Settings.ScaleSpec()
-	maxPeriods := d.Settings.PeriodCount()
 	activeYear := d.Settings.ActiveYear
 
-	// Grades
-	if d.NextGradeID <= 0 {
-		d.NextGradeID = 1
+	// Build normalized YearConfig map preserving explicit per-year configs.
+	yearMap := make(map[string]YearConfig, len(d.Years)+2)
+	for _, yc := range d.Years {
+		if strings.TrimSpace(yc.Year) == "" {
+			continue
+		}
+		yc.Normalize(now)
+		yearMap[yc.Year] = yc
 	}
+	ensureYear := func(y string) string {
+		norm := NormalizeAcademicYear(y, now)
+		if _, ok := yearMap[norm]; !ok {
+			yearMap[norm] = DefaultYearConfig(norm)
+		}
+		return norm
+	}
+	ensureYear(activeYear)
+
+	// Grades (never destructively clamp Value or Period).
+	maxGradeID := 0
 	for _, g := range d.Grades {
-		if g.ID >= d.NextGradeID {
-			d.NextGradeID = g.ID + 1
+		if g.ID > maxGradeID {
+			maxGradeID = g.ID
 		}
 	}
+	d.ids.grade = max(d.ids.grade, maxGradeID+1)
 	seenGradeIDs := make(map[int]struct{}, len(d.Grades))
 	cleanGrades := make([]Grade, 0, len(d.Grades))
 	for _, g := range d.Grades {
@@ -974,27 +1209,23 @@ func (d *Diary) Normalize() {
 		if g.Subject == "" {
 			continue
 		}
-		g.AcademicYear = NormalizeAcademicYear(g.AcademicYear, now)
+		g.AcademicYear = ensureYear(g.AcademicYear)
 		g.Category = NormalizeGradeCategory(g.Category)
 		g.Comment = strings.TrimSpace(g.Comment)
 		g.Weight = NormalizeWeight(g.Weight)
-		if g.Period < 1 || g.Period > maxPeriods {
-			g.Period = max(1, min(maxPeriods, g.Period))
+		if g.Period < 1 {
+			g.Period = 1
+		}
+		if g.Value < 0 {
+			g.Value = 0
 		}
 		if g.Date.IsZero() {
 			g.Date = now
 		}
-		if g.Value < spec.Min {
-			g.Value = spec.Min
-		} else if g.Value > spec.Max {
-			g.Value = spec.Max
-		}
 		if g.ID <= 0 {
-			g.ID = d.NextGradeID
-			d.NextGradeID++
+			g.ID = d.nextGradeID()
 		} else if _, dup := seenGradeIDs[g.ID]; dup {
-			g.ID = d.NextGradeID
-			d.NextGradeID++
+			g.ID = d.nextGradeID()
 		}
 		seenGradeIDs[g.ID] = struct{}{}
 		cleanGrades = append(cleanGrades, g)
@@ -1002,14 +1233,13 @@ func (d *Diary) Normalize() {
 	d.Grades = cleanGrades
 
 	// Remarks
-	if d.NextRemarkID <= 0 {
-		d.NextRemarkID = 1
-	}
+	maxRemarkID := 0
 	for _, r := range d.Remarks {
-		if r.ID >= d.NextRemarkID {
-			d.NextRemarkID = r.ID + 1
+		if r.ID > maxRemarkID {
+			maxRemarkID = r.ID
 		}
 	}
+	d.ids.remark = max(d.ids.remark, maxRemarkID+1)
 	seenRemarkIDs := make(map[int]struct{}, len(d.Remarks))
 	cleanRemarks := make([]Remark, 0, len(d.Remarks))
 	for _, r := range d.Remarks {
@@ -1018,19 +1248,17 @@ func (d *Diary) Normalize() {
 		if r.Subject == "" && r.Text == "" {
 			continue
 		}
-		r.AcademicYear = NormalizeAcademicYear(r.AcademicYear, now)
-		if r.Period < 1 || r.Period > maxPeriods {
-			r.Period = max(1, min(maxPeriods, r.Period))
+		r.AcademicYear = ensureYear(r.AcademicYear)
+		if r.Period < 1 {
+			r.Period = 1
 		}
 		if r.Date.IsZero() {
 			r.Date = now
 		}
 		if r.ID <= 0 {
-			r.ID = d.NextRemarkID
-			d.NextRemarkID++
+			r.ID = d.nextRemarkID()
 		} else if _, dup := seenRemarkIDs[r.ID]; dup {
-			r.ID = d.NextRemarkID
-			d.NextRemarkID++
+			r.ID = d.nextRemarkID()
 		}
 		seenRemarkIDs[r.ID] = struct{}{}
 		cleanRemarks = append(cleanRemarks, r)
@@ -1038,14 +1266,13 @@ func (d *Diary) Normalize() {
 	d.Remarks = cleanRemarks
 
 	// Attendance
-	if d.NextAttendanceID <= 0 {
-		d.NextAttendanceID = 1
-	}
+	maxAttID := 0
 	for _, a := range d.Attendance {
-		if a.ID >= d.NextAttendanceID {
-			d.NextAttendanceID = a.ID + 1
+		if a.ID > maxAttID {
+			maxAttID = a.ID
 		}
 	}
+	d.ids.attendance = max(d.ids.attendance, maxAttID+1)
 	seenAttIDs := make(map[int]struct{}, len(d.Attendance))
 	cleanAtt := make([]Attendance, 0, len(d.Attendance))
 	for _, a := range d.Attendance {
@@ -1054,7 +1281,7 @@ func (d *Diary) Normalize() {
 		if a.Subject == "" {
 			continue
 		}
-		a.AcademicYear = NormalizeAcademicYear(a.AcademicYear, now)
+		a.AcademicYear = ensureYear(a.AcademicYear)
 		a.Kind = NormalizeAttendanceKind(a.Kind)
 		if a.Lessons < 1 {
 			a.Lessons = 1
@@ -1064,15 +1291,13 @@ func (d *Diary) Normalize() {
 		if a.Date.IsZero() {
 			a.Date = now
 		}
-		if a.Period < 1 || a.Period > maxPeriods {
-			a.Period = DefaultPeriod(a.Date, d.Settings.PeriodMode)
+		if a.Period < 1 {
+			a.Period = DefaultPeriod(a.Date, yearMap[a.AcademicYear].PeriodMode)
 		}
 		if a.ID <= 0 {
-			a.ID = d.NextAttendanceID
-			d.NextAttendanceID++
+			a.ID = d.nextAttendanceID()
 		} else if _, dup := seenAttIDs[a.ID]; dup {
-			a.ID = d.NextAttendanceID
-			d.NextAttendanceID++
+			a.ID = d.nextAttendanceID()
 		}
 		seenAttIDs[a.ID] = struct{}{}
 		cleanAtt = append(cleanAtt, a)
@@ -1080,14 +1305,13 @@ func (d *Diary) Normalize() {
 	d.Attendance = cleanAtt
 
 	// Homeworks & Subtasks
-	if d.NextHWID <= 0 {
-		d.NextHWID = 1
-	}
+	maxHWID := 0
 	for _, h := range d.Homeworks {
-		if h.ID >= d.NextHWID {
-			d.NextHWID = h.ID + 1
+		if h.ID > maxHWID {
+			maxHWID = h.ID
 		}
 	}
+	d.ids.hw = max(d.ids.hw, maxHWID+1)
 	seenHWIDs := make(map[int]struct{}, len(d.Homeworks))
 	for i := range d.Homeworks {
 		d.Homeworks[i].Subject = strings.TrimSpace(d.Homeworks[i].Subject)
@@ -1097,11 +1321,9 @@ func (d *Diary) Normalize() {
 			d.Homeworks[i].Created = now
 		}
 		if d.Homeworks[i].ID <= 0 {
-			d.Homeworks[i].ID = d.NextHWID
-			d.NextHWID++
+			d.Homeworks[i].ID = d.nextHWID()
 		} else if _, dup := seenHWIDs[d.Homeworks[i].ID]; dup {
-			d.Homeworks[i].ID = d.NextHWID
-			d.NextHWID++
+			d.Homeworks[i].ID = d.nextHWID()
 		}
 		seenHWIDs[d.Homeworks[i].ID] = struct{}{}
 
@@ -1134,14 +1356,13 @@ func (d *Diary) Normalize() {
 	}
 
 	// Schedule
-	if d.NextLessonID <= 0 {
-		d.NextLessonID = 1
-	}
+	maxLessonID := 0
 	for _, l := range d.Schedule {
-		if l.ID >= d.NextLessonID {
-			d.NextLessonID = l.ID + 1
+		if l.ID > maxLessonID {
+			maxLessonID = l.ID
 		}
 	}
+	d.ids.lesson = max(d.ids.lesson, maxLessonID+1)
 	seenLessonIDs := make(map[int]struct{}, len(d.Schedule))
 	for i := range d.Schedule {
 		d.Schedule[i].Subject = strings.TrimSpace(d.Schedule[i].Subject)
@@ -1150,11 +1371,9 @@ func (d *Diary) Normalize() {
 			d.Schedule[i].Day = 0
 		}
 		if d.Schedule[i].ID <= 0 {
-			d.Schedule[i].ID = d.NextLessonID
-			d.NextLessonID++
+			d.Schedule[i].ID = d.nextLessonID()
 		} else if _, dup := seenLessonIDs[d.Schedule[i].ID]; dup {
-			d.Schedule[i].ID = d.NextLessonID
-			d.NextLessonID++
+			d.Schedule[i].ID = d.nextLessonID()
 		}
 		seenLessonIDs[d.Schedule[i].ID] = struct{}{}
 	}
@@ -1185,14 +1404,13 @@ func (d *Diary) Normalize() {
 	}
 
 	// Exams
-	if d.NextExamID <= 0 {
-		d.NextExamID = 1
-	}
+	maxExamID := 0
 	for _, ex := range d.Exams {
-		if ex.ID >= d.NextExamID {
-			d.NextExamID = ex.ID + 1
+		if ex.ID > maxExamID {
+			maxExamID = ex.ID
 		}
 	}
+	d.ids.exam = max(d.ids.exam, maxExamID+1)
 	seenExamIDs := make(map[int]struct{}, len(d.Exams))
 	for i := range d.Exams {
 		d.Exams[i].Subject = strings.TrimSpace(d.Exams[i].Subject)
@@ -1203,24 +1421,21 @@ func (d *Diary) Normalize() {
 			d.Exams[i].Created = now
 		}
 		if d.Exams[i].ID <= 0 {
-			d.Exams[i].ID = d.NextExamID
-			d.NextExamID++
+			d.Exams[i].ID = d.nextExamID()
 		} else if _, dup := seenExamIDs[d.Exams[i].ID]; dup {
-			d.Exams[i].ID = d.NextExamID
-			d.NextExamID++
+			d.Exams[i].ID = d.nextExamID()
 		}
 		seenExamIDs[d.Exams[i].ID] = struct{}{}
 	}
 
 	// StudySessions
-	if d.NextSessionID <= 0 {
-		d.NextSessionID = 1
-	}
+	maxSessID := 0
 	for _, s := range d.StudySessions {
-		if s.ID >= d.NextSessionID {
-			d.NextSessionID = s.ID + 1
+		if s.ID > maxSessID {
+			maxSessID = s.ID
 		}
 	}
+	d.ids.session = max(d.ids.session, maxSessID+1)
 	seenSessIDs := make(map[int]struct{}, len(d.StudySessions))
 	validSessions := make([]StudySession, 0, len(d.StudySessions))
 	for _, s := range d.StudySessions {
@@ -1243,32 +1458,38 @@ func (d *Diary) Normalize() {
 			s.CompletedAt = now
 		}
 		if s.ID <= 0 {
-			s.ID = d.NextSessionID
-			d.NextSessionID++
+			s.ID = d.nextSessionID()
 		} else if _, dup := seenSessIDs[s.ID]; dup {
-			s.ID = d.NextSessionID
-			d.NextSessionID++
+			s.ID = d.nextSessionID()
 		}
 		seenSessIDs[s.ID] = struct{}{}
 		validSessions = append(validSessions, s)
 	}
 	d.StudySessions = validSessions
 
-	// SubjectNotes
-	seenNotes := make(map[string]SubjectNote, len(d.Notes))
+	// SubjectNotes (scoped per academic year).
+	type noteKey struct {
+		year    string
+		subject string
+	}
+	seenNotes := make(map[noteKey]SubjectNote, len(d.Notes))
 	for _, n := range d.Notes {
 		subj := strings.TrimSpace(n.Subject)
 		if subj == "" {
 			continue
 		}
 		n.Subject = subj
-		if n.TargetGrade < spec.MinGoal || n.TargetGrade > spec.Max {
+		if strings.TrimSpace(n.AcademicYear) == "" {
+			n.AcademicYear = activeYear
+		}
+		n.AcademicYear = ensureYear(n.AcademicYear)
+		if n.TargetGrade < 0 {
 			n.TargetGrade = 0
 		}
 		if n.UpdatedAt.IsZero() {
 			n.UpdatedAt = now
 		}
-		seenNotes[subj] = n
+		seenNotes[noteKey{year: n.AcademicYear, subject: n.Subject}] = n
 	}
 	if len(seenNotes) > 0 {
 		d.Notes = make([]SubjectNote, 0, len(seenNotes))
@@ -1276,6 +1497,9 @@ func (d *Diary) Normalize() {
 			d.Notes = append(d.Notes, n)
 		}
 		slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+			if c := cmp.Compare(a.AcademicYear, b.AcademicYear); c != 0 {
+				return c
+			}
 			return cmp.Compare(a.Subject, b.Subject)
 		})
 	} else {
@@ -1289,10 +1513,10 @@ func (d *Diary) Normalize() {
 	}
 	seenSnaps := make(map[snapKey]PeriodSnapshot, len(d.PeriodSnapshots))
 	for _, snap := range d.PeriodSnapshots {
-		if snap.Period < 1 || snap.Period > 4 {
+		if snap.Period < 1 {
 			continue
 		}
-		snap.AcademicYear = NormalizeAcademicYear(snap.AcademicYear, now)
+		snap.AcademicYear = ensureYear(snap.AcademicYear)
 		if snap.FrozenAt.IsZero() {
 			snap.FrozenAt = now
 		}
@@ -1316,30 +1540,14 @@ func (d *Diary) Normalize() {
 		d.PeriodSnapshots = nil
 	}
 
-	// AcademicYears registry (always includes ActiveYear + any years referenced by records).
-	yearSet := map[string]struct{}{activeYear: {}}
-	for _, y := range d.Years {
-		if clean := strings.TrimSpace(y); clean != "" {
-			yearSet[NormalizeAcademicYear(clean, now)] = struct{}{}
-		}
+	// Final sorted Years slice.
+	d.Years = make([]YearConfig, 0, len(yearMap))
+	for _, yc := range yearMap {
+		d.Years = append(d.Years, yc)
 	}
-	for _, g := range d.Grades {
-		yearSet[g.AcademicYear] = struct{}{}
-	}
-	for _, r := range d.Remarks {
-		yearSet[r.AcademicYear] = struct{}{}
-	}
-	for _, a := range d.Attendance {
-		yearSet[a.AcademicYear] = struct{}{}
-	}
-	for _, snap := range d.PeriodSnapshots {
-		yearSet[snap.AcademicYear] = struct{}{}
-	}
-	d.Years = make([]string, 0, len(yearSet))
-	for y := range yearSet {
-		d.Years = append(d.Years, y)
-	}
-	slices.Sort(d.Years)
+	slices.SortFunc(d.Years, func(a, b YearConfig) int {
+		return cmp.Compare(a.Year, b.Year)
+	})
 }
 
 func parseClockMinutes(hhmm string) (int, bool) {
@@ -1356,7 +1564,6 @@ func formatClockMinutes(totalMin int) string {
 }
 
 // LessonEndTime returns the end time (HH:MM) for a lesson starting at startTime.
-// It checks BellSchedule first and falls back to startTime + Settings.LessonDurationMin.
 func (d *Diary) LessonEndTime(startTime string) string {
 	startM, ok := parseClockMinutes(startTime)
 	if !ok {
@@ -1376,7 +1583,7 @@ func (d *Diary) LessonEndTime(startTime string) string {
 }
 
 // UpsertBellSlot inserts or updates a bell schedule slot by lesson number.
-func (d *Diary) UpsertBellSlot(lessonNum int, startTime, endTime string) bool {
+func (d *Diary) UpsertBellSlot(lessonNum int, startTime, endTime string, now time.Time) bool {
 	if lessonNum < 1 || lessonNum > 20 {
 		return false
 	}
@@ -1393,7 +1600,7 @@ func (d *Diary) UpsertBellSlot(lessonNum int, startTime, endTime string) bool {
 	for i := range d.BellSchedule {
 		if d.BellSchedule[i].LessonNumber == lessonNum {
 			d.BellSchedule[i] = slot
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
@@ -1401,16 +1608,16 @@ func (d *Diary) UpsertBellSlot(lessonNum int, startTime, endTime string) bool {
 	slices.SortFunc(d.BellSchedule, func(a, b BellSlot) int {
 		return cmp.Compare(a.LessonNumber, b.LessonNumber)
 	})
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = resolveNow(now)
 	return true
 }
 
 // DeleteBellSlot removes a bell schedule slot by lesson number.
-func (d *Diary) DeleteBellSlot(lessonNum int) bool {
+func (d *Diary) DeleteBellSlot(lessonNum int, now time.Time) bool {
 	for i := range d.BellSchedule {
 		if d.BellSchedule[i].LessonNumber == lessonNum {
 			d.BellSchedule = slices.Delete(d.BellSchedule, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
@@ -1418,83 +1625,117 @@ func (d *Diary) DeleteBellSlot(lessonNum int) bool {
 }
 
 // ResetBellSchedule restores the standard 7-lesson bell schedule.
-func (d *Diary) ResetBellSchedule() {
+func (d *Diary) ResetBellSchedule(now time.Time) {
 	d.BellSchedule = DefaultBellSchedule()
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = resolveNow(now)
 }
 
-// AcademicYears returns all registered and referenced academic years sorted ascending.
-func (d *Diary) AcademicYears() []string {
-	seen := map[string]struct{}{}
-	if y := strings.TrimSpace(d.Settings.ActiveYear); y != "" {
-		seen[y] = struct{}{}
+// ActiveYear returns the currently active academic year string.
+func (d *Diary) ActiveYear() string {
+	if strings.TrimSpace(d.Settings.ActiveYear) != "" {
+		return d.Settings.ActiveYear
 	}
-	for _, y := range d.Years {
-		if clean := strings.TrimSpace(y); clean != "" {
-			seen[clean] = struct{}{}
-		}
+	if len(d.Years) > 0 {
+		return d.Years[len(d.Years)-1].Year
 	}
-	for _, g := range d.Grades {
-		if g.AcademicYear != "" {
-			seen[g.AcademicYear] = struct{}{}
-		}
-	}
-	for _, r := range d.Remarks {
-		if r.AcademicYear != "" {
-			seen[r.AcademicYear] = struct{}{}
-		}
-	}
-	for _, a := range d.Attendance {
-		if a.AcademicYear != "" {
-			seen[a.AcademicYear] = struct{}{}
-		}
-	}
-	for _, snap := range d.PeriodSnapshots {
-		if snap.AcademicYear != "" {
-			seen[snap.AcademicYear] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for y := range seen {
-		out = append(out, y)
-	}
-	slices.Sort(out)
-	return out
+	return DefaultAcademicYear(time.Now())
 }
 
-// AddAcademicYear registers a new academic year (and optionally switches to it if switchActive is true).
-func (d *Diary) AddAcademicYear(year string, switchActive bool) (string, bool) {
-	clean := strings.TrimSpace(year)
-	if clean == "" {
+// IsLatestYear reports whether the active academic year is the newest registered year.
+func (d *Diary) IsLatestYear() bool {
+	if len(d.Years) == 0 {
+		return true
+	}
+	return d.ActiveYear() >= d.Years[len(d.Years)-1].Year
+}
+
+// YearConfigFor returns the YearConfig for year (or a default config if not registered yet).
+func (d *Diary) YearConfigFor(year string) YearConfig {
+	year = strings.TrimSpace(year)
+	for _, yc := range d.Years {
+		if yc.Year == year {
+			return yc
+		}
+	}
+	return DefaultYearConfig(year)
+}
+
+// ActiveYearConfig returns the YearConfig for the currently active academic year.
+func (d *Diary) ActiveYearConfig() YearConfig {
+	return d.YearConfigFor(d.ActiveYear())
+}
+
+// UpdateActiveYearConfig mutates the active academic year's grading/period settings safely.
+func (d *Diary) UpdateActiveYearConfig(fn func(*YearConfig), now time.Time) {
+	now = resolveNow(now)
+	year := d.ActiveYear()
+	for i := range d.Years {
+		if d.Years[i].Year == year {
+			fn(&d.Years[i])
+			d.Years[i].Normalize(now)
+			d.UpdatedAt = now
+			return
+		}
+	}
+	yc := DefaultYearConfig(year)
+	fn(&yc)
+	yc.Normalize(now)
+	d.Years = append(d.Years, yc)
+	slices.SortFunc(d.Years, func(a, b YearConfig) int {
+		return cmp.Compare(a.Year, b.Year)
+	})
+	d.UpdatedAt = now
+}
+
+// EnsureAcademicYear guarantees year exists in d.Years (inheriting active year's scale/mode) without switching ActiveYear.
+func (d *Diary) EnsureAcademicYear(year string, now time.Time) string {
+	now = resolveNow(now)
+	clean := NormalizeAcademicYear(year, now)
+	for _, yc := range d.Years {
+		if yc.Year == clean {
+			return clean
+		}
+	}
+	base := d.ActiveYearConfig()
+	base.Year = clean
+	base.Normalize(now)
+	d.Years = append(d.Years, base)
+	slices.SortFunc(d.Years, func(a, b YearConfig) int {
+		return cmp.Compare(a.Year, b.Year)
+	})
+	d.UpdatedAt = now
+	return clean
+}
+
+// AddAcademicYear registers a new academic year (inheriting current scale/mode) and optionally activates it.
+func (d *Diary) AddAcademicYear(year string, switchActive bool, now time.Time) (string, bool) {
+	if strings.TrimSpace(year) == "" {
 		return "", false
 	}
-	clean = NormalizeAcademicYear(clean, time.Now())
-	if !slices.Contains(d.Years, clean) {
-		d.Years = append(d.Years, clean)
-		slices.Sort(d.Years)
-	}
+	clean := d.EnsureAcademicYear(year, now)
 	if switchActive {
 		d.Settings.ActiveYear = clean
 	}
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = resolveNow(now)
 	return clean, true
 }
 
 // SetActiveYear switches the active academic year (auto-registering it if needed).
-func (d *Diary) SetActiveYear(year string) bool {
-	_, ok := d.AddAcademicYear(year, true)
+func (d *Diary) SetActiveYear(year string, now time.Time) bool {
+	_, ok := d.AddAcademicYear(year, true, now)
 	return ok
 }
 
-// ActiveYear returns the currently active academic year.
-func (d *Diary) ActiveYear() string {
-	if strings.TrimSpace(d.Settings.ActiveYear) == "" {
-		return DefaultAcademicYear(time.Now())
+// AcademicYearNames returns all registered academic year labels sorted ascending.
+func (d *Diary) AcademicYearNames() []string {
+	out := make([]string, 0, len(d.Years))
+	for _, yc := range d.Years {
+		out = append(out, yc.Year)
 	}
-	return d.Settings.ActiveYear
+	return out
 }
 
-// UniqueSubjects returns a sorted list of distinct subjects in the active year and shared sections.
+// UniqueSubjects returns a sorted list of distinct subjects in the active year (plus operational items when on latest year).
 func (d *Diary) UniqueSubjects() []string {
 	year := d.ActiveYear()
 	seen := make(map[string]struct{})
@@ -1519,26 +1760,30 @@ func (d *Diary) UniqueSubjects() []string {
 			add(a.Subject)
 		}
 	}
-	for _, h := range d.Homeworks {
-		add(h.Subject)
-	}
-	for _, l := range d.Schedule {
-		add(l.Subject)
-	}
-	for _, ex := range d.Exams {
-		add(ex.Subject)
-	}
 	for _, n := range d.Notes {
-		add(n.Subject)
-	}
-	for _, s := range d.StudySessions {
-		add(s.Subject)
+		if n.AcademicYear == year {
+			add(n.Subject)
+		}
 	}
 	for _, snap := range d.PeriodSnapshots {
 		if snap.AcademicYear == year {
 			for _, sub := range snap.Subjects {
 				add(sub.Subject)
 			}
+		}
+	}
+	if d.IsLatestYear() {
+		for _, h := range d.Homeworks {
+			add(h.Subject)
+		}
+		for _, l := range d.Schedule {
+			add(l.Subject)
+		}
+		for _, ex := range d.Exams {
+			add(ex.Subject)
+		}
+		for _, s := range d.StudySessions {
+			add(s.Subject)
 		}
 	}
 	res := make([]string, 0, len(seen))
@@ -1549,7 +1794,6 @@ func (d *Diary) UniqueSubjects() []string {
 	return res
 }
 
-// DraftGradeCount returns the number of forecast/draft grades in the active year and period (0 = all).
 func (d *Diary) DraftGradeCount(period int) int {
 	year := d.ActiveYear()
 	count := 0
@@ -1565,7 +1809,6 @@ func (d *Diary) DraftGradeCount(period int) int {
 	return count
 }
 
-// RemarkCount returns the total number of teacher remarks (!) in the active year and period (0 = all).
 func (d *Diary) RemarkCount(period int) int {
 	year := d.ActiveYear()
 	count := 0
@@ -1581,7 +1824,6 @@ func (d *Diary) RemarkCount(period int) int {
 	return count
 }
 
-// ActiveRemarkCount returns the number of unresolved teacher remarks (!) in the active year and period (0 = all).
 func (d *Diary) ActiveRemarkCount(period int) int {
 	year := d.ActiveYear()
 	count := 0
@@ -1597,7 +1839,6 @@ func (d *Diary) ActiveRemarkCount(period int) int {
 	return count
 }
 
-// UnexcusedAttendanceCount returns total unexcused missed lessons in active year and period (0 = all).
 func (d *Diary) UnexcusedAttendanceCount(period int) int {
 	year := d.ActiveYear()
 	total := 0
@@ -1676,82 +1917,85 @@ func (d *Diary) FilterAttendance(period int, query string) []Attendance {
 	return res
 }
 
-// AddAttendance records an absence or tardiness entry scoped to the active academic year.
-func (d *Diary) AddAttendance(subject, kind string, lessons, period int, reason string, date time.Time) int {
-	if d.NextAttendanceID <= 0 {
-		d.NextAttendanceID = 1
+// AddAttendance records an absence or tardiness entry scoped to in.AcademicYear (or active year).
+func (d *Diary) AddAttendance(in AttendanceInput, now time.Time) int {
+	now = resolveNow(now)
+	year := d.ActiveYear()
+	if strings.TrimSpace(in.AcademicYear) != "" {
+		year = d.EnsureAcademicYear(in.AcademicYear, now)
 	}
-	if date.IsZero() {
-		date = time.Now()
+	yc := d.YearConfigFor(year)
+	date := resolveNow(in.Date)
+	period := in.Period
+	if period < 1 || period > yc.PeriodCount() {
+		period = DefaultPeriod(date, yc.PeriodMode)
 	}
-	maxP := d.Settings.PeriodCount()
-	if period < 1 || period > maxP {
-		period = DefaultPeriod(date, d.Settings.PeriodMode)
-	}
-	lessons = max(1, min(10, lessons))
-	id := d.NextAttendanceID
+	id := d.nextAttendanceID()
 	d.Attendance = append(d.Attendance, Attendance{
 		ID:           id,
-		AcademicYear: d.ActiveYear(),
-		Subject:      strings.TrimSpace(subject),
+		AcademicYear: year,
+		Subject:      strings.TrimSpace(in.Subject),
 		Period:       period,
-		Kind:         NormalizeAttendanceKind(kind),
-		Lessons:      lessons,
-		Reason:       strings.TrimSpace(reason),
+		Kind:         NormalizeAttendanceKind(in.Kind),
+		Lessons:      max(1, min(10, in.Lessons)),
+		Reason:       strings.TrimSpace(in.Reason),
 		Date:         date,
 	})
-	d.NextAttendanceID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-func (d *Diary) UpdateAttendanceByID(id int, subject, kind string, lessons, period int, reason string, date time.Time) bool {
-	lessons = max(1, min(10, lessons))
-	maxP := d.Settings.PeriodCount()
+func (d *Diary) UpdateAttendanceByID(id int, in AttendanceInput, now time.Time) bool {
+	now = resolveNow(now)
+	lessons := max(1, min(10, in.Lessons))
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
-			d.Attendance[i].Subject = strings.TrimSpace(subject)
-			d.Attendance[i].Kind = NormalizeAttendanceKind(kind)
+			yc := d.YearConfigFor(d.Attendance[i].AcademicYear)
+			d.Attendance[i].Subject = strings.TrimSpace(in.Subject)
+			d.Attendance[i].Kind = NormalizeAttendanceKind(in.Kind)
 			d.Attendance[i].Lessons = lessons
-			if period >= 1 && period <= maxP {
-				d.Attendance[i].Period = period
+			if in.Period >= 1 && in.Period <= yc.PeriodCount() {
+				d.Attendance[i].Period = in.Period
 			}
-			d.Attendance[i].Reason = strings.TrimSpace(reason)
-			if !date.IsZero() {
-				d.Attendance[i].Date = date
+			d.Attendance[i].Reason = strings.TrimSpace(in.Reason)
+			if !in.Date.IsZero() {
+				d.Attendance[i].Date = in.Date
 			}
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = now
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) CycleAttendanceKindByID(id int) bool {
+func (d *Diary) CycleAttendanceKindByID(id int, now time.Time) bool {
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
 			d.Attendance[i].Kind = NextAttendanceKind(d.Attendance[i].Kind)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteAttendanceByID(id int) bool {
+func (d *Diary) DeleteAttendanceByID(id int, now time.Time) bool {
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
 			d.Attendance = slices.Delete(d.Attendance, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// GetPeriodSnapshot retrieves the archived snapshot for period in the active academic year, if frozen.
+// GetPeriodSnapshot retrieves the archived snapshot for period in the active academic year.
 func (d *Diary) GetPeriodSnapshot(period int) (PeriodSnapshot, bool) {
-	year := d.ActiveYear()
+	return d.GetPeriodSnapshotForYear(d.ActiveYear(), period)
+}
+
+func (d *Diary) GetPeriodSnapshotForYear(year string, period int) (PeriodSnapshot, bool) {
 	for _, snap := range d.PeriodSnapshots {
 		if snap.AcademicYear == year && snap.Period == period {
 			return snap, true
@@ -1760,7 +2004,6 @@ func (d *Diary) GetPeriodSnapshot(period int) (PeriodSnapshot, bool) {
 	return PeriodSnapshot{}, false
 }
 
-// ActiveYearSnapshotsCount returns how many periods are frozen in the active academic year.
 func (d *Diary) ActiveYearSnapshotsCount() int {
 	year := d.ActiveYear()
 	cnt := 0
@@ -1772,22 +2015,22 @@ func (d *Diary) ActiveYearSnapshotsCount() int {
 	return cnt
 }
 
-// UnfreezePeriod deletes the archived snapshot for period in the active academic year.
-func (d *Diary) UnfreezePeriod(period int) bool {
+func (d *Diary) UnfreezePeriod(period int, now time.Time) bool {
 	year := d.ActiveYear()
 	for i := range d.PeriodSnapshots {
 		if d.PeriodSnapshots[i].AcademicYear == year && d.PeriodSnapshots[i].Period == period {
 			d.PeriodSnapshots = slices.Delete(d.PeriodSnapshots, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// RenameSubject renames a subject across active-year records and shared sections.
-// Archived PeriodSnapshots remain intentionally immutable.
-func (d *Diary) RenameSubject(oldName, newName string) int {
+// RenameSubject renames a subject across active-year records (grades, remarks, attendance, notes).
+// Shared operational lists (homework, exams, schedule, study sessions) are only updated when editing the latest year.
+func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
+	now = resolveNow(now)
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
 	if oldName == "" || newName == "" || oldName == newName {
@@ -1814,33 +2057,39 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 			updated++
 		}
 	}
-	for i := range d.Homeworks {
-		if d.Homeworks[i].Subject == oldName {
-			d.Homeworks[i].Subject = newName
-			updated++
+
+	if d.IsLatestYear() {
+		for i := range d.Homeworks {
+			if d.Homeworks[i].Subject == oldName {
+				d.Homeworks[i].Subject = newName
+				updated++
+			}
 		}
-	}
-	for i := range d.Exams {
-		if d.Exams[i].Subject == oldName {
-			d.Exams[i].Subject = newName
-			updated++
+		for i := range d.Exams {
+			if d.Exams[i].Subject == oldName {
+				d.Exams[i].Subject = newName
+				updated++
+			}
 		}
-	}
-	for i := range d.Schedule {
-		if d.Schedule[i].Subject == oldName {
-			d.Schedule[i].Subject = newName
-			updated++
+		for i := range d.Schedule {
+			if d.Schedule[i].Subject == oldName {
+				d.Schedule[i].Subject = newName
+				updated++
+			}
 		}
-	}
-	for i := range d.StudySessions {
-		if d.StudySessions[i].Subject == oldName {
-			d.StudySessions[i].Subject = newName
-			updated++
+		for i := range d.StudySessions {
+			if d.StudySessions[i].Subject == oldName {
+				d.StudySessions[i].Subject = newName
+				updated++
+			}
 		}
 	}
 
 	oldIdx, newIdx := -1, -1
 	for i := range d.Notes {
+		if d.Notes[i].AcademicYear != year {
+			continue
+		}
 		if d.Notes[i].Subject == oldName {
 			oldIdx = i
 		} else if d.Notes[i].Subject == newName {
@@ -1862,12 +2111,15 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 					d.Notes[newIdx].Notes += "; " + d.Notes[oldIdx].Notes
 				}
 			}
-			d.Notes[newIdx].UpdatedAt = time.Now()
+			d.Notes[newIdx].UpdatedAt = now
 			d.Notes = slices.Delete(d.Notes, oldIdx, oldIdx+1)
 		} else {
 			d.Notes[oldIdx].Subject = newName
-			d.Notes[oldIdx].UpdatedAt = time.Now()
+			d.Notes[oldIdx].UpdatedAt = now
 			slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+				if c := cmp.Compare(a.AcademicYear, b.AcademicYear); c != 0 {
+					return c
+				}
 				return cmp.Compare(a.Subject, b.Subject)
 			})
 		}
@@ -1875,28 +2127,43 @@ func (d *Diary) RenameSubject(oldName, newName string) int {
 	}
 
 	if updated > 0 {
-		d.UpdatedAt = time.Now()
+		d.UpdatedAt = now
 	}
 	return updated
 }
 
-// GetSubjectNote retrieves the note and personal goal attached to a subject, if any.
+// ActiveYearNotes returns notes belonging to the currently active academic year.
+func (d *Diary) ActiveYearNotes() []SubjectNote {
+	year := d.ActiveYear()
+	out := make([]SubjectNote, 0)
+	for _, n := range d.Notes {
+		if n.AcademicYear == year {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// GetSubjectNote retrieves the note and personal goal attached to subject in the active academic year.
 func (d *Diary) GetSubjectNote(subject string) (SubjectNote, bool) {
+	year := d.ActiveYear()
 	subject = strings.TrimSpace(subject)
 	for _, n := range d.Notes {
-		if n.Subject == subject {
+		if n.AcademicYear == year && n.Subject == subject {
 			return n, true
 		}
 	}
 	return SubjectNote{}, false
 }
 
-// UpsertSubjectNote creates or updates a subject note/goal, or deletes it if all fields are empty.
-func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int) (deleted bool) {
+// UpsertSubjectNote creates or updates a subject note/goal in the active year, or deletes it if empty.
+func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade int, now time.Time) (deleted bool) {
+	now = resolveNow(now)
+	year := d.ActiveYear()
+	spec := d.ActiveYearConfig().ScaleSpec()
 	subject = strings.TrimSpace(subject)
 	teacher = strings.TrimSpace(teacher)
 	notes = strings.TrimSpace(notes)
-	spec := d.Settings.ScaleSpec()
 	if targetGrade < spec.MinGoal || targetGrade > spec.Max {
 		targetGrade = 0
 	}
@@ -1904,12 +2171,11 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 		return false
 	}
 	if teacher == "" && notes == "" && targetGrade == 0 {
-		return d.DeleteSubjectNote(subject)
+		return d.DeleteSubjectNote(subject, now)
 	}
 
-	now := time.Now()
 	for i := range d.Notes {
-		if d.Notes[i].Subject == subject {
+		if d.Notes[i].AcademicYear == year && d.Notes[i].Subject == subject {
 			d.Notes[i].Teacher = teacher
 			d.Notes[i].Notes = notes
 			d.Notes[i].TargetGrade = targetGrade
@@ -1919,68 +2185,81 @@ func (d *Diary) UpsertSubjectNote(subject, teacher, notes string, targetGrade in
 		}
 	}
 	d.Notes = append(d.Notes, SubjectNote{
-		Subject:     subject,
-		Teacher:     teacher,
-		Notes:       notes,
-		TargetGrade: targetGrade,
-		UpdatedAt:   now,
+		AcademicYear: year,
+		Subject:      subject,
+		Teacher:      teacher,
+		Notes:        notes,
+		TargetGrade:  targetGrade,
+		UpdatedAt:    now,
 	})
 	slices.SortFunc(d.Notes, func(a, b SubjectNote) int {
+		if c := cmp.Compare(a.AcademicYear, b.AcademicYear); c != 0 {
+			return c
+		}
 		return cmp.Compare(a.Subject, b.Subject)
 	})
 	d.UpdatedAt = now
 	return false
 }
 
-// DeleteSubjectNote removes the note attached to a subject.
-func (d *Diary) DeleteSubjectNote(subject string) bool {
+func (d *Diary) DeleteSubjectNote(subject string, now time.Time) bool {
+	year := d.ActiveYear()
 	subject = strings.TrimSpace(subject)
 	for i := range d.Notes {
-		if d.Notes[i].Subject == subject {
+		if d.Notes[i].AcademicYear == year && d.Notes[i].Subject == subject {
 			d.Notes = slices.Delete(d.Notes, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// AddStudySession logs a standalone study/focus session without a linked homework/exam target.
-func (d *Diary) AddStudySession(subject string, minutes int, notes string, completedAt time.Time) int {
-	return d.AddLinkedStudySession(subject, minutes, notes, completedAt, "", 0, "")
-}
-
-// AddLinkedStudySession logs a completed study/focus session optionally bound to a homework or exam.
-func (d *Diary) AddLinkedStudySession(subject string, minutes int, notes string, completedAt time.Time, targetKind string, targetID int, targetTitle string) int {
-	if d.NextSessionID <= 0 {
-		d.NextSessionID = 1
-	}
-	if completedAt.IsZero() {
-		completedAt = time.Now()
-	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+// AddStudySession logs a standalone or linked focus session.
+func (d *Diary) AddStudySession(in StudySessionInput, now time.Time) int {
+	now = resolveNow(now)
+	completedAt := resolveNow(in.CompletedAt)
+	targetKind := strings.ToLower(strings.TrimSpace(in.TargetKind))
+	targetID := in.TargetID
+	targetTitle := strings.TrimSpace(in.TargetTitle)
 	if targetKind != TargetKindHW && targetKind != TargetKindExam {
 		targetKind = ""
 		targetID = 0
 		targetTitle = ""
 	}
-	id := d.NextSessionID
+	id := d.nextSessionID()
 	d.StudySessions = append(d.StudySessions, StudySession{
 		ID:          id,
-		Subject:     strings.TrimSpace(subject),
-		Minutes:     minutes,
-		Notes:       strings.TrimSpace(notes),
+		Subject:     strings.TrimSpace(in.Subject),
+		Minutes:     in.Minutes,
+		Notes:       strings.TrimSpace(in.Notes),
 		TargetKind:  targetKind,
 		TargetID:    targetID,
-		TargetTitle: strings.TrimSpace(targetTitle),
+		TargetTitle: targetTitle,
 		CompletedAt: completedAt,
 	})
-	d.NextSessionID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-// StudyMinutesForTarget returns total focus minutes logged against a specific HW or Exam.
+// StudyTargetKey identifies a linked HW or Exam for O(1) focus-minute lookups.
+type StudyTargetKey struct {
+	Kind string
+	ID   int
+}
+
+// StudyMinutesByTarget aggregates total focus minutes per (TargetKind, TargetID) in a single O(S) pass.
+func (d *Diary) StudyMinutesByTarget() map[StudyTargetKey]int {
+	out := make(map[StudyTargetKey]int)
+	for _, s := range d.StudySessions {
+		if s.TargetKind != "" && s.TargetID > 0 && s.Minutes > 0 {
+			out[StudyTargetKey{Kind: s.TargetKind, ID: s.TargetID}] += s.Minutes
+		}
+	}
+	return out
+}
+
+// StudyMinutesForTarget returns total focus minutes logged against one HW or Exam.
 func (d *Diary) StudyMinutesForTarget(kind string, id int) int {
 	if kind == "" || id <= 0 {
 		return 0
@@ -1994,7 +2273,6 @@ func (d *Diary) StudyMinutesForTarget(kind string, id int) int {
 	return total
 }
 
-// StudySessionsOnDate returns sessions completed on dateStr (YYYY-MM-DD), optionally filtered by subject.
 func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
 	filterSubj := strings.TrimSpace(subject)
 	res := make([]StudySession, 0)
@@ -2018,19 +2296,17 @@ func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
 	return res
 }
 
-// DeleteStudySessionByID deletes a recorded study session by ID.
-func (d *Diary) DeleteStudySessionByID(id int) bool {
+func (d *Diary) DeleteStudySessionByID(id int, now time.Time) bool {
 	for i := range d.StudySessions {
 		if d.StudySessions[i].ID == id {
 			d.StudySessions = slices.Delete(d.StudySessions, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// RecentStudySessions returns study sessions ordered newest first (optional search filter).
 func (d *Diary) RecentStudySessions(query string) []StudySession {
 	q := strings.ToLower(strings.TrimSpace(query))
 	res := make([]StudySession, 0, len(d.StudySessions))
@@ -2055,198 +2331,188 @@ func (d *Diary) RecentStudySessions(query string) []StudySession {
 	return res
 }
 
-func (d *Diary) AddGrade(subject string, value int, weight float64, period int, comment string, date time.Time, draft bool) int {
-	return d.AddGradeWithCategory(subject, value, weight, period, GradeCatNone, comment, date, draft)
-}
+// AddGrade records a weighted numeric grade scoped to in.AcademicYear (or active year).
+func (d *Diary) AddGrade(in GradeInput, now time.Time) int {
+	now = resolveNow(now)
+	year := d.ActiveYear()
+	if strings.TrimSpace(in.AcademicYear) != "" {
+		year = d.EnsureAcademicYear(in.AcademicYear, now)
+	}
+	yc := d.YearConfigFor(year)
+	spec := yc.ScaleSpec()
+	date := resolveNow(in.Date)
+	period := in.Period
+	if period < 1 || period > yc.PeriodCount() {
+		period = DefaultPeriod(date, yc.PeriodMode)
+	}
+	val := max(spec.Min, min(spec.Max, in.Value))
 
-func (d *Diary) AddGradeWithCategory(subject string, value int, weight float64, period int, category, comment string, date time.Time, draft bool) int {
-	if d.NextGradeID <= 0 {
-		d.NextGradeID = 1
-	}
-	if date.IsZero() {
-		date = time.Now()
-	}
-	maxP := d.Settings.PeriodCount()
-	if period < 1 || period > maxP {
-		period = DefaultPeriod(date, d.Settings.PeriodMode)
-	}
-	spec := d.Settings.ScaleSpec()
-	value = max(spec.Min, min(spec.Max, value))
-
-	id := d.NextGradeID
+	id := d.nextGradeID()
 	d.Grades = append(d.Grades, Grade{
 		ID:           id,
-		AcademicYear: d.ActiveYear(),
-		Subject:      strings.TrimSpace(subject),
-		Value:        value,
-		Weight:       NormalizeWeight(weight),
+		AcademicYear: year,
+		Subject:      strings.TrimSpace(in.Subject),
+		Value:        val,
+		Weight:       NormalizeWeight(in.Weight),
 		Period:       period,
-		Category:     NormalizeGradeCategory(category),
-		Comment:      strings.TrimSpace(comment),
-		Draft:        draft,
+		Category:     NormalizeGradeCategory(in.Category),
+		Comment:      strings.TrimSpace(in.Comment),
+		Draft:        in.Draft,
 		Date:         date,
 	})
-	d.NextGradeID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-func (d *Diary) UpdateGradeWithCategoryByID(id int, subject string, value int, weight float64, period int, category, comment string, date time.Time, draft bool) bool {
-	maxP := d.Settings.PeriodCount()
-	spec := d.Settings.ScaleSpec()
-	value = max(spec.Min, min(spec.Max, value))
+func (d *Diary) UpdateGradeByID(id int, in GradeInput, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
-			d.Grades[i].Subject = strings.TrimSpace(subject)
-			d.Grades[i].Value = value
-			d.Grades[i].Weight = NormalizeWeight(weight)
-			if period >= 1 && period <= maxP {
-				d.Grades[i].Period = period
+			yc := d.YearConfigFor(d.Grades[i].AcademicYear)
+			spec := yc.ScaleSpec()
+			d.Grades[i].Subject = strings.TrimSpace(in.Subject)
+			d.Grades[i].Value = max(spec.Min, min(spec.Max, in.Value))
+			d.Grades[i].Weight = NormalizeWeight(in.Weight)
+			if in.Period >= 1 && in.Period <= yc.PeriodCount() {
+				d.Grades[i].Period = in.Period
 			}
-			d.Grades[i].Category = NormalizeGradeCategory(category)
-			d.Grades[i].Comment = strings.TrimSpace(comment)
-			d.Grades[i].Draft = draft
-			if !date.IsZero() {
-				d.Grades[i].Date = date
+			d.Grades[i].Category = NormalizeGradeCategory(in.Category)
+			d.Grades[i].Comment = strings.TrimSpace(in.Comment)
+			d.Grades[i].Draft = in.Draft
+			if !in.Date.IsZero() {
+				d.Grades[i].Date = in.Date
 			}
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = now
 			return true
 		}
 	}
 	return false
 }
 
-// ToggleGradeDraftByID flips a numeric grade between official and draft/forecast status.
-func (d *Diary) ToggleGradeDraftByID(id int) bool {
+func (d *Diary) ToggleGradeDraftByID(id int, now time.Time) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades[i].Draft = !d.Grades[i].Draft
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteGradeByID(id int) bool {
+func (d *Diary) DeleteGradeByID(id int, now time.Time) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades = slices.Delete(d.Grades, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// AddRemark appends a standalone teacher remark (!) scoped to the active academic year.
-func (d *Diary) AddRemark(subject string, period int, text string, date time.Time) int {
-	if d.NextRemarkID <= 0 {
-		d.NextRemarkID = 1
+// AddRemark appends a standalone teacher remark (!) scoped to in.AcademicYear (or active year).
+func (d *Diary) AddRemark(in RemarkInput, now time.Time) int {
+	now = resolveNow(now)
+	year := d.ActiveYear()
+	if strings.TrimSpace(in.AcademicYear) != "" {
+		year = d.EnsureAcademicYear(in.AcademicYear, now)
 	}
-	if date.IsZero() {
-		date = time.Now()
+	yc := d.YearConfigFor(year)
+	date := resolveNow(in.Date)
+	period := in.Period
+	if period < 1 || period > yc.PeriodCount() {
+		period = DefaultPeriod(date, yc.PeriodMode)
 	}
-	maxP := d.Settings.PeriodCount()
-	if period < 1 || period > maxP {
-		period = DefaultPeriod(date, d.Settings.PeriodMode)
-	}
-	id := d.NextRemarkID
+	id := d.nextRemarkID()
 	d.Remarks = append(d.Remarks, Remark{
 		ID:           id,
-		AcademicYear: d.ActiveYear(),
-		Subject:      strings.TrimSpace(subject),
+		AcademicYear: year,
+		Subject:      strings.TrimSpace(in.Subject),
 		Period:       period,
-		Text:         strings.TrimSpace(text),
+		Text:         strings.TrimSpace(in.Text),
+		Resolved:     in.Resolved,
 		Date:         date,
 	})
-	d.NextRemarkID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-func (d *Diary) UpdateRemarkByID(id int, subject string, period int, text string, date time.Time, resolved bool) bool {
-	maxP := d.Settings.PeriodCount()
+func (d *Diary) UpdateRemarkByID(id int, in RemarkInput, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
-			d.Remarks[i].Subject = strings.TrimSpace(subject)
-			if period >= 1 && period <= maxP {
-				d.Remarks[i].Period = period
+			yc := d.YearConfigFor(d.Remarks[i].AcademicYear)
+			d.Remarks[i].Subject = strings.TrimSpace(in.Subject)
+			if in.Period >= 1 && in.Period <= yc.PeriodCount() {
+				d.Remarks[i].Period = in.Period
 			}
-			d.Remarks[i].Text = strings.TrimSpace(text)
-			d.Remarks[i].Resolved = resolved
-			if !date.IsZero() {
-				d.Remarks[i].Date = date
+			d.Remarks[i].Text = strings.TrimSpace(in.Text)
+			d.Remarks[i].Resolved = in.Resolved
+			if !in.Date.IsZero() {
+				d.Remarks[i].Date = in.Date
 			}
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = now
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) ToggleRemarkResolvedByID(id int) bool {
+func (d *Diary) ToggleRemarkResolvedByID(id int, now time.Time) bool {
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
 			d.Remarks[i].Resolved = !d.Remarks[i].Resolved
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteRemarkByID(id int) bool {
+func (d *Diary) DeleteRemarkByID(id int, now time.Time) bool {
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
 			d.Remarks = slices.Delete(d.Remarks, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) AddHomework(subject, task, dueDate string, priority bool) int {
-	return d.AddHomeworkWithRecurrence(subject, task, dueDate, priority, RecurrenceNone)
-}
-
-func (d *Diary) AddHomeworkWithRecurrence(subject, task, dueDate string, priority bool, recurrence string) int {
-	if d.NextHWID <= 0 {
-		d.NextHWID = 1
-	}
-	id := d.NextHWID
+func (d *Diary) AddHomework(in HomeworkInput, now time.Time) int {
+	now = resolveNow(now)
+	id := d.nextHWID()
 	d.Homeworks = append(d.Homeworks, Homework{
 		ID:         id,
-		Subject:    strings.TrimSpace(subject),
-		Task:       strings.TrimSpace(task),
-		DueDate:    strings.TrimSpace(dueDate),
-		Priority:   priority,
+		Subject:    strings.TrimSpace(in.Subject),
+		Task:       strings.TrimSpace(in.Task),
+		DueDate:    strings.TrimSpace(in.DueDate),
+		Priority:   in.Priority,
 		Done:       false,
-		Recurrence: NormalizeRecurrence(recurrence),
-		Created:    time.Now(),
+		Recurrence: NormalizeRecurrence(in.Recurrence),
+		Created:    now,
 	})
-	d.NextHWID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-func (d *Diary) UpdateHomeworkByID(id int, subject, task, dueDate string, priority bool, recurrence string) bool {
+func (d *Diary) UpdateHomeworkByID(id int, in HomeworkInput, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
-			d.Homeworks[i].Subject = strings.TrimSpace(subject)
-			d.Homeworks[i].Task = strings.TrimSpace(task)
-			d.Homeworks[i].DueDate = strings.TrimSpace(dueDate)
-			d.Homeworks[i].Priority = priority
-			d.Homeworks[i].Recurrence = NormalizeRecurrence(recurrence)
-			d.UpdatedAt = time.Now()
+			d.Homeworks[i].Subject = strings.TrimSpace(in.Subject)
+			d.Homeworks[i].Task = strings.TrimSpace(in.Task)
+			d.Homeworks[i].DueDate = strings.TrimSpace(in.DueDate)
+			d.Homeworks[i].Priority = in.Priority
+			d.Homeworks[i].Recurrence = NormalizeRecurrence(in.Recurrence)
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// GetHomeworkByID retrieves a homework item by ID.
 func (d *Diary) GetHomeworkByID(id int) (Homework, bool) {
 	for _, h := range d.Homeworks {
 		if h.ID == id {
@@ -2256,9 +2522,10 @@ func (d *Diary) GetHomeworkByID(id int) (Homework, bool) {
 	return Homework{}, false
 }
 
-// ToggleHomeworkByID flips a homework's Done state. When a recurring assignment is marked Done,
-// it atomically spawns the next occurrence with reset subtasks (undoable in a single Undo step).
+// ToggleHomeworkByID flips a homework's Done state. Completing a recurring assignment
+// atomically spawns the next occurrence with reset subtasks (undoable in one step).
 func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spawnedID int) {
+	now = resolveNow(now)
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
 			wasDone := d.Homeworks[i].Done
@@ -2266,11 +2533,7 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 			if !wasDone && d.Homeworks[i].Recurrence != RecurrenceNone {
 				src := d.Homeworks[i]
 				nextDue := NextRecurrenceDate(src.DueDate, src.Recurrence, now)
-				if d.NextHWID <= 0 {
-					d.NextHWID = 1
-				}
-				newID := d.NextHWID
-				d.NextHWID++
+				newID := d.nextHWID()
 				var clonedSubs []Subtask
 				if len(src.Subtasks) > 0 {
 					clonedSubs = make([]Subtask, len(src.Subtasks))
@@ -2287,20 +2550,19 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 					Done:       false,
 					Recurrence: src.Recurrence,
 					Subtasks:   clonedSubs,
-					Created:    time.Now(),
+					Created:    now,
 				})
 				spawned = true
 				spawnedID = newID
 			}
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = now
 			return true, spawned, spawnedID
 		}
 	}
 	return false, false, 0
 }
 
-// AddSubtask appends a new checklist subtask to homework hwID.
-func (d *Diary) AddSubtask(hwID int, title string) (int, bool) {
+func (d *Diary) AddSubtask(hwID int, title string, now time.Time) (int, bool) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return 0, false
@@ -2318,21 +2580,20 @@ func (d *Diary) AddSubtask(hwID int, title string) (int, bool) {
 				Title: title,
 				Done:  false,
 			})
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return nextID, true
 		}
 	}
 	return 0, false
 }
 
-// ToggleSubtask flips a subtask's Done checkbox inside homework hwID.
-func (d *Diary) ToggleSubtask(hwID, subID int) bool {
+func (d *Diary) ToggleSubtask(hwID, subID int, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == hwID {
 			for j := range d.Homeworks[i].Subtasks {
 				if d.Homeworks[i].Subtasks[j].ID == subID {
 					d.Homeworks[i].Subtasks[j].Done = !d.Homeworks[i].Subtasks[j].Done
-					d.UpdatedAt = time.Now()
+					d.UpdatedAt = resolveNow(now)
 					return true
 				}
 			}
@@ -2342,14 +2603,13 @@ func (d *Diary) ToggleSubtask(hwID, subID int) bool {
 	return false
 }
 
-// DeleteSubtask removes a subtask from homework hwID.
-func (d *Diary) DeleteSubtask(hwID, subID int) bool {
+func (d *Diary) DeleteSubtask(hwID, subID int, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == hwID {
 			for j := range d.Homeworks[i].Subtasks {
 				if d.Homeworks[i].Subtasks[j].ID == subID {
 					d.Homeworks[i].Subtasks = slices.Delete(d.Homeworks[i].Subtasks, j, j+1)
-					d.UpdatedAt = time.Now()
+					d.UpdatedAt = resolveNow(now)
 					return true
 				}
 			}
@@ -2359,107 +2619,106 @@ func (d *Diary) DeleteSubtask(hwID, subID int) bool {
 	return false
 }
 
-func (d *Diary) ToggleHomeworkPriorityByID(id int) bool {
+func (d *Diary) ToggleHomeworkPriorityByID(id int, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
 			d.Homeworks[i].Priority = !d.Homeworks[i].Priority
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteHomeworkByID(id int) bool {
+func (d *Diary) DeleteHomeworkByID(id int, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
 			d.Homeworks = slices.Delete(d.Homeworks, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) ClearDoneHomeworks() int {
+func (d *Diary) ClearDoneHomeworks(now time.Time) int {
 	origLen := len(d.Homeworks)
 	d.Homeworks = slices.DeleteFunc(d.Homeworks, func(h Homework) bool {
 		return h.Done
 	})
 	removed := origLen - len(d.Homeworks)
 	if removed > 0 {
-		d.UpdatedAt = time.Now()
+		d.UpdatedAt = resolveNow(now)
 	}
 	return removed
 }
 
-func (d *Diary) AddExam(subject, title, kind, date, room, notes string) int {
-	if d.NextExamID <= 0 {
-		d.NextExamID = 1
-	}
-	if strings.TrimSpace(kind) == "" {
+func (d *Diary) AddExam(in ExamInput, now time.Time) int {
+	now = resolveNow(now)
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
 		kind = "Test"
 	}
-	id := d.NextExamID
+	id := d.nextExamID()
 	d.Exams = append(d.Exams, Exam{
 		ID:       id,
-		Subject:  strings.TrimSpace(subject),
-		Title:    title,
+		Subject:  strings.TrimSpace(in.Subject),
+		Title:    strings.TrimSpace(in.Title),
 		Kind:     kind,
-		Date:     date,
-		Room:     room,
-		Notes:    notes,
+		Date:     strings.TrimSpace(in.Date),
+		Room:     strings.TrimSpace(in.Room),
+		Notes:    strings.TrimSpace(in.Notes),
 		Prepared: false,
-		Created:  time.Now(),
+		Created:  now,
 	})
-	d.NextExamID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = now
 	return id
 }
 
-func (d *Diary) UpdateExamByID(id int, subject, title, kind, date, room, notes string) bool {
-	if strings.TrimSpace(kind) == "" {
+func (d *Diary) UpdateExamByID(id int, in ExamInput, now time.Time) bool {
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
 		kind = "Test"
 	}
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
-			d.Exams[i].Subject = strings.TrimSpace(subject)
-			d.Exams[i].Title = title
+			d.Exams[i].Subject = strings.TrimSpace(in.Subject)
+			d.Exams[i].Title = strings.TrimSpace(in.Title)
 			d.Exams[i].Kind = kind
-			d.Exams[i].Date = date
-			d.Exams[i].Room = room
-			d.Exams[i].Notes = notes
-			d.UpdatedAt = time.Now()
+			d.Exams[i].Date = strings.TrimSpace(in.Date)
+			d.Exams[i].Room = strings.TrimSpace(in.Room)
+			d.Exams[i].Notes = strings.TrimSpace(in.Notes)
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) ToggleExamPreparedByID(id int) bool {
+func (d *Diary) ToggleExamPreparedByID(id int, now time.Time) bool {
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
 			d.Exams[i].Prepared = !d.Exams[i].Prepared
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteExamByID(id int) bool {
+func (d *Diary) DeleteExamByID(id int, now time.Time) bool {
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
 			d.Exams = slices.Delete(d.Exams, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// FilterExams filters and sorts exams: upcoming first (ascending), then past (descending).
 func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
+	now = resolveNow(now)
 	q := strings.ToLower(strings.TrimSpace(query))
 	res := make([]Exam, 0, len(d.Exams))
 	for _, ex := range d.Exams {
@@ -2499,56 +2758,47 @@ func (d *Diary) FilterExams(query string, hidePast bool, now time.Time) []Exam {
 	return res
 }
 
-func (d *Diary) AddLesson(day int, startTime, subject, room string, weekParity int) int {
-	if d.NextLessonID <= 0 {
-		d.NextLessonID = 1
-	}
-	id := d.NextLessonID
+func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
+	id := d.nextLessonID()
 	d.Schedule = append(d.Schedule, Lesson{
 		ID:         id,
-		Day:        day,
-		StartTime:  startTime,
-		Subject:    strings.TrimSpace(subject),
-		Room:       room,
-		WeekParity: NormalizeWeekParity(weekParity),
+		Day:        in.Day,
+		StartTime:  strings.TrimSpace(in.StartTime),
+		Subject:    strings.TrimSpace(in.Subject),
+		Room:       strings.TrimSpace(in.Room),
+		WeekParity: NormalizeWeekParity(in.WeekParity),
 	})
-	d.NextLessonID++
-	d.UpdatedAt = time.Now()
+	d.UpdatedAt = resolveNow(now)
 	return id
 }
 
-func (d *Diary) UpdateLessonByID(id int, startTime, subject, room string, weekParity int) bool {
+func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
-			d.Schedule[i].StartTime = startTime
-			d.Schedule[i].Subject = strings.TrimSpace(subject)
-			d.Schedule[i].Room = room
-			d.Schedule[i].WeekParity = NormalizeWeekParity(weekParity)
-			d.UpdatedAt = time.Now()
+			d.Schedule[i].StartTime = strings.TrimSpace(in.StartTime)
+			d.Schedule[i].Subject = strings.TrimSpace(in.Subject)
+			d.Schedule[i].Room = strings.TrimSpace(in.Room)
+			d.Schedule[i].WeekParity = NormalizeWeekParity(in.WeekParity)
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Diary) DeleteLessonByID(id int) bool {
+func (d *Diary) DeleteLessonByID(id int, now time.Time) bool {
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
 			d.Schedule = slices.Delete(d.Schedule, i, i+1)
-			d.UpdatedAt = time.Now()
+			d.UpdatedAt = resolveNow(now)
 			return true
 		}
 	}
 	return false
 }
 
-// LessonsForDay returns all lessons on a weekday across all week parities.
-func (d *Diary) LessonsForDay(day int) []Lesson {
-	return d.LessonsForDayWeek(day, WeekAll)
-}
-
-// LessonsForDayWeek returns lessons for a weekday matching weekParity.
-func (d *Diary) LessonsForDayWeek(day, weekParity int) []Lesson {
+// LessonsForDay returns lessons for weekday matching weekParity (WeekAll returns all).
+func (d *Diary) LessonsForDay(day, weekParity int) []Lesson {
 	weekParity = NormalizeWeekParity(weekParity)
 	res := make([]Lesson, 0)
 	for _, l := range d.Schedule {
@@ -2572,7 +2822,6 @@ func (d *Diary) LessonsForDayWeek(day, weekParity int) []Lesson {
 	return res
 }
 
-// FilterGrades returns active-year numeric grades filtered by period and query, ordered by sortMode.
 func (d *Diary) FilterGrades(period int, query string, sortMode GradeSortMode) []Grade {
 	year := d.ActiveYear()
 	q := strings.ToLower(strings.TrimSpace(query))
@@ -2620,7 +2869,6 @@ func (d *Diary) FilterGrades(period int, query string, sortMode GradeSortMode) [
 	return res
 }
 
-// FilterGradesAndRemarks merges active-year numeric grades and remarks (!) into a unified sorted slice.
 func (d *Diary) FilterGradesAndRemarks(period int, query string, sortMode GradeSortMode) []GradeListEntry {
 	grades := d.FilterGrades(period, query, sortMode)
 	remarks := d.FilterRemarks(period, query)
@@ -2684,7 +2932,6 @@ func (d *Diary) FilterGradesAndRemarks(period int, query string, sortMode GradeS
 	return res
 }
 
-// FilterHomeworks searches subject, task description, and subtask titles.
 func (d *Diary) FilterHomeworks(query string, hideDone bool) []Homework {
 	q := strings.ToLower(strings.TrimSpace(query))
 	res := make([]Homework, 0, len(d.Homeworks))

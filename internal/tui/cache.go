@@ -7,15 +7,12 @@ import (
 	"ediary/internal/domain"
 )
 
-// diaryStamp uniquely identifies the logical version of a Diary aggregate so
-// cached analytics invalidate immediately on any mutation, scale/year/period switch, or bell edit.
 type diaryStamp struct {
 	ptr          *domain.Diary
 	rev          uint64
 	updatedAt    int64
 	activeYear   string
-	periodMode   string
-	gradingScale string
+	yearCfg      domain.YearConfig
 	lessonDurMin int
 	grades       int
 	remarks      int
@@ -28,7 +25,6 @@ type diaryStamp struct {
 	sessions     int
 	snapshots    int
 	years        int
-	t1, t2, t3   float64
 }
 
 func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
@@ -39,9 +35,8 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		ptr:          d,
 		rev:          rev,
 		updatedAt:    d.UpdatedAt.UnixNano(),
-		activeYear:   d.Settings.ActiveYear,
-		periodMode:   d.Settings.PeriodMode,
-		gradingScale: d.Settings.GradingScale,
+		activeYear:   d.ActiveYear(),
+		yearCfg:      d.ActiveYearConfig(),
 		lessonDurMin: d.Settings.LessonDurationMin,
 		grades:       len(d.Grades),
 		remarks:      len(d.Remarks),
@@ -54,9 +49,6 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		sessions:     len(d.StudySessions),
 		snapshots:    len(d.PeriodSnapshots),
 		years:        len(d.Years),
-		t1:           d.Settings.Thresholds[0],
-		t2:           d.Settings.Thresholds[1],
-		t3:           d.Settings.Thresholds[2],
 	}
 }
 
@@ -108,11 +100,12 @@ type calendarCacheKey struct {
 	todayKey string
 }
 
-// viewCache memoizes expensive domain aggregations across 1-second Pomodoro View() ticks.
 type viewCache struct {
-	mu    sync.Mutex
-	rev   uint64
-	stamp diaryStamp
+	mu               sync.Mutex
+	rev              uint64
+	stamp            diaryStamp
+	studyTargets     map[domain.StudyTargetKey]int
+	studyTargetsInit bool
 
 	dashboards    map[dashCacheKey]domain.DashboardSummary
 	stats         map[statsCacheKey][]domain.SubjectStat
@@ -125,7 +118,6 @@ type viewCache struct {
 	heatmaps      map[heatmapCacheKey]domain.StudyHeatmap
 	calendars     map[calendarCacheKey]domain.MonthCalendarData
 	attendance    map[int]domain.AttendanceSummary
-	overloads     map[string][]domain.DayLoad
 	liveLessons   map[string]domain.LiveLessonInfo
 	yearSummaries map[bool][]domain.YearSummary
 	conflicts     []domain.ScheduleConflict
@@ -153,11 +145,12 @@ func (c *viewCache) resetMapsLocked() {
 	c.heatmaps = make(map[heatmapCacheKey]domain.StudyHeatmap)
 	c.calendars = make(map[calendarCacheKey]domain.MonthCalendarData)
 	c.attendance = make(map[int]domain.AttendanceSummary)
-	c.overloads = make(map[string][]domain.DayLoad)
 	c.liveLessons = make(map[string]domain.LiveLessonInfo)
 	c.yearSummaries = make(map[bool][]domain.YearSummary)
 	c.conflicts = nil
 	c.conflictsInit = false
+	c.studyTargets = nil
+	c.studyTargetsInit = false
 }
 
 func (c *viewCache) Invalidate() {
@@ -522,6 +515,30 @@ func (c *viewCache) YearSummaries(d *domain.Diary, includeDrafts bool) []domain.
 	c.mu.Lock()
 	if c.stamp == makeDiaryStamp(d, c.rev) {
 		c.yearSummaries[includeDrafts] = v
+	}
+	c.mu.Unlock()
+	return v
+}
+func (c *viewCache) StudyMinutesByTarget(d *domain.Diary) map[domain.StudyTargetKey]int {
+	if c == nil {
+		return d.StudyMinutesByTarget()
+	}
+	c.mu.Lock()
+	c.ensureFreshLocked(d)
+	if c.studyTargetsInit {
+		c.hits++
+		v := c.studyTargets
+		c.mu.Unlock()
+		return v
+	}
+	c.misses++
+	c.mu.Unlock()
+
+	v := d.StudyMinutesByTarget()
+	c.mu.Lock()
+	if c.stamp == makeDiaryStamp(d, c.rev) {
+		c.studyTargets = v
+		c.studyTargetsInit = true
 	}
 	c.mu.Unlock()
 	return v

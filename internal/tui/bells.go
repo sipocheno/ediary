@@ -4,46 +4,59 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
 )
 
-func (m Model) bellsMaxRows() int {
+type bellsOverlay struct {
+	cursor int
+}
+
+func (m *Model) openBellsOverlay(selectLessonNum int) tea.Cmd {
+	ov := &bellsOverlay{}
+	for i, bs := range m.diary.BellSchedule {
+		if bs.LessonNumber == selectLessonNum {
+			ov.cursor = i
+			break
+		}
+	}
+	m.openOverlay(ov)
+	return nil
+}
+
+func (o *bellsOverlay) maxRows(m Model) int {
 	return max(5, min(12, m.height-18))
 }
 
-func (m Model) bellsFirstRowY() int {
-	// contentStartY + Modal border(1) + pad(1) + title(1) + header(1) + blank(1) = +5.
-	return m.contentStartY() + 5
+func (o *bellsOverlay) headerBlock(m Model, innerW int) string {
+	return m.theme.SectionTitle.Render(m.tr.Bells.Modal) + "\n" +
+		m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Bells.HeaderFmt, m.diary.Settings.LessonDurationMin), innerW))
 }
 
-func (m Model) openBellsModal() (tea.Model, tea.Cmd) {
-	m.bellCursor = 0
-	m.mode = modeBells
-	return m, nil
+func (o *bellsOverlay) firstRowY(m Model) int {
+	innerW := max(24, m.boxWidth(76)-6)
+	return m.overlayBodyStartY(o.headerBlock(m, innerW))
 }
 
-func (m Model) openBellFormModal(existing *domain.BellSlot) (tea.Model, tea.Cmd) {
-	m.focusIndex = 0
+func (m *Model) openBellForm(existing *domain.BellSlot) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
+	numIn := newTextInput(m.tr.Bells.PhNum, 2, w, dark)
+	startIn := newTextInput(m.tr.Forms.PhStartTime, 5, w, dark)
+	endIn := newTextInput(m.tr.Bells.PhEnd, 5, w, dark)
 
-	numIn := newTextInput(m.tr.PhBellNum, 2, w, dark)
-	startIn := newTextInput(m.tr.PhStartTime, 5, w, dark)
-	endIn := newTextInput(m.tr.PhBellEnd, 5, w, dark)
-
+	title := m.tr.Bells.ModalAdd
+	oldNum := 0
 	if existing != nil {
-		m.mode = modeEditBell
-		m.editBellNum = existing.LessonNumber
+		title = m.tr.Bells.ModalEdit
+		oldNum = existing.LessonNumber
 		numIn.SetValue(strconv.Itoa(existing.LessonNumber))
 		startIn.SetValue(existing.StartTime)
 		endIn.SetValue(existing.EndTime)
 	} else {
-		m.mode = modeAddBell
-		m.editBellNum = 0
 		nextNum := 1
 		if n := len(m.diary.BellSchedule); n > 0 {
 			nextNum = min(20, m.diary.BellSchedule[n-1].LessonNumber+1)
@@ -53,97 +66,161 @@ func (m Model) openBellFormModal(existing *domain.BellSlot) (tea.Model, tea.Cmd)
 		endIn.SetValue("09:15")
 	}
 
-	cmd := numIn.Focus()
-	m.inputs = []textinput.Model{numIn, startIn, endIn}
-	return m, cmd
+	form := &formOverlay{
+		title: title,
+		fields: []formField{
+			{id: "num", label: m.tr.Bells.LblNum, input: numIn},
+			{id: "start", label: m.tr.Bells.LblStart, input: startIn},
+			{id: "end", label: m.tr.Bells.LblEnd, input: endIn},
+		},
+		onCancel: func(m *Model) {
+			m.openBellsOverlay(oldNum)
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			now := m.now()
+			num, errN := strconv.Atoi(strings.TrimSpace(f.value("num")))
+			if errN != nil || num < 1 || num > 20 {
+				m.setStatus(m.tr.Bells.ErrNum, true)
+				return f.focusByID("num")
+			}
+			tStart, errS := time.Parse("15:04", strings.TrimSpace(f.value("start")))
+			if errS != nil {
+				m.setStatus(m.tr.Errors.TimeFormat, true)
+				return f.focusByID("start")
+			}
+			tEnd, errE := time.Parse("15:04", strings.TrimSpace(f.value("end")))
+			if errE != nil || !tEnd.After(tStart) {
+				m.setStatus(m.tr.Bells.ErrOrder, true)
+				return f.focusByID("end")
+			}
+			m.commitMutation(func() {
+				if oldNum > 0 && oldNum != num {
+					m.diary.DeleteBellSlot(oldNum, now)
+				}
+				m.diary.UpsertBellSlot(num, tStart.Format("15:04"), tEnd.Format("15:04"), now)
+			}, fmt.Sprintf(m.tr.Bells.StatusSaved, num, tStart.Format("15:04"), tEnd.Format("15:04")))
+			return m.openBellsOverlay(num)
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
 }
 
-func (m Model) updateBells(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (o *bellsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	bells := m.diary.BellSchedule
+	if len(bells) > 0 && o.cursor >= len(bells) {
+		o.cursor = len(bells) - 1
+	}
 
 	switch msg.String() {
 	case "esc", "q", "g":
-		m.mode = modeNormal
-
+		m.closeOverlay()
 	case "up", "k":
-		if m.bellCursor > 0 {
-			m.bellCursor--
+		if o.cursor > 0 {
+			o.cursor--
 		}
-
 	case "down", "j":
-		if m.bellCursor < len(bells)-1 {
-			m.bellCursor++
+		if o.cursor < len(bells)-1 {
+			o.cursor++
 		}
-
 	case "a":
-		return m.openBellFormModal(nil)
-
+		return m.openBellForm(nil)
 	case "r", "enter":
-		if len(bells) > 0 && m.bellCursor < len(bells) {
-			slot := bells[m.bellCursor]
-			return m.openBellFormModal(&slot)
+		if len(bells) > 0 {
+			slot := bells[o.cursor]
+			return m.openBellForm(&slot)
 		}
-
 	case "d", "delete":
-		if len(bells) > 0 && m.bellCursor < len(bells) {
-			num := bells[m.bellCursor].LessonNumber
+		if len(bells) > 0 {
+			num := bells[o.cursor].LessonNumber
 			m.commitMutation(func() {
-				m.diary.DeleteBellSlot(num)
-			}, m.tr.StatusBellDeleted)
+				m.diary.DeleteBellSlot(num, m.now())
+			}, m.tr.Bells.StatusDeleted)
+			if o.cursor >= len(m.diary.BellSchedule) && o.cursor > 0 {
+				o.cursor--
+			}
 		}
-
 	case "R":
 		m.commitMutation(func() {
-			m.diary.ResetBellSchedule()
-		}, m.tr.StatusBellsReset)
-		m.bellCursor = 0
+			m.diary.ResetBellSchedule(m.now())
+		}, m.tr.Bells.StatusReset)
+		o.cursor = 0
 	}
-
-	return m, nil
+	return nil
 }
 
-func (m Model) renderBells() string {
+func (o *bellsOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *bellsOverlay) SyncTheme(*Model)                  {}
+func (o *bellsOverlay) Footer(m Model) string             { return m.tr.Bells.Footer }
+
+func (o *bellsOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		if o.cursor > 0 {
+			o.cursor--
+		}
+	case tea.MouseWheelDown:
+		if o.cursor < len(m.diary.BellSchedule)-1 {
+			o.cursor++
+		}
+	}
+	return nil
+}
+
+func (o *bellsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	bells := m.diary.BellSchedule
+	start, end := visibleWindow(len(bells), o.cursor, o.maxRows(*m))
+	relRow := msg.Y - o.firstRowY(*m)
+	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
+		o.cursor = idx
+		if alreadySel {
+			slot := bells[idx]
+			return m.openBellForm(&slot)
+		}
+	}
+	return nil
+}
+
+func (o *bellsOverlay) View(m Model) string {
 	bells := m.diary.BellSchedule
 	boxW := m.boxWidth(76)
 	innerW := max(24, boxW-6)
-
-	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalBells))
-	b.WriteByte('\n')
-	b.WriteString(m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.BellsHeaderFmt, m.diary.Settings.LessonDurationMin), innerW)))
-	b.WriteString("\n\n")
+	header := o.headerBlock(m, innerW)
 
 	if len(bells) == 0 {
-		b.WriteString(m.theme.Muted.Render(truncate(m.tr.BellsEmpty, innerW)))
-		return m.theme.Modal.Width(boxW).Render(b.String())
+		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.Bells.Empty, innerW)))
 	}
 
-	if m.bellCursor >= len(bells) {
-		m.bellCursor = len(bells) - 1
-	}
+	cur := max(0, min(len(bells)-1, o.cursor))
+	start, end := visibleWindow(len(bells), cur, o.maxRows(m))
 
-	start, end := visibleWindow(len(bells), m.bellCursor, m.bellsMaxRows())
+	var body strings.Builder
 	for i := start; i < end; i++ {
 		slot := bells[i]
-		sel := i == m.bellCursor
+		sel := i == cur
 		prefix := "  "
 		if sel {
 			prefix = "▸ "
 		}
-		numStyle := m.theme.QuarterBadge
+		numStyle := m.theme.PeriodBadge
 		timeRange := fmt.Sprintf("%s – %s", slot.StartTime, slot.EndTime)
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(12, sel, &numStyle).Render(fmt.Sprintf("%s #%d", m.tr.ColBellNum, slot.LessonNumber)),
+			m.theme.Cell(12, sel, &numStyle).Render(fmt.Sprintf("%s #%d", m.tr.Bells.ColNum, slot.LessonNumber)),
 			m.theme.Cell(max(16, innerW-16), sel, nil).Render(timeRange),
 		)
-		b.WriteString(row)
-		b.WriteByte('\n')
+		body.WriteString(row)
+		body.WriteByte('\n')
 	}
 
 	if end < len(bells) || start > 0 {
-		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.ShowingRange, start+1, end, len(bells))))
+		body.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(bells))))
 	}
-
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }

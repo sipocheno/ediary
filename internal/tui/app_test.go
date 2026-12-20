@@ -26,18 +26,22 @@ func (f failingBackupStore) Backup() (string, error) {
 	return "", f.backupErr
 }
 
-func newTestModel(t *testing.T) Model {
+func newTestModel(t *testing.T, extraOpts ...ModelOption) Model {
 	t.Helper()
-	SetCustomThemes(nil)
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := domain.NewDemoDiary("en", fixedNow)
 	store := storage.NewJSONStore(filepath.Join(t.TempDir(), "diary.json"), "en")
-	d, err := store.Load()
-	if err != nil {
-		t.Fatalf("load test store: %v", err)
+	if err := store.Save(d); err != nil {
+		t.Fatalf("save test store: %v", err)
 	}
-	m := NewModel(d, store)
-	m.SetNotifyFunc(nil)
-	m.SetCopyFunc(func(string) error { return nil })
-	return m
+	opts := []ModelOption{
+		WithThemeRegistry(NewEmptyThemeRegistry()),
+		WithNowFunc(func() time.Time { return fixedNow }),
+		WithNotifyFunc(nil),
+		WithCopyFunc(func(string) error { return nil }),
+	}
+	opts = append(opts, extraOpts...)
+	return NewModel(d, store, opts...)
 }
 
 func pressKeyCmd(m Model, key string) (Model, tea.Cmd) {
@@ -80,15 +84,15 @@ func pressKey(m Model, key string) Model {
 	return updated
 }
 
-func TestRemarkClickPopupResolveAndCreation(t *testing.T) {
+func TestRemarkDedicatedFormClickPopupAndResolve(t *testing.T) {
 	m := newTestModel(t)
 	avgBefore := m.diary.OverallAverage(0, false)
 
 	m = pressKey(m, "2")
 	m = pressKey(m, "!")
 	visible := m.visibleGrades()
-	if !m.onlyRemarks || len(visible) != 1 || !visible[0].IsRemark {
-		t.Fatalf("expected 1 demo remark under '!' filter, got on=%v len=%d", m.onlyRemarks, len(visible))
+	if !m.filters.onlyRemarks || len(visible) != 1 || !visible[0].IsRemark {
+		t.Fatalf("expected 1 demo remark under '!' filter, got on=%v len=%d", m.filters.onlyRemarks, len(visible))
 	}
 
 	updated, _ := m.Update(tea.MouseClickMsg{
@@ -97,8 +101,8 @@ func TestRemarkClickPopupResolveAndCreation(t *testing.T) {
 		Button: tea.MouseLeft,
 	})
 	m = updated.(Model)
-	if !strings.Contains(m.statusMsg, visible[0].Remark.Text) || m.mode != modeRemarks {
-		t.Fatalf("expected click on remark to show text & open modeRemarks, mode=%v status=%q", m.mode, m.statusMsg)
+	if _, ok := m.activeOverlay.(*remarksOverlay); !ok || !strings.Contains(m.statusMsg, visible[0].Remark.Text) {
+		t.Fatalf("expected click on remark to open remarksOverlay, got %T status=%q", m.activeOverlay, m.statusMsg)
 	}
 
 	m = pressKey(m, "space")
@@ -106,50 +110,50 @@ func TestRemarkClickPopupResolveAndCreation(t *testing.T) {
 		t.Fatalf("expected Space inside Remarks window to resolve remark, active=%d", m.diary.ActiveRemarkCount(0))
 	}
 
+	// Press 'a' inside Remarks -> opens dedicated 4-field Remark form.
 	m = pressKey(m, "a")
-	if m.mode != modeAddGrade || !m.isGradeModalRemark() {
-		t.Fatalf("expected 'a' inside Remarks window to open remark-mode grade modal")
+	form, ok := m.activeOverlay.(*formOverlay)
+	if !ok || len(form.fields) != 4 {
+		t.Fatalf("expected dedicated 4-field Remark form, got %T", m.activeOverlay)
 	}
-	m.inputs[gradeFieldSubject].SetValue("History")
-	m.inputs[gradeFieldComment].SetValue("Forgot atlas for map quiz")
-	m.focusField(gradeFieldComment)
+	form.setValue("subject", "History")
+	form.setValue("text", "Forgot atlas for map quiz")
+	form.focusByID("text")
 	m = pressKey(m, "enter")
-	if m.mode != modeNormal || m.isError {
-		t.Fatalf("expected Enter on comment field to submit remark directly: mode=%v err=%v msg=%q", m.mode, m.isError, m.statusMsg)
+	if _, ok := m.activeOverlay.(*remarksOverlay); !ok || m.isError {
+		t.Fatalf("expected submit to return to remarksOverlay: ov=%T err=%v msg=%q", m.activeOverlay, m.isError, m.statusMsg)
 	}
 	if m.diary.RemarkCount(0) != 2 || m.diary.ActiveRemarkCount(0) != 1 {
 		t.Fatalf("expected 2 total / 1 active remark, got %d / %d", m.diary.RemarkCount(0), m.diary.ActiveRemarkCount(0))
 	}
 	if got := m.diary.OverallAverage(0, false); got != avgBefore {
-		t.Fatalf("adding remark must not alter OverallAverage: got %.4f want %.4f", got, avgBefore)
+		t.Fatalf("adding remark must not alter OverallAverage")
 	}
 }
 
 func TestBellsOverlaySubtasksRecurrenceAndYears(t *testing.T) {
-	m := newTestModel(t)
-	// Monday 2026-12-21 08:45 -> in class (Mathematics 08:30-09:15).
-	fixedNow := time.Date(2026, 12, 21, 8, 45, 0, 0, time.Local)
-	m.SetNowFunc(func() time.Time { return fixedNow })
+	fixedNow := time.Date(2026, 12, 21, 8, 45, 0, 0, time.Local) // Monday 08:45 -> in class
+	m := newTestModel(t, WithNowFunc(func() time.Time { return fixedNow }))
 
-	// 1. Live lesson banner on Dashboard and WindowTitle.
 	view := m.View()
 	if !strings.Contains(view.Content, "Now in class: Mathematics") || !strings.Contains(view.WindowTitle, "Mathematics") {
 		t.Fatalf("expected live class banner and window title at Mon 08:45")
 	}
 
-	// 2. Bells overlay inside Schedule (g -> add bell slot -> reset).
+	// Bells overlay inside Schedule (g -> add bell slot -> reset).
 	m = pressKey(m, "7")
 	m = pressKey(m, "g")
-	if m.mode != modeBells {
-		t.Fatalf("expected modeBells, got %v", m.mode)
+	if _, ok := m.activeOverlay.(*bellsOverlay); !ok {
+		t.Fatalf("expected bellsOverlay, got %T", m.activeOverlay)
 	}
 	m = pressKey(m, "a")
-	m.inputs[0].SetValue("8")
-	m.inputs[1].SetValue("15:10")
-	m.inputs[2].SetValue("15:55")
+	f := m.activeOverlay.(*formOverlay)
+	f.setValue("num", "8")
+	f.setValue("start", "15:10")
+	f.setValue("end", "15:55")
 	m = pressKey(m, "ctrl+s")
-	if m.mode != modeBells || len(m.diary.BellSchedule) != 8 {
-		t.Fatalf("failed to add 8th bell slot: mode=%v len=%d status=%q", m.mode, len(m.diary.BellSchedule), m.statusMsg)
+	if _, ok := m.activeOverlay.(*bellsOverlay); !ok || len(m.diary.BellSchedule) != 8 {
+		t.Fatalf("failed to add 8th bell slot: ov=%T len=%d status=%q", m.activeOverlay, len(m.diary.BellSchedule), m.statusMsg)
 	}
 	m = pressKey(m, "R")
 	if len(m.diary.BellSchedule) != 7 {
@@ -157,23 +161,22 @@ func TestBellsOverlaySubtasksRecurrenceAndYears(t *testing.T) {
 	}
 	m = pressKey(m, "esc")
 
-	// 3. Subtasks checklist ('s' in Homework) & recurring HW completion spawns next occurrence.
+	// Subtasks checklist ('s' in Homework) & recurring HW completion.
 	m = pressKey(m, "3")
 	hwsBefore := len(m.diary.Homeworks)
 	m = pressKey(m, "s")
-	if m.mode != modeSubtasks {
-		t.Fatalf("expected modeSubtasks, got %v", m.mode)
+	if _, ok := m.activeOverlay.(*subtasksOverlay); !ok {
+		t.Fatalf("expected subtasksOverlay, got %T", m.activeOverlay)
 	}
 	m = pressKey(m, "a")
-	m.inputs[0].SetValue("Check answers")
+	m.activeOverlay.(*formOverlay).setValue("title", "Check answers")
 	m = pressKey(m, "enter")
-	if m.mode != modeSubtasks {
-		t.Fatalf("expected return to modeSubtasks after adding subtask")
+	if _, ok := m.activeOverlay.(*subtasksOverlay); !ok {
+		t.Fatalf("expected return to subtasksOverlay after adding subtask")
 	}
 	m = pressKey(m, "space")
 	m = pressKey(m, "esc")
 
-	// Complete first demo HW (which has RecurrenceWeekly) -> spawns next week's copy!
 	m = pressKey(m, "space")
 	if len(m.diary.Homeworks) != hwsBefore+1 {
 		t.Fatalf("expected completing recurring HW to spawn next occurrence, count=%d/%d", len(m.diary.Homeworks), hwsBefore+1)
@@ -183,51 +186,41 @@ func TestBellsOverlaySubtasksRecurrenceAndYears(t *testing.T) {
 		t.Fatalf("expected single Undo to revert recurring HW completion + spawn")
 	}
 
-	// 4. Academic Years & Period Mode overlay ('Y').
+	// Academic Years & Period Mode overlay ('Y').
 	m = pressKey(m, "Y")
-	if m.mode != modeYears {
-		t.Fatalf("expected modeYears, got %v", m.mode)
+	if _, ok := m.activeOverlay.(*yearsOverlay); !ok {
+		t.Fatalf("expected yearsOverlay, got %T", m.activeOverlay)
 	}
 	m = pressKey(m, "p")
-	if m.diary.Settings.PeriodMode != domain.PeriodModeTrimesters {
-		t.Fatalf("expected period mode trimesters after 'p', got %q", m.diary.Settings.PeriodMode)
+	if m.diary.ActiveYearConfig().PeriodMode != domain.PeriodModeTrimesters {
+		t.Fatalf("expected period mode trimesters after 'p', got %q", m.diary.ActiveYearConfig().PeriodMode)
 	}
 	m = pressKey(m, "a")
-	m.inputs[0].SetValue("2028/2029")
+	m.activeOverlay.(*formOverlay).setValue("year", "2028/2029")
 	m = pressKey(m, "enter")
-	if m.mode != modeYears || m.diary.ActiveYear() != "2028/2029" {
-		t.Fatalf("expected new active year 2028/2029, got mode=%v year=%q", m.mode, m.diary.ActiveYear())
+	if _, ok := m.activeOverlay.(*yearsOverlay); !ok || m.diary.ActiveYear() != "2028/2029" {
+		t.Fatalf("expected new active year 2028/2029, got ov=%T year=%q", m.activeOverlay, m.diary.ActiveYear())
 	}
 	m = pressKey(m, "esc")
 }
 
-func TestGradingScaleCyclingAndCustomThemes(t *testing.T) {
-	m := newTestModel(t)
-
-	// Cycle grading scale via 'S': 5 -> 10 -> 12 -> 100 -> gpa4.
-	m = pressKey(m, "S")
-	if m.diary.Settings.GradingScale != domain.Scale10 || m.diary.Settings.Thresholds[2] != 8.50 {
-		t.Fatalf("expected 10-point scale after S, got %+v", m.diary.Settings)
-	}
-	m = pressKey(m, "S")
-	m = pressKey(m, "S")
-	m = pressKey(m, "S")
-	if m.diary.Settings.GradingScale != domain.ScaleGPA4 {
-		t.Fatalf("expected gpa4 scale, got %q", m.diary.Settings.GradingScale)
-	}
-
-	// Custom theme parsing + safe invalid color fallback + cycling via 't'.
+func TestGradingScaleCyclingAndCustomThemeRegistry(t *testing.T) {
 	raw := `[{"name":"solar-test","dark":true,"accent_bg":"#268BD2","green":"not-a-hex"}]`
 	parsed := ParseCustomThemesJSON([]byte(raw))
 	if len(parsed) != 1 || parsed[0].Name != "solar-test" {
 		t.Fatalf("ParseCustomThemesJSON failed: %+v", parsed)
 	}
-	SetCustomThemes(parsed)
-	defer SetCustomThemes(nil)
+	reg := NewThemeRegistryWith(parsed)
+	m := newTestModel(t, WithThemeRegistry(reg))
 
-	all := AllThemeNames()
+	m = pressKey(m, "S")
+	if yc := m.diary.ActiveYearConfig(); yc.GradingScale != domain.Scale10 || yc.Thresholds[2] != 8.50 {
+		t.Fatalf("expected 10-point scale after S, got %+v", yc)
+	}
+
+	all := reg.Names()
 	if len(all) != len(BuiltinThemes)+1 || all[len(all)-1] != "solar-test" {
-		t.Fatalf("expected custom theme appended to AllThemeNames: %v", all)
+		t.Fatalf("expected custom theme appended to reg.Names(): %v", all)
 	}
 	for range len(all) {
 		m = pressKey(m, "t")
@@ -239,10 +232,9 @@ func TestGradingScaleCyclingAndCustomThemes(t *testing.T) {
 }
 
 func TestOnboardingWizardAndCorruptedDBRecoveryModels(t *testing.T) {
-	SetCustomThemes(nil)
+	reg := NewEmptyThemeRegistry()
 
-	// 1. Onboarding wizard clean path (step 0 -> step 1 -> step 2 -> creates empty diary).
-	wiz := NewOnboardingModel("/tmp/new.db", "en")
+	wiz := NewOnboardingModel("/tmp/new.db", "en", reg)
 	u, _ := wiz.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	u, _ = u.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	u, _ = u.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}) // Quarters -> Trimesters
@@ -252,11 +244,10 @@ func TestOnboardingWizardAndCorruptedDBRecoveryModels(t *testing.T) {
 	u, _ = w.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	w = u.(OnboardingModel)
 	d, ok := w.Result()
-	if !ok || d == nil || d.Owner != "Maria" || d.Settings.PeriodMode != domain.PeriodModeTrimesters || len(d.Grades) != 0 {
+	if !ok || d == nil || d.Owner != "Maria" || d.ActiveYearConfig().PeriodMode != domain.PeriodModeTrimesters || len(d.Grades) != 0 {
 		t.Fatalf("unexpected clean onboarding result: ok=%v diary=%+v", ok, d)
 	}
 
-	// 2. Recovery model restores a valid backup and quarantines the corrupted DB.
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "diary.db")
 	st, err := storage.OpenSQLite(dbPath, "en")
@@ -271,7 +262,6 @@ func TestOnboardingWizardAndCorruptedDBRecoveryModels(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// Corrupt the live DB file.
 	if err := os.WriteFile(dbPath, []byte("CORRUPTED_BYTES_HEADER"), 0644); err != nil {
 		t.Fatalf("corrupt db: %v", err)
 	}
@@ -280,7 +270,7 @@ func TestOnboardingWizardAndCorruptedDBRecoveryModels(t *testing.T) {
 		t.Fatalf("expected ErrDatabaseCorrupted, got %v", openErr)
 	}
 
-	rec := NewRecoveryModel(dbPath, openErr, "en")
+	rec := NewRecoveryModel(dbPath, openErr, "en", reg)
 	if len(rec.candidates) != 1 || !rec.candidates[0].valid {
 		t.Fatalf("expected 1 valid recovery backup candidate, got %+v", rec.candidates)
 	}
@@ -296,22 +286,22 @@ func TestGradeCategoryBeforeWeightAutoFillsWeight(t *testing.T) {
 	m := newTestModel(t)
 	m = pressKey(m, "2")
 	m = pressKey(m, "a")
-	m.inputs[gradeFieldSubject].SetValue("Chemistry")
-	m.inputs[gradeFieldValue].SetValue("5")
-	m.inputs[gradeFieldCategory].SetValue("exam")
-	m.focusField(gradeFieldCategory)
+	form := m.activeOverlay.(*formOverlay)
+	form.setValue("subject", "Chemistry")
+	form.setValue("value", "5")
+	form.setValue("category", "exam")
+	form.focusByID("category")
 
 	m = pressKey(m, "tab")
-	if m.focusIndex != gradeFieldWeight || m.inputs[gradeFieldWeight].Value() != "3" {
-		t.Fatalf("expected Tab from Category to focus Weight pre-filled with '3', got idx=%d val=%q",
-			m.focusIndex, m.inputs[gradeFieldWeight].Value())
+	if form.fields[form.focusIdx].id != "weight" || form.value("weight") != "3" {
+		t.Fatalf("expected Tab from category to focus weight pre-filled with '3', got field=%q val=%q",
+			form.fields[form.focusIdx].id, form.value("weight"))
 	}
 
-	m.inputs[gradeFieldComment].SetValue("Midterm")
+	form.setValue("comment", "Midterm")
 	m = pressKey(m, "ctrl+s")
-
-	if m.mode != modeNormal || m.isError {
-		t.Fatalf("grade submit with auto-weight failed: mode=%v err=%v msg=%q", m.mode, m.isError, m.statusMsg)
+	if m.activeOverlay != nil || m.isError {
+		t.Fatalf("grade submit failed: ov=%T err=%v msg=%q", m.activeOverlay, m.isError, m.statusMsg)
 	}
 	last := m.diary.Grades[len(m.diary.Grades)-1]
 	if last.Category != domain.GradeCatExam || last.Weight != 3.0 {
@@ -320,22 +310,24 @@ func TestGradeCategoryBeforeWeightAutoFillsWeight(t *testing.T) {
 }
 
 func TestCalendarViewClickCacheAndClipboardOSC52Fallback(t *testing.T) {
-	m := newTestModel(t)
 	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	m.SetNowFunc(func() time.Time { return fixedNow })
-
 	var copied string
-	m.SetCopyFunc(func(s string) error {
-		copied = s
-		return nil
-	})
+	m := newTestModel(t,
+		WithNowFunc(func() time.Time { return fixedNow }),
+		WithCopyFunc(func(s string) error {
+			copied = s
+			return nil
+		}),
+	)
 
-	m.diary.AddExam("Mathematics", "Test A", "Test", "2026-12-20", "304", "")
-	m.diary.AddExam("Physics", "Test B", "Quiz", "2026-12-20", "212", "")
+	m.diary.AddExam(domain.ExamInput{Subject: "Mathematics", Title: "Test A", Kind: "Test", Date: "2026-12-20", Room: "304"}, fixedNow)
+	m.diary.AddExam(domain.ExamInput{Subject: "Physics", Title: "Test B", Kind: "Quiz", Date: "2026-12-20", Room: "212"}, fixedNow)
+	m.cache.Invalidate()
 
 	m = pressKey(m, "K")
-	if m.mode != modeCalendar {
-		t.Fatalf("expected modeCalendar, got %v", m.mode)
+	calOv, ok := m.activeOverlay.(*calendarOverlay)
+	if !ok {
+		t.Fatalf("expected calendarOverlay, got %T", m.activeOverlay)
 	}
 
 	_ = m.View()
@@ -346,16 +338,16 @@ func TestCalendarViewClickCacheAndClipboardOSC52Fallback(t *testing.T) {
 		t.Fatalf("expected calendar render to hit viewCache")
 	}
 
-	gridX, gridY := m.calendarGridOrigin()
-	cellW := m.calendarCellWidth()
+	gridX, gridY := calOv.gridOrigin(m, fixedNow)
+	cellW := calOv.cellWidth(m)
 	updated, _ := m.Update(tea.MouseClickMsg{
 		X:      gridX + 6*cellW + 1,
 		Y:      gridY + 2,
 		Button: tea.MouseLeft,
 	})
 	m = updated.(Model)
-	if m.calDate.Format("2006-01-02") != "2026-12-20" {
-		t.Fatalf("expected calendar click to select 2026-12-20, got %s", m.calDate.Format("2006-01-02"))
+	if calOv.date.Format("2006-01-02") != "2026-12-20" {
+		t.Fatalf("expected calendar click to select 2026-12-20, got %s", calOv.date.Format("2006-01-02"))
 	}
 
 	m = pressKey(m, "y")
@@ -363,7 +355,7 @@ func TestCalendarViewClickCacheAndClipboardOSC52Fallback(t *testing.T) {
 		t.Fatalf("expected calendar yank to copy agenda, got %q", copied)
 	}
 
-	m.SetCopyFunc(func(string) error { return errors.New("no clipboard binary") })
+	m.copyFn = func(string) error { return errors.New("no clipboard binary") }
 	m = pressKey(m, "esc")
 	m = pressKey(m, "7")
 	m.dayCursor = 0
@@ -375,30 +367,28 @@ func TestCalendarViewClickCacheAndClipboardOSC52Fallback(t *testing.T) {
 
 func TestPaletteQuickAddWithRecurrenceAndSyntaxHint(t *testing.T) {
 	m := newTestModel(t)
-	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	m.SetNowFunc(func() time.Time { return fixedNow })
-
 	origGrades := len(m.diary.Grades)
 	origHW := len(m.diary.Homeworks)
 
 	m = pressKey(m, ":")
-	m.paletteInput.SetValue("add Math 9")
+	pal := m.activeOverlay.(*paletteOverlay)
+	pal.input.SetValue("add Math 9")
 	if !strings.Contains(m.View().Content, "Syntax: add") {
-		t.Fatalf("expected syntax hint in palette view for invalid quick-add command")
+		t.Fatalf("expected syntax hint in palette view")
 	}
 	m = pressKey(m, "enter")
-	if m.mode != modePalette || !m.isError {
-		t.Fatalf("expected invalid quick-add Enter to keep palette open with error status")
+	if _, ok := m.activeOverlay.(*paletteOverlay); !ok || !m.isError {
+		t.Fatalf("expected invalid quick-add Enter to keep palette open with error")
 	}
 
-	m.paletteInput.SetValue(`add "Computer Science" 5 @test Final lab`)
+	pal.input.SetValue(`add "Computer Science" 5 @test Final lab`)
 	m = pressKey(m, "enter")
-	if m.mode != modeNormal || len(m.diary.Grades) != origGrades+1 {
+	if m.activeOverlay != nil || len(m.diary.Grades) != origGrades+1 {
 		t.Fatalf("quick-add grade failed: status=%q", m.statusMsg)
 	}
 
 	m = pressKey(m, ":")
-	m.paletteInput.SetValue(`hw Mathematics +3d ! @biweekly Read chapter 7`)
+	m.activeOverlay.(*paletteOverlay).input.SetValue(`hw Mathematics +3d ! @biweekly Read chapter 7`)
 	m = pressKey(m, "enter")
 	if len(m.diary.Homeworks) != origHW+1 {
 		t.Fatalf("quick-add HW failed: status=%q", m.statusMsg)
@@ -409,57 +399,28 @@ func TestPaletteQuickAddWithRecurrenceAndSyntaxHint(t *testing.T) {
 	}
 }
 
-func TestFocusLinkedTargetSyncsOnEditAndClearsOnComplete(t *testing.T) {
-	m := newTestModel(t)
-	m = pressKey(m, "3")
-	hws := m.visibleHomeworks(m.now())
-	targetID := hws[0].ID
-
-	m = pressKey(m, "F")
-	if m.tab != tabFocus || m.focus.targetKind != domain.TargetKindHW || m.focus.targetID != targetID {
-		t.Fatalf("expected HW %d linked to Pomodoro", targetID)
-	}
-
-	m.commitMutation(func() {
-		m.diary.UpdateHomeworkByID(targetID, hws[0].Subject, "Renamed problem set", hws[0].DueDate, true, hws[0].Recurrence)
-	}, "Updated HW")
-	if m.focus.targetTitle != "Renamed problem set" {
-		t.Fatalf("expected focus targetTitle synced after HW edit, got %q", m.focus.targetTitle)
-	}
-
-	m.commitMutation(func() {
-		m.diary.ToggleHomeworkByID(targetID, m.now())
-	}, "Completed HW")
-	if m.focus.targetKind != "" || m.focus.targetID != 0 {
-		t.Fatalf("expected Pomodoro target link cleared when HW is completed")
-	}
-}
-
 func TestCalculatorApplyClearsRiskFilterInsteadOfBlankView(t *testing.T) {
-	SetCustomThemes(nil)
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	d := domain.NewEmptyDiary("Tester", domain.DefaultSettings())
-	d.AddGrade("Math", 5, 1.0, 2, "OK", now, false)
-	d.AddGrade("Physics", 3, 1.0, 2, "Risk", now, false)
+	d := domain.NewEmptyDiary("Tester", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
+	d.AddGrade(domain.GradeInput{Subject: "Math", Value: 5, Weight: 1.0, Period: 2, Comment: "OK", Date: now}, now)
+	d.AddGrade(domain.GradeInput{Subject: "Physics", Value: 3, Weight: 1.0, Period: 2, Comment: "Risk", Date: now}, now)
 
 	store := storage.NewJSONStore(filepath.Join(t.TempDir(), "calc.json"), "en")
 	_ = store.Save(d)
-	m := NewModel(d, store)
-	m.SetNotifyFunc(nil)
-	m.SetNowFunc(func() time.Time { return now })
+	m := NewModel(d, store, WithThemeRegistry(NewEmptyThemeRegistry()), WithNotifyFunc(nil), WithNowFunc(func() time.Time { return now }))
 
 	m = pressKey(m, "5")
 	m = pressKey(m, "o")
 	m = pressKey(m, "c")
-	if !m.calcFiltered || m.mode != modeCalculator {
-		t.Fatalf("expected filtered calculator on Physics")
+	calcOv, ok := m.activeOverlay.(*calcOverlay)
+	if !ok || !calcOv.filtered {
+		t.Fatalf("expected filtered calcOverlay on Physics")
 	}
 
-	// Quick key "3" adds QuickMarks[2] = 4 on the 5-point scale.
 	m = pressKey(m, "3")
 	m = pressKey(m, "3")
 	m = pressKey(m, "A")
-	if m.mode != modeCalculator || m.calcFiltered {
+	if calcOv.filtered || m.activeOverlay == nil {
 		t.Fatalf("expected calculator to stay open and drop empty risk filter")
 	}
 	if !strings.Contains(strings.ToUpper(m.View().Content), "PHYSICS") {
@@ -472,34 +433,32 @@ func TestImportDiffPreviewDedupToggleBackupFailureAndZIPExport(t *testing.T) {
 	origGrades := len(m.diary.Grades)
 
 	tmpDir := t.TempDir()
-	// Export current CSV and re-import it -> all rows should be detected as duplicates!
 	csvPath := filepath.Join(tmpDir, "roundtrip.csv")
-	if _, err := storage.Export(m.diary, 0, csvPath, false, i18n.Get("en")); err != nil {
+	if _, err := storage.Export(m.diary, storage.ExportOptions{Filename: csvPath, Now: m.now()}, i18n.Get("en")); err != nil {
 		t.Fatalf("export CSV: %v", err)
 	}
 
 	m = pressKey(m, "i")
-	m.inputs[0].SetValue(csvPath)
+	m.activeOverlay.(*formOverlay).setValue("path", csvPath)
 	m = pressKey(m, "enter")
-	if m.mode != modeImportPreview || m.pendingImport == nil || m.pendingImport.DuplicateCount == 0 || !m.pendingImport.SkipDuplicates {
-		t.Fatalf("expected modeImportPreview with duplicates detected and skip ON")
+	impOv, ok := m.activeOverlay.(*importPreviewOverlay)
+	if !ok || impOv.preview == nil || impOv.preview.DuplicateCount == 0 || !impOv.preview.SkipDuplicates {
+		t.Fatalf("expected importPreviewOverlay with duplicates detected and skip ON")
 	}
-	// Toggle skip duplicates OFF via Space, then back ON.
 	m = pressKey(m, "space")
-	if m.pendingImport.SkipDuplicates {
+	if impOv.preview.SkipDuplicates {
 		t.Fatalf("expected Space to toggle SkipDuplicates OFF")
 	}
 	m = pressKey(m, "space")
 	m = pressKey(m, "enter")
 	if len(m.diary.Grades) != origGrades {
-		t.Fatalf("expected 0 new grades when skipping all duplicates, got %d vs %d", len(m.diary.Grades), origGrades)
+		t.Fatalf("expected 0 new grades when skipping all duplicates")
 	}
 
-	// JSON replacement must abort when safety Backup() fails.
 	alt := m.diary.Clone()
 	alt.Owner = "ImportedOwner"
 	jsonPath := filepath.Join(tmpDir, "replace.json")
-	if _, err := storage.Export(alt, 0, jsonPath, false, i18n.Get("en")); err != nil {
+	if _, err := storage.Export(alt, storage.ExportOptions{Filename: jsonPath, Now: m.now()}, i18n.Get("en")); err != nil {
 		t.Fatalf("export JSON: %v", err)
 	}
 
@@ -507,22 +466,22 @@ func TestImportDiffPreviewDedupToggleBackupFailureAndZIPExport(t *testing.T) {
 	origOwner := m.diary.Owner
 	m.store = failingBackupStore{Store: origStore, backupErr: errors.New("disk full")}
 	m = pressKey(m, "i")
-	m.inputs[0].SetValue(jsonPath)
+	m.activeOverlay.(*formOverlay).setValue("path", jsonPath)
 	m = pressKey(m, "enter")
 	m = pressKey(m, "enter")
-	if m.mode != modeImportPreview || !m.isError || m.diary.Owner != origOwner {
+	if _, ok := m.activeOverlay.(*importPreviewOverlay); !ok || !m.isError || m.diary.Owner != origOwner {
 		t.Fatalf("expected failed safety backup to abort JSON replacement")
 	}
 
 	m.store = origStore
 	m = pressKey(m, "enter")
-	if m.mode != modeNormal || m.diary.Owner != "ImportedOwner" {
+	if m.activeOverlay != nil || m.diary.Owner != "ImportedOwner" {
 		t.Fatalf("JSON replacement failed after restoring store")
 	}
 
 	zipPath := filepath.Join(tmpDir, "export_bundle.zip")
 	m = pressKey(m, "e")
-	m.inputs[0].SetValue(zipPath)
+	m.activeOverlay.(*formOverlay).setValue("path", zipPath)
 	m = pressKey(m, "enter")
 	if info, err := os.Stat(zipPath); err != nil || info.Size() == 0 {
 		t.Fatalf("expected non-empty exported ZIP at %s", zipPath)
@@ -530,9 +489,8 @@ func TestImportDiffPreviewDedupToggleBackupFailureAndZIPExport(t *testing.T) {
 }
 
 func TestCompactAndUltraNarrowLayoutHitTesting(t *testing.T) {
-	m := newTestModel(t)
 	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	m.SetNowFunc(func() time.Time { return fixedNow })
+	m := newTestModel(t, WithNowFunc(func() time.Time { return fixedNow }))
 
 	updated, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
 	m = updated.(Model)

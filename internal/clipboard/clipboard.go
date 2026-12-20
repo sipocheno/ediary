@@ -2,7 +2,6 @@ package clipboard
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -28,12 +27,6 @@ func Write(text string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
-}
-
-// OSC52Sequence returns an ANSI OSC 52 escape sequence encoding text for SSH/terminal clipboards.
-func OSC52Sequence(text string) string {
-	encoded := base64.StdEncoding.EncodeToString([]byte(text))
-	return "\x1b]52;c;" + encoded + "\x07"
 }
 
 func selectCommand(goos string, lookPath func(string) (string, error)) (name string, args []string, ok bool) {

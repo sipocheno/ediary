@@ -68,25 +68,27 @@ cover-html: cover ## Open HTML coverage report in browser
 bench: ## Run domain benchmarks (2,000+ grades)
 	go test -run=^$$ -bench=. -benchmem ./internal/domain
 
-smoke: build ## Run headless CLI smoke test (v4.0: period, year, dedup CSV, archive, summary, .html/.zip, completion, backup)
+smoke: build ## Run headless CLI smoke test (v4.1: read-only check, year isolation, dedup CSV, archive, .html/.zip, backup)
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	./$(BIN_DIR)/$(APP) -version; \
 	./$(BIN_DIR)/$(APP) -completion zsh | grep -q "_ediary"; \
+	! ./$(BIN_DIR)/$(APP) -file "$$tmp/missing.db" -summary 2>/dev/null; \
+	test ! -f "$$tmp/missing.db"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Mathematics:5:1.5:@test Make Quiz 12:30"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -quick-grade "Physics:!:Make test remark"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -period 1 -log-attendance "Physics:sick:2:Make smoke note"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -log-study "Mathematics:30:Make focus"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -freeze-period 1; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/grades.csv"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/grades.csv"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -import-csv "$$tmp/grades.csv" -skip-duplicates | grep -q "duplicates"; \
 	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -summary > "$$tmp/summary.txt"; \
 	grep -q "active remarks:" "$$tmp/summary.txt"; \
 	grep -q "Attendance:" "$$tmp/summary.txt"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/report.html"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/report.html"; \
 	grep -q "<svg" "$$tmp/report.html"; \
-	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -export "$$tmp/bundle.zip"; \
+	./$(BIN_DIR)/$(APP) -file "$$tmp/diary.db" -year "2026/2027" -export "$$tmp/bundle.zip"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "diary.json"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.md"; \
 	unzip -l "$$tmp/bundle.zip" | grep -q "report.html"; \

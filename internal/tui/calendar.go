@@ -11,16 +11,18 @@ import (
 	"ediary/internal/domain"
 )
 
-func (m Model) openCalendarModal() (tea.Model, tea.Cmd) {
-	if m.calDate.IsZero() {
-		now := m.now().In(time.Local)
-		m.calDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	}
-	m.mode = modeCalendar
-	return m, nil
+type calendarOverlay struct {
+	date time.Time
 }
 
-func (m Model) calendarCellWidth() int {
+func (m *Model) openCalendarOverlay() tea.Cmd {
+	now := m.now().In(time.Local)
+	d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	m.openOverlay(&calendarOverlay{date: d})
+	return nil
+}
+
+func (o *calendarOverlay) cellWidth(m Model) int {
 	innerW := max(24, m.boxWidth(88)-6)
 	if innerW < 72 {
 		return max(5, innerW/7)
@@ -28,93 +30,44 @@ func (m Model) calendarCellWidth() int {
 	return 10
 }
 
-func (m Model) calendarGridOrigin() (gridX, gridY int) {
-	// ContainerPad left(2) + Modal border(1) + Modal left pad(2) = 5.
-	gridX = layoutLeftPad + 3
-	// contentStartY + Modal border(1) + Modal pad(1) + title(1) + header(1) + blank(1) + wdHeaderWithBorder(2) = +7.
-	gridY = m.contentStartY() + 7
-	return gridX, gridY
+func (o *calendarOverlay) headerBlock(m Model, cal domain.MonthCalendarData, innerW int) string {
+	headerLine := fmt.Sprintf(
+		m.tr.Calendar.HeaderFmt,
+		m.tr.Nav.FullMonths[cal.Month-1], cal.Year,
+		cal.TotalExams, cal.TotalHW, cal.OverloadedCount,
+	)
+	return m.theme.SectionTitle.Render(m.tr.Calendar.Modal) + "\n" +
+		m.theme.RowNormal.Render(truncate(headerLine, innerW))
 }
 
-func (m *Model) handleCalendarClick(x, y int, now time.Time) bool {
-	sel := m.calDate
+func (o *calendarOverlay) weekdayHeader(m Model, cellW int) string {
+	wdCells := make([]string, 7)
+	for i := range 7 {
+		st := m.theme.TableHeader
+		if i >= 5 {
+			st = m.theme.TableHeader.Foreground(m.theme.Muted.GetForeground())
+		}
+		wdCells[i] = st.Width(cellW).Render(fmt.Sprintf(" %-*s", cellW-1, m.tr.Nav.CalWeekdays[i]))
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, wdCells...)
+}
+
+func (o *calendarOverlay) gridOrigin(m Model, now time.Time) (gridX, gridY int) {
+	sel := o.date
 	if sel.IsZero() {
 		sel = now.In(time.Local)
 	}
 	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
-	gridX, gridY := m.calendarGridOrigin()
-	cellW := m.calendarCellWidth()
+	innerW := max(24, m.boxWidth(88)-6)
+	cellW := o.cellWidth(m)
 
-	weekIdx := y - gridY
-	if weekIdx < 0 || weekIdx >= len(cal.Weeks) {
-		return false
-	}
-	colOffset := x - gridX
-	if colOffset < 0 {
-		return false
-	}
-	dayIdx := colOffset / cellW
-	if dayIdx < 0 || dayIdx >= 7 {
-		return false
-	}
-
-	target := cal.Weeks[weekIdx][dayIdx]
-	parsed, err := time.ParseInLocation("2006-01-02", target.Date, time.Local)
-	if err != nil {
-		return false
-	}
-	m.calDate = parsed
-	return true
+	gridX = layoutLeftPad + 3
+	gridY = m.overlayBodyStartY(o.headerBlock(m, cal, innerW)) + lipgloss.Height(o.weekdayHeader(m, cellW))
+	return gridX, gridY
 }
 
-func (m Model) updateCalendar(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.calDate.IsZero() {
-		now := m.now().In(time.Local)
-		m.calDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	}
-
-	switch msg.String() {
-	case "esc", "q", "K":
-		m.mode = modeNormal
-
-	case "left", "h":
-		m.calDate = m.calDate.AddDate(0, 0, -1)
-
-	case "right", "l":
-		m.calDate = m.calDate.AddDate(0, 0, 1)
-
-	case "up", "k":
-		m.calDate = m.calDate.AddDate(0, 0, -7)
-
-	case "down", "j":
-		m.calDate = m.calDate.AddDate(0, 0, 7)
-
-	case "[", "pgup":
-		m.calDate = m.calDate.AddDate(0, -1, 0)
-
-	case "]", "pgdown":
-		m.calDate = m.calDate.AddDate(0, 1, 0)
-
-	case "0":
-		now := m.now().In(time.Local)
-		m.calDate = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-
-	case "y":
-		day, ok := m.selectedCalendarDay()
-		if !ok {
-			m.setStatus(m.tr.StatusCopyEmpty, true)
-			return m, nil
-		}
-		text := m.formatCalendarAgendaText(day)
-		return m, m.yankText(day.Date, text)
-	}
-
-	return m, nil
-}
-
-func (m Model) selectedCalendarDay() (domain.CalendarDay, bool) {
-	now := m.now()
-	sel := m.calDate
+func (o *calendarOverlay) selectedDay(m Model, now time.Time) (domain.CalendarDay, bool) {
+	sel := o.date
 	if sel.IsZero() {
 		sel = now.In(time.Local)
 	}
@@ -130,14 +83,14 @@ func (m Model) selectedCalendarDay() (domain.CalendarDay, bool) {
 	return domain.CalendarDay{}, false
 }
 
-func (m Model) formatCalendarAgendaText(day domain.CalendarDay) string {
+func (o *calendarOverlay) formatAgendaText(m Model, day domain.CalendarDay) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", day.Date)
 	if day.Overloaded {
-		fmt.Fprintf(&b, "%s\n", m.tr.CalendarOverloadTag)
+		fmt.Fprintf(&b, "%s\n", m.tr.Calendar.OverloadTag)
 	}
 	for _, ex := range day.Exams {
-		fmt.Fprintf(&b, "- [%s] %s — %s\n", m.tr.QueueTagExam, ex.Subject, ex.Title)
+		fmt.Fprintf(&b, "- [%s] %s — %s\n", m.tr.Dash.QueueTagExam, ex.Subject, ex.Title)
 	}
 	for _, h := range day.Homeworks {
 		mark := "[ ]"
@@ -158,9 +111,94 @@ func (m Model) formatCalendarAgendaText(day domain.CalendarDay) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m Model) renderCalendar() string {
+func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	if o.date.IsZero() {
+		now := m.now().In(time.Local)
+		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	}
+
+	switch msg.String() {
+	case "esc", "q", "K":
+		m.closeOverlay()
+	case "left", "h":
+		o.date = o.date.AddDate(0, 0, -1)
+	case "right", "l":
+		o.date = o.date.AddDate(0, 0, 1)
+	case "up", "k":
+		o.date = o.date.AddDate(0, 0, -7)
+	case "down", "j":
+		o.date = o.date.AddDate(0, 0, 7)
+	case "[", "pgup":
+		o.date = o.date.AddDate(0, -1, 0)
+	case "]", "pgdown":
+		o.date = o.date.AddDate(0, 1, 0)
+	case "0":
+		now := m.now().In(time.Local)
+		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	case "y":
+		day, ok := o.selectedDay(*m, m.now())
+		if !ok {
+			m.setStatus(m.tr.Status.CopyEmpty, true)
+			return nil
+		}
+		return m.yankText(day.Date, o.formatAgendaText(*m, day))
+	}
+	return nil
+}
+
+func (o *calendarOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *calendarOverlay) SyncTheme(*Model)                  {}
+func (o *calendarOverlay) Footer(m Model) string             { return m.tr.Calendar.Footer }
+
+func (o *calendarOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	if o.date.IsZero() {
+		return nil
+	}
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		o.date = o.date.AddDate(0, -1, 0)
+	case tea.MouseWheelDown:
+		o.date = o.date.AddDate(0, 1, 0)
+	}
+	return nil
+}
+
+func (o *calendarOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
 	now := m.now()
-	sel := m.calDate
+	sel := o.date
+	if sel.IsZero() {
+		sel = now.In(time.Local)
+	}
+	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
+	gridX, gridY := o.gridOrigin(*m, now)
+	cellW := o.cellWidth(*m)
+
+	weekIdx := msg.Y - gridY
+	if weekIdx < 0 || weekIdx >= len(cal.Weeks) {
+		return nil
+	}
+	colOffset := msg.X - gridX
+	if colOffset < 0 {
+		return nil
+	}
+	dayIdx := colOffset / cellW
+	if dayIdx < 0 || dayIdx >= 7 {
+		return nil
+	}
+
+	target := cal.Weeks[weekIdx][dayIdx]
+	if parsed, err := time.ParseInLocation("2006-01-02", target.Date, time.Local); err == nil {
+		o.date = parsed
+	}
+	return nil
+}
+
+func (o *calendarOverlay) View(m Model) string {
+	now := m.now()
+	sel := o.date
 	if sel.IsZero() {
 		sel = now.In(time.Local)
 	}
@@ -169,30 +207,12 @@ func (m Model) renderCalendar() string {
 
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
-	cellW := m.calendarCellWidth()
+	cellW := o.cellWidth(m)
+	header := o.headerBlock(m, cal, innerW)
 
-	var b strings.Builder
-	b.WriteString(m.theme.SectionTitle.Render(m.tr.ModalCalendar))
-	b.WriteByte('\n')
-	headerLine := fmt.Sprintf(
-		m.tr.CalendarHeaderFmt,
-		m.tr.FullMonths[cal.Month-1], cal.Year,
-		cal.TotalExams, cal.TotalHW, cal.OverloadedCount,
-	)
-	b.WriteString(m.theme.RowNormal.Render(truncate(headerLine, innerW)))
-	b.WriteString("\n\n")
-
-	// Weekday column headers (Mon..Sun).
-	wdCells := make([]string, 7)
-	for i := range 7 {
-		st := m.theme.TableHeader
-		if i >= 5 {
-			st = m.theme.TableHeader.Foreground(m.theme.Muted.GetForeground())
-		}
-		wdCells[i] = st.Width(cellW).Render(fmt.Sprintf(" %-*s", cellW-1, m.tr.CalWeekdays[i]))
-	}
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, wdCells...))
-	b.WriteByte('\n')
+	var body strings.Builder
+	body.WriteString(o.weekdayHeader(m, cellW))
+	body.WriteByte('\n')
 
 	var selectedDay domain.CalendarDay
 	for _, week := range cal.Weeks {
@@ -244,31 +264,30 @@ func (m Model) renderCalendar() string {
 				st := m.theme.Soon
 				accent = &st
 			case day.IsToday:
-				st := m.theme.Grade5
+				st := m.theme.TierStyle(3)
 				accent = &st
 			case activeHW > 0:
-				st := m.theme.Grade4
+				st := m.theme.TierStyle(2)
 				accent = &st
 			}
 
 			rowCells[dIdx] = m.theme.Cell(cellW, isSel, accent).Render(label)
 		}
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, rowCells...))
-		b.WriteByte('\n')
+		body.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, rowCells...))
+		body.WriteByte('\n')
 	}
 
-	b.WriteByte('\n')
-	b.WriteString(m.theme.Muted.Render(truncate(m.tr.CalendarLegend, innerW)))
-	b.WriteString("\n\n")
+	body.WriteByte('\n')
+	body.WriteString(m.theme.Muted.Render(truncate(m.tr.Calendar.Legend, innerW)))
+	body.WriteString("\n\n")
 
-	// Selected day agenda.
-	dayHdr := fmt.Sprintf(m.tr.CalendarDayHeaderFmt, selectedDay.Date)
-	b.WriteString(m.theme.SectionTitle.Render(dayHdr))
+	dayHdr := fmt.Sprintf(m.tr.Calendar.DayHeaderFmt, selectedDay.Date)
+	body.WriteString(m.theme.SectionTitle.Render(dayHdr))
 	if selectedDay.Overloaded {
-		b.WriteString("  ")
-		b.WriteString(m.theme.Urgent.Render(m.tr.CalendarOverloadTag))
+		body.WriteString("  ")
+		body.WriteString(m.theme.Urgent.Render(m.tr.Calendar.OverloadTag))
 	}
-	b.WriteByte('\n')
+	body.WriteByte('\n')
 
 	hasItems := false
 	for _, ex := range selectedDay.Exams {
@@ -277,9 +296,9 @@ func (m Model) renderCalendar() string {
 		if ex.Prepared {
 			mark = "[✓]"
 		}
-		line := fmt.Sprintf("  %s [%s] %s — %s (%s)", mark, m.tr.QueueTagExam, ex.Subject, ex.Title, ex.Kind)
-		b.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
-		b.WriteByte('\n')
+		line := fmt.Sprintf("  %s [%s] %s — %s (%s)", mark, m.tr.Dash.QueueTagExam, ex.Subject, ex.Title, ex.Kind)
+		body.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
 	}
 	for _, h := range selectedDay.Homeworks {
 		hasItems = true
@@ -292,31 +311,31 @@ func (m Model) renderCalendar() string {
 			mark = "[!] "
 			st = m.theme.Soon
 		}
-		line := fmt.Sprintf("  %s [%s] %s — %s", mark, m.tr.QueueTagHW, h.Subject, h.Task)
-		b.WriteString(st.Render(truncate(line, innerW)))
-		b.WriteByte('\n')
+		line := fmt.Sprintf("  %s [%s] %s — %s", mark, m.tr.Dash.QueueTagHW, h.Subject, h.Task)
+		body.WriteString(st.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
 	}
 	for _, r := range selectedDay.Remarks {
 		hasItems = true
 		line := fmt.Sprintf("  [!] %s — %s", r.Subject, r.Text)
-		b.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
-		b.WriteByte('\n')
+		body.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
 	}
 	for _, a := range selectedDay.Attendance {
 		hasItems = true
 		line := fmt.Sprintf("  [%s ×%d] %s — %s", m.tr.FormatAttendanceShort(a.Kind), a.Lessons, a.Subject, a.Reason)
-		b.WriteString(m.theme.Soon.Render(truncate(line, innerW)))
-		b.WriteByte('\n')
+		body.WriteString(m.theme.Soon.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
 	}
 	if selectedDay.StudyMinutes > 0 {
 		hasItems = true
 		line := fmt.Sprintf("  ⏱ %s", m.tr.FormatDuration(selectedDay.StudyMinutes))
-		b.WriteString(m.theme.StatusOK.Render(truncate(line, innerW)))
-		b.WriteByte('\n')
+		body.WriteString(m.theme.StatusOK.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
 	}
 	if !hasItems {
-		b.WriteString(m.theme.Muted.Render(truncate(m.tr.CalendarDayEmpty, innerW)))
+		body.WriteString(m.theme.Muted.Render(truncate(m.tr.Calendar.DayEmpty, innerW)))
 	}
 
-	return m.theme.Modal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	return m.renderOverlayFrame(boxW, header, body.String())
 }
