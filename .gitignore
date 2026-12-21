@@ -32,7 +32,7 @@ ediary_calendar_*.ics
 # Chat handoff context bundles
 ediary_codebase.txt
 ediary_part*.txt
-
+ediary_context.txt
 # OS & editor files
 .DS_Store
 Thumbs.db
