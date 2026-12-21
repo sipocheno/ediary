@@ -295,3 +295,49 @@ func TestTUIScheduleGridStatsSortCompareAndDashboardClick(t *testing.T) {
 		t.Fatalf("expected Period Comparison view on 5 -> x")
 	}
 }
+func TestTUIFullscreenScalingTagFilterOverridesAndGradeToSM2(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
+	m, _, _ := newTestTUIModel(t, now)
+
+	// Fullscreen 160x48 scales Dashboard and Homework beyond old 104-col cap.
+	m.width = 160
+	m.height = 48
+	if got := m.fullWidth(); got < 150 {
+		t.Fatalf("expected fullWidth() >= 150 on 160-col terminal, got %d", got)
+	}
+	_, _, _, taskW := m.homeworkColWidths()
+	if taskW < 80 {
+		t.Fatalf("expected Homework Task column to expand on 160-col terminal, got %d", taskW)
+	}
+
+	// Homework '#' cycles tag filter.
+	m, _ = pressKey(m, "3")
+	m, _ = pressKey(m, "#")
+	if m.filters.hwTag == "" {
+		t.Fatalf("expected '#' to activate a homework #tag filter")
+	}
+	m, _ = pressKey(m, "esc")
+	if m.filters.hwTag != "" {
+		t.Fatalf("expected Esc to clear homework #tag filter")
+	}
+
+	// Schedule 'O' opens ScheduleOverrides manager overlay.
+	m, _ = pressKey(m, "7")
+	m, _ = pressKey(m, "O")
+	if _, ok := m.activeOverlay.(*overridesOverlay); !ok {
+		t.Fatalf("expected overridesOverlay on 7 -> O, got %T", m.activeOverlay)
+	}
+	m, _ = pressKey(m, "esc")
+
+	// Grades 'C' opens pre-filled SM-2 review card form for the selected grade/remark.
+	m, _ = pressKey(m, "2")
+	beforeCards := len(m.diary.ReviewCards)
+	m, _ = pressKey(m, "C")
+	if _, ok := m.activeOverlay.(*formOverlay); !ok {
+		t.Fatalf("expected formOverlay on 2 -> C, got %T", m.activeOverlay)
+	}
+	m, _ = pressKey(m, "ctrl+s")
+	if len(m.diary.ReviewCards) != beforeCards+1 {
+		t.Fatalf("expected 2 -> C -> Ctrl+S to create a new SM-2 review card, got %d -> %d", beforeCards, len(m.diary.ReviewCards))
+	}
+}

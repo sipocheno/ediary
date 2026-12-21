@@ -27,9 +27,9 @@ var sqliteBusyRetries = [...]time.Duration{
 	150 * time.Millisecond,
 }
 
-// SQLiteStore persists diary data, persistent undo_log, and Telegram bot metadata in a clean v5.0.0
+// SQLiteStore persists diary data, persistent undo_log, and Telegram bot metadata in a
 // SQLite database (PRAGMA user_version = 12) using WAL mode, BEGIN DEFERRED consistent reads,
-// BEGIN IMMEDIATE atomic transactions with busy retries, and generic incremental per-table diffs.
+// BEGIN IMMEDIATE atomic transactions with busy retries, and incremental per-table diffs.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -41,14 +41,12 @@ type SQLiteStore struct {
 	hasDiaryRev  bool
 }
 
-// Compile-time interface assertions.
 var (
 	_ Store     = (*SQLiteStore)(nil)
 	_ BotStore  = (*SQLiteStore)(nil)
 	_ UndoStore = (*SQLiteStore)(nil)
 )
 
-// connTx wraps a dedicated *sql.Conn holding an active BEGIN DEFERRED or BEGIN IMMEDIATE transaction.
 type connTx struct {
 	ctx  context.Context
 	conn *sql.Conn
@@ -147,6 +145,8 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		existed = FileExists(path)
 		params := url.Values{}
 		params.Add("_pragma", "busy_timeout(5000)")
+		params.Add("_pragma", "foreign_keys(1)")
+		params.Add("_pragma", "synchronous(NORMAL)")
 		dsn = sqliteFileURI(path, params)
 	}
 
@@ -173,7 +173,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 }
 
 // OpenSQLiteReadOnly opens an existing SQLite database strictly in read-only mode
-// without creating tables or mutating disk files. Refuses immutable=1 fallback if a non-empty -wal file exists (Bug #4 fix).
+// without creating tables or mutating disk files. Refuses immutable=1 fallback if a non-empty -wal file exists.
 func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 	path = ExpandUserPath(path)
 	info, err := os.Stat(path)
@@ -214,7 +214,6 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		if errors.Is(err, ErrDatabaseCorrupted) || isSQLiteBusyErr(err) {
 			return nil, err
 		}
-		// Bug #4 fix: never silently ignore uncheckpointed WAL transactions via immutable=1.
 		if hasNonEmptyWAL(path) {
 			return nil, fmt.Errorf("cannot open WAL-mode database read-only with uncheckpointed -wal file (%s-wal): %w", path, err)
 		}
@@ -256,7 +255,7 @@ func (s *SQLiteStore) Close() error {
 	return s.db.Close()
 }
 
-// DataVersion returns SQLite's connection-level PRAGMA data_version for detecting any external write (including bot_users).
+// DataVersion returns SQLite's connection-level PRAGMA data_version for detecting any external write.
 func (s *SQLiteStore) DataVersion() (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,8 +269,6 @@ func (s *SQLiteStore) DataVersion() (int64, error) {
 	return dv, nil
 }
 
-// diaryRevisionLocked directly reads config.diary_revision (single-row PK lookup),
-// eliminating stale-cache bugs after pool connection recreation while ignoring bot_state/bot_users writes (Bug #5 fix).
 func (s *SQLiteStore) diaryRevisionLocked() (int64, error) {
 	var rev int64
 	err := s.execWithBusyRetry(func() error {
@@ -392,7 +389,7 @@ func (s *SQLiteStore) initSchema() error {
 		return err
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v5.0.0 backup)",
+		return fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
 
@@ -710,7 +707,6 @@ func (s *SQLiteStore) loadLocked() (*domain.Diary, error) {
 		if s.readOnly {
 			return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, s.path)
 		}
-		// Bug #1 fix: always initialize a clean diary on empty DB (never mix demo records into fresh CLI/bot DBs).
 		d := s.newCleanDiary(now)
 		if saveErr := s.saveLocked(d); saveErr != nil {
 			return nil, saveErr
@@ -785,9 +781,19 @@ func (s *SQLiteStore) Update(fn func(*domain.Diary) error) (*domain.Diary, error
 	return s.UpdateWithMeta("", "", fn)
 }
 
-// UpdateWithMeta executes an atomic BEGIN IMMEDIATE read-modify-write and, when origin != "",
-// persists the pre-mutation snapshot into undo_log inside the same transaction.
+// UpdateWithMeta executes an atomic BEGIN IMMEDIATE read-modify-write with a static undo label.
 func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary) error) (*domain.Diary, error) {
+	return s.UpdateLabeled(origin, func(d *domain.Diary) (string, error) {
+		if err := fn(d); err != nil {
+			return "", err
+		}
+		return label, nil
+	})
+}
+
+// UpdateLabeled executes an atomic BEGIN IMMEDIATE read-modify-write where fn returns the undo label,
+// persisting the pre-mutation snapshot into undo_log inside the same transaction.
+func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (string, error)) (*domain.Diary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -796,7 +802,6 @@ func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary
 	}
 
 	origin = strings.TrimSpace(origin)
-	label = strings.TrimSpace(label)
 
 	var (
 		result       *domain.Diary
@@ -841,7 +846,8 @@ func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary
 			undoSnap = base.Clone()
 		}
 
-		if err := fn(base); err != nil {
+		label, err := fn(base)
+		if err != nil {
 			return err
 		}
 
@@ -853,7 +859,7 @@ func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary
 		}
 
 		if undoSnap != nil && !domain.DiffDiaries(undoSnap, base).IsEmpty() {
-			if err := pushUndoTx(tx, origin, label, undoSnap, now); err != nil {
+			if err := pushUndoTx(tx, origin, strings.TrimSpace(label), undoSnap, now); err != nil {
 				return err
 			}
 		}
@@ -961,7 +967,8 @@ func (s *SQLiteStore) ListUndoLog(limit int) ([]domain.UndoRecord, error) {
 	return out, nil
 }
 
-func (s *SQLiteStore) DeleteUndoEntry(id int64) error {
+// PopUndoTo deletes the target undo entry and any newer entries (id >= target) after a rollback.
+func (s *SQLiteStore) PopUndoTo(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.readOnly {

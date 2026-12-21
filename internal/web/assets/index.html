@@ -1,727 +1,359 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <title>ediary v5.0.0 — Local Web Dashboard</title>
-        <style>
-            :root {
-                --bg: #f8fafc;
-                --card: #ffffff;
-                --ink: #0f172a;
-                --muted: #64748b;
-                --border: #e2e8f0;
-                --accent: #4338ca;
-                --ok: #059669;
-                --warn: #d97706;
-                --err: #dc2626;
-            }
-            @media (prefers-color-scheme: dark) {
-                :root {
-                    --bg: #0f172a;
-                    --card: #1e293b;
-                    --ink: #f1f5f9;
-                    --muted: #94a3b8;
-                    --border: #334155;
-                    --accent: #818cf8;
-                    --ok: #34d399;
-                    --warn: #fbbf24;
-                    --err: #f87171;
-                }
-            }
-            * {
-                box-sizing: border-box;
-            }
-            body {
-                margin: 0;
-                padding: 24px 18px;
-                font-family:
-                    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-                    sans-serif;
-                background: var(--bg);
-                color: var(--ink);
-                line-height: 1.45;
-            }
-            .wrap {
-                max-width: 1040px;
-                margin: 0 auto;
-            }
-            header {
-                display: flex;
-                flex-wrap: wrap;
-                justify-content: space-between;
-                align-items: center;
-                gap: 12px;
-                border-bottom: 2px solid var(--border);
-                padding-bottom: 12px;
-                margin-bottom: 20px;
-            }
-            h1 {
-                margin: 0;
-                font-size: 22px;
-                color: var(--accent);
-            }
-            h2 {
-                margin: 0 0 12px;
-                font-size: 15px;
-                color: var(--accent);
-            }
-            .meta {
-                font-size: 13px;
-                color: var(--muted);
-            }
-            .cards {
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-                gap: 12px;
-                margin-bottom: 18px;
-            }
-            .card,
-            section {
-                background: var(--card);
-                border: 1px solid var(--border);
-                border-radius: 10px;
-                padding: 14px 16px;
-            }
-            section {
-                margin-bottom: 16px;
-            }
-            .card .lbl {
-                font-size: 11px;
-                text-transform: uppercase;
-                letter-spacing: 0.05em;
-                color: var(--muted);
-            }
-            .card .val {
-                font-size: 22px;
-                font-weight: 700;
-                margin-top: 4px;
-            }
-            .grid2 {
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-                gap: 16px;
-            }
-            table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 13px;
-            }
-            th,
-            td {
-                padding: 7px 8px;
-                border-bottom: 1px solid var(--border);
-                text-align: left;
-            }
-            th {
-                color: var(--muted);
-                font-weight: 600;
-            }
-            td.num,
-            th.num {
-                text-align: right;
-                font-variant-numeric: tabular-nums;
-            }
-            form.inline {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 8px;
-                margin-bottom: 12px;
-            }
-            input,
-            select,
-            button {
-                font: inherit;
-                font-size: 13px;
-                padding: 7px 10px;
-                border-radius: 7px;
-                border: 1px solid var(--border);
-                background: var(--bg);
-                color: var(--ink);
-            }
-            button {
-                background: var(--accent);
-                color: #fff;
-                border: none;
-                cursor: pointer;
-                font-weight: 600;
-            }
-            button.ghost {
-                background: transparent;
-                color: var(--muted);
-                border: 1px solid var(--border);
-            }
-            .badge {
-                display: inline-block;
-                padding: 2px 7px;
-                border-radius: 999px;
-                font-size: 11px;
-                font-weight: 600;
-                background: var(--border);
-            }
-            .ok {
-                color: var(--ok);
-            }
-            .warn {
-                color: var(--warn);
-            }
-            .err {
-                color: var(--err);
-            }
-            .bar-row {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                margin-bottom: 8px;
-                font-size: 13px;
-            }
-            .bar-lbl {
-                width: 130px;
-                text-align: right;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            .bar-track {
-                flex: 1;
-                height: 14px;
-                background: var(--border);
-                border-radius: 4px;
-                overflow: hidden;
-            }
-            .bar-fill {
-                height: 100%;
-                border-radius: 4px;
-            }
-            #auth-box {
-                max-width: 460px;
-                margin: 48px auto;
-            }
-            .hidden {
-                display: none !important;
-            }
-            .toast {
-                position: fixed;
-                right: 18px;
-                bottom: 18px;
-                background: var(--card);
-                border: 1px solid var(--accent);
-                padding: 10px 14px;
-                border-radius: 8px;
-                font-size: 13px;
-                box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-            }
-        </style>
+        <title>ediary v5.1.0 — Academic Diary</title>
+        <link rel="stylesheet" href="/assets/styles.css" />
     </head>
     <body>
-        <div class="wrap">
-            <section id="auth-box" class="hidden">
-                <h2>ediary v5.0.0 — Local Web API Auth</h2>
-                <p class="meta">
+        <div id="auth-screen" class="auth-screen hidden">
+            <div class="auth-card">
+                <div class="brand auth-brand">
+                    <span class="brand-icon" aria-hidden="true">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="22"
+                            height="22"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <path
+                                d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"
+                            />
+                        </svg>
+                    </span>
+                    <span class="brand-name">ediary</span>
+                    <span class="ver-pill">v5.1.0</span>
+                </div>
+                <h2 class="auth-title">Connect to Local Diary</h2>
+                <p class="muted">
                     Paste the Bearer token printed in your terminal when
-                    starting <code>ediary -web</code>.
+                    starting
+                    <code>ediary -web</code> or <code>ediary -daemon</code>.
                 </p>
-                <form class="inline" id="auth-form">
+                <form id="auth-form" class="auth-form">
                     <input
                         id="tok-input"
                         type="password"
-                        placeholder="Bearer token"
-                        style="flex: 1"
+                        autocomplete="off"
+                        placeholder="Paste API Bearer token..."
                         required
                     />
-                    <button type="submit">Connect</button>
+                    <button type="submit" class="btn btn-primary">
+                        Connect
+                    </button>
                 </form>
-            </section>
+                <div id="auth-error" class="form-error hidden"></div>
+            </div>
+        </div>
 
-            <div id="app" class="hidden">
-                <header>
-                    <div>
-                        <h1 id="title">ediary v5.0.0</h1>
-                        <div class="meta" id="subtitle">Loading...</div>
+        <div id="app-shell" class="app-shell hidden">
+            <aside id="sidebar" class="sidebar">
+                <div class="sidebar-top">
+                    <div class="brand">
+                        <span class="brand-icon" aria-hidden="true">
+                            <svg
+                                viewBox="0 0 24 24"
+                                width="20"
+                                height="20"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <path
+                                    d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"
+                                />
+                            </svg>
+                        </span>
+                        <span class="brand-name">ediary</span>
+                        <span class="ver-pill">v5.1.0</span>
                     </div>
-                    <div style="display: flex; gap: 8px; align-items: center">
-                        <span class="badge" id="sync-badge">● Live</span>
-                        <button class="ghost" id="btn-export-html">HTML</button>
-                        <button class="ghost" id="btn-export-obs">
+                    <button
+                        type="button"
+                        id="sidebar-close"
+                        class="icon-btn mobile-only"
+                        aria-label="Close menu"
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <div class="sidebar-meta">
+                    <div id="sb-owner" class="sb-owner">Student</div>
+                    <div id="sb-year" class="sb-year">—</div>
+                </div>
+
+                <nav id="main-nav" class="nav" aria-label="Main navigation">
+                    <button
+                        type="button"
+                        class="nav-item active"
+                        data-view="overview"
+                    >
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <rect x="3" y="3" width="7" height="9" rx="1" />
+                            <rect x="14" y="3" width="7" height="5" rx="1" />
+                            <rect x="14" y="12" width="7" height="9" rx="1" />
+                            <rect x="3" y="16" width="7" height="5" rx="1" />
+                        </svg>
+                        <span data-i18n="nav_overview">Overview</span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="grades">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <path d="M12 20V10" />
+                            <path d="M18 20V4" />
+                            <path d="M6 20v-4" />
+                        </svg>
+                        <span data-i18n="nav_grades">Grades</span>
+                        <span
+                            class="nav-badge hidden"
+                            id="badge-remarks"
+                        ></span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="homework">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <path d="M9 11l3 3L22 4" />
+                            <path
+                                d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"
+                            />
+                        </svg>
+                        <span data-i18n="nav_hw">Homework</span>
+                        <span class="nav-badge hidden" id="badge-hw"></span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="exams">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+                            <path d="M6 12v5c3 3 9 3 12 0v-5" />
+                        </svg>
+                        <span data-i18n="nav_exams">Exams &amp; Prep</span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="stats">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <polyline
+                                points="22 12 18 12 15 21 9 3 6 12 2 12"
+                            />
+                        </svg>
+                        <span data-i18n="nav_stats">Stats &amp; Matrix</span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="schedule">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <rect x="3" y="4" width="18" height="18" rx="2" />
+                            <line x1="16" y1="2" x2="16" y2="6" />
+                            <line x1="8" y1="2" x2="8" y2="6" />
+                            <line x1="3" y1="10" x2="21" y2="10" />
+                        </svg>
+                        <span data-i18n="nav_schedule">Schedule</span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="focus">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <circle cx="12" cy="13" r="8" />
+                            <path d="M12 9v4l2 2" />
+                            <path d="M5 3L2 6" />
+                            <path d="M22 6l-3-3" />
+                        </svg>
+                        <span data-i18n="nav_focus">Focus</span>
+                        <span
+                            class="nav-badge nav-badge-ok hidden"
+                            id="badge-timer"
+                        ></span>
+                    </button>
+                    <button type="button" class="nav-item" data-view="review">
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="17"
+                            height="17"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <rect x="2" y="4" width="20" height="16" rx="2" />
+                            <path d="M7 10h10" />
+                            <path d="M7 14h6" />
+                        </svg>
+                        <span data-i18n="nav_review">SM-2 Review</span>
+                        <span
+                            class="nav-badge nav-badge-warn hidden"
+                            id="badge-review"
+                        ></span>
+                    </button>
+                </nav>
+
+                <div class="sidebar-foot">
+                    <div class="export-row">
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-xs"
+                            data-export="html"
+                        >
+                            HTML
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-xs"
+                            data-export="obsidian"
+                        >
                             Obsidian
                         </button>
-                        <button class="ghost" id="btn-logout">Lock</button>
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-xs"
+                            data-export="zip"
+                        >
+                            ZIP
+                        </button>
+                    </div>
+                    <div class="foot-actions">
+                        <button
+                            type="button"
+                            id="theme-toggle"
+                            class="btn btn-ghost btn-sm"
+                            title="Toggle Dark/Light theme"
+                        >
+                            Theme
+                        </button>
+                        <button
+                            type="button"
+                            id="btn-logout"
+                            class="btn btn-ghost btn-sm"
+                            title="Lock session"
+                        >
+                            Lock
+                        </button>
+                    </div>
+                </div>
+            </aside>
+
+            <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+            <div class="main-col">
+                <header class="topbar">
+                    <div class="topbar-left">
+                        <button
+                            type="button"
+                            id="menu-toggle"
+                            class="icon-btn mobile-only"
+                            aria-label="Open menu"
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                width="20"
+                                height="20"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                            >
+                                <line x1="3" y1="6" x2="21" y2="6" />
+                                <line x1="3" y1="12" x2="21" y2="12" />
+                                <line x1="3" y1="18" x2="21" y2="18" />
+                            </svg>
+                        </button>
+                        <h1 id="page-title" class="page-title">Overview</h1>
+                        <span id="live-pill" class="live-pill hidden"></span>
+                    </div>
+                    <div class="topbar-right">
+                        <select
+                            id="period-select"
+                            class="ctrl-select"
+                            aria-label="Period filter"
+                        ></select>
+                        <label class="ctrl-check">
+                            <input type="checkbox" id="drafts-toggle" />
+                            <span data-i18n="drafts">Drafts</span>
+                        </label>
+                        <span id="sync-badge" class="sync-badge"
+                            ><span class="dot"></span>Live</span
+                        >
                     </div>
                 </header>
 
-                <div class="cards" id="kpi-cards"></div>
-
-                <div class="grid2">
-                    <section>
-                        <h2>Subject Averages</h2>
-                        <div id="avg-chart"></div>
-                    </section>
-                    <section>
-                        <h2>Quick Add Grade</h2>
-                        <form class="inline" id="grade-form">
-                            <input
-                                id="g-subj"
-                                placeholder="Subject"
-                                list="subj-list"
-                                required
-                                style="flex: 1; min-width: 130px"
-                            />
-                            <input
-                                id="g-val"
-                                placeholder="Grade (5 / 4.5 / A-)"
-                                required
-                                style="width: 120px"
-                            />
-                            <input
-                                id="g-wt"
-                                placeholder="Weight"
-                                value="1"
-                                style="width: 74px"
-                            />
-                            <select id="g-cat">
-                                <option value="">Category</option>
-                                <option value="hw">HW</option>
-                                <option value="classwork">Classwork</option>
-                                <option value="quiz">Quiz</option>
-                                <option value="test">Test</option>
-                                <option value="exam">Exam</option>
-                            </select>
-                            <input
-                                id="g-comm"
-                                placeholder="Comment"
-                                style="flex: 1; min-width: 140px"
-                            />
-                            <button type="submit">+ Grade</button>
-                        </form>
-                        <h2>Quick Add Homework</h2>
-                        <form class="inline" id="hw-form">
-                            <input
-                                id="h-subj"
-                                placeholder="Subject"
-                                list="subj-list"
-                                required
-                                style="width: 130px"
-                            />
-                            <input
-                                id="h-task"
-                                placeholder="Homework task"
-                                required
-                                style="flex: 1; min-width: 160px"
-                            />
-                            <input
-                                id="h-due"
-                                type="date"
-                                style="width: 140px"
-                            />
-                            <button type="submit">+ HW</button>
-                        </form>
-                        <datalist id="subj-list"></datalist>
-                    </section>
-                </div>
-
-                <div class="grid2">
-                    <section>
-                        <h2>Active Homework</h2>
-                        <table id="hw-table">
-                            <thead>
-                                <tr>
-                                    <th></th>
-                                    <th>Due</th>
-                                    <th>Subject</th>
-                                    <th>Task</th>
-                                </tr>
-                            </thead>
-                            <tbody></tbody>
-                        </table>
-                    </section>
-                    <section>
-                        <h2>Upcoming Exams</h2>
-                        <table id="ex-table">
-                            <thead>
-                                <tr>
-                                    <th></th>
-                                    <th>Date</th>
-                                    <th>Subject</th>
-                                    <th>Title</th>
-                                </tr>
-                            </thead>
-                            <tbody></tbody>
-                        </table>
-                    </section>
-                </div>
-
-                <section>
-                    <h2>Period Matrix &amp; Annual Summary</h2>
-                    <table id="matrix-table">
-                        <thead></thead>
-                        <tbody></tbody>
-                    </table>
-                </section>
-
-                <section>
-                    <h2>Recent Grades</h2>
-                    <table id="grades-table">
-                        <thead>
-                            <tr>
-                                <th>Date</th>
-                                <th>Subject</th>
-                                <th class="num">Grade</th>
-                                <th class="num">Weight</th>
-                                <th>Comment</th>
-                                <th></th>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-                </section>
+                <main id="view-root" class="view-root"></main>
             </div>
         </div>
-        <div id="toast" class="toast hidden"></div>
 
-        <script>
-            (() => {
-                const hashMatch = location.hash.match(
-                    /token=([a-zA-Z0-9._-]+)/,
-                );
-                if (hashMatch) {
-                    sessionStorage.setItem("ediary_token", hashMatch[1]);
-                    history.replaceState(
-                        null,
-                        "",
-                        location.pathname + location.search,
-                    );
-                }
-                let token = sessionStorage.getItem("ediary_token") || "";
-                let es = null;
+        <div id="modal-backdrop" class="modal-backdrop hidden">
+            <div
+                class="modal"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="modal-title"
+            >
+                <div class="modal-head">
+                    <h3 id="modal-title"></h3>
+                    <button
+                        type="button"
+                        id="modal-close"
+                        class="icon-btn"
+                        aria-label="Close"
+                    >
+                        ✕
+                    </button>
+                </div>
+                <div id="modal-body" class="modal-body"></div>
+            </div>
+        </div>
 
-                const $ = (id) => document.getElementById(id);
-                const esc = (s) =>
-                    String(s ?? "").replace(
-                        /[&<>"']/g,
-                        (c) =>
-                            ({
-                                "&": "&amp;",
-                                "<": "&lt;",
-                                ">": "&gt;",
-                                '"': "&quot;",
-                                "'": "&#39;",
-                            })[c],
-                    );
-                const tierColor = (t) =>
-                    t >= 3
-                        ? "var(--ok)"
-                        : t === 2
-                          ? "#0284c7"
-                          : t === 1
-                            ? "var(--warn)"
-                            : "var(--err)";
+        <datalist id="subj-list"></datalist>
+        <div
+            id="toast"
+            class="toast hidden"
+            role="status"
+            aria-live="polite"
+        ></div>
 
-                function toast(msg, isErr) {
-                    const el = $("toast");
-                    el.textContent = msg;
-                    el.style.borderColor = isErr ? "var(--err)" : "var(--ok)";
-                    el.classList.remove("hidden");
-                    clearTimeout(el._t);
-                    el._t = setTimeout(() => el.classList.add("hidden"), 3200);
-                }
-
-                async function api(path, opts = {}) {
-                    const headers = Object.assign(
-                        { Authorization: "Bearer " + token },
-                        opts.headers || {},
-                    );
-                    if (opts.body && !headers["Content-Type"])
-                        headers["Content-Type"] = "application/json";
-                    const res = await fetch(
-                        path,
-                        Object.assign({}, opts, { headers }),
-                    );
-                    if (res.status === 401) {
-                        sessionStorage.removeItem("ediary_token");
-                        token = "";
-                        showAuth();
-                        throw new Error("Unauthorized");
-                    }
-                    const data = await res.json().catch(() => ({}));
-                    if (!res.ok)
-                        throw new Error(data.error || "HTTP " + res.status);
-                    return data;
-                }
-
-                function showAuth() {
-                    if (es) {
-                        es.close();
-                        es = null;
-                    }
-                    $("app").classList.add("hidden");
-                    $("auth-box").classList.remove("hidden");
-                }
-
-                function fmtVal(val100, scale) {
-                    const v = val100 / 100;
-                    if (scale === "100")
-                        return (
-                            (val100 % 100 === 0 ? v.toFixed(0) : v.toFixed(1)) +
-                            "%"
-                        );
-                    if (scale === "gpa4") return v.toFixed(2);
-                    return val100 % 100 === 0
-                        ? String(v)
-                        : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-                }
-
-                async function refresh() {
-                    const [sumRes, grRes, hwRes, exRes] = await Promise.all([
-                        api("/api/v1/summary"),
-                        api("/api/v1/grades"),
-                        api("/api/v1/homeworks?active=1"),
-                        api("/api/v1/exams?upcoming=1"),
-                    ]);
-                    const s = sumRes.summary;
-                    const scale = s.grading_scale || "5";
-                    const specMax =
-                        (sumRes.scale_spec && sumRes.scale_spec.Max) || 5;
-                    const specMin =
-                        (sumRes.scale_spec && sumRes.scale_spec.Min) || 1;
-
-                    $("title").textContent =
-                        `ediary — ${s.owner} (${s.academic_year})`;
-                    $("subtitle").textContent =
-                        `${s.period} • Scale: ${scale} • Workload: ${s.workload?.level || "low"}`;
-
-                    $("kpi-cards").innerHTML = `
-      <div class="card"><div class="lbl">Overall Avg</div><div class="val" style="color:${tierColor(s.overall_tier)}">${scale === "100" ? s.overall_avg.toFixed(1) + "%" : s.overall_avg.toFixed(2)}</div></div>
-      <div class="card"><div class="lbl">Grades</div><div class="val">${s.total_grades}</div></div>
-      <div class="card"><div class="lbl">Active HW</div><div class="val ${s.overdue_hw > 0 ? "err" : ""}">${s.active_hw}${s.overdue_hw > 0 ? " (" + s.overdue_hw + "!)" : ""}</div></div>
-      <div class="card"><div class="lbl">Focus Today</div><div class="val ok">${s.focus_today_min}m</div></div>
-      <div class="card"><div class="lbl">Review Due</div><div class="val">${s.due_reviews}</div></div>
-    `;
-
-                    $("subj-list").innerHTML = (sumRes.subjects || [])
-                        .map((x) => `<option value="${esc(x.name)}">`)
-                        .join("");
-
-                    const stats = s.subject_stats || [];
-                    $("avg-chart").innerHTML = stats.length
-                        ? stats
-                              .map((st) => {
-                                  const pct = Math.max(
-                                      4,
-                                      Math.min(
-                                          100,
-                                          ((st.average - specMin) /
-                                              Math.max(1, specMax - specMin)) *
-                                              100,
-                                      ),
-                                  );
-                                  return `<div class="bar-row"><div class="bar-lbl">${esc(st.subject)}</div><div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${tierColor(st.tier)}"></div></div><div style="width:54px;text-align:right;font-weight:700;color:${tierColor(st.tier)}">${st.average.toFixed(2)}</div></div>`;
-                              })
-                              .join("")
-                        : '<div class="meta">No grades yet.</div>';
-
-                    const hws = hwRes.homeworks || [];
-                    $("hw-table").querySelector("tbody").innerHTML = hws.length
-                        ? hws
-                              .map(
-                                  (h) => `
-      <tr>
-        <td><button class="ghost" data-hw-toggle="${h.id}">✓</button></td>
-        <td>${esc(h.due_date)}</td>
-        <td><b>${esc(h.subject)}</b></td>
-        <td>${h.priority ? '<span class="err">! </span>' : ""}${esc(h.task)}</td>
-      </tr>`,
-                              )
-                              .join("")
-                        : '<tr><td colspan="4" class="meta">All homework done.</td></tr>';
-
-                    const exs = exRes.exams || [];
-                    $("ex-table").querySelector("tbody").innerHTML = exs.length
-                        ? exs
-                              .map(
-                                  (e) => `
-      <tr>
-        <td><button class="ghost" data-ex-toggle="${e.id}">${e.prepared ? "✓" : "○"}</button></td>
-        <td>${esc(e.date)}</td>
-        <td><b>${esc(e.subject)}</b></td>
-        <td>${esc(e.title)} <span class="badge">${esc(e.kind)}</span></td>
-      </tr>`,
-                              )
-                              .join("")
-                        : '<tr><td colspan="4" class="meta">No upcoming exams.</td></tr>';
-
-                    const annual = sumRes.annual || [];
-                    const pCount = annual[0]?.periods?.length || 4;
-                    $("matrix-table").querySelector("thead").innerHTML =
-                        "<tr><th>Subject</th>" +
-                        Array.from(
-                            { length: pCount },
-                            (_, i) => `<th class="num">P${i + 1}</th>`,
-                        ).join("") +
-                        '<th class="num">Yr Avg</th><th class="num">Annual</th></tr>';
-                    $("matrix-table").querySelector("tbody").innerHTML =
-                        annual.length
-                            ? annual
-                                  .map((r) => {
-                                      const cells = (r.periods || [])
-                                          .map(
-                                              (c) =>
-                                                  `<td class="num">${c.has_data ? fmtVal(c.period_grade_100, c.grading_scale || scale) + (c.frozen ? "*" : "") : "—"}</td>`,
-                                          )
-                                          .join("");
-                                      return `<tr><td><b>${esc(r.subject)}</b></td>${cells}<td class="num">${r.has_annual ? r.year_weighted.toFixed(2) : "—"}</td><td class="num" style="font-weight:700;color:${tierColor(r.annual_tier)}">${r.has_annual ? fmtVal(r.annual_grade_100, scale) : "—"}</td></tr>`;
-                                  })
-                                  .join("")
-                            : '<tr><td colspan="7" class="meta">No annual data yet.</td></tr>';
-
-                    const grades = (grRes.grades || []).slice(0, 25);
-                    const dropped = grRes.dropped_ids || {};
-                    $("grades-table").querySelector("tbody").innerHTML =
-                        grades.length
-                            ? grades
-                                  .map(
-                                      (g) => `
-      <tr>
-        <td>${esc(String(g.date).slice(0, 10))}</td>
-        <td><b>${esc(g.subject)}</b></td>
-        <td class="num"><b>${esc(fmtVal(g.value_100, scale))}</b></td>
-        <td class="num">×${esc(g.weight)}</td>
-        <td>${dropped[g.id] ? '<span class="badge">drop</span> ' : ""}${esc(g.comment)}</td>
-        <td><button class="ghost" data-gr-del="${g.id}">✕</button></td>
-      </tr>`,
-                                  )
-                                  .join("")
-                            : '<tr><td colspan="6" class="meta">No grades recorded yet.</td></tr>';
-                }
-
-                function startSSE() {
-                    if (es) es.close();
-                    es = new EventSource(
-                        "/api/v1/events?token=" + encodeURIComponent(token),
-                    );
-                    es.addEventListener("revision", () => {
-                        $("sync-badge").textContent = "● Live";
-                        refresh().catch(() => {});
-                    });
-                    es.onerror = () => {
-                        $("sync-badge").textContent = "○ Reconnecting";
-                    };
-                }
-
-                async function boot() {
-                    if (!token) {
-                        showAuth();
-                        return;
-                    }
-                    try {
-                        await refresh();
-                        $("auth-box").classList.add("hidden");
-                        $("app").classList.remove("hidden");
-                        startSSE();
-                    } catch (e) {
-                        showAuth();
-                    }
-                }
-
-                $("auth-form").addEventListener("submit", (e) => {
-                    e.preventDefault();
-                    token = $("tok-input").value.trim();
-                    sessionStorage.setItem("ediary_token", token);
-                    boot();
-                });
-
-                $("btn-logout").addEventListener("click", () => {
-                    sessionStorage.removeItem("ediary_token");
-                    token = "";
-                    showAuth();
-                });
-
-                $("btn-export-html").addEventListener("click", () => {
-                    window.open(
-                        "/api/v1/export?format=html&token=" +
-                            encodeURIComponent(token),
-                        "_blank",
-                    );
-                });
-                $("btn-export-obs").addEventListener("click", () => {
-                    window.open(
-                        "/api/v1/export?format=obsidian&token=" +
-                            encodeURIComponent(token),
-                        "_blank",
-                    );
-                });
-
-                $("grade-form").addEventListener("submit", async (e) => {
-                    e.preventDefault();
-                    try {
-                        await api("/api/v1/grades", {
-                            method: "POST",
-                            body: JSON.stringify({
-                                subject: $("g-subj").value.trim(),
-                                value: $("g-val").value.trim(),
-                                weight: parseFloat($("g-wt").value) || 1,
-                                category: $("g-cat").value,
-                                comment: $("g-comm").value.trim(),
-                            }),
-                        });
-                        $("g-val").value = "";
-                        $("g-comm").value = "";
-                        toast("Grade added");
-                        refresh();
-                    } catch (err) {
-                        toast(err.message, true);
-                    }
-                });
-
-                $("hw-form").addEventListener("submit", async (e) => {
-                    e.preventDefault();
-                    try {
-                        await api("/api/v1/homeworks", {
-                            method: "POST",
-                            body: JSON.stringify({
-                                subject: $("h-subj").value.trim(),
-                                task: $("h-task").value.trim(),
-                                due_date: $("h-due").value,
-                            }),
-                        });
-                        $("h-task").value = "";
-                        toast("Homework added");
-                        refresh();
-                    } catch (err) {
-                        toast(err.message, true);
-                    }
-                });
-
-                document.addEventListener("click", async (e) => {
-                    const hwId = e.target.getAttribute("data-hw-toggle");
-                    if (hwId) {
-                        await api(`/api/v1/homeworks/${hwId}/toggle`, {
-                            method: "POST",
-                        });
-                        toast("Homework updated");
-                        refresh();
-                        return;
-                    }
-                    const exId = e.target.getAttribute("data-ex-toggle");
-                    if (exId) {
-                        await api(`/api/v1/exams/${exId}/toggle`, {
-                            method: "POST",
-                        });
-                        toast("Exam updated");
-                        refresh();
-                        return;
-                    }
-                    const grId = e.target.getAttribute("data-gr-del");
-                    if (grId) {
-                        await api(`/api/v1/grades/${grId}`, {
-                            method: "DELETE",
-                        });
-                        toast("Grade deleted");
-                        refresh();
-                    }
-                });
-
-                boot();
-            })();
-        </script>
+        <script src="/assets/app.js" defer></script>
     </body>
 </html>

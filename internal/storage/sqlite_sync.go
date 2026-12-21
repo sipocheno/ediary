@@ -558,6 +558,106 @@ type yearBellKey struct {
 	num  int
 }
 
+func subjectsRowEqual(a, b domain.Subject) bool {
+	return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.Name == b.Name &&
+		a.Teacher == b.Teacher && a.Color == b.Color && a.Credits == b.Credits &&
+		a.TargetGrade100 == b.TargetGrade100 && a.SyllabusMode == b.SyllabusMode &&
+		a.DropLowest == b.DropLowest && a.Notes == b.Notes &&
+		maps.Equal(a.CategoryWeights, b.CategoryWeights) && a.UpdatedAt.Equal(b.UpdatedAt)
+}
+
+// syncSubjectsTx performs two-phase deletion-before-upsert so swapping subject names or restoring
+// undo snapshots with different IDs never triggers UNIQUE(academic_year, name) violations.
+func syncSubjectsTx(tx *connTx, prev, cur []domain.Subject) error {
+	if len(prev) == len(cur) {
+		same := true
+		for i := range cur {
+			if !subjectsRowEqual(prev[i], cur[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
+	prevByID := make(map[int]domain.Subject, len(prev))
+	for _, s := range prev {
+		prevByID[s.ID] = s
+	}
+	curByID := make(map[int]domain.Subject, len(cur))
+	for _, s := range cur {
+		curByID[s.ID] = s
+	}
+
+	delByID, err := tx.Prepare(`DELETE FROM subjects WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer delByID.Close()
+
+	for _, old := range prev {
+		nxt, exists := curByID[old.ID]
+		if !exists || old.AcademicYear != nxt.AcademicYear || old.Name != nxt.Name {
+			if _, err := delByID.Exec(old.ID); err != nil {
+				return err
+			}
+		}
+	}
+
+	delByName, err := tx.Prepare(`DELETE FROM subjects WHERE academic_year = ? AND name = ? AND id <> ?`)
+	if err != nil {
+		return err
+	}
+	defer delByName.Close()
+
+	upsertStmt, err := tx.Prepare(`INSERT INTO subjects(id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			academic_year    = excluded.academic_year,
+			name             = excluded.name,
+			teacher          = excluded.teacher,
+			color            = excluded.color,
+			credits          = excluded.credits,
+			target_grade_100 = excluded.target_grade_100,
+			syllabus_mode    = excluded.syllabus_mode,
+			category_weights = excluded.category_weights,
+			drop_lowest      = excluded.drop_lowest,
+			notes            = excluded.notes,
+			updated_at       = excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer upsertStmt.Close()
+
+	for _, s := range cur {
+		if old, exists := prevByID[s.ID]; exists && subjectsRowEqual(old, s) {
+			continue
+		}
+		if _, err := delByName.Exec(s.AcademicYear, s.Name, s.ID); err != nil {
+			return err
+		}
+		cwJSON := ""
+		if len(s.CategoryWeights) > 0 {
+			raw, err := json.Marshal(s.CategoryWeights)
+			if err != nil {
+				return err
+			}
+			cwJSON = string(raw)
+		}
+		if _, err := upsertStmt.Exec(
+			s.ID, s.AcademicYear, s.Name, s.Teacher, s.Color,
+			domain.NormalizeCredits(s.Credits), s.TargetGrade100,
+			domain.NormalizeSyllabusMode(s.SyllabusMode), cwJSON,
+			s.DropLowest, s.Notes, s.UpdatedAt.Format(time.RFC3339Nano),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Years, cur.Years, tableSyncSpec[domain.YearConfig, string]{
 		key:        func(y domain.YearConfig) string { return y.Year },
@@ -585,48 +685,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	}
 
 	// Subjects: delete-then-upsert on ID; if a subject was renamed into a swapped name, remove stale rows cleanly.
-	if err := syncTableTx(tx, prev.Subjects, cur.Subjects, tableSyncSpec[domain.Subject, int]{
-		key: func(s domain.Subject) int { return s.ID },
-		equal: func(a, b domain.Subject) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.Name == b.Name &&
-				a.Teacher == b.Teacher && a.Color == b.Color && a.Credits == b.Credits &&
-				a.TargetGrade100 == b.TargetGrade100 && a.SyllabusMode == b.SyllabusMode &&
-				a.DropLowest == b.DropLowest && a.Notes == b.Notes &&
-				maps.Equal(a.CategoryWeights, b.CategoryWeights) && a.UpdatedAt.Equal(b.UpdatedAt)
-		},
-		deleteSQL:  `DELETE FROM subjects WHERE id = ?`,
-		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO subjects(id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				academic_year    = excluded.academic_year,
-				name             = excluded.name,
-				teacher          = excluded.teacher,
-				color            = excluded.color,
-				credits          = excluded.credits,
-				target_grade_100 = excluded.target_grade_100,
-				syllabus_mode    = excluded.syllabus_mode,
-				category_weights = excluded.category_weights,
-				drop_lowest      = excluded.drop_lowest,
-				notes            = excluded.notes,
-				updated_at       = excluded.updated_at`,
-		upsertArgs: func(s domain.Subject) ([]any, error) {
-			cwJSON := ""
-			if len(s.CategoryWeights) > 0 {
-				raw, err := json.Marshal(s.CategoryWeights)
-				if err != nil {
-					return nil, err
-				}
-				cwJSON = string(raw)
-			}
-			return []any{
-				s.ID, s.AcademicYear, s.Name, s.Teacher, s.Color,
-				domain.NormalizeCredits(s.Credits), s.TargetGrade100,
-				domain.NormalizeSyllabusMode(s.SyllabusMode), cwJSON,
-				s.DropLowest, s.Notes, s.UpdatedAt.Format(time.RFC3339Nano),
-			}, nil
-		},
-	}); err != nil {
+	if err := syncSubjectsTx(tx, prev.Subjects, cur.Subjects); err != nil {
 		return err
 	}
 

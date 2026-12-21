@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 )
 
@@ -82,29 +82,23 @@ func (b *Bot) checkReminders(ctx context.Context) {
 		return
 	}
 
+	d, err := b.readDiary()
+	if err != nil || d == nil {
+		return
+	}
+
 	todayKey := now.Format("2006-01-02")
 	remCfg := b.cfg.Telegram.Reminders
-
-	var d *domain.Diary
-	if err := b.withDiary(false, func(loaded *domain.Diary) error {
-		d = loaded.Clone()
-		return nil
-	}); err != nil || d == nil {
-		return
-	}
-
-	// Silence all school reminders during configured Holidays (Part III.1).
-	if _, onHol := d.IsHoliday(d.OperationalYear(), now); onHol {
-		return
-	}
-
 	tr := i18n.Get(d.Settings.Language)
 	openKB := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
 	}
 
-	// 1. Morning digest.
-	if remCfg.MorningTime != "" && inReminderWindow(now, remCfg.MorningTime) {
+	_, todayHoliday := d.IsHoliday(d.OperationalYear(), now)
+	_, tomorrowHoliday := d.IsHoliday(d.OperationalYear(), now.AddDate(0, 0, 1))
+
+	// 1. Morning digest (silenced if today is a holiday).
+	if !todayHoliday && remCfg.MorningTime != "" && inReminderWindow(now, remCfg.MorningTime) {
 		winKey := reminderWindowDateKey(now, remCfg.MorningTime)
 		if last, err := b.store.GetBotState(stateKeyMorningDate); err == nil && last != winKey {
 			text := b.buildMorningDigest(d, now, tr)
@@ -116,8 +110,8 @@ func (b *Bot) checkReminders(ctx context.Context) {
 		}
 	}
 
-	// 2. Evening digest.
-	if remCfg.EveningTime != "" && inReminderWindow(now, remCfg.EveningTime) {
+	// 2. Evening digest previews tomorrow, so silence only when tomorrow is a holiday.
+	if !tomorrowHoliday && remCfg.EveningTime != "" && inReminderWindow(now, remCfg.EveningTime) {
 		winKey := reminderWindowDateKey(now, remCfg.EveningTime)
 		if last, err := b.store.GetBotState(stateKeyEveningDate); err == nil && last != winKey {
 			text := b.buildEveningDigest(d, now, tr)
@@ -129,8 +123,8 @@ func (b *Bot) checkReminders(ctx context.Context) {
 		}
 	}
 
-	// 3. Before-lesson alert (supports upcoming, break, overrides, and back-to-back lessons).
-	if remCfg.BeforeLessonMin > 0 {
+	// 3. Before-lesson alert (silenced if today is a holiday).
+	if !todayHoliday && remCfg.BeforeLessonMin > 0 {
 		live := d.LiveLessonStatus(now)
 		startsIn := live.NextStartsIn
 		if startsIn <= 0 && (live.State == domain.LiveLessonBreak || live.State == domain.LiveLessonUpcoming) {
@@ -161,47 +155,26 @@ func (b *Bot) checkReminders(ctx context.Context) {
 }
 
 func (b *Bot) checkPomodoroCompletion(ctx context.Context, users []storage.BotUser, now time.Time) {
-	var needsFinish bool
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		if d.ActiveTimer != nil && d.ActiveTimer.Running && !d.ActiveTimer.Deadline.IsZero() && !now.Before(d.ActiveTimer.Deadline) {
-			needsFinish = true
-		}
-		return nil
-	})
-	if !needsFinish {
+	cur, err := b.readDiary()
+	if err != nil || cur == nil || cur.ActiveTimer == nil || !cur.ActiveTimer.Running || cur.ActiveTimer.Deadline.IsZero() || now.Before(cur.ActiveTimer.Deadline) {
 		return
 	}
 
 	var alertText string
 	var tr i18n.Catalog
-	err := b.withDiaryLabeled(true, "Pomodoro finished", func(d *domain.Diary) error {
+	_, err = b.mutateDiary("Pomodoro finished", func(d *domain.Diary) error {
 		if d.ActiveTimer == nil || !d.ActiveTimer.Running || d.ActiveTimer.Deadline.IsZero() || now.Before(d.ActiveTimer.Deadline) {
 			return nil
 		}
-		tr = i18n.Get(d.Settings.Language)
-		ts := *d.ActiveTimer
-		presets := b.cfg.PomodoroPresets
-		if len(presets) == 0 {
-			presets := b.cfg.PomodoroPresets
-			if len(presets) == 0 {
-				presets = []config.PomodoroPreset{{Work: 25, Break: 5}}
-			}
-
+		presets := service.DefaultPresets(b.cfg.PomodoroPresets)
+		breakMin := presets[max(0, d.ActiveTimer.PresetIdx)%len(presets)].Break
+		expired, wasBreak, mins, subj := service.CompleteExpiredTimer(d, presets, "Pomodoro", now)
+		if !expired {
+			return nil
 		}
-		p := presets[max(0, ts.PresetIdx)%len(presets)]
-		d.ActiveTimer = nil
-
-		if !ts.OnBreak {
-			d.AddStudySession(domain.StudySessionInput{
-				Subject:     ts.Subject,
-				Minutes:     p.Work,
-				Notes:       "Pomodoro",
-				TargetKind:  ts.TargetKind,
-				TargetID:    ts.TargetID,
-				TargetTitle: ts.TargetTitle,
-				CompletedAt: ts.Deadline,
-			}, now)
-			alertText = fmt.Sprintf("🍅 <b>%s</b>\n%s", esc(tr.Focus.NotifyWorkT), esc(fmt.Sprintf(tr.Focus.NotifyWorkB, p.Work, tr.FormatStudySubject(ts.Subject), p.Break)))
+		tr = i18n.Get(d.Settings.Language)
+		if !wasBreak {
+			alertText = fmt.Sprintf("🍅 <b>%s</b>\n%s", esc(tr.Focus.NotifyWorkT), esc(fmt.Sprintf(tr.Focus.NotifyWorkB, mins, tr.FormatStudySubject(subj), breakMin)))
 		} else {
 			alertText = fmt.Sprintf("☕ <b>%s</b>\n%s", esc(tr.Focus.NotifyBreakT), esc(tr.Focus.NotifyBreakB))
 		}

@@ -300,6 +300,24 @@ func (d *Diary) OverridesForDate(year, dateStr string) []ScheduleOverride {
 	return out
 }
 
+// OverridesForActiveYear returns all single-date schedule overrides for the active academic year sorted by date.
+func (d *Diary) OverridesForActiveYear() []ScheduleOverride {
+	year := d.ActiveYear()
+	out := make([]ScheduleOverride, 0)
+	for _, ov := range d.ScheduleOverrides {
+		if ov.AcademicYear == year {
+			out = append(out, ov)
+		}
+	}
+	slices.SortFunc(out, func(a, b ScheduleOverride) int {
+		if c := cmp.Compare(a.Date, b.Date); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
 // AddScheduleOverride inserts or replaces a single-date substitution, cancellation, or extra lesson.
 func (d *Diary) AddScheduleOverride(in ScheduleOverrideInput, now time.Time) int {
 	now = resolveNow(now)
@@ -816,6 +834,42 @@ func (d *Diary) FilterHomeworks(query string, hideDone bool) []Homework {
 	return res
 }
 
+// AllHomeworkTags returns sorted distinct homework tags present in the active academic year.
+func (d *Diary) AllHomeworkTags() []string {
+	year := d.ActiveYear()
+	seen := make(map[string]struct{})
+	for _, h := range d.Homeworks {
+		if h.AcademicYear != year {
+			continue
+		}
+		for _, tg := range h.Tags {
+			seen[tg] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for tg := range seen {
+		out = append(out, tg)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// FilterHomeworksByTag filters active-year homeworks by query, optional exact tag, and completion status.
+func (d *Diary) FilterHomeworksByTag(query, tag string, hideDone bool) []Homework {
+	hws := d.FilterHomeworks(query, hideDone)
+	tag = strings.ToLower(strings.TrimLeft(strings.TrimSpace(tag), "#"))
+	if tag == "" {
+		return hws
+	}
+	out := make([]Homework, 0, len(hws))
+	for _, h := range hws {
+		if slices.Contains(h.Tags, tag) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // ── Exams CRUD (year-scoped) ─────────────────────────────────────────────────
 
 func (d *Diary) GetExamByID(id int) (Exam, bool) {
@@ -1198,6 +1252,58 @@ func (d *Diary) DeleteMockAttempt(trackID, mockID int, now time.Time) bool {
 			for j := range d.ExamPrepTracks[i].Mocks {
 				if d.ExamPrepTracks[i].Mocks[j].ID == mockID {
 					d.ExamPrepTracks[i].Mocks = slices.Delete(d.ExamPrepTracks[i].Mocks, j, j+1)
+					d.ExamPrepTracks[i].UpdatedAt = now
+					d.touch(now)
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+func (d *Diary) UpdateExamTopicTitle(trackID, topicID int, title string, now time.Time) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false
+	}
+	now = resolveNow(now)
+	for i := range d.ExamPrepTracks {
+		if d.ExamPrepTracks[i].ID == trackID {
+			for j := range d.ExamPrepTracks[i].Topics {
+				if d.ExamPrepTracks[i].Topics[j].ID == topicID {
+					d.ExamPrepTracks[i].Topics[j].Title = title
+					d.ExamPrepTracks[i].UpdatedAt = now
+					d.touch(now)
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+func (d *Diary) UpdateMockAttempt(trackID, mockID int, in MockAttemptInput, now time.Time) bool {
+	now = resolveNow(now)
+	for i := range d.ExamPrepTracks {
+		if d.ExamPrepTracks[i].ID == trackID {
+			for j := range d.ExamPrepTracks[i].Mocks {
+				if d.ExamPrepTracks[i].Mocks[j].ID == mockID {
+					dateStr := strings.TrimSpace(in.Date)
+					if _, err := time.Parse("2006-01-02", dateStr); err == nil {
+						d.ExamPrepTracks[i].Mocks[j].Date = dateStr
+					}
+					d.ExamPrepTracks[i].Mocks[j].RawScore = max(0, in.RawScore)
+					d.ExamPrepTracks[i].Mocks[j].ScaledScore = max(0, min(d.ExamPrepTracks[i].MaxScore, in.ScaledScore))
+					d.ExamPrepTracks[i].Mocks[j].DurationMin = max(0, min(600, in.DurationMin))
+					d.ExamPrepTracks[i].Mocks[j].Notes = strings.TrimSpace(in.Notes)
+					slices.SortFunc(d.ExamPrepTracks[i].Mocks, func(a, b MockAttempt) int {
+						if c := cmp.Compare(a.Date, b.Date); c != 0 {
+							return c
+						}
+						return cmp.Compare(a.ID, b.ID)
+					})
 					d.ExamPrepTracks[i].UpdatedAt = now
 					d.touch(now)
 					return true

@@ -143,6 +143,14 @@ func (s *JSONStore) UpdateWithMeta(_, _ string, fn func(*domain.Diary) error) (*
 	return d.Clone(), nil
 }
 
+// UpdateLabeled performs an atomic in-process read-modify-write against the JSON file.
+func (s *JSONStore) UpdateLabeled(_ string, fn func(*domain.Diary) (string, error)) (*domain.Diary, error) {
+	return s.Update(func(d *domain.Diary) error {
+		_, err := fn(d)
+		return err
+	})
+}
+
 func (s *JSONStore) Backup() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -648,6 +648,7 @@ type TimerState struct {
 	TargetKind   string    `json:"target_kind,omitempty"`
 	TargetID     int       `json:"target_id,omitempty"`
 	TargetTitle  string    `json:"target_title,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // YearConfig owns the grading scale, period mode, thresholds, and period weights for one academic year.

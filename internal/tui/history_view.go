@@ -81,7 +81,7 @@ func (o *historyOverlay) restoreSelected(m *Model) {
 			*d = *cp
 			return fmt.Sprintf(m.tr.History.RestoredFmt, stepsBack), nil
 		}) {
-			_ = us.DeleteUndoEntry(targetRec.ID)
+			_ = us.PopUndoTo(targetRec.ID)
 			m.redoStack = append(m.redoStack, currentBefore)
 			m.clearSelections()
 		}

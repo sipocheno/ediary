@@ -65,9 +65,15 @@ func compareCatalogValues(t *testing.T, path string, vEN, vRU reflect.Value) {
 	}
 }
 
-func TestCatalogCompletenessAndFormatSpecifiers(t *testing.T) {
-	en := Get(LangEN)
-	ru := Get(LangRU)
+func TestEmbeddedLocalesLoadAndCompleteness(t *testing.T) {
+	en, err := loadEmbeddedCatalog(LangEN)
+	if err != nil {
+		t.Fatalf("loadEmbeddedCatalog(en): %v", err)
+	}
+	ru, err := loadEmbeddedCatalog(LangRU)
+	if err != nil {
+		t.Fatalf("loadEmbeddedCatalog(ru): %v", err)
+	}
 	compareCatalogValues(t, "Catalog", reflect.ValueOf(en), reflect.ValueOf(ru))
 }
 
@@ -88,7 +94,6 @@ func TestFormattingHelpersAndCustomLocale(t *testing.T) {
 		t.Fatalf("FormatCountdown mismatch")
 	}
 
-	// Custom locale support without hardcoded language checks.
 	de := en
 	de.LangName = "Deutsch (de)"
 	de.Nav.TodayWord = "Heute"

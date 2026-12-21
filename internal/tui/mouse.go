@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/service"
 )
 
 func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
@@ -93,7 +95,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// 3. Click on interactive Dashboard widgets (Bug #27 fix).
+	// 3. Click on interactive Dashboard widgets.
 	if m.tab == tabDashboard && (msg.Button == tea.MouseLeft || msg.Button == tea.MouseRight) {
 		for _, b := range m.dashboardRowBounds(now) {
 			if msg.Y == b.y && msg.X >= b.x0 && msg.X < b.x1 {
@@ -170,13 +172,23 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				}
 				if msg.Button == tea.MouseRight {
 					id := e.Grade.ID
+					var frozenLbl string
 					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-						if !d.ToggleGradeDraftByID(id, now) {
+						err := service.ToggleGradeDraft(d, id, now)
+						if errors.Is(err, service.ErrFrozenPeriod) {
+							if g, ok := d.GetGradeByID(id); ok {
+								frozenLbl = m.tr.PeriodLabel(g.Period, d.YearConfigFor(g.AcademicYear).PeriodMode)
+							}
+							return "", errNoOpMutation
+						}
+						if errors.Is(err, service.ErrNotFound) {
 							return "", errRecordNotFound
 						}
-						return m.tr.Grades.StatusDraftToggled, nil
+						return m.tr.Grades.StatusDraftToggled, err
 					}) {
 						m.selectEntryByID(false, id)
+					} else if frozenLbl != "" {
+						m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
 					}
 				}
 			}

@@ -45,6 +45,7 @@ type Store interface {
 	Save(*domain.Diary) error
 	Update(fn func(*domain.Diary) error) (*domain.Diary, error)
 	UpdateWithMeta(origin, label string, fn func(*domain.Diary) error) (*domain.Diary, error)
+	UpdateLabeled(origin string, fn func(*domain.Diary) (string, error)) (*domain.Diary, error)
 	DiaryRevision() (int64, error)
 	Reload() (*domain.Diary, int64, error)
 	Backup() (string, error)
@@ -57,7 +58,7 @@ type Store interface {
 type UndoStore interface {
 	ListUndoLog(limit int) ([]domain.UndoRecord, error)
 	PushUndo(origin, label string, snapshot *domain.Diary, createdAt time.Time) error
-	DeleteUndoEntry(id int64) error
+	PopUndoTo(id int64) error
 	ClearUndoLog() error
 }
 

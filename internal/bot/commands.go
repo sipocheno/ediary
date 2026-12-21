@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/quickcmd"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 )
 
@@ -41,7 +43,6 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	cmd, args, isSlash := parseSlashCommand(text)
 
-	// Unauthorized users: only /pair works while a pairing code is active; everything else is silently ignored.
 	if !b.auth.IsAuthorized(msg.From.ID) {
 		if isSlash && cmd == "pair" && b.auth.HasActivePairFlow() {
 			b.handlePairCommand(ctx, msg, args)
@@ -78,17 +79,14 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		if b.auth.IsStaticAllowed(msg.From.ID) {
 			tr := i18n.Get(b.diaryLang())
 			outText = esc(tr.Bot.UnpairStaticNote)
-		} else {
-			_ = b.withDiary(false, func(d *domain.Diary) error {
-				outText, outKB = b.renderUnpairConfirm(d)
-				return nil
-			})
+		} else if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderUnpairConfirm(d)
 			useMenu = true
 			forceNew = true
 		}
 
 	case "cancel":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			tr := i18n.Get(d.Settings.Language)
 			if wasAwaiting {
 				homeText, homeKB := b.renderHome(d, sess)
@@ -98,32 +96,28 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			} else {
 				outText = esc(tr.Bot.ActionCanceled)
 			}
-			return nil
-		})
+		}
 
 	case "start", "menu":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderHome(d, sess)
-			return nil
-		})
-		useMenu = true
-		forceNew = true
+			useMenu = true
+			forceNew = true
+		}
 
 	case "now":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderNow(d, sess)
-			return nil
-		})
-		useMenu = true
-		forceNew = true
+			useMenu = true
+			forceNew = true
+		}
 
 	case "today":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderToday(d, sess.includeDrafts)
-			return nil
-		})
-		useMenu = true
-		forceNew = true
+			useMenu = true
+			forceNew = true
+		}
 
 	case "stats":
 		b.handleStatsCommand(ctx, msg.Chat.ID, sess, args)
@@ -134,21 +128,19 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 
 	case "focus":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderFocus(d)
-			return nil
-		})
-		useMenu = true
-		forceNew = true
+			useMenu = true
+			forceNew = true
+		}
 
 	case "review":
 		sess.review = reviewDraft{}
-		_ = b.withDiary(false, func(d *domain.Diary) error {
+		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderReview(d, sess)
-			return nil
-		})
-		useMenu = true
-		forceNew = true
+			useMenu = true
+			forceNew = true
+		}
 
 	case "export":
 		b.handleExportCommand(ctx, msg.Chat.ID, sess, args)
@@ -204,15 +196,9 @@ func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) 
 	switch res {
 	case pairResultOK:
 		sess, _ := b.sessions.Get(msg.Chat.ID)
-		var welcome string
-		var homeKB *InlineKeyboardMarkup
-		_ = b.withDiary(false, func(d *domain.Diary) error {
-			homeText, kb := b.renderHome(d, sess)
-			welcome = esc(tr.Bot.PairOK) + "\n\n" + homeText
-			homeKB = kb
-			return nil
-		})
-		if welcome != "" {
+		if d, err := b.readDiary(); err == nil {
+			homeText, homeKB := b.renderHome(d, sess)
+			welcome := esc(tr.Bot.PairOK) + "\n\n" + homeText
 			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, welcome, homeKB, true)
 		}
 	case pairResultInvalid:
@@ -250,98 +236,72 @@ func findSubjectByQuery(d *domain.Diary, q string) (domain.Subject, bool) {
 }
 
 func (b *Bot) handleStatsCommand(ctx context.Context, chatID int64, sess *chatSession, subjectQuery string) {
-	q := strings.TrimSpace(subjectQuery)
-	var (
-		outText string
-		outKB   *InlineKeyboardMarkup
-		useMenu bool
-	)
-
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		tr := i18n.Get(d.Settings.Language)
-		if q == "" {
-			outText, outKB = b.renderStats(d, sess)
-			useMenu = true
-			return nil
-		}
-
-		subj, ok := findSubjectByQuery(d, q)
-		if !ok {
-			outText = esc(tr.Bot.ErrNotFound)
-			outKB = &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", sess.period))}},
-			}
-			return nil
-		}
-
-		text, kb, okCard := b.renderSubjectCard(d, sess, subj.ID)
-		if okCard {
-			outText, outKB = text, kb
-			useMenu = true
-		}
-		return nil
-	})
-
-	if outText == "" {
+	d, err := b.readDiary()
+	if err != nil {
 		return
 	}
-	if useMenu {
+	tr := i18n.Get(d.Settings.Language)
+	q := strings.TrimSpace(subjectQuery)
+	if q == "" {
+		outText, outKB := b.renderStats(d, sess)
 		_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
-	} else {
+		return
+	}
+
+	subj, ok := findSubjectByQuery(d, q)
+	if !ok {
+		outText := esc(tr.Bot.ErrNotFound)
+		outKB := &InlineKeyboardMarkup{
+			InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", sess.period))}},
+		}
 		_, _ = b.client.SendMessage(ctx, chatID, outText, outKB)
+		return
+	}
+
+	if outText, outKB, okCard := b.renderSubjectCard(d, sess, subj.ID); okCard {
+		_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
 	}
 }
 
 func (b *Bot) handleCalcCommand(ctx context.Context, chatID int64, sess *chatSession, subjectQuery string) {
-	q := strings.TrimSpace(subjectQuery)
-	var outText string
-	var outKB *InlineKeyboardMarkup
-
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		if q != "" {
-			if subj, ok := findSubjectByQuery(d, q); ok {
-				sess.calc = calcDraft{subjectID: subj.ID}
-				outText, outKB = b.renderCalc(d, sess)
-				return nil
-			}
-		}
-		sess.calc = calcDraft{}
-		outText, outKB = b.renderCalcSubjPicker(d, 0)
-		return nil
-	})
-	if outText != "" {
-		_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+	d, err := b.readDiary()
+	if err != nil {
+		return
 	}
+	q := strings.TrimSpace(subjectQuery)
+	if q != "" {
+		if subj, ok := findSubjectByQuery(d, q); ok {
+			sess.calc = calcDraft{subjectID: subj.ID}
+			outText, outKB := b.renderCalc(d, sess)
+			_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+			return
+		}
+	}
+	sess.calc = calcDraft{}
+	outText, outKB := b.renderCalcSubjPicker(d, 0)
+	_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
 }
 
 func (b *Bot) handleExportCommand(ctx context.Context, chatID int64, sess *chatSession, rawFormat string) {
+	d, err := b.readDiary()
+	if err != nil {
+		return
+	}
+	tr := i18n.Get(d.Settings.Language)
 	format := strings.ToLower(strings.TrimSpace(rawFormat))
-	var (
-		tr       i18n.Catalog
-		data     []byte
-		filename string
-		errExp   error
-	)
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		tr = i18n.Get(d.Settings.Language)
-		if format == "" {
-			return nil
-		}
-		data, filename, _, errExp = storage.ExportBytes(d, format, storage.ExportOptions{
-			Period:                  sess.period,
-			IncludeDrafts:           sess.includeDrafts,
-			AttendanceWarnThreshold: b.cfg.AttendanceWarnThreshold,
-			Now:                     b.now(),
-		}, tr)
-		return nil
-	})
+	if format == "" {
+		_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ExportUsage), nil)
+		return
+	}
 
-	if format == "" || errExp != nil {
-		msg := esc(tr.Bot.ExportUsage)
-		if errExp != nil {
-			msg = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(errExp.Error()))
-		}
-		_, _ = b.client.SendMessage(ctx, chatID, msg, nil)
+	data, filename, _, errExp := storage.ExportBytes(d, format, storage.ExportOptions{
+		Period:                  sess.period,
+		IncludeDrafts:           sess.includeDrafts,
+		AttendanceWarnThreshold: b.cfg.AttendanceWarnThreshold,
+		Now:                     b.now(),
+	}, tr)
+	if errExp != nil {
+		_, _ = b.client.SendMessage(ctx, chatID, fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(errExp.Error())), nil)
 		return
 	}
 
@@ -380,74 +340,97 @@ func (b *Bot) handleMuteCommand(ctx context.Context, chatID int64, rawArg string
 
 func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *chatSession, rawText string) {
 	now := b.now()
-	var parsed quickcmd.Command
-	var hint string
-	var ok bool
-	var lang string
-	var frozenWarn string
+	snap, err := b.readDiary()
+	if err != nil {
+		return
+	}
+	lang := snap.Settings.Language
+	tr := i18n.Get(lang)
 
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		lang = d.Settings.Language
-		tr := i18n.Get(lang)
-		parsed, hint, ok = quickcmd.Parse(rawText, quickcmd.Options{
-			GradingScale:      d.ActiveYearConfig().GradingScale,
-			Subjects:          d.UniqueSubjects(),
-			DefaultExamKind:   tr.Nav.DefaultKind,
-			WeightForCategory: b.cfg.DefaultWeightForCategory,
-			Now:               now,
-			Catalog:           tr,
-			AllowBareVerb:     true,
-		})
-		// Bug #20 fix: block adding grades directly into a frozen period via /add.
-		if ok && parsed.Kind == quickcmd.KindGrade {
-			year, targetP := quickcmd.ResolveTargetPeriod(d, quickcmd.ApplyOptions{Period: sess.period, Now: now})
-			if d.IsPeriodFrozenForYear(year, targetP) {
-				frozenWarn = fmt.Sprintf(tr.Bot.FrozenPeriodWarn, tr.PeriodLabel(targetP, d.YearConfigFor(year).PeriodMode))
-			}
-		}
-		return nil
+	parsed, hint, ok := quickcmd.Parse(rawText, quickcmd.Options{
+		GradingScale:      snap.ActiveYearConfig().GradingScale,
+		Subjects:          snap.UniqueSubjects(),
+		DefaultExamKind:   tr.Nav.DefaultKind,
+		WeightForCategory: b.cfg.DefaultWeightForCategory,
+		Now:               now,
+		Catalog:           tr,
+		AllowBareVerb:     true,
 	})
-
 	if !ok {
 		if hint != "" {
 			_, _ = b.client.SendMessage(ctx, chatID, "<code>"+esc(hint)+"</code>", nil)
 		}
 		return
 	}
-	if frozenWarn != "" {
-		_, _ = b.client.SendMessage(ctx, chatID, esc(frozenWarn), nil)
-		return
-	}
 
-	var outText string
-	var outKB *InlineKeyboardMarkup
-	err := b.withDiaryLabeled(true, parsed.Preview, func(d *domain.Diary) error {
-		tr := i18n.Get(d.Settings.Language)
-		res := quickcmd.Apply(d, parsed, quickcmd.ApplyOptions{
+	var (
+		res       quickcmd.ApplyResult
+		frozenLbl string
+		scaleHint string
+	)
+	updated, err := b.mutateDiary(parsed.Preview, func(d *domain.Diary) error {
+		curTr := i18n.Get(d.Settings.Language)
+		applyOpts := quickcmd.ApplyOptions{
 			Period:  sess.period,
 			Now:     now,
-			Catalog: tr,
-		})
-
+			Catalog: curTr,
+		}
 		if parsed.Kind == quickcmd.KindGrade {
-			outText, outKB = b.renderGradeSaved(d, sess, res.ID, parsed.Subject, parsed.Value100, parsed.Weight, res.Period)
+			yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
+			yc := d.YearConfigFor(yr)
+			id, addErr := service.AddGrade(d, domain.GradeInput{
+				AcademicYear: yr,
+				Subject:      parsed.Subject,
+				Value100:     parsed.Value100,
+				Weight:       parsed.Weight,
+				Period:       targetP,
+				Category:     parsed.Category,
+				Comment:      parsed.Text,
+				Draft:        parsed.Draft,
+				Date:         now,
+			}, now)
+			if addErr != nil {
+				if errors.Is(addErr, service.ErrFrozenPeriod) {
+					frozenLbl = curTr.PeriodLabel(targetP, yc.PeriodMode)
+				} else if errors.Is(addErr, service.ErrScaleMismatch) {
+					scaleHint = domain.FormatScaleRange(yc.GradingScale)
+				}
+				return addErr
+			}
+			res = quickcmd.ApplyResult{
+				Kind:          quickcmd.KindGrade,
+				ID:            id,
+				Period:        targetP,
+				StatusMessage: quickcmd.FormatStatus(parsed, yc.GradingScale, curTr),
+			}
 			return nil
 		}
-
-		outText = "✅ " + esc(res.StatusMessage)
-		outKB = &InlineKeyboardMarkup{
-			InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
-		}
+		res = quickcmd.Apply(d, parsed, applyOpts)
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, service.ErrFrozenPeriod) {
+			_, _ = b.client.SendMessage(ctx, chatID, esc(fmt.Sprintf(tr.Bot.FrozenPeriodWarn, frozenLbl)), nil)
+			return
+		}
+		if errors.Is(err, service.ErrScaleMismatch) {
+			_, _ = b.client.SendMessage(ctx, chatID, esc(fmt.Sprintf(tr.Bot.ScaleMismatchErr, scaleHint)), nil)
+			return
+		}
 		fmt.Fprintf(b.stderr, "Bot save error: %v\n", err)
-		tr := i18n.Get(lang)
 		_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ErrSaveFailed), nil)
 		return
 	}
 
-	if outText != "" {
+	curTr := i18n.Get(updated.Settings.Language)
+	if parsed.Kind == quickcmd.KindGrade {
+		outText, outKB := b.renderGradeSaved(updated, sess, res.ID, parsed.Subject, parsed.Value100, parsed.Weight, res.Period)
 		_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+		return
 	}
+	outText := "✅ " + esc(res.StatusMessage)
+	outKB := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{{btn(curTr.Bot.OpenMenuBtn, "nav:home")}},
+	}
+	_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
 }

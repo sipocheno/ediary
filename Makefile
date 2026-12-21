@@ -1,6 +1,6 @@
 BINARY         := ediary
 PKG            := ./cmd/ediary
-VERSION        := 5.0.0
+VERSION        := 5.1.0
 DIST_DIR       := dist
 COVER_OUT      := coverage.out
 CONTEXT_OUT    ?= ediary_context.txt

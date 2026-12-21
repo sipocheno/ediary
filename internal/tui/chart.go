@@ -22,7 +22,7 @@ func formatChartYLabel(val float64, scale string, maxVal float64) string {
 // renderWeeklyChart draws a scale-aware multi-row half-block bar chart of weekly average progression.
 // Dynamically adapts the Y-axis lower bound when values fall below spec.ChartMin instead of distorting r==0 (Bug #30 fix).
 func (m Model) renderWeeklyChart(selectedSubject string) string {
-	boxW := m.boxWidth(92)
+	boxW := m.fullWidth()
 	const colWidth = 7
 	maxWeeks := max(3, (boxW-12)/colWidth)
 

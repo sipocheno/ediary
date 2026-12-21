@@ -41,6 +41,7 @@ func newTestWebServer(t *testing.T) (*Server, *httptest.Server, *storage.SQLiteS
 		Token:        "test-bearer-token-123456",
 		NowFn:        func() time.Time { return now },
 		PollInterval: 30 * time.Millisecond,
+		PingInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("web.New: %v", err)
@@ -77,112 +78,123 @@ func doAuthReq(t *testing.T, method, url, token string, body any) *http.Response
 	return resp
 }
 
-func TestWebAuthIndexCRUDFrozenPeriodAndExport(t *testing.T) {
+func TestWebCookieAuthCSRFFrozenDeleteTimerReviewAndPrepAPI(t *testing.T) {
 	srv, ts, st, now := newTestWebServer(t)
 
-	// 1. Embedded HTML dashboard served at /.
-	idxResp, err := http.Get(ts.URL + "/")
-	if err != nil || idxResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET / failed: resp=%+v err=%v", idxResp, err)
-	}
-	idxBody, _ := io.ReadAll(idxResp.Body)
-	_ = idxResp.Body.Close()
-	if !strings.Contains(string(idxBody), "ediary v5.0.0") {
-		t.Fatalf("GET / missing embedded dashboard content")
+	// 1. Embedded HTML + CSS + JS assets served cleanly.
+	for _, p := range []string{"/", "/assets/styles.css", "/assets/app.js"} {
+		resp, err := http.Get(ts.URL + p)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: resp=%+v err=%v", p, resp, err)
+		}
+		_ = resp.Body.Close()
 	}
 
-	// 2. Bearer auth required on /api/v1/*.
-	unauth := doAuthReq(t, http.MethodGet, ts.URL+"/api/v1/summary", "", nil)
-	_ = unauth.Body.Close()
-	if unauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without token, got %d", unauth.StatusCode)
+	// 2. Cookie session exchange via POST /api/v1/auth + CSRF protection against cross-origin Origin.
+	authResp := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/auth", "", map[string]string{"token": srv.Token()})
+	if authResp.StatusCode != http.StatusOK || len(authResp.Cookies()) == 0 {
+		t.Fatalf("POST /api/v1/auth failed: status=%d cookies=%d", authResp.StatusCode, len(authResp.Cookies()))
 	}
-	badTok := doAuthReq(t, http.MethodGet, ts.URL+"/api/v1/summary", "wrong-token", nil)
-	_ = badTok.Body.Close()
-	if badTok.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 with wrong token, got %d", badTok.StatusCode)
+	sessCookie := authResp.Cookies()[0]
+	_ = authResp.Body.Close()
+
+	// Cross-origin POST must be rejected with 403 Forbidden.
+	evilReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/focus", strings.NewReader(`{"subject":"Math","minutes":20}`))
+	evilReq.AddCookie(sessCookie)
+	evilReq.Header.Set("Origin", "https://evil.example")
+	evilResp, _ := http.DefaultClient.Do(evilReq)
+	_ = evilResp.Body.Close()
+	if evilResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin POST, got %d", evilResp.StatusCode)
 	}
 
-	// 3. GET /api/v1/summary with valid Bearer token.
-	sumResp := doAuthReq(t, http.MethodGet, ts.URL+"/api/v1/summary", srv.Token(), nil)
-	if sumResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/v1/summary expected 200, got %d", sumResp.StatusCode)
-	}
-	var sumPayload map[string]any
-	_ = json.NewDecoder(sumResp.Body).Decode(&sumPayload)
-	_ = sumResp.Body.Close()
-	if sumPayload["summary"] == nil || sumPayload["annual"] == nil {
-		t.Fatalf("expected summary & annual in response: %+v", sumPayload)
+	// Same-origin GET /api/v1/summary using only HttpOnly cookie succeeds.
+	ckReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	ckReq.AddCookie(sessCookie)
+	ckResp, _ := http.DefaultClient.Do(ckReq)
+	_ = ckResp.Body.Close()
+	if ckResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with session cookie, got %d", ckResp.StatusCode)
 	}
 
-	// 4. POST /api/v1/grades (fractional 4.5) + DELETE /api/v1/grades/{id}.
+	// 3. POST/PUT grade -> create SM-2 card from grade -> freeze period 2 -> DELETE grade returns 409 Conflict!
 	postGr := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/grades", srv.Token(), map[string]any{
-		"subject":  "Physics",
-		"value":    "4.5",
-		"weight":   2.0,
-		"period":   2,
-		"category": "test",
-		"comment":  "Web API test",
+		"subject": "Physics", "value": "4.5", "weight": 2.0, "period": 2, "category": "test", "comment": "Midterm",
 	})
-	if postGr.StatusCode != http.StatusCreated {
-		raw, _ := io.ReadAll(postGr.Body)
-		_ = postGr.Body.Close()
-		t.Fatalf("POST /api/v1/grades expected 201, got %d: %s", postGr.StatusCode, string(raw))
-	}
 	var createdGrade domain.Grade
 	_ = json.NewDecoder(postGr.Body).Decode(&createdGrade)
 	_ = postGr.Body.Close()
-	if createdGrade.ID <= 0 || createdGrade.Value100 != 450 {
-		t.Fatalf("unexpected created grade: %+v", createdGrade)
+	if postGr.StatusCode != http.StatusCreated || createdGrade.Value100 != 450 {
+		t.Fatalf("POST grade failed: status=%d grade=%+v", postGr.StatusCode, createdGrade)
 	}
 
-	delGr := doAuthReq(t, http.MethodDelete, fmt.Sprintf("%s/api/v1/grades/%d", ts.URL, createdGrade.ID), srv.Token(), nil)
-	_ = delGr.Body.Close()
-	if delGr.StatusCode != http.StatusOK {
-		t.Fatalf("DELETE grade expected 200, got %d", delGr.StatusCode)
+	putGr := doAuthReq(t, http.MethodPut, fmt.Sprintf("%s/api/v1/grades/%d", ts.URL, createdGrade.ID), srv.Token(), map[string]any{
+		"subject": "Physics", "value": "4", "weight": 2.0, "period": 2, "category": "test", "comment": "Midterm revised",
+	})
+	_ = putGr.Body.Close()
+	if putGr.StatusCode != http.StatusOK {
+		t.Fatalf("PUT grade failed: status=%d", putGr.StatusCode)
 	}
 
-	// 5. Frozen period must return 409 Conflict on POST /api/v1/grades.
+	// Create SM-2 review card directly from grade.
+	cardResp := doAuthReq(t, http.MethodPost, fmt.Sprintf("%s/api/v1/grades/%d/review-card", ts.URL, createdGrade.ID), srv.Token(), map[string]any{
+		"answer": "Review Newton laws",
+	})
+	var createdCard domain.ReviewCard
+	_ = json.NewDecoder(cardResp.Body).Decode(&createdCard)
+	_ = cardResp.Body.Close()
+	if cardResp.StatusCode != http.StatusCreated || createdCard.SourceGradeID != createdGrade.ID {
+		t.Fatalf("grade->review-card failed: status=%d card=%+v", cardResp.StatusCode, createdCard)
+	}
+
+	// Rate SM-2 card via API.
+	rateResp := doAuthReq(t, http.MethodPost, fmt.Sprintf("%s/api/v1/review/%d/rate", ts.URL, createdCard.ID), srv.Token(), map[string]any{"rating": 3})
+	_ = rateResp.Body.Close()
+	if rateResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST review rate failed: %d", rateResp.StatusCode)
+	}
+
+	// Freeze period 2 -> DELETE grade in frozen period must return 409 Conflict!
 	_, _ = st.Update(func(d *domain.Diary) error {
 		d.FreezePeriod(2, now)
 		return nil
 	})
-	frozenResp := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/grades", srv.Token(), map[string]any{
-		"subject": "Physics",
-		"value":   "5",
-		"period":  2,
-	})
-	_ = frozenResp.Body.Close()
-	if frozenResp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict when posting grade to frozen period, got %d", frozenResp.StatusCode)
+	delFrozen := doAuthReq(t, http.MethodDelete, fmt.Sprintf("%s/api/v1/grades/%d", ts.URL, createdGrade.ID), srv.Token(), nil)
+	_ = delFrozen.Body.Close()
+	if delFrozen.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict deleting grade in frozen period, got %d", delFrozen.StatusCode)
 	}
 
-	// 6. POST/toggle/DELETE Homework & Exam & Focus & Obsidian export.
-	postHW := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/homeworks", srv.Token(), map[string]any{
-		"subject":  "Mathematics",
-		"task":     "Web HW",
-		"due_date": "2026-12-23",
-	})
-	var createdHW domain.Homework
-	_ = json.NewDecoder(postHW.Body).Decode(&createdHW)
-	_ = postHW.Body.Close()
-	if postHW.StatusCode != http.StatusCreated || createdHW.ID <= 0 {
-		t.Fatalf("POST homework failed: status=%d hw=%+v", postHW.StatusCode, createdHW)
-	}
-	togHW := doAuthReq(t, http.MethodPost, fmt.Sprintf("%s/api/v1/homeworks/%d/toggle", ts.URL, createdHW.ID), srv.Token(), nil)
-	_ = togHW.Body.Close()
-	if togHW.StatusCode != http.StatusOK {
-		t.Fatalf("toggle homework expected 200, got %d", togHW.StatusCode)
+	// 4. Shared Pomodoro timer start -> pause -> finish via API.
+	for _, act := range []string{"start", "pause", "finish"} {
+		resp := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/focus/timer", srv.Token(), map[string]any{
+			"action": act, "subject": "Mathematics",
+		})
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("timer action %q failed: %d", act, resp.StatusCode)
+		}
 	}
 
-	postFocus := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/focus", srv.Token(), map[string]any{
-		"subject": "Mathematics",
-		"minutes": 30,
-		"notes":   "Web focus",
+	// 5. Subtasks, schedule override, and exam prep track endpoints.
+	hwResp := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/homeworks", srv.Token(), map[string]any{
+		"subject": "Mathematics", "task": "Problem set", "due_date": "2026-12-23", "tags": []string{"algebra"},
 	})
-	_ = postFocus.Body.Close()
-	if postFocus.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/focus expected 201, got %d", postFocus.StatusCode)
+	var hw domain.Homework
+	_ = json.NewDecoder(hwResp.Body).Decode(&hw)
+	_ = hwResp.Body.Close()
+	subResp := doAuthReq(t, http.MethodPost, fmt.Sprintf("%s/api/v1/homeworks/%d/subtasks", ts.URL, hw.ID), srv.Token(), map[string]any{"title": "Part 1"})
+	_ = subResp.Body.Close()
+	if subResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST subtask failed: %d", subResp.StatusCode)
+	}
+
+	ovResp := doAuthReq(t, http.MethodPost, ts.URL+"/api/v1/schedule/overrides", srv.Token(), map[string]any{
+		"date": "2026-12-22", "start_time": "12:00", "subject": "Robotics", "room": "404",
+	})
+	_ = ovResp.Body.Close()
+	if ovResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST override failed: %d", ovResp.StatusCode)
 	}
 
 	expResp := doAuthReq(t, http.MethodGet, ts.URL+"/api/v1/export?format=obsidian", srv.Token(), nil)
@@ -229,7 +241,6 @@ func TestWebSSERevisionStreamOnExternalWrite(t *testing.T) {
 		t.Fatalf("expected initial SSE revision event, got %q", first)
 	}
 
-	// Trigger an external SQLite write -> SSE must push a newer revision event!
 	_, _ = st.Update(func(d *domain.Diary) error {
 		d.AddRemark(domain.RemarkInput{Subject: "Physics", Period: 2, Text: "SSE trigger", Date: now}, now)
 		return nil

@@ -187,6 +187,10 @@ type backupsOverlay struct {
 }
 
 func (m *Model) openBackupsOverlay() tea.Cmd {
+	if m.store == nil {
+		m.setStatus(m.tr.Errors.NoStorage, true)
+		return nil
+	}
 	list, err := storage.ListBackups(m.store.Path())
 	if err != nil {
 		m.setStatus(fmt.Sprintf(m.tr.Status.BackupErr, err), true)
@@ -214,7 +218,7 @@ func (m *Model) applyBackupRestore(target storage.BackupInfo, passphrase string)
 		m.setStatus(fmt.Sprintf(m.tr.Status.RestoreErr, err), true)
 		return
 	}
-	if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
+	if m.store != nil && m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
 		if _, err := m.store.Backup(); err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.Status.RestoreBackupErr, err), true)
 			return

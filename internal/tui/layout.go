@@ -77,13 +77,13 @@ func (m Model) cachedYearSummaries() []domain.YearSummary {
 	return m.cache.YearSummaries(m.diary, m.includeDrafts)
 }
 
-// ── Dashboard Interactive Items & Coordinate Geometry ────────────────────────
+// ── Dashboard Interactive Items & Responsive Viewport Geometry ───────────────
 
 func (m Model) dashboardInteractiveItems(now time.Time) []dashItem {
 	dash := m.cachedDashboard(now)
-	items := make([]dashItem, 0, 12)
+	items := make([]dashItem, 0, 14)
 	if !dash.IsArchiveYear {
-		limit := min(4, len(dash.SmartQueue))
+		limit := min(6, len(dash.SmartQueue))
 		for i := range limit {
 			it := dash.SmartQueue[i]
 			kind := dashItemQueueHW
@@ -132,6 +132,26 @@ func (m Model) availableContentWidth() int {
 	return max(24, m.width-layoutLeftPad*2)
 }
 
+// fullWidth returns the full responsive content width for primary tabs (Dashboard, Focus, Settings, Charts).
+func (m Model) fullWidth() int {
+	pad := layoutLeftPad * 2
+	if m.width < 56 {
+		pad = 4
+	}
+	return max(24, m.width-pad)
+}
+
+// boxWidth returns a scaled width for modals/dialogs, expanding smoothly on wider terminals while staying readable.
+func (m Model) boxWidth(preferred int) int {
+	avail := m.fullWidth()
+	if avail <= preferred {
+		return avail
+	}
+	// Allow wide terminals to grow modals proportionally up to a comfortable reading ceiling.
+	expanded := min(avail, max(preferred, (avail*82)/100))
+	return min(expanded, preferred+36)
+}
+
 func (m Model) tabBarRowY() int {
 	return headerBarY + len(m.renderedHeaderRows()) + 1
 }
@@ -178,26 +198,17 @@ func (m Model) chromeExtraLines() int {
 	return max(0, m.contentStartY()-5)
 }
 
-func (m Model) boxWidth(preferred int) int {
-	pad := 6
-	if m.width < 56 {
-		pad = 4
-	}
-	avail := max(24, m.width-pad)
-	return min(preferred, avail)
-}
-
 func (m Model) gradesMaxRows() int   { return max(5, m.height-16-m.chromeExtraLines()) }
 func (m Model) hwMaxRows() int       { return max(5, m.height-16-m.chromeExtraLines()) }
 func (m Model) examsMaxRows() int    { return max(5, m.height-16-m.chromeExtraLines()) }
 func (m Model) scheduleMaxRows() int { return max(5, m.height-16-m.chromeExtraLines()) }
-func (m Model) focusMaxRows() int    { return max(4, min(6, m.height-28-m.chromeExtraLines())) }
+func (m Model) focusMaxRows() int    { return max(4, m.height-27-m.chromeExtraLines()) }
 
 func (m Model) statsMaxRows() int {
 	if m.statsMatrix || m.statsCompare {
 		return max(5, m.height-18-m.chromeExtraLines())
 	}
-	return max(4, min(6, m.height-35-m.chromeExtraLines()))
+	return max(4, m.height-34-m.chromeExtraLines())
 }
 
 // ── Multi-Select & Filter Helpers ────────────────────────────────────────────
@@ -271,7 +282,10 @@ func (m *Model) clearAllFilters() {
 }
 
 func (m Model) activeQuickFilterSummary() string {
-	tags := make([]string, 0, 6)
+	tags := make([]string, 0, 7)
+	if m.filters.hwTag != "" {
+		tags = append(tags, fmt.Sprintf(m.tr.Homework.QFilterTagFmt, m.filters.hwTag))
+	}
 	if m.filters.onlyDraftGrades {
 		tags = append(tags, m.tr.Stats.QFilterDrafts)
 	}
@@ -326,7 +340,7 @@ func (m Model) visibleLessons() []domain.Lesson {
 }
 
 func (m Model) visibleHomeworks(now time.Time) []domain.Homework {
-	hws := m.diary.FilterHomeworks(m.filters.searchQuery, m.hideDoneHW)
+	hws := m.diary.FilterHomeworksByTag(m.filters.searchQuery, m.filters.hwTag, m.hideDoneHW)
 	if !m.filters.onlyOverdueHW && !m.filters.onlyPriorityHW {
 		return hws
 	}
@@ -656,7 +670,7 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 		live := m.cachedLiveLessonStatus(now)
 		if live.OnHoliday {
 			secondaryItems = append(secondaryItems, headerSegment{
-				text:   m.theme.StatusOK.Padding(0, 1).Render("🌴 " + m.tr.Nav.HolidayBadge),
+				text:   m.theme.StatusOK.Padding(0, 1).Render("* " + m.tr.Nav.HolidayBadge),
 				action: headerYear,
 			})
 		} else {
@@ -716,13 +730,13 @@ func (m Model) renderedHeaderRows() [][]headerSegment {
 	}
 	if m.focus.running {
 		secondaryItems = append(secondaryItems, headerSegment{
-			text:   m.theme.FilterBadge.Render("⏱ " + m.focus.formatClock()),
+			text:   m.theme.FilterBadge.Render("● " + m.focus.formatClock()),
 			action: headerFocus,
 		})
 	}
 	if qf := m.activeQuickFilterSummary(); qf != "" {
 		secondaryItems = append(secondaryItems, headerSegment{
-			text:   m.theme.PeriodBadge.Render(truncate(qf, min(26, max(12, availW-4)))),
+			text:   m.theme.PeriodBadge.Render(truncate(qf, min(32, max(12, availW-4)))),
 			action: headerQuickFilter,
 		})
 	}

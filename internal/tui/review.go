@@ -9,11 +9,13 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/quickcmd"
+	"ediary/internal/service"
 )
 
 type reviewOverlay struct {
-	cardID   int
-	revealed bool
+	cardID    int
+	revealed  bool
+	browseAll bool
 }
 
 func (m *Model) openReviewOverlay() tea.Cmd {
@@ -21,23 +23,49 @@ func (m *Model) openReviewOverlay() tea.Cmd {
 	return nil
 }
 
-func (m *Model) openAddReviewCardForm() tea.Cmd {
+func (m *Model) openReviewCardForm(existing *domain.ReviewCard, prefillSubj, prefillPrompt string, sourceGradeID int, onDone func(*Model) tea.Cmd) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subjIn := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
-	if cur := m.currentSelectedSubject(); cur != "" {
-		subjIn.SetValue(cur)
-	}
 	promptIn := newTextInput(m.tr.Review.PhPrompt, 160, w, dark)
 	ansIn := newTextInput(m.tr.Review.PhAnswer, 200, w, dark)
 
+	title := m.tr.Review.ModalAddCard
+	editID := 0
+	startFocus := 0
+	if existing != nil {
+		title = m.tr.Review.ModalEditCard
+		editID = existing.ID
+		subjIn.SetValue(existing.Subject)
+		promptIn.SetValue(existing.Prompt)
+		ansIn.SetValue(existing.Answer)
+		startFocus = 1
+	} else {
+		if strings.TrimSpace(prefillSubj) != "" {
+			subjIn.SetValue(prefillSubj)
+			startFocus = 1
+		} else if cur := m.currentSelectedSubject(); cur != "" {
+			subjIn.SetValue(cur)
+		}
+		if strings.TrimSpace(prefillPrompt) != "" {
+			promptIn.SetValue(prefillPrompt)
+			startFocus = 2
+		}
+	}
+
 	form := &formOverlay{
-		title: m.tr.Review.ModalAddCard,
+		title: title,
 		fields: []formField{
 			{id: "subject", label: m.tr.Forms.LblSubject, input: subjIn, isSubject: true},
 			{id: "prompt", label: m.tr.Review.LblPrompt, input: promptIn},
 			{id: "answer", label: m.tr.Review.LblAnswer, input: ansIn},
 		},
-		onCancel: func(m *Model) { m.openReviewOverlay() },
+		onCancel: func(m *Model) {
+			if onDone != nil {
+				onDone(m)
+			} else {
+				m.closeOverlay()
+			}
+		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			subj := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if subj == "" {
@@ -49,39 +77,112 @@ func (m *Model) openAddReviewCardForm() tea.Cmd {
 				m.setStatus(m.tr.Review.ErrPromptEmpty, true)
 				return f.focusByID("prompt")
 			}
+			ans := strings.TrimSpace(f.value("answer"))
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					if !d.UpdateReviewCardByID(editID, domain.ReviewCardInput{
+						Subject: subj,
+						Prompt:  prompt,
+						Answer:  ans,
+					}, m.now()) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Review.StatusUpdated, nil
+				}
 				d.AddReviewCard(domain.ReviewCardInput{
-					Subject: subj,
-					Prompt:  prompt,
-					Answer:  strings.TrimSpace(f.value("answer")),
+					Subject:       subj,
+					Prompt:        prompt,
+					Answer:        ans,
+					SourceGradeID: sourceGradeID,
 				}, m.now())
+				if sourceGradeID > 0 || prefillPrompt != "" {
+					return fmt.Sprintf(m.tr.Review.StatusFromEntry, subj), nil
+				}
 				return fmt.Sprintf(m.tr.Review.StatusAdded, subj), nil
 			})
-			return m.openReviewOverlay()
+			if onDone != nil {
+				return onDone(m)
+			}
+			m.closeOverlay()
+			return nil
 		},
 	}
-	cmd := form.focusIndex(0)
+	cmd := form.focusIndex(startFocus)
 	m.openOverlay(form)
 	return cmd
 }
 
-func (o *reviewOverlay) currentCard(m Model) (domain.ReviewCard, int, int, bool) {
+func (m *Model) openReviewCardFormFromGrade(g domain.Grade, returnToCard bool) tea.Cmd {
+	prompt := service.BuildReviewPromptFromGrade(m.diary, g)
+	var onDone func(*Model) tea.Cmd
+	if returnToCard {
+		subj := g.Subject
+		onDone = func(m *Model) tea.Cmd { return m.openSubjectCardOverlay(subj) }
+	}
+	return m.openReviewCardForm(nil, g.Subject, prompt, g.ID, onDone)
+}
+
+func (m *Model) openReviewCardFormFromRemark(r domain.Remark, returnToRemarks bool) tea.Cmd {
+	prompt := service.BuildReviewPromptFromRemark(r)
+	var onDone func(*Model) tea.Cmd
+	if returnToRemarks {
+		remID := r.ID
+		onDone = func(m *Model) tea.Cmd { return m.openRemarksOverlay(remID) }
+	}
+	return m.openReviewCardForm(nil, r.Subject, prompt, 0, onDone)
+}
+
+func (m *Model) openReviewCardFormForSubject(subject string, returnToCard bool) tea.Cmd {
+	var onDone func(*Model) tea.Cmd
+	if returnToCard {
+		onDone = func(m *Model) tea.Cmd { return m.openSubjectCardOverlay(subject) }
+	}
+	return m.openReviewCardForm(nil, subject, "", 0, onDone)
+}
+
+func (o *reviewOverlay) activeList(m Model) (list []domain.ReviewCard, dueCnt, totalCnt int) {
 	now := m.now()
 	all := m.diary.FilterReviewCards("", false, now)
 	due := m.diary.FilterReviewCards("", true, now)
-	if len(due) == 0 {
+	if o.browseAll {
+		return all, len(due), len(all)
+	}
+	return due, len(due), len(all)
+}
+
+func (o *reviewOverlay) currentCard(m Model) (card domain.ReviewCard, idx, listLen, dueCnt, totalCnt int, ok bool) {
+	list, dueCnt, totalCnt := o.activeList(m)
+	if len(list) == 0 {
 		o.cardID = 0
 		o.revealed = false
-		return domain.ReviewCard{}, 0, len(all), false
+		return domain.ReviewCard{}, 0, 0, dueCnt, totalCnt, false
 	}
-	for _, c := range due {
+	for i, c := range list {
 		if c.ID == o.cardID {
-			return c, len(due), len(all), true
+			return c, i, len(list), dueCnt, totalCnt, true
 		}
 	}
-	o.cardID = due[0].ID
+	o.cardID = list[0].ID
 	o.revealed = false
-	return due[0], len(due), len(all), true
+	return list[0], 0, len(list), dueCnt, totalCnt, true
+}
+
+func (o *reviewOverlay) stepBrowse(m Model, delta int) {
+	o.browseAll = true
+	all := m.diary.FilterReviewCards("", false, m.now())
+	if len(all) == 0 {
+		return
+	}
+	cur := 0
+	for i, c := range all {
+		if c.ID == o.cardID {
+			cur = i
+			break
+		}
+	}
+	next := (cur + delta + len(all)) % len(all)
+	o.cardID = all[next].ID
+	o.revealed = false
 }
 
 func (o *reviewOverlay) rate(m *Model, cardID, rating int) {
@@ -97,35 +198,48 @@ func (o *reviewOverlay) rate(m *Model, cardID, rating int) {
 }
 
 func (o *reviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
-	card, _, _, hasDue := o.currentCard(*m)
+	card, _, _, _, _, hasCard := o.currentCard(*m)
 
 	switch msg.String() {
 	case "esc", "q", "E":
 		m.closeOverlay()
+	case "left", "h":
+		o.stepBrowse(*m, -1)
+	case "right", "l":
+		o.stepBrowse(*m, 1)
 	case "a":
-		return m.openAddReviewCardForm()
+		return m.openReviewCardForm(nil, "", "", 0, func(m *Model) tea.Cmd { return m.openReviewOverlay() })
+	case "r":
+		if hasCard {
+			cp := card
+			browse := o.browseAll
+			return m.openReviewCardForm(&cp, "", "", 0, func(m *Model) tea.Cmd {
+				m.openOverlay(&reviewOverlay{cardID: cp.ID, browseAll: browse})
+				return nil
+			})
+		}
 	case "space", " ", "enter":
-		if hasDue && !o.revealed {
-			o.revealed = true
+		if hasCard {
+			o.revealed = !o.revealed
 		}
 	case "1":
-		if hasDue && o.revealed {
+		if hasCard && o.revealed {
 			o.rate(m, card.ID, 1)
 		}
 	case "2":
-		if hasDue && o.revealed {
+		if hasCard && o.revealed {
 			o.rate(m, card.ID, 2)
 		}
 	case "3":
-		if hasDue && o.revealed {
+		if hasCard && o.revealed {
 			o.rate(m, card.ID, 3)
 		}
 	case "4":
-		if hasDue && o.revealed {
+		if hasCard && o.revealed {
 			o.rate(m, card.ID, 4)
 		}
 	case "d", "delete":
-		if hasDue {
+		if hasCard {
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				if !d.DeleteReviewCardByID(card.ID, m.now()) {
 					return "", errRecordNotFound
@@ -146,7 +260,7 @@ func (o *reviewOverlay) SyncTheme(*Model)                              {}
 func (o *reviewOverlay) Footer(m Model) string                         { return m.tr.Review.Footer }
 
 func (o *reviewOverlay) View(m Model) string {
-	card, dueCnt, totalCnt, hasDue := o.currentCard(m)
+	card, idx, listLen, dueCnt, totalCnt, hasCard := o.currentCard(m)
 	boxW := m.boxWidth(86)
 	innerW := max(24, boxW-6)
 
@@ -156,14 +270,18 @@ func (o *reviewOverlay) View(m Model) string {
 	if totalCnt == 0 {
 		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.Review.Empty, innerW)))
 	}
-	if !hasDue {
+	if !hasCard {
 		return m.renderOverlayFrame(boxW, header, m.theme.StatusOK.Render(truncate(m.tr.Review.AllCaughtUp, innerW)))
 	}
 
 	var b strings.Builder
 	b.WriteString(m.theme.PeriodBadge.Render(card.Subject))
 	b.WriteString("  ")
-	b.WriteString(m.theme.Muted.Render(fmt.Sprintf("EF %.2f • rep %d • int %dd", card.EaseFactor, card.Repetitions, card.IntervalDays)))
+	if o.browseAll {
+		b.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Review.BrowseCardFmt, idx+1, listLen, card.NextReview)))
+	} else {
+		b.WriteString(m.theme.Muted.Render(fmt.Sprintf("EF %.2f • rep %d • int %dd", card.EaseFactor, card.Repetitions, card.IntervalDays)))
+	}
 	b.WriteString("\n\n")
 
 	b.WriteString(m.theme.SectionTitle.Render(m.tr.Review.PromptLabel))

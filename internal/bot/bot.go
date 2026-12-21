@@ -93,7 +93,7 @@ func New(opts Options) (*Bot, error) {
 		return nil, fmt.Errorf("load bot users: %w", err)
 	}
 
-	b := &Bot{
+	return &Bot{
 		store:              opts.Store,
 		client:             client,
 		cfg:                opts.Config,
@@ -106,8 +106,7 @@ func New(opts Options) (*Bot, error) {
 		pollBackoffInitial: time.Second,
 		pollBackoffMax:     30 * time.Second,
 		schedInterval:      30 * time.Second,
-	}
-	return b, nil
+	}, nil
 }
 
 func (b *Bot) now() time.Time {
@@ -117,36 +116,16 @@ func (b *Bot) now() time.Time {
 	return time.Now()
 }
 
-// withDiary runs fn against a fresh diary snapshot pinned to OperationalYear (Bug #19 fix).
-func (b *Bot) withDiary(write bool, fn func(*domain.Diary) error) error {
-	return b.withDiaryLabeled(write, "Telegram update", fn)
-}
-
-func (b *Bot) withDiaryLabeled(write bool, label string, fn func(*domain.Diary) error) error {
+// readDiary returns an isolated clone of the latest diary pinned to OperationalYear.
+// All mutexes are released before returning so renderers can safely query bot_state without deadlocks.
+func (b *Bot) readDiary() (*domain.Diary, error) {
 	b.diaryMu.Lock()
 	defer b.diaryMu.Unlock()
-
-	if write {
-		updated, err := b.store.UpdateWithMeta(domain.OriginTG, label, func(d *domain.Diary) error {
-			d.SetViewYear(d.OperationalYear())
-			return fn(d)
-		})
-		if err != nil {
-			b.cachedDiary = nil
-			return err
-		}
-		updated.SetViewYear(updated.OperationalYear())
-		b.cachedDiary = updated
-		if rev, revErr := b.store.DiaryRevision(); revErr == nil {
-			b.cachedRev = rev
-		}
-		return nil
-	}
 
 	if b.cachedDiary == nil {
 		d, rev, err := b.store.Reload()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		d.SetViewYear(d.OperationalYear())
 		b.cachedDiary = d
@@ -154,29 +133,53 @@ func (b *Bot) withDiaryLabeled(write bool, label string, fn func(*domain.Diary) 
 	} else {
 		rev, err := b.store.DiaryRevision()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if rev != b.cachedRev {
 			d, newRev, err := b.store.Reload()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			d.SetViewYear(d.OperationalYear())
 			b.cachedDiary = d
 			b.cachedRev = newRev
 		}
 	}
+	cp := b.cachedDiary.Clone()
+	cp.SetViewYear(cp.OperationalYear())
+	return cp, nil
+}
 
-	return fn(b.cachedDiary)
+// mutateDiary runs fn inside an atomic SQLite BEGIN IMMEDIATE transaction and returns
+// a cloned post-commit snapshot strictly AFTER releasing b.diaryMu and SQLiteStore.mu.
+func (b *Bot) mutateDiary(label string, fn func(*domain.Diary) error) (*domain.Diary, error) {
+	b.diaryMu.Lock()
+	defer b.diaryMu.Unlock()
+
+	updated, err := b.store.UpdateWithMeta(domain.OriginTG, label, func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		return fn(d)
+	})
+	if err != nil {
+		b.cachedDiary = nil
+		return nil, err
+	}
+	updated.SetViewYear(updated.OperationalYear())
+	b.cachedDiary = updated
+	if rev, revErr := b.store.DiaryRevision(); revErr == nil {
+		b.cachedRev = rev
+	}
+	cp := updated.Clone()
+	cp.SetViewYear(cp.OperationalYear())
+	return cp, nil
 }
 
 func (b *Bot) diaryLang() string {
-	lang := i18n.LangEN
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		lang = d.Settings.Language
-		return nil
-	})
-	return lang
+	d, err := b.readDiary()
+	if err != nil || d == nil {
+		return i18n.LangEN
+	}
+	return d.Settings.Language
 }
 
 func (b *Bot) remindersEnabled() bool {
@@ -253,7 +256,6 @@ func (b *Bot) syncCommands(ctx context.Context, lang string) {
 	b.diaryMu.Unlock()
 }
 
-// syncCommandsIfLangChanged refreshes Telegram's slash-command menu when language changes externally (Bug #21 fix).
 func (b *Bot) syncCommandsIfLangChanged(ctx context.Context) {
 	lang := b.diaryLang()
 	b.diaryMu.Lock()

@@ -116,7 +116,7 @@ type NavStrings struct {
 	TodayExcl          string
 	DaysAgoFmt         string
 	InDaysFmt          string
-	DayForms           [3]string // singular (1), paucal (2-4), plural (5+/0)
+	DayForms           [3]string
 }
 
 type PeriodStrings struct {
@@ -331,6 +331,10 @@ type HomeworkStrings struct {
 	RecShortBiweekly     string
 	RecShortWeekdays     string
 	StatusSpawnedFmt     string
+	QFilterTagFmt        string
+	StatusNoTags         string
+	StatusTagFilterOn    string
+	StatusTagFilterOff   string
 	AllNote              string
 	HiddenNote           string
 	StatusAdded          string
@@ -378,6 +382,10 @@ type ScheduleStrings struct {
 	StatusGridOn       string
 	StatusGridOff      string
 	ModalOverride      string
+	ModalOverrides     string
+	OverridesHeader    string
+	OverridesEmpty     string
+	FooterOverrides    string
 	LblOvDate          string
 	LblOvCanceled      string
 	LblOvNotes         string
@@ -575,8 +583,11 @@ type DayPlanStrings struct {
 type ExamPrepStrings struct {
 	Modal          string
 	ModalAddTrack  string
+	ModalEditTrack string
 	ModalAddTopic  string
+	ModalEditTopic string
 	ModalAddMock   string
+	ModalEditMock  string
 	Empty          string
 	HeaderFmt      string
 	TopicsSec      string
@@ -597,36 +608,44 @@ type ExamPrepStrings struct {
 	PhScore        string
 	PhTopicTitle   string
 	StatusAdded    string
+	StatusTrackUpd string
 	StatusDeleted  string
 	StatusTopicAdd string
+	StatusTopicUpd string
 	StatusTopicCyc string
 	StatusMockAdd  string
+	StatusMockUpd  string
+	StatusMockDel  string
 	ErrScore       string
 	Footer         string
 }
 
 type ReviewStrings struct {
-	Modal          string
-	ModalAddCard   string
-	HeaderFmt      string
-	Empty          string
-	AllCaughtUp    string
-	PromptLabel    string
-	AnswerLabel    string
-	RevealHint     string
-	RateAgain      string
-	RateHard       string
-	RateGood       string
-	RateEasy       string
-	LblPrompt      string
-	LblAnswer      string
-	PhPrompt       string
-	PhAnswer       string
-	ErrPromptEmpty string
-	StatusAdded    string
-	StatusDeleted  string
-	StatusRatedFmt string
-	Footer         string
+	Modal           string
+	ModalAddCard    string
+	ModalEditCard   string
+	HeaderFmt       string
+	BrowseCardFmt   string
+	Empty           string
+	AllCaughtUp     string
+	PromptLabel     string
+	AnswerLabel     string
+	RevealHint      string
+	RateAgain       string
+	RateHard        string
+	RateGood        string
+	RateEasy        string
+	LblPrompt       string
+	LblAnswer       string
+	PhPrompt        string
+	PhAnswer        string
+	ErrPromptEmpty  string
+	StatusAdded     string
+	StatusUpdated   string
+	StatusFromEntry string
+	StatusDeleted   string
+	StatusRatedFmt  string
+	Footer          string
 }
 
 type SearchStrings struct {
@@ -839,6 +858,7 @@ type PaletteStrings struct {
 	ActExamPrep    string
 	ActReviewCards string
 	ActHolidays    string
+	ActOverrides   string
 	ActTGSettings  string
 	ActCalc        string
 	ActScenarios   string
@@ -1136,6 +1156,7 @@ type ErrorStrings struct {
 	ThreshOrder     string
 	NoSubjectPick   string
 	RecordNotFound  string
+	NoStorage       string
 }
 
 type FooterStrings struct {
@@ -1200,7 +1221,6 @@ type ReportStrings struct {
 	ObsidianTitleFmt   string
 }
 
-// BotStrings holds all localized texts, buttons, command descriptions, and reminders for Telegram Bot v2.
 type BotStrings struct {
 	CmdMenu   string
 	CmdNow    string
@@ -1718,7 +1738,6 @@ func (c Catalog) pluralDayWord(n int) string {
 	}
 }
 
-// FormatDeadline formats a due date using catalog fields only (no hardcoded locale strings, Bug #32 fix).
 func (c Catalog) FormatDeadline(dueStr string, days int, ok bool) string {
 	if !ok {
 		return dueStr
@@ -1735,7 +1754,6 @@ func (c Catalog) FormatDeadline(dueStr string, days int, ok bool) string {
 	}
 }
 
-// FormatCountdown formats an exam countdown using catalog fields only (no hardcoded locale strings, Bug #32 fix).
 func (c Catalog) FormatCountdown(dateStr string, days int, ok bool) string {
 	if !ok {
 		return dateStr

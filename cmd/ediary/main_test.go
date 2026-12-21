@@ -25,7 +25,7 @@ func TestCLIHeadlessCRUDFrozenGuardEncryptedBackupAndBotUnpair(t *testing.T) {
 	}
 
 	// 1. Version flag.
-	if code, out, _ := runCmd("-version"); code != 0 || !strings.Contains(out, "5.0.0") {
+	if code, out, _ := runCmd("-version"); code != 0 || !strings.Contains(out, "5.1.0") {
 		t.Fatalf("-version failed: code=%d out=%q", code, out)
 	}
 

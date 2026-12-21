@@ -17,9 +17,8 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "5.0.0"
+const Version = "5.1.0"
 
-// Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
 	layoutLeftPad = 2
 	headerBarY    = 1
@@ -123,6 +122,7 @@ type dashRowBound struct {
 // filterState groups search and quick hot filters into a dedicated value struct.
 type filterState struct {
 	searchQuery     string
+	hwTag           string
 	onlyDraftGrades bool
 	onlyRemarks     bool
 	onlyOverdueHW   bool
@@ -132,7 +132,7 @@ type filterState struct {
 }
 
 func (f filterState) hasQuick() bool {
-	return f.onlyDraftGrades || f.onlyRemarks || f.onlyOverdueHW || f.onlyPriorityHW || f.onlyExams7d || f.onlyRiskStats
+	return f.hwTag != "" || f.onlyDraftGrades || f.onlyRemarks || f.onlyOverdueHW || f.onlyPriorityHW || f.onlyExams7d || f.onlyRiskStats
 }
 
 func (f filterState) hasAny() bool {
@@ -140,6 +140,7 @@ func (f filterState) hasAny() bool {
 }
 
 func (f *filterState) clearQuick() {
+	f.hwTag = ""
 	f.onlyDraftGrades = false
 	f.onlyRemarks = false
 	f.onlyOverdueHW = false
@@ -153,7 +154,6 @@ func (f *filterState) clearAll() {
 	f.clearQuick()
 }
 
-// clockTickMsg refreshes live lesson/break status and clamps date-dependent cursors every 30 seconds.
 type clockTickMsg time.Time
 
 func scheduleClockTick() tea.Cmd {
@@ -162,7 +162,6 @@ func scheduleClockTick() tea.Cmd {
 	})
 }
 
-// syncTickMsg polls config.diary_revision every 2 seconds to detect external writes (Telegram bot / CLI / Web).
 type syncTickMsg time.Time
 
 func scheduleSyncTick() tea.Cmd {
@@ -227,8 +226,6 @@ func WithInitialStatus(msg string) ModelOption {
 	}
 }
 
-// WithSessionYear sets the local viewed academic year for this TUI session without altering
-// the shared OperationalYear persisted for Telegram bot and CLI.
 func WithSessionYear(year string) ModelOption {
 	return func(m *Model) {
 		year = strings.TrimSpace(year)
@@ -241,8 +238,6 @@ func WithSessionYear(year string) ModelOption {
 	}
 }
 
-// WithSessionLang overrides the UI language for this session only without overwriting
-// the stored Language on disk unless the user explicitly toggles language inside the TUI.
 func WithSessionLang(lang string) ModelOption {
 	return func(m *Model) {
 		lang = strings.TrimSpace(lang)
@@ -257,7 +252,6 @@ func WithSessionLang(lang string) ModelOption {
 }
 
 // Model is the root Bubble Tea v2 application state.
-// Modal overlays and input forms are delegated polymorphically via activeOverlay.
 type Model struct {
 	diary        *domain.Diary
 	history      *domain.History
@@ -278,7 +272,7 @@ type Model struct {
 	lastDiaryRev        int64
 	pendingExternalSync bool
 
-	viewYear         string // local TUI browsed academic year (never hijacks OperationalYear)
+	viewYear         string
 	savedLanguage    string
 	overrideLanguage bool
 
@@ -286,8 +280,8 @@ type Model struct {
 	activeOverlay overlay
 	pendingG      bool
 
-	periodFilter    int // 0 = all periods, 1..PeriodCount = specific period
-	scheduleWeek    int // 0 = all weeks, 1 = odd (numerator), 2 = even (denominator)
+	periodFilter    int
+	scheduleWeek    int
 	scheduleGrid    bool
 	sortMode        domain.GradeSortMode
 	statsSort       domain.StatsSortMode
@@ -424,11 +418,6 @@ func (m Model) redoCount() int {
 	return m.history.RedoLen()
 }
 
-func (m Model) isEditingForm() bool {
-	_, ok := m.activeOverlay.(*formOverlay)
-	return ok
-}
-
 func (m Model) isSyncDeferred() bool {
 	if m.activeOverlay == nil {
 		return false
@@ -476,21 +465,19 @@ func (m *Model) validateActiveOverlayAfterSync() {
 	}
 }
 
-// syncFromExternalStore reloads the latest diary snapshot written by Telegram bot, CLI, or Web UI,
-// preserving local TUI ViewYear, session -lang override, and running/paused Pomodoro timer.
-func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
+// syncFromExternalStore reloads the latest diary written by Telegram bot, CLI, or Web UI,
+// preserving local TUI ViewYear and session -lang override while syncing shared Pomodoro ActiveTimer state.
+func (m *Model) syncFromExternalStore(notifyStatus bool) (bool, tea.Cmd) {
 	if m.store == nil {
-		return false
+		return false, nil
 	}
 	reloaded, newRev, err := m.store.Reload()
 	if err != nil {
-		return false
+		return false, nil
 	}
 
 	sessionLang := m.diary.Settings.Language
-	if m.focus.hasActiveTimer() {
-		reloaded.ActiveTimer = m.buildTimerState()
-	}
+	timerCmd := m.syncTimerFromExternal(reloaded)
 
 	if m.viewYear != "" && reloaded.HasAcademicYear(m.viewYear) {
 		reloaded.SetViewYear(m.viewYear)
@@ -517,22 +504,23 @@ func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
 	if notifyStatus {
 		m.setStatus(m.tr.Status.SyncedExternal, false)
 	}
-	return true
+	return true, timerCmd
 }
 
-func (m *Model) handleSyncTick() {
+func (m *Model) handleSyncTick() tea.Cmd {
 	if m.store == nil {
-		return
+		return nil
 	}
 	rev, err := m.store.DiaryRevision()
 	if err != nil || rev == m.lastDiaryRev {
-		return
+		return nil
 	}
 	if m.isSyncDeferred() {
 		m.pendingExternalSync = true
-		return
+		return nil
 	}
-	m.syncFromExternalStore(true)
+	_, cmd := m.syncFromExternalStore(true)
+	return cmd
 }
 
 func (m Model) Init() tea.Cmd {
@@ -583,9 +571,8 @@ func (m *Model) syncPreferences() {
 	}
 }
 
-// commitUpdate executes fn atomically inside Store.UpdateWithMeta (BEGIN IMMEDIATE for SQLite),
-// preserving local TUI ViewYear, session -lang override, and Pomodoro state.
-// For SQLiteStore, Undo history is persisted atomically in undo_log; for JSONStore, in-memory History is updated.
+// commitUpdate executes fn atomically inside Store.UpdateLabeled (single BEGIN IMMEDIATE transaction
+// including undo_log recording), preserving local TUI ViewYear, session -lang override, and Pomodoro state.
 func (m *Model) commitUpdate(recordHistory bool, fn func(*domain.Diary) (string, error)) bool {
 	return m.commitUpdateWithOrigin(recordHistory, domain.OriginTUI, fn)
 }
@@ -639,7 +626,7 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 		undoOrigin = origin
 	}
 
-	updated, err := m.store.UpdateWithMeta(undoOrigin, "", func(d *domain.Diary) error {
+	updated, err := m.store.UpdateLabeled(undoOrigin, func(d *domain.Diary) (string, error) {
 		diskLang = d.Settings.Language
 		if curViewYear != "" && d.HasAcademicYear(curViewYear) {
 			d.SetViewYear(curViewYear)
@@ -649,7 +636,7 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 		if m.overrideLanguage && sessionLang != "" {
 			d.Settings.Language = i18n.NormalizeLang(sessionLang)
 		}
-		if m.focus.hasActiveTimer() {
+		if m.focus.hasActiveTimer() && (d.ActiveTimer == nil || !d.ActiveTimer.UpdatedAt.After(m.focus.timerUpdatedAt)) {
 			d.ActiveTimer = m.buildTimerState()
 		}
 
@@ -660,7 +647,7 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 
 		msg, fnErr := fn(d)
 		if fnErr != nil {
-			return fnErr
+			return "", fnErr
 		}
 		statusMsg = msg
 		nextViewYear = d.ActiveYear()
@@ -668,7 +655,7 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 		if m.overrideLanguage && diskLang != "" {
 			d.Settings.Language = diskLang
 		}
-		return nil
+		return statusMsg, nil
 	})
 	if err != nil {
 		if errors.Is(err, errRecordNotFound) {
@@ -688,15 +675,8 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 		return false
 	}
 
-	// Update label on the most recent SQLite undo_log entry if available, or push to in-memory history for JSONStore.
 	if recordHistory {
-		if us, ok := m.store.(storage.UndoStore); ok {
-			if recs, lErr := us.ListUndoLog(1); lErr == nil && len(recs) == 1 && recs[0].Label == "" && statusMsg != "" {
-				// Re-stamp with human-readable label cleanly.
-				_ = us.DeleteUndoEntry(recs[0].ID)
-				_ = us.PushUndo(origin, statusMsg, recs[0].Snapshot, now)
-			}
-		} else {
+		if !m.hasPersistentUndo() {
 			if externalChanged {
 				m.history.Clear()
 			}
@@ -742,8 +722,7 @@ func (m *Model) commitMutation(mutate func(), okMsg string) bool {
 	})
 }
 
-// applyUndoOrRedo atomically reverts or re-applies changes via Store.Update / persistent SQLite undo_log (Bug #24 fix).
-// If the latest persistent undo entry originated externally ([TG]/[CLI]/[WEB]), quick `u` warns the user to use [U].
+// applyUndoOrRedo atomically reverts or re-applies changes via persistent SQLite undo_log or in-memory History.
 func (m *Model) applyUndoOrRedo(isRedo bool) {
 	now := m.now()
 
@@ -788,14 +767,13 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 			*d = *cp
 			return m.tr.Status.UndoOK, nil
 		}) {
-			_ = us.DeleteUndoEntry(top.ID)
+			_ = us.PopUndoTo(top.ID)
 			m.redoStack = append(m.redoStack, currentBefore)
 			m.clearSelections()
 		}
 		return
 	}
 
-	// Fallback for JSONStore or nil store (tests): atomic Store.Update using in-memory History.
 	var target *domain.Diary
 	var ok bool
 	if isRedo {
@@ -847,8 +825,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, scheduleClockTick()
 
 	case syncTickMsg:
-		m.handleSyncTick()
-		return m, scheduleSyncTick()
+		cmd := m.handleSyncTick()
+		return m, tea.Batch(scheduleSyncTick(), cmd)
 
 	case focusTickMsg:
 		cmd := m.handleFocusTick(msg)

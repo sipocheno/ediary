@@ -882,8 +882,8 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	return []byte(b.String())
 }
 
-// FormatConsoleSummaryJSON renders a machine-readable JSON summary for `-summary -format json`.
-func FormatConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ([]byte, error) {
+// BuildConsoleSummaryJSON builds the structured summary payload shared by CLI `-summary -format json` and Web UI.
+func BuildConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ConsoleSummaryJSON {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -926,6 +926,12 @@ func FormatConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includ
 		cg := dash.CreditGPA
 		out.CreditGPA = &cg
 	}
+	return out
+}
+
+// FormatConsoleSummaryJSON renders a machine-readable JSON summary for `-summary -format json`.
+func FormatConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ([]byte, error) {
+	out := BuildConsoleSummaryJSON(d, period, now, includeDrafts, attWarnThreshold, tr)
 	raw, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, err

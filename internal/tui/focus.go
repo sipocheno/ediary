@@ -15,7 +15,7 @@ import (
 )
 
 type focusTarget struct {
-	kind    string // "", domain.TargetKindHW, or domain.TargetKindExam
+	kind    string
 	id      int
 	subject string
 	title   string
@@ -40,8 +40,9 @@ type focusState struct {
 	remaining        time.Duration
 	total            time.Duration
 	deadline         time.Time
+	timerUpdatedAt   time.Time
 	tickID           int
-	subject          string // "" means general study
+	subject          string
 	sessionCursor    int
 	heatmapBySubject bool
 	targetKind       string
@@ -110,6 +111,10 @@ func renderGoalBar(done, goal, width int) (bar string, pct int) {
 }
 
 func (m Model) buildTimerState() *domain.TimerState {
+	upd := m.focus.timerUpdatedAt
+	if upd.IsZero() {
+		upd = m.now()
+	}
 	switch {
 	case m.focus.running && !m.focus.deadline.IsZero():
 		rem := max(0, int(m.focus.deadline.Sub(m.now()).Round(time.Second).Seconds()))
@@ -123,6 +128,7 @@ func (m Model) buildTimerState() *domain.TimerState {
 			TargetKind:   m.focus.targetKind,
 			TargetID:     m.focus.targetID,
 			TargetTitle:  m.focus.targetTitle,
+			UpdatedAt:    upd,
 		}
 	case m.focus.remaining < m.focus.total || m.focus.onBreak:
 		rem := max(0, int(m.focus.remaining.Round(time.Second).Seconds()))
@@ -136,6 +142,7 @@ func (m Model) buildTimerState() *domain.TimerState {
 				TargetKind:   m.focus.targetKind,
 				TargetID:     m.focus.targetID,
 				TargetTitle:  m.focus.targetTitle,
+				UpdatedAt:    upd,
 			}
 		}
 		return nil
@@ -144,12 +151,77 @@ func (m Model) buildTimerState() *domain.TimerState {
 	}
 }
 
-// persistFocusTimer atomically stores the running or paused Pomodoro timer inside SQLite/JSON
-// via Store.Update without polluting undo_log or clobbering concurrent external writes.
+// syncTimerFromExternal reconciles m.focus with ActiveTimer written by Telegram bot or Web UI.
+func (m *Model) syncTimerFromExternal(reloaded *domain.Diary) tea.Cmd {
+	if reloaded == nil {
+		return nil
+	}
+	now := m.now()
+	ext := reloaded.ActiveTimer
+	if ext != nil {
+		extTS := ext.UpdatedAt
+		if extTS.IsZero() {
+			extTS = reloaded.UpdatedAt
+		}
+		if !m.focus.hasActiveTimer() || extTS.After(m.focus.timerUpdatedAt) {
+			if len(m.focus.presets) > 0 {
+				m.focus.presetIdx = max(0, ext.PresetIdx) % len(m.focus.presets)
+			}
+			m.focus.onBreak = ext.OnBreak
+			m.focus.subject = ext.Subject
+			m.focus.targetKind = ext.TargetKind
+			m.focus.targetID = ext.TargetID
+			m.focus.targetTitle = ext.TargetTitle
+			m.focus.timerUpdatedAt = extTS
+
+			p := m.focus.currentPreset()
+			phaseDur := time.Duration(p.Work) * time.Minute
+			if m.focus.onBreak {
+				phaseDur = time.Duration(p.Break) * time.Minute
+			}
+			m.focus.total = phaseDur
+
+			if ext.Running && !ext.Deadline.IsZero() {
+				rem := ext.Deadline.Sub(now)
+				if rem > 0 {
+					m.focus.running = true
+					m.focus.deadline = ext.Deadline
+					m.focus.remaining = min(phaseDur, rem)
+					m.focus.tickID++
+					return scheduleFocusTick(m.focus.tickID)
+				}
+			}
+			m.focus.running = false
+			m.focus.deadline = time.Time{}
+			m.focus.tickID++
+			if ext.RemainingSec > 0 {
+				m.focus.remaining = min(phaseDur, time.Duration(ext.RemainingSec)*time.Second)
+			} else {
+				m.focus.remaining = phaseDur
+			}
+			return nil
+		}
+		reloaded.ActiveTimer = m.buildTimerState()
+		return nil
+	}
+
+	if m.focus.hasActiveTimer() {
+		if reloaded.UpdatedAt.After(m.focus.timerUpdatedAt) {
+			m.focus.onBreak = false
+			m.focus.resetPhase()
+			m.focus.timerUpdatedAt = reloaded.UpdatedAt
+			return nil
+		}
+		reloaded.ActiveTimer = m.buildTimerState()
+	}
+	return nil
+}
+
 func (m *Model) persistFocusTimer(silent bool) bool {
 	if m.diary == nil {
 		return true
 	}
+	m.focus.timerUpdatedAt = m.now()
 	ts := m.buildTimerState()
 	if ts == nil && m.diary.ActiveTimer == nil {
 		return true
@@ -235,6 +307,10 @@ func (m *Model) restorePersistedTimer() {
 	m.focus.targetKind = ts.TargetKind
 	m.focus.targetID = ts.TargetID
 	m.focus.targetTitle = ts.TargetTitle
+	m.focus.timerUpdatedAt = ts.UpdatedAt
+	if m.focus.timerUpdatedAt.IsZero() {
+		m.focus.timerUpdatedAt = m.diary.UpdatedAt
+	}
 
 	p := m.focus.currentPreset()
 	phaseDur := time.Duration(p.Work) * time.Minute
@@ -263,6 +339,7 @@ func (m *Model) restorePersistedTimer() {
 		if !ts.OnBreak {
 			m.focus.onBreak = true
 			m.focus.resetPhase()
+			m.focus.timerUpdatedAt = now
 			m.syncFocusTarget()
 			nextTimer := m.buildTimerState()
 			if m.store != nil {
@@ -489,7 +566,6 @@ func (m *Model) focusOnTarget(kind string, id int, subject, title string) {
 	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusJump, tag, subject, truncate(title, 34)), false)
 }
 
-// toggleFocusTimer rolls back in-memory m.focus if persistFocusTimer fails (Bug #31 fix).
 func (m *Model) toggleFocusTimer() tea.Cmd {
 	now := m.now()
 	prevFocus := m.focus
@@ -538,7 +614,6 @@ func (m Model) notifyCmd(title, body string) tea.Cmd {
 	}
 }
 
-// handleFocusTick evaluates elapsed time against m.now() (Bug #31 fix) and triggers OS notification + event hook.
 func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	if !m.focus.running || msg.id != m.focus.tickID {
 		return nil
@@ -569,6 +644,7 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		m.focus.onBreak = true
 		m.focus.total = time.Duration(p.Break) * time.Minute
 		m.focus.remaining = m.focus.total
+		m.focus.timerUpdatedAt = now
 		nextTimer := m.buildTimerState()
 
 		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
@@ -659,8 +735,11 @@ func (m Model) focusHeatmapScopeSubject() string {
 }
 
 func (m Model) focusHeatmapWeeks() int {
-	totalW := m.boxWidth(104)
+	totalW := m.fullWidth()
 	innerW := max(12, totalW-6)
+	if totalW >= 96 {
+		return 12
+	}
 	return min(12, max(4, (innerW-4)/2))
 }
 
@@ -688,7 +767,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 		notifyBadge = m.theme.StatusOK.Render(m.tr.Focus.NotifyOn)
 	}
 
-	barW := min(26, max(8, innerW-36))
+	barW := min(44, max(8, innerW-36))
 	progress := 0.0
 	if m.focus.total > 0 {
 		progress = 1.0 - (float64(m.focus.remaining) / float64(m.focus.total))
@@ -722,14 +801,14 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	top.WriteString("\n\n")
 
 	top.WriteString("  ")
-	top.WriteString(clockStyle.Render(fmt.Sprintf("⏱ %s", m.focus.formatClock())))
+	top.WriteString(clockStyle.Render(fmt.Sprintf("● %s", m.focus.formatClock())))
 	top.WriteString("  ")
 	top.WriteString(clockStyle.Render(bar))
 	top.WriteString("  ")
 	top.WriteString(m.theme.Muted.Render(fmt.Sprintf("%d/%d%s", p.Work, p.Break, m.tr.Focus.MinShort)))
 	top.WriteString("\n\n")
 
-	subjLimit := max(8, min(20, innerW-48))
+	subjLimit := max(10, min(28, innerW-48))
 	if m.isCompact() {
 		subjLimit = max(8, min(14, innerW-26))
 	}
@@ -754,7 +833,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 	dailyGoal := m.diary.Settings.FocusDailyGoalMin
 	weeklyGoal := m.diary.Settings.FocusWeeklyGoalMin
 	if dailyGoal > 0 || weeklyGoal > 0 {
-		gBarW := 10
+		gBarW := 12
 		if m.isCompact() {
 			gBarW = 6
 		}
@@ -793,7 +872,7 @@ func (m Model) renderFocusTop(study domain.StudySummary, innerW int) string {
 		badge := m.formatTargetBadge(m.focus.targetKind, m.focus.targetTitle)
 		mins := m.cachedStudyMinutesByTarget()[domain.StudyTargetKey{Kind: m.focus.targetKind, ID: m.focus.targetID}]
 		if mins > 0 {
-			badge = fmt.Sprintf("%s (⏱ %s)", badge, m.tr.FormatDuration(mins))
+			badge = fmt.Sprintf("%s (%s)", badge, m.tr.FormatDuration(mins))
 		}
 		top.WriteString(m.theme.SimBadge.Render(truncate(badge, max(12, innerW-16))))
 	} else {
@@ -813,9 +892,9 @@ func (m Model) renderFocusBySubject(study domain.StudySummary, rightColW int) st
 		b.WriteString(m.theme.Muted.Render(truncate(m.tr.Focus.NoSessions, rightColW)))
 	} else {
 		maxMin := study.BySubject[0].Minutes
-		limit := min(4, len(study.BySubject))
-		subjColW := min(15, max(10, rightColW/3))
-		barW := min(14, max(6, rightColW-subjColW-14))
+		limit := min(5, len(study.BySubject))
+		subjColW := min(24, max(10, rightColW/3))
+		barW := min(28, max(6, rightColW-subjColW-14))
 		for i := range limit {
 			st := study.BySubject[i]
 			w := 0
@@ -837,7 +916,7 @@ func (m Model) renderFocusBySubject(study domain.StudySummary, rightColW int) st
 }
 
 func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
-	totalW := m.boxWidth(104)
+	totalW := m.fullWidth()
 	innerW := max(20, totalW-6)
 	topBlock := m.renderFocusTop(m.cachedStudyAnalytics(now), innerW)
 	topLines := lipgloss.Height(topBlock)
@@ -848,7 +927,7 @@ func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 }
 
 func (m Model) focusSessionsOrigin(now time.Time) (sessX, sessY int) {
-	totalW := m.boxWidth(104)
+	totalW := m.fullWidth()
 	innerW := max(20, totalW-6)
 	study := m.cachedStudyAnalytics(now)
 	topBlock := m.renderFocusTop(study, innerW)
@@ -858,7 +937,7 @@ func (m Model) focusSessionsOrigin(now time.Time) (sessX, sessY int) {
 	rightColW := innerW
 	if totalW >= 96 {
 		leftMaxW = 40
-		rightColW = totalW - 48
+		rightColW = max(36, totalW-48)
 	}
 	bySubjBlock := m.renderFocusBySubject(study, rightColW)
 	bySubjH := lipgloss.Height(bySubjBlock)
@@ -1045,7 +1124,7 @@ func (m Model) renderFocus() string {
 	now := m.now()
 	study := m.cachedStudyAnalytics(now)
 	sessions := m.diary.RecentStudySessions(m.filters.searchQuery)
-	totalW := m.boxWidth(104)
+	totalW := m.fullWidth()
 	innerW := max(20, totalW-6)
 
 	topStr := m.renderFocusTop(study, innerW)
@@ -1053,7 +1132,7 @@ func (m Model) renderFocus() string {
 	rightColW := innerW
 	if totalW >= 96 {
 		leftMaxW = 40
-		rightColW = totalW - 48
+		rightColW = max(36, totalW-48)
 	}
 	leftText := m.renderStudyHeatmap(now, leftMaxW)
 
@@ -1066,7 +1145,7 @@ func (m Model) renderFocus() string {
 		right.WriteString(m.theme.Muted.Render(truncate(m.tr.Focus.NoSessions, rightColW)))
 		right.WriteByte('\n')
 	} else {
-		descW := max(10, rightColW-2-12-7)
+		descW := max(10, rightColW-2-12-8)
 		start, end := visibleWindow(len(sessions), m.focus.sessionCursor, m.focusMaxRows())
 		for i := start; i < end; i++ {
 			sess := sessions[i]
@@ -1078,6 +1157,8 @@ func (m Model) renderFocus() string {
 			subjName := m.tr.FormatStudySubject(sess.Subject)
 			desc := subjName
 			switch {
+			case sess.TargetTitle != "" && sess.Notes != "" && sess.Notes != "Pomodoro":
+				desc = fmt.Sprintf("%s • %s — %s", subjName, m.formatTargetBadge(sess.TargetKind, sess.TargetTitle), sess.Notes)
 			case sess.TargetTitle != "":
 				desc = fmt.Sprintf("%s • %s", subjName, m.formatTargetBadge(sess.TargetKind, sess.TargetTitle))
 			case sess.Notes != "":
@@ -1087,10 +1168,14 @@ func (m Model) renderFocus() string {
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
 				m.theme.Cell(12, sel, nil).Render(sess.CompletedAt.In(time.Local).Format("01-02 15:04")),
-				m.theme.Cell(7, sel, &gStyle).Render(truncate(m.tr.FormatDuration(sess.Minutes), 6)),
+				m.theme.Cell(8, sel, &gStyle).Render(truncate(m.tr.FormatDuration(sess.Minutes), 7)),
 				m.theme.Cell(descW, sel, nil).Render(truncate(desc, max(6, descW-2))),
 			)
 			right.WriteString(row)
+			right.WriteByte('\n')
+		}
+		if end < len(sessions) || start > 0 {
+			right.WriteString(m.theme.Muted.Render(fmt.Sprintf(m.tr.Nav.ShowingRange, start+1, end, len(sessions))))
 			right.WriteByte('\n')
 		}
 	}

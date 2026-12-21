@@ -92,9 +92,14 @@ func (d *Diary) PlanStudyDay(now time.Time, period int, includeDrafts bool) DayS
 				dur = 30
 			}
 		}
-		if item.FocusMinutes > 0 && dur > item.FocusMinutes {
-			dur = max(15, dur-item.FocusMinutes)
+		if item.FocusMinutes > 0 {
+			if dur > item.FocusMinutes {
+				dur = max(15, dur-item.FocusMinutes)
+			} else {
+				dur = 15
+			}
 		}
+
 		dur = min(dur, 90)
 		avail := endLimit - cursor
 		if dur > avail {

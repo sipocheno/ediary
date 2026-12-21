@@ -364,6 +364,9 @@ func (o *subjectCardOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		return m.openHWFormFor(nil, o.subject, true)
 	case "M":
 		return m.openRemarkFormFor(nil, o.subject, false, true)
+	case "C":
+		return m.openReviewCardFormForSubject(o.subject, true)
+
 	case "F":
 		m.setFocusSubjectByName(o.subject)
 		m.focus.clearTarget()

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/quickcmd"
+	"ediary/internal/service"
 )
 
 type paletteItemKind int
@@ -76,29 +78,50 @@ func (m Model) quickCmdOptions(now time.Time) quickcmd.Options {
 	}
 }
 
-// executeQuickCmd guards frozen periods and only switches tab when commitUpdate succeeds (Bug #31 fix).
 func (m *Model) executeQuickCmd(cmd quickcmd.Command, now time.Time) tea.Cmd {
 	yc := m.diary.ActiveYearConfig()
-	if cmd.Kind == quickcmd.KindGrade {
-		year, targetP := quickcmd.ResolveTargetPeriod(m.diary, quickcmd.ApplyOptions{Period: m.periodFilter, Now: now})
-		if m.diary.IsPeriodFrozenForYear(year, targetP) {
-			m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, m.tr.PeriodLabel(targetP, yc.PeriodMode)), true)
-			return nil
-		}
-	}
-
 	statusMsg := quickcmd.FormatStatus(cmd, yc.GradingScale, m.tr)
-	var res quickcmd.ApplyResult
+	var (
+		res       quickcmd.ApplyResult
+		frozenLbl string
+	)
 
 	ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-		res = quickcmd.Apply(d, cmd, quickcmd.ApplyOptions{
+		applyOpts := quickcmd.ApplyOptions{
 			Period:  m.periodFilter,
 			Now:     now,
 			Catalog: m.tr,
-		})
+		}
+		if cmd.Kind == quickcmd.KindGrade {
+			yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
+			id, err := service.AddGrade(d, domain.GradeInput{
+				AcademicYear: yr,
+				Subject:      cmd.Subject,
+				Value100:     cmd.Value100,
+				Weight:       cmd.Weight,
+				Period:       targetP,
+				Category:     cmd.Category,
+				Comment:      cmd.Text,
+				Draft:        cmd.Draft,
+				Date:         now,
+			}, now)
+			if err != nil {
+				if errors.Is(err, service.ErrFrozenPeriod) {
+					frozenLbl = m.tr.PeriodLabel(targetP, d.YearConfigFor(yr).PeriodMode)
+					return "", errNoOpMutation
+				}
+				return "", err
+			}
+			res = quickcmd.ApplyResult{Kind: quickcmd.KindGrade, ID: id, Period: targetP, StatusMessage: statusMsg}
+			return statusMsg, nil
+		}
+		res = quickcmd.Apply(d, cmd, applyOpts)
 		return statusMsg, nil
 	})
 	if !ok {
+		if frozenLbl != "" {
+			m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
+		}
 		return nil
 	}
 
@@ -287,6 +310,7 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		{"exam_prep", m.tr.Palette.ActExamPrep, "4 + P"},
 		{"review_cards", m.tr.Palette.ActReviewCards, "E"},
 		{"holidays", m.tr.Palette.ActHolidays, "Y + h"},
+		{"overrides", m.tr.Palette.ActOverrides, "7 + O"},
 		{"subject_card", m.tr.Palette.ActSubjectCard, "I"},
 		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "G"},
 		{"years", m.tr.Palette.ActYears, "Y"},
@@ -473,6 +497,8 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 			return m.openTGSettingsOverlay()
 		case "global_find":
 			return m.openGlobalSearchOverlay()
+		case "overrides":
+			return m.openOverridesOverlay()
 		case "day_plan":
 			return m.openDayPlanOverlay()
 		case "exam_prep":

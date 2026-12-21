@@ -529,6 +529,12 @@ func runServices(dbPath string, fl cliFlags, appCfg config.Config, cfgStatus con
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // Second Ctrl+C restores default OS termination if a service hangs.
+	}()
+
+	defer stop()
 
 	var tgBot *bot.Bot
 	if wantBot {

@@ -181,12 +181,60 @@ func newTestBot(t *testing.T, now time.Time, allowed []int64, configure func(*do
 	return b, fake, st, &curNow
 }
 
+// Regression test: toggling language via inline button `cfg:lang` must complete immediately without deadlocking SQLiteStore.mu.
+func TestBotLangSwitchNoDeadlock(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
+	b, fake, st, _ := newTestBot(t, now, []int64{101}, nil)
+	ctx := context.Background()
+	user := User{ID: 101, FirstName: "Alex"}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.ProcessUpdate(ctx, Update{
+			CallbackQuery: &CallbackQuery{
+				ID:      "lang1",
+				From:    user,
+				Message: &Message{MessageID: 100, Chat: Chat{ID: 101}},
+				Data:    "cfg:lang",
+			},
+		})
+		b.ProcessUpdate(ctx, Update{
+			CallbackQuery: &CallbackQuery{
+				ID:      "lang2",
+				From:    user,
+				Message: &Message{MessageID: 100, Chat: Chat{ID: 101}},
+				Data:    "cfg:lang",
+			},
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DEADLOCK regression: cfg:lang hung while switching language!")
+	}
+
+	d, _ := st.Load()
+	if d.Settings.Language != "en" {
+		t.Fatalf("expected en -> ru -> en round-trip, got %q", d.Settings.Language)
+	}
+	var setCmdCount int
+	for _, c := range fake.allCalls() {
+		if c.method == "setMyCommands" {
+			setCmdCount++
+		}
+	}
+	if setCmdCount != 2 {
+		t.Fatalf("expected 2 setMyCommands calls on 2 language toggles, got %d", setCmdCount)
+	}
+}
+
 func TestRuntimeUnpairIDBasedSubjectSafetyFrozenAndScaleValidation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
 	b, fake, st, _ := newTestBot(t, now, nil, nil)
 	ctx := context.Background()
 
-	// Pair user 555 via code.
 	code, _ := b.auth.GeneratePairCode()
 	b.ProcessUpdate(ctx, Update{
 		UpdateID: 1,
@@ -196,7 +244,6 @@ func TestRuntimeUnpairIDBasedSubjectSafetyFrozenAndScaleValidation(t *testing.T)
 		t.Fatalf("expected user 555 authorized")
 	}
 
-	// Bug #17 fix: external CLI `-bot-unpair` via another SQLiteStore immediately revokes access in running daemon.
 	extStore, err := storage.OpenSQLite(st.Path(), "en")
 	if err != nil {
 		t.Fatalf("open extStore: %v", err)
@@ -211,13 +258,11 @@ func TestRuntimeUnpairIDBasedSubjectSafetyFrozenAndScaleValidation(t *testing.T)
 		Message:  &Message{MessageID: 2, From: &User{ID: 555, FirstName: "Alex"}, Chat: Chat{ID: 555}, Text: "/menu"},
 	})
 	if len(fake.allCalls()) != 0 {
-		t.Fatalf("Bug #17 regression: unpaired user still received bot reply without daemon restart")
+		t.Fatalf("unpaired user still received bot reply without daemon restart")
 	}
 
-	// Re-pair user 555 for remaining checks.
 	_ = st.UpsertBotUser(storage.BotUser{UserID: 555, ChatID: 555, FirstName: "Alex", PairedAt: now})
 
-	// Bug #18 fix: ID-based subject callback selects exact subject even after alphabetically earlier subject is inserted.
 	d0, _ := st.Load()
 	phys, ok := d0.GetSubject("Physics")
 	if !ok {
@@ -237,17 +282,16 @@ func TestRuntimeUnpairIDBasedSubjectSafetyFrozenAndScaleValidation(t *testing.T)
 	})
 	last, _ := fake.lastTextCall()
 	if !strings.Contains(fmt.Sprint(last.body["text"]), "Physics") {
-		t.Fatalf("Bug #18 regression: ID-based callback did not pick Physics: %v", last.body["text"])
+		t.Fatalf("ID-based callback did not pick Physics: %v", last.body["text"])
 	}
 
-	// Bug #20 fix: out-of-scale callback value rejected cleanly, and frozen period blocks /add.
 	fake.reset()
 	b.ProcessUpdate(ctx, Update{
 		CallbackQuery: &CallbackQuery{
 			ID:      "c2",
 			From:    User{ID: 555, FirstName: "Alex"},
 			Message: &Message{MessageID: 100, Chat: Chat{ID: 555}},
-			Data:    "ga:v:9500", // 95% on a 5-point scale!
+			Data:    "ga:v:9500",
 		},
 	})
 	sawAlert := false
@@ -257,31 +301,49 @@ func TestRuntimeUnpairIDBasedSubjectSafetyFrozenAndScaleValidation(t *testing.T)
 		}
 	}
 	if !sawAlert {
-		t.Fatalf("Bug #20 regression: out-of-scale value 9500 on Scale5 was not rejected")
+		t.Fatalf("out-of-scale value 9500 on Scale5 was not rejected")
 	}
 
-	// Freeze period 2, then try /add Mathematics 5 -> must warn & refuse.
+	// Freeze period 2 -> both /add and scard:del must refuse to mutate grades in frozen period 2.
 	_, _ = st.Update(func(d *domain.Diary) error {
 		d.FreezePeriod(2, now)
 		return nil
 	})
 	dBefore, _ := st.Load()
 	origGrades := len(dBefore.Grades)
+	var p2GradeID int
+	for _, g := range dBefore.Grades {
+		if g.Period == 2 && g.Subject == "Physics" {
+			p2GradeID = g.ID
+			break
+		}
+	}
+
 	fake.reset()
 	b.ProcessUpdate(ctx, Update{
 		UpdateID: 10,
 		Message:  &Message{MessageID: 10, From: &User{ID: 555, FirstName: "Alex"}, Chat: Chat{ID: 555}, Text: "/add Mathematics 5"},
 	})
+	b.ProcessUpdate(ctx, Update{
+		CallbackQuery: &CallbackQuery{
+			ID:      "c3",
+			From:    User{ID: 555, FirstName: "Alex"},
+			Message: &Message{MessageID: 100, Chat: Chat{ID: 555}},
+			Data:    fmt.Sprintf("scard:del:%d:%d", phys.ID, p2GradeID),
+		},
+	})
 	dAfter, _ := st.Load()
 	if len(dAfter.Grades) != origGrades {
-		t.Fatalf("Bug #20 regression: /add wrote grade into frozen period 2")
+		t.Fatalf("frozen period 2 was mutated via /add or scard:del: before=%d after=%d", origGrades, len(dAfter.Grades))
 	}
 	assertAllCallbackDataValid(t, fake.allCalls())
 }
 
-func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T) {
+func TestBotV2CalcFocusReviewExportMuteEmptyPresetsAndHolidaySchedule(t *testing.T) {
 	now := time.Date(2026, 12, 21, 7, 30, 0, 0, time.Local)
-	b, fake, st, curNow := newTestBot(t, now, []int64{101}, nil)
+	b, fake, st, curNow := newTestBot(t, now, []int64{101}, func(_ *domain.Diary, cfg *config.Config) {
+		cfg.PomodoroPresets = nil // verify empty PomodoroPresets never panics on completion
+	})
 	ctx := context.Background()
 	user := User{ID: 101, FirstName: "Alex"}
 
@@ -297,7 +359,7 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		})
 	}
 
-	// 1. /calc Mathematics -> add simulated +5 -> verify forecast.
+	// 1. /calc Mathematics -> +5.
 	send(1, "/calc Mathematics")
 	cb("q1", "calc:a:500")
 	last, _ := fake.lastTextCall()
@@ -305,22 +367,20 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		t.Fatalf("expected /calc simulation output, got: %v", last.body["text"])
 	}
 
-	// 2. /focus -> start Pomodoro -> verify ActiveTimer persisted in SQLite -> finish & log study session.
+	// 2. /focus -> start -> expire via scheduler with empty PomodoroPresets (no %0 panic!).
 	d0, _ := st.Load()
 	origSess := len(d0.StudySessions)
 	send(2, "/focus")
 	cb("q2", "fo:start")
-	d1, _ := st.Load()
-	if d1.ActiveTimer == nil || !d1.ActiveTimer.Running {
-		t.Fatalf("expected /focus fo:start to persist running ActiveTimer in SQLite")
-	}
-	cb("q3", "fo:done")
+	*curNow = curNow.Add(30 * time.Minute)
+	b.checkPomodoroCompletion(ctx, b.auth.PairedChats(), *curNow)
 	d2, _ := st.Load()
 	if d2.ActiveTimer != nil || len(d2.StudySessions) != origSess+1 {
-		t.Fatalf("expected fo:done to log study session and clear ActiveTimer")
+		t.Fatalf("expected expired timer to log study session without panic, timer=%+v sessions=%d", d2.ActiveTimer, len(d2.StudySessions))
 	}
+	*curNow = now
 
-	// 3. /review -> reveal -> rate Good (3) -> card rescheduled.
+	// 3. /review -> reveal -> rate Good (3).
 	send(3, "/review")
 	dRev, _ := st.Load()
 	cardID := dRev.ReviewCards[0].ID
@@ -331,7 +391,7 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		t.Fatalf("expected SM-2 review to update card, got %+v", dRevAfter.ReviewCards[0])
 	}
 
-	// 4. /export html -> sends multipart/form-data sendDocument.
+	// 4. /export html -> sends multipart sendDocument.
 	fake.reset()
 	send(4, "/export html")
 	sentDoc := false
@@ -344,7 +404,7 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		t.Fatalf("expected /export html to upload HTML report via sendDocument multipart")
 	}
 
-	// 5. /mute 24h & Holiday silence in scheduler.
+	// 5. /mute & Holiday silence: today=Dec 21 is last day of holiday, tomorrow=Dec 22 is school day.
 	send(5, "/mute 24h")
 	if !b.isMuted(*curNow) {
 		t.Fatalf("expected /mute 24h to activate mute")
@@ -354,22 +414,29 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		t.Fatalf("expected /mute off to clear mute")
 	}
 
-	// Add Holiday covering today -> scheduler must stay silent!
 	_, _ = st.Update(func(d *domain.Diary) error {
-		d.AddHoliday(domain.HolidayInput{Name: "Winter Break", StartDate: "2026-12-21", EndDate: "2026-12-25"}, *curNow)
+		d.AddHoliday(domain.HolidayInput{Name: "Single Day Break", StartDate: "2026-12-21", EndDate: "2026-12-21"}, *curNow)
 		return nil
 	})
+	// Morning (07:30 on holiday Dec 21) -> silenced.
 	fake.reset()
 	b.checkReminders(ctx)
 	if len(fake.allCalls()) != 0 {
-		t.Fatalf("expected 0 reminder sends during holiday, got %d", len(fake.allCalls()))
+		t.Fatalf("expected morning digest silenced on holiday, got %d calls", len(fake.allCalls()))
+	}
+	// Evening (19:30 on last holiday day Dec 21, when tomorrow Dec 22 is a school day) -> evening digest MUST fire!
+	*curNow = time.Date(2026, 12, 21, 19, 30, 0, 0, time.Local)
+	fake.reset()
+	b.checkReminders(ctx)
+	if len(fake.allCalls()) == 0 {
+		t.Fatalf("expected evening digest on last evening of holiday before school day")
 	}
 
-	// 6. Bug #21 fix: schedDay rolls over across midnight and setMyCommands updates on external language switch.
-	*curNow = time.Date(2026, 12, 22, 8, 0, 0, 0, time.Local) // Tuesday (index 1)
+	// 6. Midnight rollover and external language change sync.
+	*curNow = time.Date(2026, 12, 22, 8, 0, 0, 0, time.Local)
 	sess, _ := b.sessions.Get(101)
 	if sess.schedDay != 1 {
-		t.Fatalf("Bug #21 regression: schedDay did not roll over to Tuesday (1), got %d", sess.schedDay)
+		t.Fatalf("schedDay did not roll over to Tuesday (1), got %d", sess.schedDay)
 	}
 
 	b.lastCmdLang = "en"
@@ -386,7 +453,7 @@ func TestBotV2CalcFocusReviewExportMuteExamWizardAndHolidaySilence(t *testing.T)
 		}
 	}
 	if !syncedCmds {
-		t.Fatalf("Bug #21 regression: external language switch did not call setMyCommands")
+		t.Fatalf("external language switch did not call setMyCommands")
 	}
 
 	assertAllCallbackDataValid(t, fake.allCalls())

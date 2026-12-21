@@ -502,9 +502,33 @@ func buildCSVPreview(current *domain.Diary, activeYear string, existingSubj map[
 	}
 }
 
+func looksLikeUnrecognizedHeader(rows [][]string, gradingScale string) bool {
+	if len(rows) < 2 {
+		return false
+	}
+	rowHasData := func(r []string) bool {
+		for _, cell := range r {
+			c := strings.TrimSpace(cell)
+			if c == "" {
+				continue
+			}
+			if _, ok := parseFlexibleDate(c, false); ok {
+				return true
+			}
+			if isCSVRemarkToken(c) {
+				return true
+			}
+			if _, ok := domain.ParseGradeValue(c, gradingScale); ok {
+				return true
+			}
+		}
+		return false
+	}
+	return !rowHasData(rows[0]) && rowHasData(rows[1])
+}
+
 // ImportGradesCSVDetailed parses numeric/fractional grades (validated against gradingScale) and remarks (!)
 // from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files.
-// Rows missing an explicit period use defaultPeriod when > 0 (Bug #2 fix); missing dates default to now.
 func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, defaultPeriod int, weightForCategory func(string) float64, now time.Time) (CSVImportResult, error) {
 	tbl, err := ReadCSVRaw(filename)
 	if err != nil {
@@ -512,6 +536,9 @@ func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, defaultP
 	}
 	cols, portal, hasHeader := detectCSVHeaderAndPortal(tbl.Headers, tbl.Delim)
 	if !hasHeader {
+		if looksLikeUnrecognizedHeader(tbl.Rows, gradingScale) {
+			return CSVImportResult{}, ErrCSVNeedsMapping
+		}
 		cols = inferHeaderlessColumns(tbl.Headers)
 		portal = PortalGeneric
 	}

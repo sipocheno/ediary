@@ -81,6 +81,10 @@ func (o *remarksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.cursor > 0 {
 			o.cursor--
 		}
+	case "C":
+		if len(remarks) > 0 {
+			return m.openReviewCardFormFromRemark(remarks[o.cursor], true)
+		}
 
 	case "down", "j":
 		if o.cursor < len(remarks)-1 {
@@ -262,7 +266,7 @@ func (m *Model) openImportPreviewOverlay(preview *storage.ImportPreview) {
 }
 
 func (o *importPreviewOverlay) applyJSONReplacement(m *Model, p *storage.ImportPreview) tea.Cmd {
-	if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
+	if m.store != nil && m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
 		if _, err := m.store.Backup(); err != nil {
 			m.setStatus(fmt.Sprintf(m.tr.Import.StatusBackupErr, err), true)
 			return nil

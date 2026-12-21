@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/service"
 )
 
 func (m *Model) cycleWeightProfile() {
@@ -36,6 +38,38 @@ func (m *Model) cycleScheduleWeek() {
 	m.setStatus(fmt.Sprintf(m.tr.Schedule.StatusWeekSet, m.tr.Schedule.WeekParityLabels[m.scheduleWeek]), false)
 }
 
+func (m *Model) cycleHomeworkTagFilter() {
+	tags := m.diary.AllHomeworkTags()
+	if len(tags) == 0 {
+		m.filters.hwTag = ""
+		m.setStatus(m.tr.Homework.StatusNoTags, true)
+		return
+	}
+	if m.filters.hwTag == "" {
+		m.filters.hwTag = tags[0]
+	} else {
+		nextIdx := -1
+		for i, tg := range tags {
+			if tg == m.filters.hwTag {
+				nextIdx = i + 1
+				break
+			}
+		}
+		if nextIdx < 0 || nextIdx >= len(tags) {
+			m.filters.hwTag = ""
+		} else {
+			m.filters.hwTag = tags[nextIdx]
+		}
+	}
+	m.clearSelections()
+	m.clampCursors()
+	if m.filters.hwTag == "" {
+		m.setStatus(m.tr.Homework.StatusTagFilterOff, false)
+	} else {
+		m.setStatus(fmt.Sprintf(m.tr.Homework.StatusTagFilterOn, m.filters.hwTag), false)
+	}
+}
+
 func (m *Model) cycleTheme() {
 	names := m.themeReg.Names()
 	idx := 0
@@ -54,7 +88,6 @@ func (m *Model) cycleTheme() {
 
 func (m *Model) toggleLanguage() {
 	next := i18n.NextLang(m.diary.Settings.Language)
-	// Bug #23 fix: only clear session -lang override after commitUpdate succeeds.
 	if m.commitUpdate(false, func(d *domain.Diary) (string, error) {
 		d.Settings.Language = next
 		return fmt.Sprintf(i18n.Get(next).Status.LangSet, i18n.Get(next).LangName), nil
@@ -86,6 +119,10 @@ func (m *Model) toggleDraftPreview() {
 }
 
 func (m *Model) createBackup() {
+	if m.store == nil {
+		m.setStatus(m.tr.Errors.NoStorage, true)
+		return
+	}
 	path, err := m.store.Backup()
 	if err != nil {
 		m.setStatus(fmt.Sprintf(m.tr.Status.BackupErr, err), true)
@@ -293,9 +330,11 @@ func (m *Model) moveCursor(delta int) {
 			m.focus.sessionCursor = max(0, min(n-1, m.focus.sessionCursor+delta))
 		}
 	case tabSchedule:
-		n := len(m.visibleLessons())
-		if n > 0 {
-			m.lessonCursor = max(0, min(n-1, m.lessonCursor+delta))
+		if !m.scheduleGrid {
+			n := len(m.visibleLessons())
+			if n > 0 {
+				m.lessonCursor = max(0, min(n-1, m.lessonCursor+delta))
+			}
 		}
 	}
 }
@@ -342,6 +381,9 @@ func (m *Model) activateDashItem(now time.Time) tea.Cmd {
 	case dashItemRiskSubject:
 		return m.openSubjectCardOverlay(item.subject)
 	case dashItemTodayLesson:
+		if item.id < 0 {
+			return m.openOverridesOverlay()
+		}
 		todayDay := int(now.In(time.Local).Weekday()) - 1
 		if todayDay >= 0 && todayDay < domain.WeekdayCount {
 			m.switchTab(tabSchedule)
@@ -376,7 +418,6 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.clampCursors()
 	key := msg.String()
 
-	// Vim `gg` chord -> jump to top of active list.
 	if m.pendingG {
 		m.pendingG = false
 		if key == "g" {
@@ -413,7 +454,6 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "G":
-		// On table tabs (Grades/HW/Exams/Schedule/Focus), Vim G jumps to bottom; on Dashboard/Stats/Settings, G opens Global GPA Planner.
 		switch m.tab {
 		case tabGrades, tabHomework, tabExams, tabSchedule, tabFocus:
 			m.jumpCursorEdge(true)
@@ -473,6 +513,11 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "W":
 		m.cycleWeightProfile()
+
+	case "#":
+		if m.tab == tabHomework {
+			m.cycleHomeworkTagFilter()
+		}
 
 	case "esc":
 		if m.selectionCountForTab(m.tab) > 0 {
@@ -539,9 +584,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "C":
-		if m.tab == tabSchedule {
+		switch m.tab {
+		case tabSchedule:
 			cmd := m.openCopyDayForm(m.dayCursor)
 			return m, cmd
+		case tabGrades:
+			entries := m.visibleGrades()
+			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) {
+				e := entries[m.gradeCursor]
+				if e.IsRemark {
+					cmd := m.openReviewCardFormFromRemark(e.Remark, false)
+					return m, cmd
+				}
+				cmd := m.openReviewCardFormFromGrade(e.Grade, false)
+				return m, cmd
+			}
 		}
 
 	case "0":
@@ -597,18 +654,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterRiskStats, m.filters.onlyRiskStats)
 		case tabSchedule:
-			lessons := m.visibleLessons()
 			var sel *domain.Lesson
-			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
-				cp := lessons[m.lessonCursor]
-				sel = &cp
+			if !m.scheduleGrid {
+				lessons := m.visibleLessons()
+				if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+					cp := lessons[m.lessonCursor]
+					sel = &cp
+				}
 			}
 			cmd := m.openScheduleOverrideForm(sel)
 			return m, cmd
 		}
 
 	case "O":
-		if m.tab == tabHomework {
+		switch m.tab {
+		case tabHomework:
 			hws := m.visibleHomeworks(now)
 			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				link := strings.TrimSpace(hws[m.hwCursor].Link)
@@ -624,6 +684,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 				m.setStatus(fmt.Sprintf(m.tr.Homework.StatusLinkOpened, truncate(link, 44)), false)
 			}
+		case tabSchedule:
+			cmd := m.openOverridesOverlay()
+			return m, cmd
 		}
 
 	case "!":
@@ -706,15 +769,26 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 					return m, nil
 				}
+				var frozenLbl string
 				changed := 0
 				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-					changed = d.ToggleDraftBulk(gradeIDs, now)
+					n, err := service.ToggleDraftBulk(d, gradeIDs, now)
+					if errors.Is(err, service.ErrFrozenPeriod) {
+						frozenLbl = m.frozenPeriodLabelForGrades(d, gradeIDs)
+						return "", errNoOpMutation
+					}
+					if err != nil {
+						return "", err
+					}
+					changed = n
 					if changed == 0 {
 						return "", errNoOpMutation
 					}
 					return fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, changed), nil
 				})
-				if changed == 0 {
+				if frozenLbl != "" {
+					m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
+				} else if changed == 0 {
 					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
@@ -723,13 +797,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && !entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Grade.ID
+				var frozenLbl string
 				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-					if !d.ToggleGradeDraftByID(id, now) {
+					err := service.ToggleGradeDraft(d, id, now)
+					if errors.Is(err, service.ErrFrozenPeriod) {
+						frozenLbl = m.frozenPeriodLabelForGrades(d, []int{id})
+						return "", errNoOpMutation
+					}
+					if errors.Is(err, service.ErrNotFound) {
 						return "", errRecordNotFound
 					}
-					return m.tr.Grades.StatusDraftToggled, nil
+					return m.tr.Grades.StatusDraftToggled, err
 				}) {
 					m.selectEntryByID(false, id)
+				} else if frozenLbl != "" {
+					m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
 				}
 			}
 		}
@@ -1076,11 +1158,13 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		case tabSchedule:
-			lessons := m.visibleLessons()
-			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
-				l := lessons[m.lessonCursor]
-				cmd := m.openLessonForm(&l)
-				return m, cmd
+			if !m.scheduleGrid {
+				lessons := m.visibleLessons()
+				if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+					l := lessons[m.lessonCursor]
+					cmd := m.openLessonForm(&l)
+					return m, cmd
+				}
 			}
 		case tabSettings:
 			cmd := m.openSettingsForm()
@@ -1105,17 +1189,19 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tabFocus:
 			m.cycleFocusPreset()
 		case tabSchedule:
-			lessons := m.visibleLessons()
-			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
-				id := lessons[m.lessonCursor].ID
-				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-					nextP, ok := d.CycleLessonParityByID(id, now)
-					if !ok {
-						return "", errRecordNotFound
+			if !m.scheduleGrid {
+				lessons := m.visibleLessons()
+				if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+					id := lessons[m.lessonCursor].ID
+					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						nextP, ok := d.CycleLessonParityByID(id, now)
+						if !ok {
+							return "", errRecordNotFound
+						}
+						return fmt.Sprintf(m.tr.Schedule.StatusParityCycled, m.tr.Schedule.WeekParityLabels[nextP]), nil
+					}) {
+						m.selectLessonByID(id)
 					}
-					return fmt.Sprintf(m.tr.Schedule.StatusParityCycled, m.tr.Schedule.WeekParityLabels[nextP]), nil
-				}) {
-					m.selectLessonByID(id)
 				}
 			}
 		}
@@ -1254,15 +1340,26 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				gradeIDs, remarkIDs := m.selectedGradeIDs()
 				cnt := len(gradeIDs) + len(remarkIDs)
 				runDel := func(m *Model) tea.Cmd {
+					var frozenLbl string
 					removed := 0
 					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-						removed = d.DeleteGradesBulk(gradeIDs, remarkIDs, m.now())
+						n, err := service.DeleteGradesBulk(d, gradeIDs, remarkIDs, m.now())
+						if errors.Is(err, service.ErrFrozenPeriod) {
+							frozenLbl = m.frozenPeriodLabelForGrades(d, gradeIDs)
+							return "", errNoOpMutation
+						}
+						if err != nil {
+							return "", err
+						}
+						removed = n
 						if removed == 0 {
 							return "", errNoOpMutation
 						}
 						return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
 					})
-					if removed == 0 {
+					if frozenLbl != "" {
+						m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
+					} else if removed == 0 {
 						m.setStatus(m.tr.Bulk.StatusNoChange, false)
 					}
 					m.clearSelections()
@@ -1287,12 +1384,20 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					})
 				} else {
 					id := e.Grade.ID
-					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-						if !d.DeleteGradeByID(id, now) {
+					var frozenLbl string
+					if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						err := service.DeleteGrade(d, id, now)
+						if errors.Is(err, service.ErrFrozenPeriod) {
+							frozenLbl = m.frozenPeriodLabelForGrades(d, []int{id})
+							return "", errNoOpMutation
+						}
+						if errors.Is(err, service.ErrNotFound) {
 							return "", errRecordNotFound
 						}
-						return m.tr.Grades.StatusDeleted, nil
-					})
+						return m.tr.Grades.StatusDeleted, err
+					}) && frozenLbl != "" {
+						m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
+					}
 				}
 			}
 		case tabHomework:
@@ -1375,15 +1480,17 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				})
 			}
 		case tabSchedule:
-			lessons := m.visibleLessons()
-			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
-				id := lessons[m.lessonCursor].ID
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-					if !d.DeleteLessonByID(id, now) {
-						return "", errRecordNotFound
-					}
-					return m.tr.Schedule.StatusDeleted, nil
-				})
+			if !m.scheduleGrid {
+				lessons := m.visibleLessons()
+				if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
+					id := lessons[m.lessonCursor].ID
+					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.DeleteLessonByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Schedule.StatusDeleted, nil
+					})
+				}
 			}
 		}
 
@@ -1397,4 +1504,15 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func (m Model) frozenPeriodLabelForGrades(d *domain.Diary, gradeIDs []int) string {
+	for _, id := range gradeIDs {
+		if g, ok := d.GetGradeByID(id); ok && d.IsPeriodFrozenForYear(g.AcademicYear, g.Period) {
+			yc := d.YearConfigFor(g.AcademicYear)
+			return m.tr.PeriodLabel(g.Period, yc.PeriodMode)
+		}
+	}
+	yc := d.ActiveYearConfig()
+	return m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode)
 }

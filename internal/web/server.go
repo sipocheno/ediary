@@ -12,17 +12,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
-	"ediary/internal/i18n"
 	"ediary/internal/storage"
 )
 
-//go:embed assets/index.html
+const sessionCookieName = "ediary_session"
+
+//go:embed assets/*
 var embeddedAssets embed.FS
 
 // Options configures the local HTTP dashboard and JSON REST API server.
@@ -33,6 +36,7 @@ type Options struct {
 	Token        string
 	NowFn        func() time.Time
 	PollInterval time.Duration
+	PingInterval time.Duration
 }
 
 // Server serves the embedded dashboard and authenticated /api/v1 JSON + SSE endpoints.
@@ -43,6 +47,7 @@ type Server struct {
 	token        string
 	nowFn        func() time.Time
 	pollInterval time.Duration
+	pingInterval time.Duration
 	mux          *http.ServeMux
 }
 
@@ -85,6 +90,10 @@ func New(opts Options) (*Server, error) {
 	if pollInt <= 0 {
 		pollInt = 1500 * time.Millisecond
 	}
+	pingInt := opts.PingInterval
+	if pingInt <= 0 {
+		pingInt = 25 * time.Second
+	}
 
 	s := &Server{
 		store:        opts.Store,
@@ -93,6 +102,7 @@ func New(opts Options) (*Server, error) {
 		token:        token,
 		nowFn:        nowFn,
 		pollInterval: pollInt,
+		pingInterval: pingInt,
 		mux:          http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -159,38 +169,82 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
+	s.mux.HandleFunc("GET /assets/{file}", s.handleAsset)
 
-	// Authenticated REST API & SSE
+	// Session cookie exchange (keeps secrets out of URLs & localStorage).
+	s.mux.HandleFunc("POST /api/v1/auth", s.checkCSRF(s.handleAuth))
+	s.mux.HandleFunc("POST /api/v1/logout", s.checkCSRF(s.handleLogout))
+
+	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))
+	s.mux.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleGetStats))
 	s.mux.HandleFunc("GET /api/v1/grades", s.requireAuth(s.handleGetGrades))
 	s.mux.HandleFunc("POST /api/v1/grades", s.requireAuth(s.handlePostGrade))
+	s.mux.HandleFunc("PUT /api/v1/grades/{id}", s.requireAuth(s.handlePutGrade))
 	s.mux.HandleFunc("DELETE /api/v1/grades/{id}", s.requireAuth(s.handleDeleteGrade))
+	s.mux.HandleFunc("POST /api/v1/grades/{id}/review-card", s.requireAuth(s.handleGradeToReviewCard))
 
+	s.mux.HandleFunc("POST /api/v1/remarks", s.requireAuth(s.handlePostRemark))
+	s.mux.HandleFunc("POST /api/v1/remarks/{id}/toggle", s.requireAuth(s.handleToggleRemark))
+	s.mux.HandleFunc("DELETE /api/v1/remarks/{id}", s.requireAuth(s.handleDeleteRemark))
+	s.mux.HandleFunc("POST /api/v1/remarks/{id}/review-card", s.requireAuth(s.handleRemarkToReviewCard))
+
+	// Planning API (HW, Subtasks, Exams, Exam Prep, Schedule & Overrides)
 	s.mux.HandleFunc("GET /api/v1/homeworks", s.requireAuth(s.handleGetHomeworks))
 	s.mux.HandleFunc("POST /api/v1/homeworks", s.requireAuth(s.handlePostHomework))
+	s.mux.HandleFunc("PUT /api/v1/homeworks/{id}", s.requireAuth(s.handlePutHomework))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/toggle", s.requireAuth(s.handleToggleHomework))
 	s.mux.HandleFunc("DELETE /api/v1/homeworks/{id}", s.requireAuth(s.handleDeleteHomework))
+	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks", s.requireAuth(s.handlePostSubtask))
+	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks/{sid}/toggle", s.requireAuth(s.handleToggleSubtask))
+	s.mux.HandleFunc("DELETE /api/v1/homeworks/{id}/subtasks/{sid}", s.requireAuth(s.handleDeleteSubtask))
 
 	s.mux.HandleFunc("GET /api/v1/exams", s.requireAuth(s.handleGetExams))
 	s.mux.HandleFunc("POST /api/v1/exams", s.requireAuth(s.handlePostExam))
+	s.mux.HandleFunc("PUT /api/v1/exams/{id}", s.requireAuth(s.handlePutExam))
 	s.mux.HandleFunc("POST /api/v1/exams/{id}/toggle", s.requireAuth(s.handleToggleExam))
 	s.mux.HandleFunc("DELETE /api/v1/exams/{id}", s.requireAuth(s.handleDeleteExam))
+
+	s.mux.HandleFunc("POST /api/v1/prep-tracks", s.requireAuth(s.handlePostPrepTrack))
+	s.mux.HandleFunc("PUT /api/v1/prep-tracks/{id}", s.requireAuth(s.handlePutPrepTrack))
+	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}", s.requireAuth(s.handleDeletePrepTrack))
+	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/topics", s.requireAuth(s.handlePostPrepTopic))
+	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/topics/{tid}/cycle", s.requireAuth(s.handleCyclePrepTopic))
+	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}/topics/{tid}", s.requireAuth(s.handleDeletePrepTopic))
+	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/mocks", s.requireAuth(s.handlePostPrepMock))
+	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}/mocks/{mid}", s.requireAuth(s.handleDeletePrepMock))
 
 	s.mux.HandleFunc("GET /api/v1/schedule", s.requireAuth(s.handleGetSchedule))
 	s.mux.HandleFunc("POST /api/v1/schedule", s.requireAuth(s.handlePostLesson))
 	s.mux.HandleFunc("DELETE /api/v1/schedule/{id}", s.requireAuth(s.handleDeleteLesson))
+	s.mux.HandleFunc("POST /api/v1/schedule/overrides", s.requireAuth(s.handlePostOverride))
+	s.mux.HandleFunc("DELETE /api/v1/schedule/overrides/{id}", s.requireAuth(s.handleDeleteOverride))
 
+	// Study, SM-2 Review, Export & SSE
 	s.mux.HandleFunc("GET /api/v1/focus", s.requireAuth(s.handleGetFocus))
 	s.mux.HandleFunc("POST /api/v1/focus", s.requireAuth(s.handlePostFocus))
+	s.mux.HandleFunc("DELETE /api/v1/focus/{id}", s.requireAuth(s.handleDeleteFocus))
+	s.mux.HandleFunc("POST /api/v1/focus/timer", s.requireAuth(s.handleFocusTimer))
+
+	s.mux.HandleFunc("GET /api/v1/review", s.requireAuth(s.handleGetReview))
+	s.mux.HandleFunc("POST /api/v1/review", s.requireAuth(s.handlePostReview))
+	s.mux.HandleFunc("PUT /api/v1/review/{id}", s.requireAuth(s.handlePutReview))
+	s.mux.HandleFunc("POST /api/v1/review/{id}/rate", s.requireAuth(s.handleRateReview))
+	s.mux.HandleFunc("DELETE /api/v1/review/{id}", s.requireAuth(s.handleDeleteReview))
 
 	s.mux.HandleFunc("GET /api/v1/export", s.requireAuth(s.handleExport))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleSSE))
+}
+
+func (s *Server) tokenMatches(cand string) bool {
+	return len(cand) == len(s.token) && subtle.ConstantTimeCompare([]byte(cand), []byte(s.token)) == 1
 }
 
 func (s *Server) extractToken(r *http.Request) string {
@@ -198,22 +252,82 @@ func (s *Server) extractToken(r *http.Request) string {
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return strings.TrimSpace(auth[7:])
 	}
-	// Query fallback is needed for browser EventSource (SSE) and direct export downloads.
+	if ck, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(ck.Value) != "" {
+		return strings.TrimSpace(ck.Value)
+	}
 	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
 		return q
 	}
 	return ""
 }
 
-func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+func isSameOriginRequest(r *http.Request) bool {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return false
+		}
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		u, err := url.Parse(orig)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) checkCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cand := s.extractToken(r)
-		if len(cand) != len(s.token) || subtle.ConstantTimeCompare([]byte(cand), []byte(s.token)) != 1 {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token required")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isSameOriginRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: cross-origin state-changing request rejected")
 			return
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return s.checkCSRF(func(w http.ResponseWriter, r *http.Request) {
+		if !s.tokenMatches(s.extractToken(r)) {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token or session required")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if !s.tokenMatches(strings.TrimSpace(req.Token)) {
+		writeJSONError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    s.token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +341,28 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	file := path.Base(strings.TrimSpace(r.PathValue("file")))
+	var ct string
+	switch file {
+	case "styles.css":
+		ct = "text/css; charset=utf-8"
+	case "app.js":
+		ct = "application/javascript; charset=utf-8"
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	raw, err := embeddedAssets.ReadFile("assets/" + file)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(raw)
 }
@@ -268,591 +404,7 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 func decodeJSONBody(r *http.Request, dst any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	return nil
-}
-
-// ── GET /api/v1/summary ──────────────────────────────────────────────────────
-
-func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
-	d, period, includeDrafts, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	tr := i18n.Get(d.Settings.Language)
-	raw, err := storage.FormatConsoleSummaryJSON(d, period, s.now(), includeDrafts, s.cfg.AttendanceWarnThreshold, tr)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	var sum storage.ConsoleSummaryJSON
-	_ = json.Unmarshal(raw, &sum)
-
-	yc := d.EffectiveYearConfig(period)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"summary":    sum,
-		"thresholds": yc.Thresholds,
-		"annual":     d.AnnualMatrix("", includeDrafts),
-		"subjects":   d.SubjectsForActiveYear(),
-		"years":      d.YearSummaries(includeDrafts),
-		"scale_spec": yc.ScaleSpec(),
-	})
-}
-
-// ── /api/v1/grades ───────────────────────────────────────────────────────────
-
-func (s *Server) handleGetGrades(w http.ResponseWriter, r *http.Request) {
-	d, period, includeDrafts, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	q := r.URL.Query().Get("q")
-	grades := d.FilterGrades(period, q, domain.SortByDateDesc)
-	if !includeDrafts {
-		filtered := make([]domain.Grade, 0, len(grades))
-		for _, g := range grades {
-			if !g.Draft {
-				filtered = append(filtered, g)
-			}
-		}
-		grades = filtered
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"grades":      grades,
-		"remarks":     d.FilterRemarks(period, q),
-		"dropped_ids": d.DroppedGradeIDs(period, includeDrafts),
-		"scale":       d.EffectiveYearConfig(period).GradingScale,
-	})
-}
-
-func (s *Server) handlePostGrade(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Subject  string  `json:"subject"`
-		Value    string  `json:"value"`
-		Value100 *int    `json:"value_100"`
-		Weight   float64 `json:"weight"`
-		Period   int     `json:"period"`
-		Category string  `json:"category"`
-		Comment  string  `json:"comment"`
-		Draft    bool    `json:"draft"`
-		Date     string  `json:"date"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	req.Subject = strings.TrimSpace(req.Subject)
-	if req.Subject == "" {
-		writeJSONError(w, http.StatusBadRequest, "subject is required")
-		return
-	}
-
-	now := s.now()
-	gradeDate := now
-	if ds := strings.TrimSpace(req.Date); ds != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
-			return
-		}
-		gradeDate = parsed
-	}
-
-	var created domain.Grade
-	var statusErr int
-	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add grade "+req.Subject, func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		yc := d.ActiveYearConfig()
-		spec := yc.ScaleSpec()
-
-		var val100 int
-		if req.Value100 != nil {
-			val100 = *req.Value100
-			if val100 < spec.Min100 || val100 > spec.Max100 {
-				statusErr = http.StatusBadRequest
-				return fmt.Errorf("value_100 outside active scale %s", yc.GradingScale)
-			}
-		} else {
-			v, ok := domain.ParseGradeValue(req.Value, yc.GradingScale)
-			if !ok {
-				statusErr = http.StatusBadRequest
-				return fmt.Errorf("invalid grade value %q for scale %s", req.Value, yc.GradingScale)
-			}
-			val100 = v
-		}
-
-		p := req.Period
-		if p <= 0 {
-			p = d.PeriodForDate(d.ActiveYear(), gradeDate)
-		}
-		if p < 1 || p > yc.PeriodCount() {
-			statusErr = http.StatusBadRequest
-			return fmt.Errorf("period must be between 1 and %d", yc.PeriodCount())
-		}
-		if d.IsPeriodFrozen(p) {
-			statusErr = http.StatusConflict
-			return fmt.Errorf("period %d is frozen", p)
-		}
-
-		cat := domain.NormalizeGradeCategory(req.Category)
-		weight := req.Weight
-		if weight <= 0 {
-			if defW := s.cfg.DefaultWeightForCategory(cat); defW > 0 {
-				weight = defW
-			} else {
-				weight = 1.0
-			}
-		}
-
-		id := d.AddGrade(domain.GradeInput{
-			Subject:  req.Subject,
-			Value100: val100,
-			Weight:   weight,
-			Period:   p,
-			Category: cat,
-			Comment:  req.Comment,
-			Draft:    req.Draft,
-			Date:     gradeDate,
-		}, now)
-		created, _ = d.GetGradeByID(id)
-		return nil
-	})
-	if err != nil {
-		if statusErr == 0 {
-			statusErr = http.StatusInternalServerError
-		}
-		writeJSONError(w, statusErr, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleDeleteGrade(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid grade id")
-		return
-	}
-	var deleted bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete grade #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		deleted = d.DeleteGradeByID(id, s.now())
-		if !deleted {
-			return fmt.Errorf("grade #%d not found", id)
-		}
-		return nil
-	})
-	if err != nil {
-		if !deleted {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
-}
-
-// ── /api/v1/homeworks ────────────────────────────────────────────────────────
-
-func (s *Server) handleGetHomeworks(w http.ResponseWriter, r *http.Request) {
-	d, _, _, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	hideDone := r.URL.Query().Get("active") == "1"
-	writeJSON(w, http.StatusOK, map[string]any{
-		"homeworks": d.FilterHomeworks(r.URL.Query().Get("q"), hideDone),
-	})
-}
-
-func (s *Server) handlePostHomework(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Subject    string   `json:"subject"`
-		Task       string   `json:"task"`
-		DueDate    string   `json:"due_date"`
-		Priority   bool     `json:"priority"`
-		Recurrence string   `json:"recurrence"`
-		EstMinutes int      `json:"est_minutes"`
-		Tags       []string `json:"tags"`
-		Link       string   `json:"link"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	if strings.TrimSpace(req.Subject) == "" || strings.TrimSpace(req.Task) == "" {
-		writeJSONError(w, http.StatusBadRequest, "subject and task are required")
-		return
-	}
-	now := s.now()
-	due := strings.TrimSpace(req.DueDate)
-	if due == "" {
-		due = now.In(time.Local).AddDate(0, 0, 1).Format("2006-01-02")
-	} else if _, err := time.Parse("2006-01-02", due); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "due_date must be YYYY-MM-DD")
-		return
-	}
-
-	var created domain.Homework
-	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add homework "+req.Subject, func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		id := d.AddHomework(domain.HomeworkInput{
-			Subject:    req.Subject,
-			Task:       req.Task,
-			DueDate:    due,
-			Priority:   req.Priority,
-			Recurrence: req.Recurrence,
-			EstMinutes: req.EstMinutes,
-			Tags:       req.Tags,
-			Link:       req.Link,
-		}, now)
-		created, _ = d.GetHomeworkByID(id)
-		return nil
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleToggleHomework(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid homework id")
-		return
-	}
-	var updated domain.Homework
-	var found bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle homework #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		ok, _, _ := d.ToggleHomeworkByID(id, s.now())
-		found = ok
-		if !ok {
-			return fmt.Errorf("homework #%d not found", id)
-		}
-		updated, _ = d.GetHomeworkByID(id)
-		return nil
-	})
-	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) handleDeleteHomework(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid homework id")
-		return
-	}
-	var found bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete homework #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteHomeworkByID(id, s.now())
-		if !found {
-			return fmt.Errorf("homework #%d not found", id)
-		}
-		return nil
-	})
-	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
-}
-
-// ── /api/v1/exams ────────────────────────────────────────────────────────────
-
-func (s *Server) handleGetExams(w http.ResponseWriter, r *http.Request) {
-	d, _, _, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	hidePast := r.URL.Query().Get("upcoming") == "1"
-	writeJSON(w, http.StatusOK, map[string]any{
-		"exams":       d.FilterExams(r.URL.Query().Get("q"), hidePast, s.now()),
-		"prep_tracks": d.FilterExamPrepTracks(r.URL.Query().Get("q")),
-	})
-}
-
-func (s *Server) handlePostExam(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Subject string `json:"subject"`
-		Title   string `json:"title"`
-		Kind    string `json:"kind"`
-		Date    string `json:"date"`
-		Room    string `json:"room"`
-		Notes   string `json:"notes"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	if strings.TrimSpace(req.Subject) == "" || strings.TrimSpace(req.Title) == "" {
-		writeJSONError(w, http.StatusBadRequest, "subject and title are required")
-		return
-	}
-	if _, err := time.Parse("2006-01-02", strings.TrimSpace(req.Date)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
-		return
-	}
-	var created domain.Exam
-	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add exam "+req.Subject, func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		id := d.AddExam(domain.ExamInput{
-			Subject: req.Subject,
-			Title:   req.Title,
-			Kind:    req.Kind,
-			Date:    req.Date,
-			Room:    req.Room,
-			Notes:   req.Notes,
-		}, s.now())
-		created, _ = d.GetExamByID(id)
-		return nil
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleToggleExam(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid exam id")
-		return
-	}
-	var updated domain.Exam
-	var found bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle exam #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		found = d.ToggleExamPreparedByID(id, s.now())
-		if !found {
-			return fmt.Errorf("exam #%d not found", id)
-		}
-		updated, _ = d.GetExamByID(id)
-		return nil
-	})
-	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) handleDeleteExam(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid exam id")
-		return
-	}
-	var found bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete exam #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteExamByID(id, s.now())
-		if !found {
-			return fmt.Errorf("exam #%d not found", id)
-		}
-		return nil
-	})
-	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
-}
-
-// ── /api/v1/schedule ─────────────────────────────────────────────────────────
-
-func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
-	d, _, _, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	byDay := make([][]domain.Lesson, domain.WeekdayCount)
-	for day := range domain.WeekdayCount {
-		byDay[day] = d.LessonsForDay(day, domain.WeekAll)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"days":      byDay,
-		"today":     d.EffectiveLessonsForDate(s.now()),
-		"bells":     d.ActiveBells(),
-		"conflicts": d.ScheduleConflicts(),
-		"holidays":  d.HolidaysForYear(d.ActiveYear()),
-	})
-}
-
-func (s *Server) handlePostLesson(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Day        int    `json:"day"`
-		StartTime  string `json:"start_time"`
-		Subject    string `json:"subject"`
-		Room       string `json:"room"`
-		WeekParity int    `json:"week_parity"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	if req.Day < 0 || req.Day >= domain.WeekdayCount || strings.TrimSpace(req.Subject) == "" {
-		writeJSONError(w, http.StatusBadRequest, "valid day (0..5) and subject are required")
-		return
-	}
-	if _, err := time.Parse("15:04", strings.TrimSpace(req.StartTime)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "start_time must be HH:MM")
-		return
-	}
-	var created domain.Lesson
-	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add lesson "+req.Subject, func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		id := d.AddLesson(domain.LessonInput{
-			Day:        req.Day,
-			StartTime:  req.StartTime,
-			Subject:    req.Subject,
-			Room:       req.Room,
-			WeekParity: req.WeekParity,
-		}, s.now())
-		created, _ = d.GetLessonByID(id)
-		return nil
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleDeleteLesson(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeJSONError(w, http.StatusBadRequest, "invalid lesson id")
-		return
-	}
-	var found bool
-	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete lesson #%d", id), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteLessonByID(id, s.now())
-		if !found {
-			return fmt.Errorf("lesson #%d not found", id)
-		}
-		return nil
-	})
-	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
-}
-
-// ── /api/v1/focus ────────────────────────────────────────────────────────────
-
-func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
-	d, _, _, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	now := s.now()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"analytics":    d.StudyAnalytics(now),
-		"active_timer": d.ActiveTimer,
-		"sessions":     d.RecentStudySessions(r.URL.Query().Get("q")),
-		"heatmap":      d.StudyHeatmap(now, 12, ""),
-		"day_plan":     d.PlanStudyDay(now, 0, false),
-	})
-}
-
-func (s *Server) handlePostFocus(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Subject string `json:"subject"`
-		Minutes int    `json:"minutes"`
-		Notes   string `json:"notes"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	if req.Minutes < 1 || req.Minutes > 600 {
-		writeJSONError(w, http.StatusBadRequest, "minutes must be between 1 and 600")
-		return
-	}
-	now := s.now()
-	var createdID int
-	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: log focus %dm", req.Minutes), func(d *domain.Diary) error {
-		d.SetViewYear(d.OperationalYear())
-		createdID = d.AddStudySession(domain.StudySessionInput{
-			Subject:     req.Subject,
-			Minutes:     req.Minutes,
-			Notes:       req.Notes,
-			CompletedAt: now,
-		}, now)
-		return nil
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": createdID, "minutes": req.Minutes})
-}
-
-// ── /api/v1/export & /api/v1/events (SSE) ────────────────────────────────────
-
-func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	d, period, includeDrafts, err := s.loadOperationalDiary(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	format := strings.TrimSpace(r.URL.Query().Get("format"))
-	if format == "" {
-		format = "html"
-	}
-	tr := i18n.Get(d.Settings.Language)
-	data, filename, contentType, err := storage.ExportBytes(d, format, storage.ExportOptions{
-		Period:                  period,
-		IncludeDrafts:           includeDrafts,
-		AttendanceWarnThreshold: s.cfg.AttendanceWarnThreshold,
-		Now:                     s.now(),
-	}, tr)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	return dec.Decode(dst)
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
@@ -869,15 +421,21 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", lastRev)
 	flusher.Flush()
 
-	ticker := time.NewTicker(s.pollInterval)
-	defer ticker.Stop()
+	pollTicker := time.NewTicker(s.pollInterval)
+	defer pollTicker.Stop()
+
+	pingTicker := time.NewTicker(s.pingInterval)
+	defer pingTicker.Stop()
 
 	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-pingTicker.C:
+			_, _ = io.WriteString(w, ": ping\n\n")
+			flusher.Flush()
+		case <-pollTicker.C:
 			rev, err := s.store.DiaryRevision()
 			if err != nil {
 				continue
