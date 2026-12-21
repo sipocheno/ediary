@@ -72,6 +72,14 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 	return s.loadLocked()
 }
 
+func (s *JSONStore) newCleanDiary(now time.Time) *domain.Diary {
+	cfg := domain.DefaultSettings(now)
+	cfg.Language = s.defaultLang
+	cfg.Normalize(now)
+	yc := domain.DefaultYearConfig(cfg.OperationalYear)
+	return domain.NewEmptyDiary("", cfg, yc, now)
+}
+
 func (s *JSONStore) loadLocked() (*domain.Diary, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
@@ -79,7 +87,8 @@ func (s *JSONStore) loadLocked() (*domain.Diary, error) {
 			if s.readOnly {
 				return nil, fmt.Errorf("%w: %s", ErrNotFound, s.path)
 			}
-			d := domain.NewDemoDiary(s.defaultLang, time.Now())
+			// Bug #1 fix: always initialize a clean diary on missing file (never pollute with demo records).
+			d := s.newCleanDiary(time.Now())
 			if saveErr := s.saveLocked(d); saveErr != nil {
 				return nil, saveErr
 			}
@@ -111,6 +120,11 @@ func (s *JSONStore) saveLocked(d *domain.Diary) error {
 
 // Update performs an atomic in-process read-modify-write against the JSON file.
 func (s *JSONStore) Update(fn func(*domain.Diary) error) (*domain.Diary, error) {
+	return s.UpdateWithMeta("", "", fn)
+}
+
+// UpdateWithMeta performs an atomic read-modify-write against the JSON file.
+func (s *JSONStore) UpdateWithMeta(_, _ string, fn func(*domain.Diary) error) (*domain.Diary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.readOnly {
@@ -165,9 +179,10 @@ func ImportJSON(filename string) (*domain.Diary, error) {
 
 func hasDiaryObjectKeys(obj map[string]json.RawMessage) bool {
 	for _, key := range []string{
-		"owner", "settings", "years", "grades", "remarks", "attendance",
-		"homeworks", "schedule", "bell_schedule", "exams", "subject_notes",
-		"study_sessions", "period_snapshots",
+		"owner", "settings", "years", "subjects", "period_ranges", "holidays",
+		"grades", "remarks", "attendance", "homeworks", "schedule",
+		"schedule_overrides", "bell_schedule", "exams", "exam_prep_tracks",
+		"review_cards", "study_sessions", "period_snapshots",
 	} {
 		if _, ok := obj[key]; ok {
 			return true

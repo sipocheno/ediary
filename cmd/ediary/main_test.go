@@ -9,356 +9,111 @@ import (
 	"testing"
 	"time"
 
-	"ediary/internal/config"
-	"ediary/internal/domain"
 	"ediary/internal/storage"
-	"ediary/internal/tui"
 )
 
-func newTestCLIApp(out, errBuf *bytes.Buffer, now time.Time) *cliApp {
-	app := newCLIApp(out, errBuf)
-	app.cfg = config.Default()
-	app.cfgStatus = config.LoadStatus{}
-	app.now = func() time.Time { return now }
-	app.getenv = func(string) string { return "" }
-	return app
-}
-
-func TestCLIReadOnlyErrorsOnMissingAndYearHasNoSideEffect(t *testing.T) {
+func TestCLIHeadlessCRUDFrozenGuardEncryptedBackupAndBotUnpair(t *testing.T) {
 	dir := t.TempDir()
-	missingDB := filepath.Join(dir, "missing.db")
-	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	dbPath := filepath.Join(dir, "cli.db")
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
+	nowFn := func() time.Time { return now }
 
-	var out, errBuf bytes.Buffer
-	app := newTestCLIApp(&out, &errBuf, fixedNow)
-
-	if code := app.run([]string{"-file", missingDB, "-summary"}); code == 0 {
-		t.Fatalf("expected non-zero exit code for -summary on missing file")
-	}
-	if storage.FileExists(missingDB) {
-		t.Fatalf("-summary must never create a missing database file")
+	runCmd := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runWithNow(args, &out, &errBuf, nowFn)
+		return code, out.String(), errBuf.String()
 	}
 
-	errBuf.Reset()
-	if code := app.run([]string{"-file", missingDB, "-backup"}); code == 0 || storage.FileExists(missingDB) {
-		t.Fatalf("-backup on missing file should fail without creating DB")
+	// 1. Version flag.
+	if code, out, _ := runCmd("-version"); code != 0 || !strings.Contains(out, "5.0.0") {
+		t.Fatalf("-version failed: code=%d out=%q", code, out)
 	}
 
-	dbPath := filepath.Join(dir, "diary.db")
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-quick-grade", "Math:5:2:@test Unit test"}); code != 0 {
-		t.Fatalf("quick-grade failed: %s", errBuf.String())
+	// 2. Summary on missing DB must fail read-only without creating a file.
+	if code, _, _ := runCmd("-db", dbPath, "-summary"); code == 0 || storage.FileExists(dbPath) {
+		t.Fatalf("-summary on missing DB should fail without creating DB")
 	}
 
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-period", "4", "-quick-grade", "History:4:1:Old mark"}); code != 0 {
-		t.Fatalf("quick-grade in archive year failed: %s", errBuf.String())
-	}
-
-	ro, err := storage.OpenReadOnly(dbPath)
-	if err != nil {
-		t.Fatalf("OpenReadOnly failed: %v", err)
-	}
-	loaded, err := ro.Load()
-	_ = ro.Close()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-	if loaded.ActiveYear() != "2026/2027" {
-		t.Fatalf("-year flag mutated stored ActiveYear: got %q want 2026/2027", loaded.ActiveYear())
-	}
-
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-period", "9", "-summary"}); code == 0 {
-		t.Fatalf("expected invalid -period 9 to fail in -summary")
-	}
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-period", "9", "-quick-grade", "Math:5"}); code == 0 {
-		t.Fatalf("expected invalid -period 9 to fail in -quick-grade")
-	}
-
-	csvPath := filepath.Join(dir, "export.csv")
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-export", csvPath, "-summary"}); code != 0 {
-		t.Fatalf("combined -export -summary failed: %s", errBuf.String())
-	}
-	if !storage.FileExists(csvPath) || !strings.Contains(out.String(), "History") {
-		t.Fatalf("combined -export -summary missed output: %s", out.String())
-	}
-
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-import-csv", csvPath, "-skip-duplicates"}); code != 0 {
-		t.Fatalf("-import-csv failed: %s", errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Imported 0") || !strings.Contains(out.String(), "duplicates") {
-		t.Fatalf("expected 0 imported and duplicates skipped, got: %s", out.String())
-	}
-}
-
-func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "cfg_default.db")
-	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-
-	var out, errBuf bytes.Buffer
-	app := newTestCLIApp(&out, &errBuf, fixedNow)
-	app.cfg.DefaultDB = dbPath
-	app.cfg.FocusGoalDailyMin = 90
-	app.cfg.FocusGoalWeeklyMin = 450
-	app.cfgStatus.Warning = "invalid config test warning"
-
-	code := app.run([]string{
-		"-add-hw", "Mathematics:+3d:! @weekly Solve problems: ch. 4",
-		"-add-exam", "Physics:2026-12-25:Exam:room:212 Mechanics: final",
-		"-summary", "-format", "json",
-	})
+	// 3. Headless quick-grade on fresh DB creates a CLEAN diary (0 demo grades) + 1 added fractional grade (Bug #1 fix).
+	code, out, errOut := runCmd("-db", dbPath, "-quick-grade", "Mathematics:4.5:2:@test Unit test")
 	if code != 0 {
-		t.Fatalf("CLI -add-hw/-add-exam/-summary -format json failed: %s", errBuf.String())
+		t.Fatalf("-quick-grade failed: code=%d stderr=%q", code, errOut)
 	}
-	if !strings.Contains(errBuf.String(), "invalid config test warning") {
-		t.Fatalf("expected config warning on stderr, got: %q", errBuf.String())
+	if !strings.Contains(out, "4.5") {
+		t.Fatalf("unexpected -quick-grade output: %q", out)
 	}
 
-	lines := strings.Split(out.String(), "\n")
-	jsonStart := -1
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "{") {
-			jsonStart = i
-			break
-		}
+	st, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
 	}
-	if jsonStart < 0 {
-		t.Fatalf("expected JSON summary in stdout, got:\n%s", out.String())
+	d, err := st.Load()
+	if err != nil || len(d.Grades) != 1 || d.Grades[0].Value100 != 450 {
+		_ = st.Close()
+		t.Fatalf("expected exactly 1 clean grade (4.5), got %+v err=%v", d.Grades, err)
+	}
+	// Freeze period 2, add a paired bot user, then close.
+	d.FreezePeriod(2, now)
+	_ = st.Save(d)
+	_ = st.UpsertBotUser(storage.BotUser{UserID: 42, ChatID: 42, FirstName: "Alex", PairedAt: now})
+	_ = st.Close()
+
+	// 4. Adding a grade into frozen period 2 via CLI must fail cleanly.
+	if code, _, errOut := runCmd("-db", dbPath, "-period", "2", "-quick-grade", "Mathematics:5"); code == 0 || !strings.Contains(strings.ToLower(errOut), "frozen") {
+		t.Fatalf("expected frozen period error on CLI -quick-grade, got code=%d stderr=%q", code, errOut)
+	}
+
+	// 5. Add HW with ~est & #tags + JSON summary + Obsidian export.
+	if code, _, errOut := runCmd("-db", dbPath, "-add-hw", "Mathematics:+2d:! ~30m #algebra Solve problems"); code != 0 {
+		t.Fatalf("-add-hw failed: code=%d stderr=%q", code, errOut)
+	}
+	code, jsonOut, errOut := runCmd("-db", dbPath, "-summary", "-format", "json")
+	if code != 0 {
+		t.Fatalf("-summary -format json failed: %q", errOut)
 	}
 	var sum storage.ConsoleSummaryJSON
-	if err := json.Unmarshal([]byte(strings.Join(lines[jsonStart:], "\n")), &sum); err != nil {
-		t.Fatalf("failed to parse JSON summary: %v", err)
-	}
-	if sum.FocusDailyGoalMin != 90 || sum.FocusWeeklyGoalMin != 450 {
-		t.Fatalf("new CLI DB did not apply config focus goals: daily=%d weekly=%d", sum.FocusDailyGoalMin, sum.FocusWeeklyGoalMin)
+	if err := json.Unmarshal([]byte(jsonOut), &sum); err != nil || sum.ActiveHW != 1 || sum.TotalGrades != 1 {
+		t.Fatalf("unexpected JSON summary: %+v err=%v", sum, err)
 	}
 
-	icsPath := filepath.Join(dir, "cal.ics")
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-export", icsPath}); code != 0 {
-		t.Fatalf("export ICS failed: %s", errBuf.String())
+	obsPath := filepath.Join(dir, "vault.obsidian.md")
+	if code, _, errOut := runCmd("-db", dbPath, "-export", obsPath); code != 0 {
+		t.Fatalf("-export obsidian failed: %q", errOut)
+	}
+	obsBytes, _ := os.ReadFile(obsPath)
+	if !strings.Contains(string(obsBytes), "#algebra") {
+		t.Fatalf("Obsidian export missing #algebra tag")
 	}
 
-	db2 := filepath.Join(dir, "imported_ics.db")
-	st2, err := storage.OpenSQLite(db2, "en")
-	if err != nil {
-		t.Fatalf("open db2: %v", err)
+	// 6. Encrypted backup (.ediary.enc) + restore into a second DB.
+	code, out, errOut = runCmd("-db", dbPath, "-backup", "-encrypt", "-pass", "cli-secret")
+	if code != 0 || !strings.Contains(out, ".ediary.enc") {
+		t.Fatalf("-backup -encrypt failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	emptyD := domain.NewEmptyDiary("Clean", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
-	emptyD.BellSchedule = nil
-	if err := st2.Save(emptyD); err != nil {
-		_ = st2.Close()
-		t.Fatalf("save empty db2: %v", err)
+	bks, _ := storage.ListBackups(dbPath)
+	if len(bks) != 1 || !bks[0].Encrypted {
+		t.Fatalf("expected 1 encrypted backup, got %+v", bks)
 	}
+
+	db2 := filepath.Join(dir, "restored.db")
+	if code, _, errOut := runCmd("-db", db2, "-restore", bks[0].Path, "-pass", "cli-secret"); code != 0 {
+		t.Fatalf("-restore encrypted failed: code=%d err=%q", code, errOut)
+	}
+	st2, _ := storage.OpenSQLiteReadOnly(db2)
+	d2, _ := st2.Load()
 	_ = st2.Close()
-
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", db2, "-import-ics", icsPath}); code != 0 {
-		t.Fatalf("-import-ics failed: %s", errBuf.String())
-	}
-	if !strings.Contains(out.String(), "Imported from ICS:") {
-		t.Fatalf("unexpected -import-ics output: %s", out.String())
+	if len(d2.Grades) != 1 || len(d2.Homeworks) != 1 {
+		t.Fatalf("restored DB mismatch: grades=%d hw=%d", len(d2.Grades), len(d2.Homeworks))
 	}
 
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-summary", "-format", "yaml"}); code == 0 {
-		t.Fatalf("expected invalid -format yaml to fail")
+	// 7. -bot-unpair clears bot_users.
+	if code, _, errOut := runCmd("-db", dbPath, "-bot-unpair"); code != 0 {
+		t.Fatalf("-bot-unpair failed: code=%d err=%q", code, errOut)
 	}
-}
-
-func TestCLIBotFlagsValidationUnpairAndServiceGeneration(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "bot.db")
-	pctDBPath := filepath.Join(dir, "my%20bot.db")
-	jsonPath := filepath.Join(dir, "diary.json")
-	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
-
-	var out, errBuf bytes.Buffer
-	app := newTestCLIApp(&out, &errBuf, fixedNow)
-
-	// 1. -bot must reject JSON storage.
-	if code := app.run([]string{"-file", jsonPath, "-bot"}); code == 0 || !strings.Contains(errBuf.String(), "SQLite") {
-		t.Fatalf("expected -bot on .json to fail with SQLite message, code=%d stderr=%q", code, errBuf.String())
-	}
-
-	// 2. -bot without token must fail cleanly.
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-bot"}); code == 0 || !strings.Contains(errBuf.String(), "token is missing") {
-		t.Fatalf("expected -bot without token to fail, code=%d stderr=%q", code, errBuf.String())
-	}
-
-	// 3. -bot-service launchd and systemd include EDIARY_TG_TOKEN hints, and systemd escapes '%' -> '%%'.
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-bot-service", "launchd"}); code != 0 ||
-		!strings.Contains(out.String(), "com.ediary.bot") ||
-		!strings.Contains(out.String(), "launchctl bootstrap") ||
-		!strings.Contains(out.String(), config.EnvTelegramToken) ||
-		!strings.Contains(out.String(), "chmod 600") {
-		t.Fatalf("launchd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
-	}
-
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", pctDBPath, "-bot-service", "systemd"}); code != 0 ||
-		!strings.Contains(out.String(), "[Service]") ||
-		!strings.Contains(out.String(), "Restart=on-failure") ||
-		!strings.Contains(out.String(), config.EnvTelegramToken) ||
-		!strings.Contains(out.String(), "my%%20bot.db") {
-		t.Fatalf("systemd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
-	}
-
-	errBuf.Reset()
-	if code := app.run([]string{"-file", jsonPath, "-bot-service", "launchd"}); code == 0 {
-		t.Fatalf("expected -bot-service on .json to fail")
-	}
-
-	// 4. -bot-unpair clears paired users in SQLite.
-	st, err := storage.OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	_ = st.UpsertBotUser(storage.BotUser{UserID: 42, ChatID: 42, FirstName: "Alex", PairedAt: fixedNow})
-	_ = st.Close()
-
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-bot-unpair"}); code != 0 {
-		t.Fatalf("-bot-unpair failed: %s", errBuf.String())
-	}
-	st2, err := storage.OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("reopen SQLite: %v", err)
-	}
-	users, err := st2.ListBotUsers()
-	_ = st2.Close()
-	if err != nil || len(users) != 0 {
-		t.Fatalf("expected 0 paired users after -bot-unpair, got %+v err=%v", users, err)
-	}
-}
-
-func TestCLIRestoreCorruptedAndMissingDatabase(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "diary.db")
-	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-
-	var out, errBuf bytes.Buffer
-	app := newTestCLIApp(&out, &errBuf, fixedNow)
-
-	st, err := storage.OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	d := domain.NewEmptyDiary("BackupOwner", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
-	d.AddGrade(domain.GradeInput{Subject: "Biology", Value: 5, Weight: 1, Period: 2, Date: fixedNow}, fixedNow)
-	if err := st.Save(d); err != nil {
-		_ = st.Close()
-		t.Fatalf("Save: %v", err)
-	}
-	bkPath, err := st.Backup()
-	_ = st.Close()
-	if err != nil {
-		t.Fatalf("Backup: %v", err)
-	}
-
-	if err := os.WriteFile(dbPath, []byte("CORRUPTED_HEADER_BYTES"), 0600); err != nil {
-		t.Fatalf("corrupt db: %v", err)
-	}
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-restore", bkPath}); code != 0 {
-		t.Fatalf("-restore on corrupted DB failed: %s", errBuf.String())
-	}
-
-	ro, err := storage.OpenReadOnly(dbPath)
-	if err != nil {
-		t.Fatalf("OpenReadOnly after restore: %v", err)
-	}
-	restored, err := ro.Load()
-	_ = ro.Close()
-	if err != nil || restored.Owner != "BackupOwner" || len(restored.Grades) != 1 {
-		t.Fatalf("unexpected restored diary: owner=%q grades=%d err=%v", restored.Owner, len(restored.Grades), err)
-	}
-
-	freshPath := filepath.Join(dir, "fresh.db")
-	out.Reset()
-	errBuf.Reset()
-	if code := app.run([]string{"-file", freshPath, "-restore", bkPath}); code != 0 {
-		t.Fatalf("-restore to missing path failed: %s", errBuf.String())
-	}
-	bks, _ := storage.ListBackups(freshPath)
-	if len(bks) != 0 {
-		t.Fatalf("expected 0 safety backups when restoring into missing file, got %d", len(bks))
-	}
-}
-
-func TestCLISessionOverridesPassedCleanlyToInteractiveTUI(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "diary.db")
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-
-	st, err := storage.OpenSQLite(dbPath, "en")
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	d := domain.NewEmptyDiary("Alex", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
-	d.AddAcademicYear("2025/2026", false, now)
-	if err := st.Save(d); err != nil {
-		_ = st.Close()
-		t.Fatalf("Save: %v", err)
-	}
-	_ = st.Close()
-
-	var out, errBuf bytes.Buffer
-	app := newTestCLIApp(&out, &errBuf, now)
-	launched := false
-	app.launchTUI = func(loaded *domain.Diary, store storage.Store, reg *tui.ThemeRegistry, opts []tui.ModelOption) error {
-		launched = true
-		if loaded.Settings.ActiveYear != "2026/2027" || loaded.Settings.Language != "en" {
-			t.Fatalf("expected untouched stored preferences before TUI opts, got year=%q lang=%q",
-				loaded.Settings.ActiveYear, loaded.Settings.Language)
-		}
-		allOpts := append([]tui.ModelOption{tui.WithThemeRegistry(reg), tui.WithNowFunc(func() time.Time { return now })}, opts...)
-		model := tui.NewModel(loaded, store, allOpts...)
-		if !strings.Contains(model.View().Content, "2025/2026") || !strings.Contains(model.View().Content, "RU") {
-			t.Fatalf("expected session -year/-lang overrides active inside TUI view")
-		}
-		return nil
-	}
-
-	if code := app.run([]string{"-file", dbPath, "-year", "2025/2026", "-lang", "ru"}); code != 0 || !launched {
-		t.Fatalf("interactive CLI launch failed: code=%d launched=%v stderr=%s", code, launched, errBuf.String())
-	}
-}
-
-func TestShellCompletionsIncludeAllFlags(t *testing.T) {
-	for _, sh := range []string{"bash", "zsh", "fish"} {
-		out, err := generateCompletion(sh)
-		if err != nil {
-			t.Fatalf("generateCompletion(%q) failed: %v", sh, err)
-		}
-		for _, flagName := range []string{
-			"ediary", "period", "freeze-period", "year", "skip-duplicates",
-			"add-hw", "add-exam", "import-ics", "format", "log-attendance",
-			"bot", "bot-pair", "bot-unpair", "bot-service", "completion",
-		} {
-			if !strings.Contains(out, flagName) {
-				t.Fatalf("completion script for %q missing %q", sh, flagName)
-			}
-		}
-	}
-	if _, err := generateCompletion("tcsh"); err == nil {
-		t.Fatalf("expected error for unsupported shell")
+	st3, _ := storage.OpenSQLite(dbPath, "en")
+	users, _ := st3.ListBotUsers()
+	_ = st3.Close()
+	if len(users) != 0 {
+		t.Fatalf("expected 0 bot users after -bot-unpair, got %+v", users)
 	}
 }

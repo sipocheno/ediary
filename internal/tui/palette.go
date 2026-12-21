@@ -40,9 +40,17 @@ type paletteItem struct {
 	quick    quickcmd.Command
 }
 
+// paletteOverlay caches its item list and incremental filter results across frames (Bug #31 / Part IV.5).
 type paletteOverlay struct {
-	input  textinput.Model
-	cursor int
+	input          textinput.Model
+	cursor         int
+	cachedSeq      uint64
+	cachedPeriod   int
+	cachedDrafts   bool
+	cachedBuilt    bool
+	allItems       []paletteItem
+	cachedQuery    string
+	cachedFiltered []paletteItem
 }
 
 func (m *Model) openPaletteOverlay() tea.Cmd {
@@ -68,40 +76,55 @@ func (m Model) quickCmdOptions(now time.Time) quickcmd.Options {
 	}
 }
 
-func (m *Model) executeQuickCmd(cmd quickcmd.Command, now time.Time) {
+// executeQuickCmd guards frozen periods and only switches tab when commitUpdate succeeds (Bug #31 fix).
+func (m *Model) executeQuickCmd(cmd quickcmd.Command, now time.Time) tea.Cmd {
 	yc := m.diary.ActiveYearConfig()
+	if cmd.Kind == quickcmd.KindGrade {
+		year, targetP := quickcmd.ResolveTargetPeriod(m.diary, quickcmd.ApplyOptions{Period: m.periodFilter, Now: now})
+		if m.diary.IsPeriodFrozenForYear(year, targetP) {
+			m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, m.tr.PeriodLabel(targetP, yc.PeriodMode)), true)
+			return nil
+		}
+	}
+
 	statusMsg := quickcmd.FormatStatus(cmd, yc.GradingScale, m.tr)
 	var res quickcmd.ApplyResult
 
-	m.commitMutation(func() {
-		res = quickcmd.Apply(m.diary, cmd, quickcmd.ApplyOptions{
+	ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		res = quickcmd.Apply(d, cmd, quickcmd.ApplyOptions{
 			Period:  m.periodFilter,
 			Now:     now,
 			Catalog: m.tr,
 		})
-	}, statusMsg)
+		return statusMsg, nil
+	})
+	if !ok {
+		return nil
+	}
 
 	switch res.Kind {
 	case quickcmd.KindGrade:
-		m.tab = tabGrades
+		m.switchTab(tabGrades)
 		m.selectEntryByID(false, res.ID)
+		return m.fireEventHook("grade_added", cmd.Subject, domain.FormatGradeValue(cmd.Value100, yc.GradingScale))
 	case quickcmd.KindRemark:
-		m.tab = tabGrades
+		m.switchTab(tabGrades)
 		m.selectEntryByID(true, res.ID)
 	case quickcmd.KindHW:
-		m.tab = tabHomework
+		m.switchTab(tabHomework)
 		m.selectHWByID(res.ID)
 	case quickcmd.KindExam:
-		m.tab = tabExams
+		m.switchTab(tabExams)
 		m.selectExamByID(res.ID)
 	case quickcmd.KindLesson:
-		m.tab = tabSchedule
+		m.switchTab(tabSchedule)
 		m.dayCursor = res.Day
 		m.selectLessonByID(res.ID)
 	case quickcmd.KindStudy:
-		m.tab = tabFocus
+		m.switchTab(tabFocus)
 		m.focus.sessionCursor = 0
 	}
+	return nil
 }
 
 func (o *paletteOverlay) Resize(m *Model) {
@@ -112,9 +135,6 @@ func isWordBoundaryRune(r rune) bool {
 	return unicode.IsSpace(r) || r == '/' || r == '-' || r == '_' || r == '(' || r == '[' || r == ':' || r == '.'
 }
 
-// fuzzyTokenScore scores a single lowercased token against a lowercased candidate string.
-// It supports both contiguous substring matches (highest score) and optimal subsequence fuzzy matches
-// that prefer word-boundary and consecutive-character alignments.
 func fuzzyTokenScore(token, text string) (int, bool) {
 	if token == "" {
 		return 0, true
@@ -230,8 +250,22 @@ func fuzzyMatchItem(tokens []string, it paletteItem) (int, bool) {
 	return total, true
 }
 
+func (o *paletteOverlay) ensureItemsCached(m Model, now time.Time) []paletteItem {
+	seq := m.diary.MutationSeq()
+	if o.cachedBuilt && o.cachedSeq == seq && o.cachedPeriod == m.periodFilter && o.cachedDrafts == m.includeDrafts {
+		return o.allItems
+	}
+	o.allItems = o.buildItems(m, now)
+	o.cachedSeq = seq
+	o.cachedPeriod = m.periodFilter
+	o.cachedDrafts = m.includeDrafts
+	o.cachedBuilt = true
+	o.cachedQuery = "\x00invalidated"
+	return o.allItems
+}
+
 func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
-	items := make([]paletteItem, 0, 80)
+	items := make([]paletteItem, 0, 96)
 	scale := m.diary.EffectiveYearConfig(m.periodFilter).GradingScale
 
 	for i, name := range m.tr.Nav.Tabs {
@@ -247,6 +281,12 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	actions := []struct {
 		id, title, hint string
 	}{
+		{"tg_settings", m.tr.Palette.ActTGSettings, "8 + T"},
+		{"global_find", m.tr.Palette.ActGlobalFind, "Ctrl+F"},
+		{"day_plan", m.tr.Palette.ActDayPlan, "1 + D"},
+		{"exam_prep", m.tr.Palette.ActExamPrep, "4 + P"},
+		{"review_cards", m.tr.Palette.ActReviewCards, "E"},
+		{"holidays", m.tr.Palette.ActHolidays, "Y + h"},
 		{"subject_card", m.tr.Palette.ActSubjectCard, "I"},
 		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "G"},
 		{"years", m.tr.Palette.ActYears, "Y"},
@@ -310,7 +350,7 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 			kind:     palKindSubject,
 			cat:      m.tr.Palette.CatSubject,
 			title:    st.Subject,
-			subtitle: fmt.Sprintf("%s («%s») • %s", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade, scale), fmt.Sprintf(m.tr.Palette.SubjOpenFmt, st.Subject)),
+			subtitle: fmt.Sprintf("%s («%s») • %s", domain.FormatAverage(st.Average, scale), domain.FormatGradeValue(st.PeriodGrade100, scale), fmt.Sprintf(m.tr.Palette.SubjOpenFmt, st.Subject)),
 			subject:  st.Subject,
 		})
 	}
@@ -339,11 +379,16 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 }
 
 func (o *paletteOverlay) filteredItems(m Model, now time.Time) (matched []paletteItem, total int) {
-	all := o.buildItems(m, now)
+	all := o.ensureItemsCached(m, now)
 	total = len(all)
 
 	rawQuery := strings.TrimSpace(o.input.Value())
+	if rawQuery == o.cachedQuery {
+		return o.cachedFiltered, total
+	}
 	if rawQuery == "" {
+		o.cachedQuery = ""
+		o.cachedFiltered = all
 		return all, total
 	}
 
@@ -375,6 +420,8 @@ func (o *paletteOverlay) filteredItems(m Model, now time.Time) (matched []palett
 	for _, si := range scored {
 		matched = append(matched, si.item)
 	}
+	o.cachedQuery = rawQuery
+	o.cachedFiltered = matched
 	return matched, total
 }
 
@@ -413,8 +460,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 
 	switch it.kind {
 	case palKindQuick:
-		m.executeQuickCmd(it.quick, now)
-		return nil
+		return m.executeQuickCmd(it.quick, now)
 
 	case palKindTab:
 		m.switchTab(it.tab)
@@ -423,6 +469,18 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 
 	case palKindAction:
 		switch it.actionID {
+		case "tg_settings":
+			return m.openTGSettingsOverlay()
+		case "global_find":
+			return m.openGlobalSearchOverlay()
+		case "day_plan":
+			return m.openDayPlanOverlay()
+		case "exam_prep":
+			return m.openExamPrepOverlay()
+		case "review_cards":
+			return m.openReviewOverlay()
+		case "holidays":
+			return m.openHolidaysOverlay()
 		case "subject_card":
 			subj := m.currentSelectedSubject()
 			if subj == "" {
@@ -458,7 +516,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		case "weight_profile":
 			m.cycleWeightProfile()
 		case "focus_top":
-			if !m.diary.IsPrimaryYear() {
+			if !m.diary.IsOperationalYear() {
 				m.setStatus(m.tr.Focus.StatusNoItem, true)
 				return nil
 			}
@@ -475,6 +533,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 			return m.openCalculatorForSubject(m.currentSelectedSubject(), true)
 		case "matrix":
 			m.switchTab(tabStats)
+			m.statsCompare = false
 			m.statsMatrix = !m.statsMatrix
 			m.clampCursors()
 			if m.statsMatrix {
@@ -550,6 +609,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 	case palKindSubject:
 		m.switchTab(tabStats)
 		m.statsMatrix = false
+		m.statsCompare = false
 		m.filters.onlyRiskStats = false
 		m.filters.searchQuery = ""
 		return m.openCalculatorForSubject(it.subject, false)

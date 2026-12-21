@@ -1,42 +1,78 @@
 package domain
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
 )
 
+// UndoRecord represents one persisted entry in SQLite undo_log (or in-memory History).
+type UndoRecord struct {
+	ID        int64
+	Origin    string // OriginTUI, OriginTG, OriginCLI, OriginWeb
+	Label     string
+	CreatedAt time.Time
+	Snapshot  *Diary
+}
+
 type historyEntry struct {
 	snapshot  *Diary
+	origin    string
 	label     string
 	timestamp time.Time
 }
 
 // DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
 type DiaryDiff struct {
-	GradesDelta     int
-	RemarksDelta    int
-	AttendanceDelta int
-	HWDelta         int
-	ExamsDelta      int
-	LessonsDelta    int
-	BellsDelta      int
-	NotesDelta      int
-	SessionsDelta   int
-	SnapshotsDelta  int
-	YearsDelta      int
-	SettingsChanged bool
-	ContentEdited   bool
+	GradesDelta      int
+	RemarksDelta     int
+	AttendanceDelta  int
+	HWDelta          int
+	ExamsDelta       int
+	LessonsDelta     int
+	OverridesDelta   int
+	BellsDelta       int
+	SubjectsDelta    int
+	HolidaysDelta    int
+	RangesDelta      int
+	PrepTracksDelta  int
+	ReviewCardsDelta int
+	SessionsDelta    int
+	SnapshotsDelta   int
+	YearsDelta       int
+	SettingsChanged  bool
+	ContentEdited    bool
 }
 
 func (d DiaryDiff) HasCountDeltas() bool {
 	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
-		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.BellsDelta != 0 ||
-		d.NotesDelta != 0 || d.SessionsDelta != 0 || d.SnapshotsDelta != 0 || d.YearsDelta != 0
+		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
+		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
+		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
+		d.SnapshotsDelta != 0 || d.YearsDelta != 0
 }
 
 func (d DiaryDiff) IsEmpty() bool {
 	return !d.HasCountDeltas() && !d.SettingsChanged && !d.ContentEdited
+}
+
+func subjectsEqual(a, b []Subject) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].Name != b[i].Name || a[i].Teacher != b[i].Teacher ||
+			a[i].Color != b[i].Color || a[i].Credits != b[i].Credits ||
+			a[i].TargetGrade100 != b[i].TargetGrade100 || a[i].SyllabusMode != b[i].SyllabusMode ||
+			a[i].DropLowest != b[i].DropLowest || a[i].Notes != b[i].Notes ||
+			!maps.Equal(a[i].CategoryWeights, b[i].CategoryWeights) ||
+			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func gradesEqual(a, b []Grade) bool {
@@ -45,10 +81,11 @@ func gradesEqual(a, b []Grade) bool {
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
-			a[i].Subject != b[i].Subject || a[i].Value != b[i].Value ||
-			a[i].Weight != b[i].Weight || a[i].Period != b[i].Period ||
-			a[i].Category != b[i].Category || a[i].Comment != b[i].Comment ||
-			a[i].Draft != b[i].Draft || !a[i].Date.Equal(b[i].Date) {
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Value100 != b[i].Value100 || a[i].Weight != b[i].Weight ||
+			a[i].Period != b[i].Period || a[i].Category != b[i].Category ||
+			a[i].Comment != b[i].Comment || a[i].Draft != b[i].Draft ||
+			!a[i].Date.Equal(b[i].Date) {
 			return false
 		}
 	}
@@ -61,8 +98,9 @@ func remarksEqual(a, b []Remark) bool {
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
-			a[i].Subject != b[i].Subject || a[i].Period != b[i].Period ||
-			a[i].Text != b[i].Text || a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Period != b[i].Period || a[i].Text != b[i].Text ||
+			a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
 			return false
 		}
 	}
@@ -75,8 +113,9 @@ func attendanceEqual(a, b []Attendance) bool {
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
-			a[i].Subject != b[i].Subject || a[i].Period != b[i].Period ||
-			a[i].Kind != b[i].Kind || a[i].Lessons != b[i].Lessons || a[i].Reason != b[i].Reason ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Period != b[i].Period || a[i].Kind != b[i].Kind ||
+			a[i].Lessons != b[i].Lessons || a[i].Reason != b[i].Reason ||
 			!a[i].Date.Equal(b[i].Date) {
 			return false
 		}
@@ -89,11 +128,13 @@ func homeworksEqual(a, b []Homework) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Task != b[i].Task ||
-			a[i].DueDate != b[i].DueDate || a[i].Priority != b[i].Priority ||
-			a[i].Done != b[i].Done || a[i].Recurrence != b[i].Recurrence ||
-			!a[i].Created.Equal(b[i].Created) ||
-			!slices.Equal(a[i].Subtasks, b[i].Subtasks) {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Task != b[i].Task || a[i].DueDate != b[i].DueDate ||
+			a[i].Priority != b[i].Priority || a[i].Done != b[i].Done ||
+			a[i].Recurrence != b[i].Recurrence || a[i].EstMinutes != b[i].EstMinutes ||
+			a[i].Link != b[i].Link || !a[i].Created.Equal(b[i].Created) ||
+			!slices.Equal(a[i].Tags, b[i].Tags) || !slices.Equal(a[i].Subtasks, b[i].Subtasks) {
 			return false
 		}
 	}
@@ -105,8 +146,10 @@ func examsEqual(a, b []Exam) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Title != b[i].Title ||
-			a[i].Kind != b[i].Kind || a[i].Date != b[i].Date || a[i].Room != b[i].Room ||
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Title != b[i].Title || a[i].Kind != b[i].Kind ||
+			a[i].Date != b[i].Date || a[i].Room != b[i].Room ||
 			a[i].Notes != b[i].Notes || a[i].Prepared != b[i].Prepared ||
 			!a[i].Created.Equal(b[i].Created) {
 			return false
@@ -115,15 +158,44 @@ func examsEqual(a, b []Exam) bool {
 	return true
 }
 
-func notesEqual(a, b []SubjectNote) bool {
+func prepTracksEqual(a, b []ExamPrepTrack) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].AcademicYear != b[i].AcademicYear || a[i].Subject != b[i].Subject ||
-			a[i].Teacher != b[i].Teacher || a[i].Notes != b[i].Notes ||
-			a[i].TargetGrade != b[i].TargetGrade || a[i].Credits != b[i].Credits ||
-			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].ExamID != b[i].ExamID || a[i].SubjectID != b[i].SubjectID ||
+			a[i].Subject != b[i].Subject || a[i].Title != b[i].Title ||
+			a[i].ExamType != b[i].ExamType || a[i].TargetScore != b[i].TargetScore ||
+			a[i].MaxScore != b[i].MaxScore || a[i].ExamDate != b[i].ExamDate ||
+			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) || !slices.Equal(a[i].Topics, b[i].Topics) ||
+			len(a[i].Mocks) != len(b[i].Mocks) {
+			return false
+		}
+		for j := range a[i].Mocks {
+			m1, m2 := a[i].Mocks[j], b[i].Mocks[j]
+			if m1.ID != m2.ID || m1.Date != m2.Date || m1.RawScore != m2.RawScore ||
+				m1.ScaledScore != m2.ScaledScore || m1.DurationMin != m2.DurationMin ||
+				m1.Notes != m2.Notes || !m1.RecordedAt.Equal(m2.RecordedAt) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func reviewCardsEqual(a, b []ReviewCard) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Prompt != b[i].Prompt || a[i].Answer != b[i].Answer ||
+			a[i].SourceGradeID != b[i].SourceGradeID || a[i].SourceExamID != b[i].SourceExamID ||
+			a[i].IntervalDays != b[i].IntervalDays || a[i].EaseFactor != b[i].EaseFactor ||
+			a[i].Repetitions != b[i].Repetitions || a[i].NextReview != b[i].NextReview ||
+			!a[i].LastReview.Equal(b[i].LastReview) || !a[i].CreatedAt.Equal(b[i].CreatedAt) {
 			return false
 		}
 	}
@@ -135,10 +207,11 @@ func sessionsEqual(a, b []StudySession) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].Subject != b[i].Subject || a[i].Minutes != b[i].Minutes ||
-			a[i].Notes != b[i].Notes || a[i].TargetKind != b[i].TargetKind ||
-			a[i].TargetID != b[i].TargetID || a[i].TargetTitle != b[i].TargetTitle ||
-			!a[i].CompletedAt.Equal(b[i].CompletedAt) {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Minutes != b[i].Minutes || a[i].Notes != b[i].Notes ||
+			a[i].TargetKind != b[i].TargetKind || a[i].TargetID != b[i].TargetID ||
+			a[i].TargetTitle != b[i].TargetTitle || !a[i].CompletedAt.Equal(b[i].CompletedAt) {
 			return false
 		}
 	}
@@ -171,29 +244,39 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	yearConfigEdited := len(base.Years) == len(target.Years) && !slices.Equal(base.Years, target.Years)
 
 	diff := DiaryDiff{
-		GradesDelta:     len(target.Grades) - len(base.Grades),
-		RemarksDelta:    len(target.Remarks) - len(base.Remarks),
-		AttendanceDelta: len(target.Attendance) - len(base.Attendance),
-		HWDelta:         len(target.Homeworks) - len(base.Homeworks),
-		ExamsDelta:      len(target.Exams) - len(base.Exams),
-		LessonsDelta:    len(target.Schedule) - len(base.Schedule),
-		BellsDelta:      len(target.BellSchedule) - len(base.BellSchedule),
-		NotesDelta:      len(target.Notes) - len(base.Notes),
-		SessionsDelta:   len(target.StudySessions) - len(base.StudySessions),
-		SnapshotsDelta:  len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
-		YearsDelta:      len(target.Years) - len(base.Years),
-		SettingsChanged: base.Owner != target.Owner || base.Settings != target.Settings || yearConfigEdited,
+		GradesDelta:      len(target.Grades) - len(base.Grades),
+		RemarksDelta:     len(target.Remarks) - len(base.Remarks),
+		AttendanceDelta:  len(target.Attendance) - len(base.Attendance),
+		HWDelta:          len(target.Homeworks) - len(base.Homeworks),
+		ExamsDelta:       len(target.Exams) - len(base.Exams),
+		LessonsDelta:     len(target.Schedule) - len(base.Schedule),
+		OverridesDelta:   len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
+		BellsDelta:       len(target.BellSchedule) - len(base.BellSchedule),
+		SubjectsDelta:    len(target.Subjects) - len(base.Subjects),
+		HolidaysDelta:    len(target.Holidays) - len(base.Holidays),
+		RangesDelta:      len(target.PeriodRanges) - len(base.PeriodRanges),
+		PrepTracksDelta:  len(target.ExamPrepTracks) - len(base.ExamPrepTracks),
+		ReviewCardsDelta: len(target.ReviewCards) - len(base.ReviewCards),
+		SessionsDelta:    len(target.StudySessions) - len(base.StudySessions),
+		SnapshotsDelta:   len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
+		YearsDelta:       len(target.Years) - len(base.Years),
+		SettingsChanged:  base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
-		diff.ContentEdited = !gradesEqual(base.Grades, target.Grades) ||
+		diff.ContentEdited = !subjectsEqual(base.Subjects, target.Subjects) ||
+			!gradesEqual(base.Grades, target.Grades) ||
 			!remarksEqual(base.Remarks, target.Remarks) ||
 			!attendanceEqual(base.Attendance, target.Attendance) ||
 			!homeworksEqual(base.Homeworks, target.Homeworks) ||
 			!examsEqual(base.Exams, target.Exams) ||
 			!slices.Equal(base.Schedule, target.Schedule) ||
+			!slices.Equal(base.ScheduleOverrides, target.ScheduleOverrides) ||
 			!slices.Equal(base.BellSchedule, target.BellSchedule) ||
-			!notesEqual(base.Notes, target.Notes) ||
+			!slices.Equal(base.Holidays, target.Holidays) ||
+			!slices.Equal(base.PeriodRanges, target.PeriodRanges) ||
+			!prepTracksEqual(base.ExamPrepTracks, target.ExamPrepTracks) ||
+			!reviewCardsEqual(base.ReviewCards, target.ReviewCards) ||
 			!sessionsEqual(base.StudySessions, target.StudySessions) ||
 			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots)
 	}
@@ -202,13 +285,16 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 
 // HistoryEntryInfo describes one undoable mutation entry for the Undo History Log view.
 type HistoryEntryInfo struct {
+	ID        int64
 	StepsBack int
+	Origin    string
 	Label     string
 	Timestamp time.Time
 	Diff      DiaryDiff
 }
 
-// History maintains a bounded stack of labeled diary snapshots for Undo/Redo and diff inspection.
+// History maintains a bounded in-memory stack of labeled diary snapshots (used by JSONStore and tests;
+// SQLiteStore uses persistent undo_log records alongside HistoryEntryInfo).
 type History struct {
 	undoStack []historyEntry
 	redoStack []historyEntry
@@ -222,19 +308,25 @@ func NewHistory(maxSize int) *History {
 	return &History{maxSize: maxSize}
 }
 
-// Clear drops all Undo and Redo entries (e.g. after syncing external DB mutations).
 func (h *History) Clear() {
 	h.undoStack = nil
 	h.redoStack = nil
 }
 
-// PushLabeled records a timestamped, human-labeled snapshot before a mutation and clears redo history.
 func (h *History) PushLabeled(snapshot *Diary, label string, now time.Time) {
+	h.PushLabeledWithOrigin(snapshot, OriginTUI, label, now)
+}
+
+func (h *History) PushLabeledWithOrigin(snapshot *Diary, origin, label string, now time.Time) {
 	if snapshot == nil {
 		return
 	}
+	if strings.TrimSpace(origin) == "" {
+		origin = OriginTUI
+	}
 	h.undoStack = append(h.undoStack, historyEntry{
 		snapshot:  snapshot.Clone(),
+		origin:    origin,
 		label:     strings.TrimSpace(label),
 		timestamp: resolveNow(now),
 	})
@@ -244,7 +336,13 @@ func (h *History) PushLabeled(snapshot *Diary, label string, now time.Time) {
 	h.redoStack = nil
 }
 
-// Undo pops the previous snapshot and pushes current onto the redo stack.
+func (h *History) LastOrigin() string {
+	if len(h.undoStack) == 0 {
+		return ""
+	}
+	return h.undoStack[len(h.undoStack)-1].origin
+}
+
 func (h *History) Undo(current *Diary, now time.Time) (*Diary, bool) {
 	if len(h.undoStack) == 0 {
 		return nil, false
@@ -254,6 +352,7 @@ func (h *History) Undo(current *Diary, now time.Time) (*Diary, bool) {
 	if current != nil {
 		h.redoStack = append(h.redoStack, historyEntry{
 			snapshot:  current.Clone(),
+			origin:    prev.origin,
 			label:     prev.label,
 			timestamp: resolveNow(now),
 		})
@@ -261,7 +360,6 @@ func (h *History) Undo(current *Diary, now time.Time) (*Diary, bool) {
 	return prev.snapshot, true
 }
 
-// Redo re-applies the most recently undone snapshot.
 func (h *History) Redo(current *Diary, now time.Time) (*Diary, bool) {
 	if len(h.redoStack) == 0 {
 		return nil, false
@@ -271,6 +369,7 @@ func (h *History) Redo(current *Diary, now time.Time) (*Diary, bool) {
 	if current != nil {
 		h.undoStack = append(h.undoStack, historyEntry{
 			snapshot:  current.Clone(),
+			origin:    next.origin,
 			label:     next.label,
 			timestamp: resolveNow(now),
 		})
@@ -278,7 +377,6 @@ func (h *History) Redo(current *Diary, now time.Time) (*Diary, bool) {
 	return next.snapshot, true
 }
 
-// UndoEntries returns up to limit recent undo steps (newest first) with live diffs vs. current.
 func (h *History) UndoEntries(current *Diary, limit int) []HistoryEntryInfo {
 	n := len(h.undoStack)
 	if n == 0 {
@@ -292,6 +390,7 @@ func (h *History) UndoEntries(current *Diary, limit int) []HistoryEntryInfo {
 		entry := h.undoStack[n-1-i]
 		out = append(out, HistoryEntryInfo{
 			StepsBack: i + 1,
+			Origin:    entry.origin,
 			Label:     entry.label,
 			Timestamp: entry.timestamp,
 			Diff:      DiffDiaries(current, entry.snapshot),
@@ -300,7 +399,6 @@ func (h *History) UndoEntries(current *Diary, limit int) []HistoryEntryInfo {
 	return out
 }
 
-// RestoreUndoAt reverts stepsBack mutations, preserving intermediate states on the redo stack.
 func (h *History) RestoreUndoAt(stepsBack int, current *Diary, now time.Time) (*Diary, int, bool) {
 	if stepsBack <= 0 || stepsBack > len(h.undoStack) {
 		return nil, 0, false

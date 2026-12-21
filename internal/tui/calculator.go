@@ -102,7 +102,6 @@ func (o *calcOverlay) subjectStats(m Model, now time.Time) []domain.SubjectStat 
 	return m.cachedSubjectStats(now)
 }
 
-// reconcileSubject keeps cursor aligned to o.subject across external syncs that insert or delete other subjects.
 func (o *calcOverlay) reconcileSubject(stats []domain.SubjectStat) int {
 	if len(stats) == 0 {
 		o.cursor = 0
@@ -117,7 +116,6 @@ func (o *calcOverlay) reconcileSubject(stats []domain.SubjectStat) int {
 				return i
 			}
 		}
-		// Original subject disappeared externally: discard simulation so marks cannot be applied to another subject.
 		o.simGrades = nil
 	}
 	o.cursor = max(0, min(len(stats)-1, o.cursor))
@@ -155,7 +153,6 @@ func (o *calcOverlay) buildHeaderLayout(m Model, base domain.SubjectStat, idx, t
 		parts = append(parts, " ", m.theme.StatusOK.Padding(0, 1).Render(m.tr.Periods.FrozenBadge))
 	}
 
-	// Modal left padding: layoutLeftPad + Modal border (1) + Modal left padding (2).
 	x := layoutLeftPad + 3 + lipgloss.Width(titlePart) + 2
 	whatIfW := lipgloss.Width(modeWhatIf)
 	scenW := lipgloss.Width(modeScen)
@@ -219,19 +216,19 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 
 	case "1":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value: spec.QuickMarks[0], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[0], Weight: o.currentWeight(*m)})
 		}
 	case "2":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value: spec.QuickMarks[1], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[1], Weight: o.currentWeight(*m)})
 		}
 	case "3":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value: spec.QuickMarks[2], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[2], Weight: o.currentWeight(*m)})
 		}
 	case "4":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value: spec.QuickMarks[3], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[3], Weight: o.currentWeight(*m)})
 		}
 
 	case "backspace", "u":
@@ -261,9 +258,9 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 		p := m.periodFilter
 		if p == 0 {
-			p = domain.DefaultPeriod(now, activeYC.PeriodMode)
+			p = m.diary.PeriodForDate(m.diary.ActiveYear(), now)
 		}
-		if _, frozen := m.diary.GetPeriodSnapshot(p); frozen {
+		if m.diary.IsPeriodFrozen(p) {
 			pLabel := m.tr.PeriodLabel(p, activeYC.PeriodMode)
 			m.setStatus(fmt.Sprintf(m.tr.Calc.StatusFrozenApply, pLabel), true)
 			return nil
@@ -274,13 +271,13 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		simCopy := append([]domain.SimulatedGrade(nil), o.simGrades...)
 		var frozenErrLabel string
 		applied := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-			if _, frozen := d.GetPeriodSnapshot(p); frozen {
+			if d.IsPeriodFrozen(p) {
 				frozenErrLabel = m.tr.PeriodLabel(p, d.ActiveYearConfig().PeriodMode)
 				return "", errNoOpMutation
 			}
 			for _, sg := range simCopy {
 				d.AddGrade(domain.GradeInput{
-					Subject: subj, Value: sg.Value, Weight: sg.Weight, Period: p, Date: now,
+					Subject: subj, Value100: sg.Value100, Weight: sg.Weight, Period: p, Date: now,
 				}, now)
 			}
 			return fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj), nil
@@ -401,9 +398,9 @@ func (o *calcOverlay) View(m Model) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, m.tr.Calc.ActualFmt,
-		m.theme.TierStyle(base.Tier).Render(fmt.Sprintf("%s → «%s»", domain.FormatAverage(base.Average, scale), domain.FormatGradeValue(base.PeriodGrade, scale))),
-		float64(base.WeightedSum)/100.0, float64(base.TotalWeight)/100.0, base.Count,
-		m.theme.TierStyle(base.Tier).Render(Sparkline(base.Trend, scale)),
+		m.theme.TierStyle(base.Tier).Render(fmt.Sprintf("%s → «%s»", domain.FormatAverage(base.Average, scale), domain.FormatGradeValue(base.PeriodGrade100, scale))),
+		float64(base.TotalWeight)/100.0, base.Count,
+		m.theme.TierStyle(base.Tier).Render(Sparkline(base.Trend100, scale)),
 	)
 
 	tiers := yc.TierSpecs()
@@ -415,7 +412,7 @@ func (o *calcOverlay) View(m Model) string {
 		)
 		for _, sp := range tiers {
 			rep := domain.SolvePeriodScenarios(base.WeightedSum, base.TotalWeight, sp.Tier, yc, o.remaining, w)
-			b.WriteString(m.theme.TierStyle(sp.Tier).Render(fmt.Sprintf(m.tr.Calc.GoalFmt, domain.FormatGradeValue(sp.TargetMark, scale), sp.Threshold)))
+			b.WriteString(m.theme.TierStyle(sp.Tier).Render(fmt.Sprintf(m.tr.Calc.GoalFmt, domain.FormatGradeValue(sp.TargetMark100, scale), sp.Threshold)))
 
 			switch {
 			case !rep.Reachable:
@@ -430,7 +427,7 @@ func (o *calcOverlay) View(m Model) string {
 					sc := rep.Scenarios[i]
 					combos = append(combos, fmt.Sprintf("%s (→ %s)", formatScenarioMix(sc, scale), domain.FormatAverage(sc.FinalAvg, scale)))
 				}
-				joined := strings.Join(combos, m.tr.Calc.OrWord)
+				joined := fmt.Sprintf(m.tr.Calc.ScenMinAvgFmt, domain.FormatAverage(rep.MinRequiredAvg, scale)) + strings.Join(combos, m.tr.Calc.OrWord)
 				if rep.AlreadyReached {
 					b.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.Calc.ScenAlreadyNote, joined)))
 				} else {
@@ -447,10 +444,10 @@ func (o *calcOverlay) View(m Model) string {
 
 	quickHint := fmt.Sprintf(
 		m.tr.Calc.SimHintFmt,
-		domain.FormatGradeValue(spec.QuickMarks[0], scale),
-		domain.FormatGradeValue(spec.QuickMarks[1], scale),
-		domain.FormatGradeValue(spec.QuickMarks[2], scale),
-		domain.FormatGradeValue(spec.QuickMarks[3], scale),
+		domain.FormatGradeValue(spec.QuickMarks100[0], scale),
+		domain.FormatGradeValue(spec.QuickMarks100[1], scale),
+		domain.FormatGradeValue(spec.QuickMarks100[2], scale),
+		domain.FormatGradeValue(spec.QuickMarks100[3], scale),
 	)
 
 	b.WriteString(m.tr.Calc.SimLabel)
@@ -460,7 +457,7 @@ func (o *calcOverlay) View(m Model) string {
 	} else {
 		chips := make([]string, len(o.simGrades))
 		for i, sg := range o.simGrades {
-			lbl := domain.FormatGradeValue(sg.Value, scale)
+			lbl := domain.FormatGradeValue(sg.Value100, scale)
 			if domain.NormalizeWeight(sg.Weight) != 1.0 {
 				chips[i] = m.theme.SimBadge.Render(fmt.Sprintf("%s×%s", lbl, domain.FormatWeight(sg.Weight)))
 			} else {
@@ -476,9 +473,9 @@ func (o *calcOverlay) View(m Model) string {
 			sign = ""
 		}
 		fmt.Fprintf(&b, m.tr.Calc.ForecastFmt,
-			m.theme.TierStyle(sim.Tier).Render(fmt.Sprintf("%s → «%s»", domain.FormatAverage(sim.Average, scale), domain.FormatGradeValue(sim.PeriodGrade, scale))),
+			m.theme.TierStyle(sim.Tier).Render(fmt.Sprintf("%s → «%s»", domain.FormatAverage(sim.Average, scale), domain.FormatGradeValue(sim.PeriodGrade100, scale))),
 			sign, delta,
-			m.theme.TierStyle(sim.Tier).Render(Sparkline(sim.Trend, scale)),
+			m.theme.TierStyle(sim.Tier).Render(Sparkline(sim.Trend100, scale)),
 		)
 	}
 
@@ -486,11 +483,11 @@ func (o *calcOverlay) View(m Model) string {
 
 	for _, sp := range tiers {
 		thr100 := yc.ThresholdHundredths(sp.Tier)
-		b.WriteString(m.theme.TierStyle(sp.Tier).Render(fmt.Sprintf(m.tr.Calc.GoalFmt, domain.FormatGradeValue(sp.TargetMark, scale), sp.Threshold)))
+		b.WriteString(m.theme.TierStyle(sp.Tier).Render(fmt.Sprintf(m.tr.Calc.GoalFmt, domain.FormatGradeValue(sp.TargetMark100, scale), sp.Threshold)))
 
-		if int64(sim.WeightedSum)*100 >= int64(thr100)*int64(sim.TotalWeight) {
-			margin := domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.MarginMark, w100)
-			marginLbl := domain.FormatGradeValue(sp.MarginMark, scale)
+		if sim.WeightedSum >= int64(thr100)*sim.TotalWeight {
+			margin := domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.MarginMark100, w100)
+			marginLbl := domain.FormatGradeValue(sp.MarginMark100, scale)
 			b.WriteString(m.theme.StatusOK.Render(m.tr.Calc.Reached))
 			switch {
 			case margin == 0:
@@ -502,11 +499,11 @@ func (o *calcOverlay) View(m Model) string {
 			continue
 		}
 
-		parts := make([]string, 0, len(sp.Options))
-		for _, g := range sp.Options {
-			n := domain.GradesNeededFor(sim.WeightedSum, sim.TotalWeight, thr100, g, w100)
+		parts := make([]string, 0, len(sp.Options100))
+		for _, g100 := range sp.Options100 {
+			n := domain.GradesNeededFor(sim.WeightedSum, sim.TotalWeight, thr100, g100, w100)
 			if n > 0 {
-				parts = append(parts, fmt.Sprintf(m.tr.Calc.NeedItemFmt, n, domain.FormatGradeValue(g, scale)))
+				parts = append(parts, fmt.Sprintf(m.tr.Calc.NeedItemFmt, n, domain.FormatGradeValue(g100, scale)))
 			}
 		}
 		if len(parts) == 0 {

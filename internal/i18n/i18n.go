@@ -2,7 +2,9 @@ package i18n
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 )
 
 const (
@@ -10,20 +12,61 @@ const (
 	LangRU = "ru"
 )
 
-// NormalizeLang validates the language code and defaults to English.
-func NormalizeLang(lang string) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case LangRU:
-		return LangRU
-	default:
-		return LangEN
+var (
+	customMu       sync.RWMutex
+	customCatalogs = make(map[string]Catalog)
+)
+
+// RegisterCatalog registers a custom user locale catalog under lang (e.g. "de", "es").
+func RegisterCatalog(lang string, cat Catalog) {
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if code == "" || code == LangEN || code == LangRU {
+		return
 	}
+	cat.LangCode = code
+	customMu.Lock()
+	customCatalogs[code] = cat
+	customMu.Unlock()
 }
 
-// NextLang toggles between English and Russian.
-func NextLang(lang string) string {
-	if NormalizeLang(lang) == LangEN {
+// RegisteredLangs returns built-in and custom registered language codes in stable order.
+func RegisteredLangs() []string {
+	out := []string{LangEN, LangRU}
+	customMu.RLock()
+	extra := make([]string, 0, len(customCatalogs))
+	for k := range customCatalogs {
+		extra = append(extra, k)
+	}
+	customMu.RUnlock()
+	slices.Sort(extra)
+	return append(out, extra...)
+}
+
+// NormalizeLang validates the language code against built-in and registered custom catalogs (default: en).
+func NormalizeLang(lang string) string {
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if code == LangRU {
 		return LangRU
+	}
+	if code != "" && code != LangEN {
+		customMu.RLock()
+		_, ok := customCatalogs[code]
+		customMu.RUnlock()
+		if ok {
+			return code
+		}
+	}
+	return LangEN
+}
+
+// NextLang cycles through registered languages (en -> ru -> custom... -> en).
+func NextLang(lang string) string {
+	langs := RegisteredLangs()
+	cur := NormalizeLang(lang)
+	for i, code := range langs {
+		if code == cur {
+			return langs[(i+1)%len(langs)]
+		}
 	}
 	return LangEN
 }
@@ -50,6 +93,7 @@ type NavStrings struct {
 	RemarksBadgeFmt    string
 	AttendanceBadgeFmt string
 	ArchiveYearBadge   string
+	HolidayBadge       string
 	Tabs               [8]string
 	ShortTabs          [8]string
 	Weekdays           [6]string
@@ -67,6 +111,12 @@ type NavStrings struct {
 	PeriodWord         string
 	YearWord           string
 	GeneratedLabel     string
+	TodayWord          string
+	TomorrowWord       string
+	TodayExcl          string
+	DaysAgoFmt         string
+	InDaysFmt          string
+	DayForms           [3]string // singular (1), paucal (2-4), plural (5+/0)
 }
 
 type PeriodStrings struct {
@@ -78,6 +128,8 @@ type PeriodStrings struct {
 	ModalAddYear         string
 	ModalRenameYear      string
 	LblNewYear           string
+	LblCopySubj          string
+	LblCopyBells         string
 	PhNewYear            string
 	ErrYearFormat        string
 	ErrYearRenameDup     string
@@ -101,6 +153,22 @@ type PeriodStrings struct {
 	StatusPeriodUnfroz   string
 	StatusPeriodNoData   string
 	FooterSnapshots      string
+	ModalHolidays        string
+	ModalAddHoliday      string
+	ModalEditPeriodRange string
+	HolidaysHeader       string
+	HolidaysEmpty        string
+	PeriodRangesHeader   string
+	LblHolidayName       string
+	LblStartDate         string
+	LblEndDate           string
+	PhHolidayName        string
+	StatusHolidayAdded   string
+	StatusHolidayDeleted string
+	StatusRangeSaved     string
+	StatusRangeDeleted   string
+	ErrDateRangeOrder    string
+	FooterHolidays       string
 }
 
 type ScaleStrings struct {
@@ -131,6 +199,18 @@ type GradeStrings struct {
 	CatShortTest        string
 	CatShortExam        string
 	CatBreakdownLineFmt string
+	DroppedTag          string
+	SyllabusPoints      string
+	SyllabusCategories  string
+	LblSyllabusMode     string
+	LblCategoryWeights  string
+	LblDropLowest       string
+	PhSyllabusMode      string
+	PhCategoryWeights   string
+	PhDropLowest        string
+	ErrCategoryWeights  string
+	ErrDropLowest       string
+	ErrFrozenPeriod     string
 	RemarkWord          string
 	ModalRemarks        string
 	ModalAddRemark      string
@@ -213,6 +293,7 @@ type BellStrings struct {
 	InClassNextSuffix   string
 	BreakDashFmt        string
 	UpcomingDashFmt     string
+	HolidayDashFmt      string
 	LessonNumShortFmt   string
 	TitleBadgeClassFmt  string
 	TitleBadgeBreakFmt  string
@@ -236,6 +317,16 @@ type HomeworkStrings struct {
 	LblRecurrence        string
 	PhRecurrence         string
 	ErrRecurrence        string
+	LblEstMin            string
+	PhEstMin             string
+	ErrEstMin            string
+	LblTags              string
+	PhTags               string
+	LblLink              string
+	PhLink               string
+	StatusLinkOpened     string
+	StatusLinkEmpty      string
+	StatusLinkErr        string
 	RecShortWeekly       string
 	RecShortBiweekly     string
 	RecShortWeekdays     string
@@ -260,6 +351,7 @@ type CalendarStrings struct {
 	DayHeaderFmt      string
 	DayEmpty          string
 	OverloadTag       string
+	HolidayTagFmt     string
 	Footer            string
 	DashConflictsSec  string
 	DashOverloadsSec  string
@@ -282,6 +374,18 @@ type ScheduleStrings struct {
 	ErrTargetDay       string
 	StatusDayCopied    string
 	StatusDayCopyNone  string
+	GridTitleFmt       string
+	StatusGridOn       string
+	StatusGridOff      string
+	ModalOverride      string
+	LblOvDate          string
+	LblOvCanceled      string
+	LblOvNotes         string
+	PhOvNotes          string
+	OverrideTag        string
+	CanceledTag        string
+	StatusOvSaved      string
+	StatusOvDeleted    string
 	GapsBannerFmt      string
 	GapItemFmt         string
 	LblWeekParity      string
@@ -304,10 +408,16 @@ type DashStrings struct {
 	Remarks            string
 	ActiveHW           string
 	Overdue            string
+	DueReviewsFmt      string
 	StudyMetric        string
 	StreakMetric       string
 	FocusGoalDailyFmt  string
 	FocusGoalWeeklyFmt string
+	WorkloadFmt        string
+	WorkloadLow        string
+	WorkloadBalanced   string
+	WorkloadHigh       string
+	WorkloadBurnout    string
 	Schedule           string
 	ScheduleSun        string
 	NoLessons          string
@@ -371,6 +481,7 @@ type ColStrings struct {
 	Credits    string
 	Notes      string
 	Minutes    string
+	Delta      string
 }
 
 type StatsStrings struct {
@@ -382,9 +493,15 @@ type StatsStrings struct {
 	NoBackups           string
 	ExamsUpNote         string
 	ExamsAllNote        string
+	SortLabels          [6]string
+	StatusStatsSort     string
 	SummaryFmt          string
 	MatrixHeaderFmt     string
+	MatrixAvgDetailFmt  string
 	MatrixFooterFmt     string
+	CompareTitleFmt     string
+	CompareEmpty        string
+	StatusCompareOn     string
 	SubjectNoteLine     string
 	NoSubjectNote       string
 	DriftAlertLineFmt   string
@@ -413,19 +530,21 @@ type StatsStrings struct {
 }
 
 type SubjectCardStrings struct {
-	ModalFmt        string
-	CreditsBadgeFmt string
-	NoGrades        string
-	SecGrades       string
-	SecRemarks      string
-	SecAttendance   string
-	SecHomework     string
-	SecExams        string
-	SecFocus        string
-	AttSummaryFmt   string
-	FocusTotalFmt   string
-	EmptyNone       string
-	Footer          string
+	ModalFmt         string
+	CreditsBadgeFmt  string
+	SyllabusBadgeFmt string
+	DropBadgeFmt     string
+	NoGrades         string
+	SecGrades        string
+	SecRemarks       string
+	SecAttendance    string
+	SecHomework      string
+	SecExams         string
+	SecFocus         string
+	AttSummaryFmt    string
+	FocusTotalFmt    string
+	EmptyNone        string
+	Footer           string
 }
 
 type PlannerStrings struct {
@@ -442,6 +561,151 @@ type PlannerStrings struct {
 	NoCreditsNote  string
 	NoData         string
 	Footer         string
+}
+
+type DayPlanStrings struct {
+	Modal       string
+	HeaderFmt   string
+	Empty       string
+	BlockFmt    string
+	StatusStart string
+	Footer      string
+}
+
+type ExamPrepStrings struct {
+	Modal          string
+	ModalAddTrack  string
+	ModalAddTopic  string
+	ModalAddMock   string
+	Empty          string
+	HeaderFmt      string
+	TopicsSec      string
+	MocksSec       string
+	TopicTodo      string
+	TopicProgress  string
+	TopicMastered  string
+	LblTrackTitle  string
+	LblExamType    string
+	LblTargetScore string
+	LblMaxScore    string
+	LblTopicTitle  string
+	LblRawScore    string
+	LblScaledScore string
+	LblDuration    string
+	PhTrackTitle   string
+	PhExamType     string
+	PhScore        string
+	PhTopicTitle   string
+	StatusAdded    string
+	StatusDeleted  string
+	StatusTopicAdd string
+	StatusTopicCyc string
+	StatusMockAdd  string
+	ErrScore       string
+	Footer         string
+}
+
+type ReviewStrings struct {
+	Modal          string
+	ModalAddCard   string
+	HeaderFmt      string
+	Empty          string
+	AllCaughtUp    string
+	PromptLabel    string
+	AnswerLabel    string
+	RevealHint     string
+	RateAgain      string
+	RateHard       string
+	RateGood       string
+	RateEasy       string
+	LblPrompt      string
+	LblAnswer      string
+	PhPrompt       string
+	PhAnswer       string
+	ErrPromptEmpty string
+	StatusAdded    string
+	StatusDeleted  string
+	StatusRatedFmt string
+	Footer         string
+}
+
+type SearchStrings struct {
+	Modal    string
+	Ph       string
+	Empty    string
+	Prompt   string
+	CountFmt string
+	Footer   string
+}
+
+type ConfirmStrings struct {
+	ModalTitle     string
+	PromptHint     string
+	DeleteBulkFmt  string
+	DeleteYearFmt  string
+	ClearDoneHWFmt string
+	RestoreBkFmt   string
+	ImportJSONWarn string
+	Footer         string
+}
+
+type CSVMapperStrings struct {
+	Modal       string
+	HeaderFmt   string
+	RowSample   string
+	ColSkip     string
+	ColDate     string
+	ColPeriod   string
+	ColSubject  string
+	ColGrade    string
+	ColWeight   string
+	ColCategory string
+	ColComment  string
+	ColDraft    string
+	ErrNeedCols string
+	Footer      string
+}
+
+type TGSettingsStrings struct {
+	Modal             string
+	HeaderFmt         string
+	EnvOverrideWarn   string
+	TokenLabel        string
+	TokenNotSet       string
+	TokenEnvTag       string
+	TokenConfigTag    string
+	ProxyLabel        string
+	APIBaseLabel      string
+	AllowedIDsLabel   string
+	RemindersLabel    string
+	BeforeLessonLabel string
+	EditModalTitle    string
+	LblToken          string
+	PhToken           string
+	LblProxy          string
+	PhProxy           string
+	LblAPIBase        string
+	PhAPIBase         string
+	LblAllowedIDs     string
+	PhAllowedIDs      string
+	LblRemEnabled     string
+	LblMorningTime    string
+	LblEveningTime    string
+	LblBeforeLesson   string
+	PhClock           string
+	PhBeforeLesson    string
+	StatusSaved       string
+	StatusTokenClear  string
+	StatusTesting     string
+	StatusTestOKFmt   string
+	StatusTestErrFmt  string
+	ErrNoToken        string
+	ErrProxyURL       string
+	ErrAPIBaseURL     string
+	ErrAllowedIDs     string
+	ErrClockFormat    string
+	ErrBeforeLesson   string
+	Footer            string
 }
 
 type BulkStrings struct {
@@ -481,6 +745,7 @@ type CalcStrings struct {
 	NeedItemFmt       string
 	OrWord            string
 	ScenHeaderFmt     string
+	ScenMinAvgFmt     string
 	ScenUnreachFmt    string
 	ScenAlreadyNote   string
 	ScenNoMixes       string
@@ -569,6 +834,12 @@ type PaletteStrings struct {
 	HintLesson     string
 	ActSubjectCard string
 	ActGPAPlanner  string
+	ActDayPlan     string
+	ActGlobalFind  string
+	ActExamPrep    string
+	ActReviewCards string
+	ActHolidays    string
+	ActTGSettings  string
 	ActCalc        string
 	ActScenarios   string
 	ActMatrix      string
@@ -598,25 +869,30 @@ type PaletteStrings struct {
 }
 
 type HistoryStrings struct {
-	Modal       string
-	Empty       string
-	HeaderFmt   string
-	DefaultLbl  string
-	RestoredFmt string
-	DiffGrades  string
-	DiffRemarks string
-	DiffAtt     string
-	DiffHW      string
-	DiffExams   string
-	DiffLessons string
-	DiffBells   string
-	DiffNotes   string
-	DiffSess    string
-	DiffSnaps   string
-	DiffYears   string
-	DiffSet     string
-	DiffEdited  string
-	DiffNoChg   string
+	Modal            string
+	Empty            string
+	HeaderFmt        string
+	DefaultLbl       string
+	RestoredFmt      string
+	ExternalUndoWarn string
+	DiffGrades       string
+	DiffRemarks      string
+	DiffAtt          string
+	DiffHW           string
+	DiffExams        string
+	DiffLessons      string
+	DiffOverrides    string
+	DiffBells        string
+	DiffSubjects     string
+	DiffHolidays     string
+	DiffPrep         string
+	DiffReview       string
+	DiffSess         string
+	DiffSnaps        string
+	DiffYears        string
+	DiffSet          string
+	DiffEdited       string
+	DiffNoChg        string
 }
 
 type ImportStrings struct {
@@ -676,6 +952,8 @@ type SettingsStrings struct {
 	LessonDur     string
 	FocusGoals    string
 	Notify        string
+	TelegramLine  string
+	ConfirmLine   string
 	ThreshFmt     string
 	UndoRedo      string
 	Subjects      string
@@ -919,9 +1197,10 @@ type ReportStrings struct {
 	SummaryStats       string
 	ICSHWPrefix        string
 	ICSReminderDesc    string
+	ObsidianTitleFmt   string
 }
 
-// BotStrings holds all localized texts, buttons, command descriptions, and reminders for the local Telegram bot.
+// BotStrings holds all localized texts, buttons, command descriptions, and reminders for Telegram Bot v2.
 type BotStrings struct {
 	CmdMenu   string
 	CmdNow    string
@@ -934,6 +1213,11 @@ type BotStrings struct {
 	CmdAtt    string
 	CmdStudy  string
 	CmdStats  string
+	CmdCalc   string
+	CmdFocus  string
+	CmdReview string
+	CmdExport string
+	CmdMute   string
 	CmdUnpair string
 	CmdCancel string
 
@@ -962,6 +1246,9 @@ type BotStrings struct {
 	BtnExams    string
 	BtnRemAtt   string
 	BtnNow      string
+	BtnCalc     string
+	BtnFocus    string
+	BtnReview   string
 	BtnSettings string
 
 	HomeTitleFmt     string
@@ -994,10 +1281,14 @@ type BotStrings struct {
 	GradeSavedFmt     string
 	GradeUndone       string
 	GradeUndoMissing  string
+	FrozenPeriodWarn  string
+	ScaleMismatchErr  string
 
 	SchedTitleFmt          string
 	BtnWeekFmt             string
 	BtnAddLesson           string
+	BtnBells               string
+	BtnOverrideToday       string
 	LessonCardTitle        string
 	LessonDetailFmt        string
 	BtnCycleParity         string
@@ -1018,6 +1309,7 @@ type BotStrings struct {
 	AskRoom                string
 	LessonAddedFmt         string
 	LessonUpdated          string
+	OverrideCanceledOK     string
 
 	HWTitleFmt       string
 	HWEmpty          string
@@ -1049,7 +1341,12 @@ type BotStrings struct {
 
 	ExamsTitleFmt  string
 	ExamsEmpty     string
+	BtnAddExam     string
 	BtnPreparedFmt string
+	ExamStepSubj   string
+	ExamStepDate   string
+	AskExamTitle   string
+	ExamAddedOK    string
 	ExamToggled    string
 	ExamDeleted    string
 
@@ -1062,6 +1359,25 @@ type BotStrings struct {
 	SubjectCardGoalNeed string
 	SubjectCardCredits  string
 	BtnDeleteGradeFmt   string
+
+	CalcTitleFmt   string
+	CalcSimFmt     string
+	CalcResetBtn   string
+	FocusTitle     string
+	FocusIdleFmt   string
+	FocusRunFmt    string
+	FocusPauseFmt  string
+	BtnFocusStart  string
+	BtnFocusPause  string
+	BtnFocusReset  string
+	BtnFocusFinish string
+	ReviewTitleFmt string
+	ReviewEmpty    string
+	BtnReveal      string
+	ExportUsage    string
+	ExportSentFmt  string
+	MuteSetFmt     string
+	MuteOff        string
 
 	RemAttTitleFmt    string
 	BtnAddRemark      string
@@ -1080,6 +1396,7 @@ type BotStrings struct {
 	BtnLangFmt      string
 	BtnDraftsFmt    string
 	BtnRemindersFmt string
+	BtnMute24h      string
 	BtnUnpair       string
 	RemindersOn     string
 	RemindersOff    string
@@ -1103,7 +1420,7 @@ type BotStrings struct {
 	OpenMenuBtn         string
 }
 
-// Catalog holds all localized UI, CLI, bot, and report strings grouped by domain section.
+// Catalog holds all localized UI, CLI, web, bot, and report strings grouped by domain section.
 type Catalog struct {
 	LangCode    string
 	LangName    string
@@ -1121,6 +1438,13 @@ type Catalog struct {
 	Stats       StatsStrings
 	SubjectCard SubjectCardStrings
 	Planner     PlannerStrings
+	DayPlan     DayPlanStrings
+	ExamPrep    ExamPrepStrings
+	Review      ReviewStrings
+	Search      SearchStrings
+	Confirm     ConfirmStrings
+	CSVMapper   CSVMapperStrings
+	TGSettings  TGSettingsStrings
 	Bulk        BulkStrings
 	Calc        CalcStrings
 	Focus       FocusStrings
@@ -1137,10 +1461,19 @@ type Catalog struct {
 	Bot         BotStrings
 }
 
-// Get returns the translation catalog for the given language code (defaults to English).
+// Get returns the translation catalog for lang (checking custom registered catalogs, RU, and defaulting to EN).
 func Get(lang string) Catalog {
-	if NormalizeLang(lang) == LangRU {
+	code := strings.ToLower(strings.TrimSpace(lang))
+	if code == LangRU {
 		return catalogRU
+	}
+	if code != "" && code != LangEN {
+		customMu.RLock()
+		cat, ok := customCatalogs[code]
+		customMu.RUnlock()
+		if ok {
+			return cat
+		}
 	}
 	return catalogEN
 }
@@ -1237,7 +1570,6 @@ func (c Catalog) FormatStudySubject(subject string) string {
 	return subject
 }
 
-// FormatLessonShort prefixes subject with its bell lesson number when lessonNum > 0.
 func (c Catalog) FormatLessonShort(lessonNum int, subject string) string {
 	if lessonNum > 0 {
 		return fmt.Sprintf(c.Bells.LessonNumShortFmt, lessonNum, subject)
@@ -1245,7 +1577,6 @@ func (c Catalog) FormatLessonShort(lessonNum int, subject string) string {
 	return subject
 }
 
-// FormatInClassDash renders the active-lesson banner with or without the bell lesson number.
 func (c Catalog) FormatInClassDash(lessonNum int, subject, endTime string, minutesLeft int) string {
 	if lessonNum > 0 {
 		return fmt.Sprintf(c.Bells.InClassDashNumFmt, lessonNum, subject, endTime, minutesLeft)
@@ -1253,12 +1584,24 @@ func (c Catalog) FormatInClassDash(lessonNum int, subject, endTime string, minut
 	return fmt.Sprintf(c.Bells.InClassDashFmt, subject, endTime, minutesLeft)
 }
 
-// FormatInClassHeader renders the compact top-bar live lesson badge with or without the lesson number.
 func (c Catalog) FormatInClassHeader(lessonNum int, subject string, minutesLeft int) string {
 	if lessonNum > 0 {
 		return fmt.Sprintf(c.Bells.InClassHeaderNumFmt, lessonNum, subject, minutesLeft)
 	}
 	return fmt.Sprintf(c.Bells.InClassHeaderFmt, subject, minutesLeft)
+}
+
+func (c Catalog) FormatWorkloadLevel(level string) string {
+	switch level {
+	case "burnout_risk":
+		return c.Dash.WorkloadBurnout
+	case "high":
+		return c.Dash.WorkloadHigh
+	case "balanced":
+		return c.Dash.WorkloadBalanced
+	default:
+		return c.Dash.WorkloadLow
+	}
 }
 
 func (c Catalog) FormatGradeCategory(cat string) string {
@@ -1357,6 +1700,25 @@ func (c Catalog) FormatQueueReason(tag string) string {
 	}
 }
 
+func (c Catalog) pluralDayWord(n int) string {
+	if n < 0 {
+		n = -n
+	}
+	mod100 := n % 100
+	mod10 := n % 10
+	switch {
+	case mod100 >= 11 && mod100 <= 14:
+		return c.Nav.DayForms[2]
+	case mod10 == 1:
+		return c.Nav.DayForms[0]
+	case mod10 >= 2 && mod10 <= 4:
+		return c.Nav.DayForms[1]
+	default:
+		return c.Nav.DayForms[2]
+	}
+}
+
+// FormatDeadline formats a due date using catalog fields only (no hardcoded locale strings, Bug #32 fix).
 func (c Catalog) FormatDeadline(dueStr string, days int, ok bool) string {
 	if !ok {
 		return dueStr
@@ -1365,72 +1727,28 @@ func (c Catalog) FormatDeadline(dueStr string, days int, ok bool) string {
 	case days < 0:
 		return dueStr + " (!)"
 	case days == 0:
-		if c.LangCode == LangRU {
-			return "Сегодня"
-		}
-		return "Today"
+		return c.Nav.TodayWord
 	case days == 1:
-		if c.LangCode == LangRU {
-			return "Завтра"
-		}
-		return "Tomorrow"
+		return c.Nav.TomorrowWord
 	default:
 		return dueStr
 	}
 }
 
+// FormatCountdown formats an exam countdown using catalog fields only (no hardcoded locale strings, Bug #32 fix).
 func (c Catalog) FormatCountdown(dateStr string, days int, ok bool) string {
 	if !ok {
 		return dateStr
 	}
-	if c.LangCode == LangRU {
-		if days < 0 {
-			return fmt.Sprintf("Прошло %d %s", -days, pluralDaysRU(-days))
-		}
-		switch days {
-		case 0:
-			return "Сегодня!"
-		case 1:
-			return "Завтра"
-		default:
-			return fmt.Sprintf("Через %d %s", days, pluralDaysRU(days))
-		}
-	}
-
 	if days < 0 {
-		return fmt.Sprintf("%d %s ago", -days, pluralDaysEN(-days))
+		return fmt.Sprintf(c.Nav.DaysAgoFmt, -days, c.pluralDayWord(-days))
 	}
 	switch days {
 	case 0:
-		return "Today!"
+		return c.Nav.TodayExcl
 	case 1:
-		return "Tomorrow"
+		return c.Nav.TomorrowWord
 	default:
-		return fmt.Sprintf("In %d %s", days, pluralDaysEN(days))
-	}
-}
-
-func pluralDaysEN(n int) string {
-	if n == 1 {
-		return "day"
-	}
-	return "days"
-}
-
-func pluralDaysRU(n int) string {
-	if n < 0 {
-		n = -n
-	}
-	mod100 := n % 100
-	mod10 := n % 10
-	switch {
-	case mod100 >= 11 && mod100 <= 14:
-		return "дней"
-	case mod10 == 1:
-		return "день"
-	case mod10 >= 2 && mod10 <= 4:
-		return "дня"
-	default:
-		return "дней"
+		return fmt.Sprintf(c.Nav.InDaysFmt, days, c.pluralDayWord(days))
 	}
 }

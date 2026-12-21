@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"ediary/internal/domain"
@@ -19,6 +20,7 @@ func formatChartYLabel(val float64, scale string, maxVal float64) string {
 }
 
 // renderWeeklyChart draws a scale-aware multi-row half-block bar chart of weekly average progression.
+// Dynamically adapts the Y-axis lower bound when values fall below spec.ChartMin instead of distorting r==0 (Bug #30 fix).
 func (m Model) renderWeeklyChart(selectedSubject string) string {
 	boxW := m.boxWidth(92)
 	const colWidth = 7
@@ -66,13 +68,30 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 		return m.theme.Box.Width(boxW).Render(b.String())
 	}
 
+	chartMin := spec.ChartMin
+	chartMax := spec.ChartMax
 	chartRows := max(3, spec.ChartRows)
 	step := spec.ChartStep
+
+	minData := chartMax
+	for _, pt := range points {
+		if v := chartPointValue(pt, m.chartCumulative); v < minData {
+			minData = v
+		}
+	}
+	if minData < chartMin {
+		chartMin = math.Max(float64(spec.Min), math.Floor(minData))
+		step = (chartMax - chartMin) / float64(chartRows-1)
+		if step <= 0 {
+			step = spec.ChartStep
+		}
+	}
+
 	for r := chartRows - 1; r >= 0; r-- {
-		topVal := spec.ChartMin + float64(r)*step
+		topVal := chartMin + float64(r)*step
 		lowVal := topVal - step
 
-		b.WriteString(m.theme.Muted.Render(formatChartYLabel(topVal, scale, spec.ChartMax)))
+		b.WriteString(m.theme.Muted.Render(formatChartYLabel(topVal, scale, chartMax)))
 		for _, pt := range points {
 			val := chartPointValue(pt, m.chartCumulative)
 			sum, weight := pt.CumSum, pt.CumWeight
@@ -86,8 +105,10 @@ func (m Model) renderWeeklyChart(selectedSubject string) string {
 			switch {
 			case val >= topVal-step*0.25:
 				b.WriteString(barStyle.Render("███"))
-			case val >= lowVal+step*0.25 || r == 0:
+			case val >= lowVal+step*0.25:
 				b.WriteString(barStyle.Render("▄▄▄"))
+			case r == 0:
+				b.WriteString(barStyle.Render("▁▁▁"))
 			default:
 				b.WriteString("   ")
 			}

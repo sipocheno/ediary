@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -28,16 +29,18 @@ type formField struct {
 }
 
 // formOverlay is a generic declarative multi-field modal form implementing overlay.
-// Supports multi-match cycling autocomplete for subjects and filesystem Tab-completion for path fields.
+// Supports multi-match cycling autocomplete for subjects, filesystem Tab-completion for path fields,
+// and optional onFieldEdit callbacks (used for live category -> weight auto-fill).
 type formOverlay struct {
-	title    string
-	fields   []formField
-	focusIdx int
-	suggBase string
-	suggIdx  int
-	onCancel func(m *Model)
-	onStep   func(f *formOverlay, prevID, nextID string)
-	onSubmit func(m *Model, f *formOverlay) tea.Cmd
+	title       string
+	fields      []formField
+	focusIdx    int
+	suggBase    string
+	suggIdx     int
+	onCancel    func(m *Model)
+	onStep      func(f *formOverlay, prevID, nextID string)
+	onFieldEdit func(f *formOverlay, fieldID string)
+	onSubmit    func(m *Model, f *formOverlay) tea.Cmd
 }
 
 func (m Model) inputWidth() int {
@@ -104,16 +107,17 @@ func (f *formOverlay) focusByID(id string) tea.Cmd {
 	return nil
 }
 
+// pathSuggestions completes filesystem paths while preserving "~", "~/", and "~\" prefixes (Bug #31 fix).
 func pathSuggestions(raw string) []string {
 	raw = strings.TrimSpace(raw)
-	useTilde := strings.HasPrefix(raw, "~/")
+	useTilde := raw == "~" || strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`)
 	expanded := storage.ExpandUserPath(raw)
 	if expanded == "" {
 		expanded = "."
 	}
 
 	var dir, prefix string
-	if strings.HasSuffix(expanded, string(filepath.Separator)) || strings.HasSuffix(expanded, "/") {
+	if raw == "~" || strings.HasSuffix(expanded, string(filepath.Separator)) || strings.HasSuffix(expanded, "/") {
 		dir = expanded
 		prefix = ""
 	} else {
@@ -340,6 +344,9 @@ func (f *formOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
 		if f.fields[f.focusIdx].input.Value() != before {
 			f.resetCompletion()
+			if f.onFieldEdit != nil {
+				f.onFieldEdit(f, f.fields[f.focusIdx].id)
+			}
 		}
 		return cmd
 	}
@@ -476,7 +483,55 @@ func parsePeriodWeights(raw string, count int) ([4]float64, bool) {
 	return out, true
 }
 
-// ── 1. Grade Form ────────────────────────────────────────────────────────────
+func formatCategoryRubricWeights(cw map[string]float64) string {
+	if len(cw) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, cat := range domain.AllGradeCategories {
+		if v, ok := cw[cat]; ok && v > 0 {
+			parts = append(parts, fmt.Sprintf("%s:%s", cat, strconv.FormatFloat(v, 'f', -1, 64)))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func parseCategoryRubricWeights(raw string) (map[string]float64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, true
+	}
+	out := make(map[string]float64)
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';'
+	})
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		parts := strings.SplitN(tok, ":", 2)
+		if len(parts) != 2 {
+			parts = strings.SplitN(tok, "=", 2)
+		}
+		if len(parts) != 2 {
+			return nil, false
+		}
+		cat := domain.NormalizeGradeCategory(parts[0])
+		valStr := strings.TrimSuffix(strings.TrimSpace(parts[1]), "%")
+		v, err := parseDecimal(valStr)
+		if cat == domain.GradeCatNone || err != nil || v <= 0 || v > 1000 {
+			return nil, false
+		}
+		out[cat] = math.Round(v*100) / 100
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+// ── 1. Grade Form (with live auto-weight, case normalization & frozen guard) ─
 
 func (m *Model) openGradeForm(existing *domain.Grade) tea.Cmd {
 	return m.openGradeFormFor(existing, "", false)
@@ -501,11 +556,12 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 	title := m.tr.Forms.ModalAddGrade
 	editID := 0
 	startFocus := 0
+	weightAutoFilled := existing == nil
 	if existing != nil {
 		title = m.tr.Forms.ModalEditGrade
 		editID = existing.ID
 		subj.SetValue(existing.Subject)
-		val.SetValue(domain.FormatGradeValue(existing.Value, scale))
+		val.SetValue(domain.FormatGradeValue(existing.Value100, scale))
 		cat.SetValue(existing.Category)
 		weight.SetValue(domain.FormatWeight(existing.Weight))
 		period.SetValue(strconv.Itoa(existing.Period))
@@ -523,7 +579,7 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 		}
 		defaultP := m.periodFilter
 		if defaultP < 1 || defaultP > maxP {
-			defaultP = domain.DefaultPeriod(now, yc.PeriodMode)
+			defaultP = m.diary.PeriodForDate(m.diary.ActiveYear(), now)
 		}
 		period.SetValue(strconv.Itoa(defaultP))
 		dateIn.SetValue(now.Format("2006-01-02"))
@@ -549,10 +605,27 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 				m.closeOverlay()
 			}
 		},
+		// Bug #26 fix: track manual vs auto-filled weight so changing category updates auto-filled weight cleanly.
+		onFieldEdit: func(f *formOverlay, fieldID string) {
+			switch fieldID {
+			case "weight":
+				weightAutoFilled = strings.TrimSpace(f.value("weight")) == ""
+			case "category":
+				if weightAutoFilled || strings.TrimSpace(f.value("weight")) == "" {
+					if defW := m.defaultWeightForCategory(f.value("category")); defW > 0 {
+						f.setValue("weight", domain.FormatWeight(defW))
+						weightAutoFilled = true
+					} else if weightAutoFilled {
+						f.setValue("weight", "")
+					}
+				}
+			}
+		},
 		onStep: func(f *formOverlay, prevID, nextID string) {
-			if prevID == "category" && nextID == "weight" && strings.TrimSpace(f.value("weight")) == "" {
+			if prevID == "category" && nextID == "weight" && (weightAutoFilled || strings.TrimSpace(f.value("weight")) == "") {
 				if defW := m.defaultWeightForCategory(f.value("category")); defW > 0 {
 					f.setValue("weight", domain.FormatWeight(defW))
+					weightAutoFilled = true
 				}
 			}
 		},
@@ -562,12 +635,13 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 			scale := yc.GradingScale
 			maxP := yc.PeriodCount()
 
-			subject := strings.TrimSpace(f.value("subject"))
+			// Bug #25 fix: normalize subject casing against existing subjects.
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if subject == "" {
 				m.setStatus(m.tr.Errors.SubjectEmpty, true)
 				return f.focusByID("subject")
 			}
-			parsedVal, okVal := domain.ParseGradeValue(f.value("value"), scale)
+			parsedVal100, okVal := domain.ParseGradeValue(f.value("value"), scale)
 			if !okVal {
 				m.setStatus(fmt.Sprintf(m.tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale)), true)
 				return f.focusByID("value")
@@ -598,6 +672,11 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, maxP), true)
 				return f.focusByID("period")
 			}
+			// Bug #28 fix: prevent silently recording/editing a grade inside a frozen period.
+			if m.diary.IsPeriodFrozen(pVal) {
+				m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, m.tr.PeriodLabel(pVal, yc.PeriodMode)), true)
+				return f.focusByID("period")
+			}
 			gradeDate := now
 			if ds := strings.TrimSpace(f.value("date")); ds != "" {
 				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
@@ -610,7 +689,7 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 
 			in := domain.GradeInput{
 				Subject:  subject,
-				Value:    parsedVal,
+				Value100: parsedVal100,
 				Weight:   wVal,
 				Period:   pVal,
 				Category: category,
@@ -629,16 +708,20 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 					return m.tr.Grades.StatusUpdated, nil
 				}
 				targetID = d.AddGrade(in, now)
-				return fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal, scale), domain.FormatWeight(wVal), subject), nil
+				return fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal100, scale), domain.FormatWeight(wVal), subject), nil
 			})
+			var hookCmd tea.Cmd
 			if ok {
 				m.selectEntryByID(false, targetID)
+				if editID == 0 {
+					hookCmd = m.fireEventHook("grade_added", subject, domain.FormatGradeValue(parsedVal100, scale))
+				}
 			}
 			if returnToCard {
-				return m.openSubjectCardOverlay(subject)
+				return tea.Batch(hookCmd, m.openSubjectCardOverlay(subject))
 			}
 			m.closeOverlay()
-			return nil
+			return hookCmd
 		},
 	}
 
@@ -697,7 +780,7 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 		}
 		defaultP := m.periodFilter
 		if defaultP < 1 || defaultP > maxP {
-			defaultP = domain.DefaultPeriod(now, yc.PeriodMode)
+			defaultP = m.diary.PeriodForDate(m.diary.ActiveYear(), now)
 		}
 		period.SetValue(strconv.Itoa(defaultP))
 		dateIn.SetValue(now.Format("2006-01-02"))
@@ -726,7 +809,7 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 			now := m.now()
 			maxP := m.diary.ActiveYearConfig().PeriodCount()
 
-			subject := strings.TrimSpace(f.value("subject"))
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if subject == "" {
 				m.setStatus(m.tr.Errors.SubjectEmpty, true)
 				return f.focusByID("subject")
@@ -795,7 +878,7 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 	return cmd
 }
 
-// ── 3. Homework Form ─────────────────────────────────────────────────────────
+// ── 3. Homework Form (with est_minutes, tags & link) ─────────────────────────
 
 func (m *Model) openHWForm(existing *domain.Homework) tea.Cmd {
 	return m.openHWFormFor(existing, "", false)
@@ -806,10 +889,13 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 	w, dark := m.inputWidth(), m.theme.IsDark
 
 	subj := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
-	task := newTextInput(m.tr.Forms.PhTask, 100, w, dark)
+	task := newTextInput(m.tr.Forms.PhTask, 120, w, dark)
 	due := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
 	prio := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
 	rec := newTextInput(m.tr.Homework.PhRecurrence, 16, w, dark)
+	est := newTextInput(m.tr.Homework.PhEstMin, 4, w, dark)
+	tagsIn := newTextInput(m.tr.Homework.PhTags, 60, w, dark)
+	linkIn := newTextInput(m.tr.Homework.PhLink, 240, w, dark)
 
 	title := m.tr.Forms.ModalAddHW
 	editID := 0
@@ -826,6 +912,17 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 			prio.SetValue(m.tr.Nav.NoWord)
 		}
 		rec.SetValue(existing.Recurrence)
+		if existing.EstMinutes > 0 {
+			est.SetValue(strconv.Itoa(existing.EstMinutes))
+		}
+		if len(existing.Tags) > 0 {
+			tagged := make([]string, len(existing.Tags))
+			for i, tg := range existing.Tags {
+				tagged[i] = "#" + tg
+			}
+			tagsIn.SetValue(strings.Join(tagged, " "))
+		}
+		linkIn.SetValue(existing.Link)
 	} else {
 		if strings.TrimSpace(prefillSubj) != "" {
 			subj.SetValue(prefillSubj)
@@ -843,6 +940,9 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 			{id: "due", label: m.tr.Forms.LblDueDate, input: due},
 			{id: "priority", label: m.tr.Forms.LblPriority, input: prio},
 			{id: "recurrence", label: m.tr.Homework.LblRecurrence, input: rec},
+			{id: "est", label: m.tr.Homework.LblEstMin, input: est},
+			{id: "tags", label: m.tr.Homework.LblTags, input: tagsIn},
+			{id: "link", label: m.tr.Homework.LblLink, input: linkIn},
 		},
 		onCancel: func(m *Model) {
 			if returnToCard && prefillSubj != "" {
@@ -853,7 +953,7 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
-			subject := strings.TrimSpace(f.value("subject"))
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			taskText := strings.TrimSpace(f.value("task"))
 			dueStr := strings.TrimSpace(f.value("due"))
 			rawRec := strings.TrimSpace(f.value("recurrence"))
@@ -878,6 +978,18 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 				m.setStatus(m.tr.Homework.ErrRecurrence, true)
 				return f.focusByID("recurrence")
 			}
+			estMin := 0
+			if rawEst := strings.TrimSpace(f.value("est")); rawEst != "" {
+				v, err := strconv.Atoi(rawEst)
+				if err != nil || v < 0 || v > 1440 {
+					m.setStatus(m.tr.Homework.ErrEstMin, true)
+					return f.focusByID("est")
+				}
+				estMin = v
+			}
+			rawTags := strings.FieldsFunc(f.value("tags"), func(r rune) bool {
+				return r == ' ' || r == ',' || r == ';' || r == '\t'
+			})
 
 			in := domain.HomeworkInput{
 				Subject:    subject,
@@ -885,6 +997,9 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 				DueDate:    dueStr,
 				Priority:   parseYesNo(f.value("priority")),
 				Recurrence: recVal,
+				EstMinutes: estMin,
+				Tags:       domain.NormalizeTags(rawTags),
+				Link:       strings.TrimSpace(f.value("link")),
 			}
 			var targetID int
 			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
@@ -955,7 +1070,7 @@ func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
-			subject := strings.TrimSpace(f.value("subject"))
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			exTitle := strings.TrimSpace(f.value("title"))
 			dateStr := strings.TrimSpace(f.value("date"))
 
@@ -1005,7 +1120,7 @@ func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
 	return cmd
 }
 
-// ── 5. Lesson & Copy-Day Schedule Forms ──────────────────────────────────────
+// ── 5. Lesson, Copy-Day & Single-Date Override Schedule Forms ────────────────
 
 func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
@@ -1042,7 +1157,7 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
 			startStr := strings.TrimSpace(f.value("start"))
-			subject := strings.TrimSpace(f.value("subject"))
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			parityVal, okParity := quickcmd.ParseWeekParity(f.value("parity"))
 
 			if _, err := time.Parse("15:04", startStr); err != nil {
@@ -1080,6 +1195,83 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 			if ok {
 				m.selectLessonByID(targetID)
 			}
+			m.closeOverlay()
+			return nil
+		},
+	}
+
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openScheduleOverrideForm(selected *domain.Lesson) tea.Cmd {
+	now := m.now()
+	w, dark := m.inputWidth(), m.theme.IsDark
+
+	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
+	dateIn.SetValue(now.In(time.Local).Format("2006-01-02"))
+	cancIn := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
+	cancIn.SetValue(m.tr.Nav.NoWord)
+	startIn := newTextInput(m.tr.Forms.PhStartTime, 5, w, dark)
+	subjIn := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
+	roomIn := newTextInput(m.tr.Forms.PhRoom, 15, w, dark)
+	notesIn := newTextInput(m.tr.Schedule.PhOvNotes, 80, w, dark)
+
+	lessonID := 0
+	if selected != nil {
+		lessonID = selected.ID
+		startIn.SetValue(selected.StartTime)
+		subjIn.SetValue(selected.Subject)
+		roomIn.SetValue(selected.Room)
+	} else {
+		startIn.SetValue("08:30")
+	}
+
+	form := &formOverlay{
+		title: m.tr.Schedule.ModalOverride,
+		fields: []formField{
+			{id: "date", label: m.tr.Schedule.LblOvDate, input: dateIn},
+			{id: "canceled", label: m.tr.Schedule.LblOvCanceled, input: cancIn},
+			{id: "start", label: m.tr.Forms.LblStartTime, input: startIn},
+			{id: "subject", label: m.tr.Forms.LblSubject, input: subjIn, isSubject: true},
+			{id: "room", label: m.tr.Forms.LblRoom, input: roomIn},
+			{id: "notes", label: m.tr.Schedule.LblOvNotes, input: notesIn},
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			dateStr := strings.TrimSpace(f.value("date"))
+			if _, err := time.Parse("2006-01-02", dateStr); err != nil {
+				m.setStatus(m.tr.Errors.DateFormat, true)
+				return f.focusByID("date")
+			}
+			canceled := parseYesNo(f.value("canceled"))
+			startStr := strings.TrimSpace(f.value("start"))
+			if !canceled && startStr != "" {
+				if _, err := time.Parse("15:04", startStr); err != nil {
+					m.setStatus(m.tr.Errors.TimeFormat, true)
+					return f.focusByID("start")
+				}
+			}
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
+			if lessonID == 0 && (canceled || subject == "" || startStr == "") {
+				m.setStatus(m.tr.Errors.SubjectEmpty, true)
+				return f.focusByID("subject")
+			}
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				id := d.AddScheduleOverride(domain.ScheduleOverrideInput{
+					Date:      dateStr,
+					LessonID:  lessonID,
+					Canceled:  canceled,
+					StartTime: startStr,
+					Subject:   subject,
+					Room:      strings.TrimSpace(f.value("room")),
+					Notes:     strings.TrimSpace(f.value("notes")),
+				}, m.now())
+				if id == 0 {
+					return "", errNoOpMutation
+				}
+				return fmt.Sprintf(m.tr.Schedule.StatusOvSaved, dateStr), nil
+			})
 			m.closeOverlay()
 			return nil
 		},
@@ -1135,7 +1327,7 @@ func (m *Model) openCopyDayForm(fromDay int) tea.Cmd {
 	return cmd
 }
 
-// ── 6. Bulk Move Period, Subject Note, Rename, Study, Settings, Filter, Export, Import ──
+// ── 6. Bulk Move Period, Subject Goal/Rubric, Rename, Study, Settings, Filter, Export, Import ──
 
 func (m *Model) openBulkMovePeriodForm(gradeIDs, remarkIDs []int) tea.Cmd {
 	maxP := m.diary.ActiveYearConfig().PeriodCount()
@@ -1152,6 +1344,10 @@ func (m *Model) openBulkMovePeriodForm(gradeIDs, remarkIDs []int) tea.Cmd {
 			pVal, err := strconv.Atoi(strings.TrimSpace(f.value("period")))
 			if err != nil || pVal < 1 || pVal > yc.PeriodCount() {
 				m.setStatus(fmt.Sprintf(m.tr.Errors.PeriodRange, yc.PeriodCount()), true)
+				return f.focusByID("period")
+			}
+			if m.diary.IsPeriodFrozen(pVal) {
+				m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, m.tr.PeriodLabel(pVal, yc.PeriodMode)), true)
 				return f.focusByID("period")
 			}
 			now := m.now()
@@ -1190,15 +1386,24 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 	teacher := newTextInput(m.tr.Forms.PhTeacher, 60, w, dark)
 	goal := newTextInput(fmt.Sprintf(m.tr.Forms.PhTargetGradeFmt, domain.FormatGoalRange(scale)), 8, w, dark)
 	credits := newTextInput(m.tr.Forms.PhCredits, 6, w, dark)
+	sylMode := newTextInput(m.tr.Grades.PhSyllabusMode, 16, w, dark)
+	catW := newTextInput(m.tr.Grades.PhCategoryWeights, 80, w, dark)
+	dropIn := newTextInput(m.tr.Grades.PhDropLowest, 2, w, dark)
 	notes := newTextInput(m.tr.Forms.PhNotes, 160, w, dark)
-	if existing, ok := m.diary.GetSubjectNote(subject); ok {
+
+	sylMode.SetValue(domain.SyllabusModePoints)
+	dropIn.SetValue("0")
+	if existing, ok := m.diary.GetSubject(subject); ok {
 		teacher.SetValue(existing.Teacher)
-		if existing.TargetGrade >= spec.MinGoal && existing.TargetGrade <= spec.Max {
-			goal.SetValue(domain.FormatGradeValue(existing.TargetGrade, scale))
+		if existing.TargetGrade100 >= spec.MinGoal100 && existing.TargetGrade100 <= spec.Max100 {
+			goal.SetValue(domain.FormatGradeValue(existing.TargetGrade100, scale))
 		}
 		if existing.Credits > 0 {
 			credits.SetValue(domain.FormatCredits(existing.Credits))
 		}
+		sylMode.SetValue(domain.NormalizeSyllabusMode(existing.SyllabusMode))
+		catW.SetValue(formatCategoryRubricWeights(existing.CategoryWeights))
+		dropIn.SetValue(strconv.Itoa(existing.DropLowest))
 		notes.SetValue(existing.Notes)
 	}
 
@@ -1208,6 +1413,9 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 			{id: "teacher", label: m.tr.Forms.LblTeacher, input: teacher},
 			{id: "goal", label: fmt.Sprintf(m.tr.Forms.LblTargetGradeFmt, domain.FormatGoalRange(scale)), input: goal},
 			{id: "credits", label: m.tr.Forms.LblCredits, input: credits},
+			{id: "syllabus", label: m.tr.Grades.LblSyllabusMode, input: sylMode},
+			{id: "cat_weights", label: m.tr.Grades.LblCategoryWeights, input: catW},
+			{id: "drop_lowest", label: m.tr.Grades.LblDropLowest, input: dropIn},
 			{id: "notes", label: m.tr.Forms.LblNotes, input: notes},
 		},
 		onCancel: func(m *Model) {
@@ -1222,14 +1430,14 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 			yc := m.diary.ActiveYearConfig()
 			spec := yc.ScaleSpec()
 			goalStr := strings.TrimSpace(f.value("goal"))
-			targetGrade := 0
+			targetGrade100 := 0
 			if goalStr != "" {
 				g, ok := domain.ParseGradeValue(goalStr, yc.GradingScale)
-				if !ok || g < spec.MinGoal || g > spec.Max {
+				if !ok || g < spec.MinGoal100 || g > spec.Max100 {
 					m.setStatus(m.tr.Errors.TargetRange, true)
 					return f.focusByID("goal")
 				}
-				targetGrade = g
+				targetGrade100 = g
 			}
 			credVal := 0.0
 			if credStr := strings.TrimSpace(f.value("credits")); credStr != "" {
@@ -1240,22 +1448,34 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 				}
 				credVal = domain.NormalizeCredits(c)
 			}
+			cwMap, okCW := parseCategoryRubricWeights(f.value("cat_weights"))
+			if !okCW {
+				m.setStatus(m.tr.Grades.ErrCategoryWeights, true)
+				return f.focusByID("cat_weights")
+			}
+			dropVal := 0
+			if ds := strings.TrimSpace(f.value("drop_lowest")); ds != "" {
+				v, err := strconv.Atoi(ds)
+				if err != nil || v < 0 || v > 10 {
+					m.setStatus(m.tr.Grades.ErrDropLowest, true)
+					return f.focusByID("drop_lowest")
+				}
+				dropVal = v
+			}
 
-			var noOp bool
-			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-				changed, deleted := d.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, credVal, now)
-				if !changed {
-					noOp = true
-					return "", errNoOpMutation
-				}
-				if deleted {
-					return fmt.Sprintf(m.tr.Status.NoteDeleted, subject), nil
-				}
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				d.UpsertSubjectMeta(domain.SubjectMetaInput{
+					Name:            subject,
+					Teacher:         f.value("teacher"),
+					Credits:         credVal,
+					TargetGrade100:  targetGrade100,
+					SyllabusMode:    domain.NormalizeSyllabusMode(f.value("syllabus")),
+					CategoryWeights: cwMap,
+					DropLowest:      dropVal,
+					Notes:           f.value("notes"),
+				}, now)
 				return fmt.Sprintf(m.tr.Status.NoteSaved, subject), nil
 			})
-			if !ok && noOp {
-				m.setStatus(fmt.Sprintf(m.tr.Status.NoteUnchanged, subject), false)
-			}
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}
@@ -1295,7 +1515,7 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 				}
 				return fmt.Sprintf(m.tr.Status.SubjRenamed, oldName, newName, count), nil
 			})
-			if ok && m.focus.subject == oldName && m.diary.IsPrimaryYear() {
+			if ok && m.focus.subject == oldName && m.diary.IsOperationalYear() {
 				m.focus.subject = newName
 			} else if !ok && noOp {
 				m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
@@ -1347,7 +1567,7 @@ func (m *Model) openStudyForm(existing *domain.StudySession) tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			now := m.now()
-			subject := strings.TrimSpace(f.value("subject"))
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if strings.EqualFold(subject, m.tr.Focus.GeneralSubj) ||
 				strings.EqualFold(subject, "General Study") ||
 				strings.EqualFold(subject, "Общая учеба") {
@@ -1421,9 +1641,9 @@ func (m *Model) openSettingsForm() tea.Cmd {
 		title: m.tr.Forms.ModalSettings,
 		fields: []formField{
 			{id: "owner", label: m.tr.Forms.LblOwner, input: owner},
-			{id: "t1", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[0], yc.GradingScale)), input: t1},
-			{id: "t2", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[1], yc.GradingScale)), input: t2},
-			{id: "t3", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks[2], yc.GradingScale)), input: t3},
+			{id: "t1", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks100[0], yc.GradingScale)), input: t1},
+			{id: "t2", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks100[1], yc.GradingScale)), input: t2},
+			{id: "t3", label: fmt.Sprintf(m.tr.Forms.LblThreshFmt, domain.FormatGradeValue(spec.TargetMarks100[2], yc.GradingScale)), input: t3},
 			{id: "period_weights", label: m.tr.Forms.LblPeriodWeights, input: pw},
 			{id: "dur", label: m.tr.Forms.LblLessonDur, input: dur},
 			{id: "focus_daily", label: m.tr.Forms.LblFocusDailyGoal, input: dailyGoal},
@@ -1574,8 +1794,12 @@ func (m *Model) openImportForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			path := strings.TrimSpace(f.value("path"))
-			preview, err := storage.PreviewImport(m.diary, path, m.defaultWeightForCategory, m.now())
+			preview, err := storage.PreviewImport(m.diary, path, m.periodFilter, m.defaultWeightForCategory, m.now())
 			if err != nil {
+				// Part IV.4: launch interactive CSV Column Mapper when headers could not be auto-detected.
+				if errors.Is(err, storage.ErrCSVNeedsMapping) {
+					return m.openCSVMapperOverlay(path)
+				}
 				m.setStatus(fmt.Sprintf(m.tr.Status.ImportErr, err), true)
 				return f.focusByID("path")
 			}

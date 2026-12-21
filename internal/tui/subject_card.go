@@ -59,13 +59,19 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 		}
 	}
 
-	note, hasNote := m.diary.GetSubjectNote(o.subject)
+	meta, hasMeta := m.diary.GetSubject(o.subject)
 	posIdx, posTotal, _ := o.subjectPosition(m)
 
 	title := fmt.Sprintf(m.tr.SubjectCard.ModalFmt, strings.ToUpper(o.subject), posIdx+1, max(1, posTotal))
-	headerParts := []string{m.theme.SectionTitle.Render(truncate(title, max(16, innerW-22)))}
-	if hasNote && note.Credits > 0 {
-		headerParts = append(headerParts, "  ", m.theme.SimBadge.Render(fmt.Sprintf(m.tr.SubjectCard.CreditsBadgeFmt, domain.FormatCredits(note.Credits))))
+	headerParts := []string{m.theme.SectionTitle.Render(truncate(title, max(16, innerW-32)))}
+	if hasMeta && meta.Credits > 0 {
+		headerParts = append(headerParts, "  ", m.theme.SimBadge.Render(fmt.Sprintf(m.tr.SubjectCard.CreditsBadgeFmt, domain.FormatCredits(meta.Credits))))
+	}
+	if hasMeta && domain.NormalizeSyllabusMode(meta.SyllabusMode) == domain.SyllabusModeCategories {
+		headerParts = append(headerParts, " ", m.theme.FilterBadge.Render(m.tr.SubjectCard.SyllabusBadgeFmt))
+	}
+	if hasMeta && meta.DropLowest > 0 {
+		headerParts = append(headerParts, " ", m.theme.PeriodBadge.Render(fmt.Sprintf(m.tr.SubjectCard.DropBadgeFmt, meta.DropLowest)))
 	}
 	if stat != nil && stat.Frozen {
 		headerParts = append(headerParts, " ", m.theme.StatusOK.Padding(0, 1).Render(m.tr.Periods.FrozenBadge))
@@ -82,15 +88,15 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 	// 1. Academic summary & targets
 	if stat != nil {
 		avgStr := domain.FormatAverage(stat.Average, scale)
-		finalStr := domain.FormatGradeValue(stat.PeriodGrade, scale)
-		spark := Sparkline(stat.Trend, scale)
+		finalStr := domain.FormatGradeValue(stat.PeriodGrade100, scale)
+		spark := Sparkline(stat.Trend100, scale)
 		summaryLine := fmt.Sprintf("  %s: %s → «%s»  (%d)  %s",
 			m.tr.Cols.Avg, avgStr, finalStr, stat.Count, spark)
 		add(m.theme.TierStyle(stat.Tier).Render(truncate(summaryLine, innerW)))
 		fmt.Fprintf(&plain, "%s: %s («%s», %d)\n", m.tr.Cols.Avg, avgStr, finalStr, stat.Count)
 
-		if stat.PersonalGoal >= spec.MinGoal {
-			goalLbl := domain.FormatGradeValue(stat.PersonalGoal, scale)
+		if stat.PersonalGoal100 >= spec.MinGoal100 {
+			goalLbl := domain.FormatGradeValue(stat.PersonalGoal100, scale)
 			var goalLine string
 			var goalStyle lipgloss.Style
 			switch {
@@ -98,7 +104,7 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 				goalLine = "  " + fmt.Sprintf(m.tr.Dash.GoalMetTag, goalLbl)
 				goalStyle = m.theme.StatusOK
 			case stat.GoalNeedTop > 0:
-				goalLine = "  " + fmt.Sprintf(m.tr.Dash.GoalMissFmt, goalLbl, stat.GoalNeedTop, domain.FormatGradeValue(spec.QuickMarks[3], scale))
+				goalLine = "  " + fmt.Sprintf(m.tr.Dash.GoalMissFmt, goalLbl, stat.GoalNeedTop, domain.FormatGradeValue(spec.QuickMarks100[3], scale))
 				goalStyle = m.theme.Soon
 			default:
 				goalLine = fmt.Sprintf("  %s «%s»: %s", m.tr.Cols.Target, goalLbl, m.tr.Calc.Unreachable)
@@ -120,7 +126,7 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 				w := stat.Anomalies[0]
 				parts = append(parts, fmt.Sprintf(m.tr.Stats.AnomalyTagFmt,
 					len(stat.Anomalies),
-					domain.FormatGradeValue(w.Value, scale),
+					domain.FormatGradeValue(w.Value100, scale),
 					domain.FormatWeight(w.Weight),
 					w.Date, w.Impact,
 				))
@@ -143,57 +149,63 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 		add(m.theme.Muted.Render(truncate(m.tr.SubjectCard.NoGrades, innerW)))
 	}
 
-	// 2. Subject Note / Teacher / Credits
-	if hasNote && (note.Teacher != "" || note.Notes != "") {
+	// 2. Subject Note / Teacher / Rubric
+	if hasMeta && (meta.Teacher != "" || meta.Notes != "") {
 		var parts []string
-		if note.Teacher != "" {
-			parts = append(parts, fmt.Sprintf("%s: %s", m.tr.Cols.Teacher, note.Teacher))
+		if meta.Teacher != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", m.tr.Cols.Teacher, meta.Teacher))
 		}
-		if note.Notes != "" {
-			parts = append(parts, note.Notes)
+		if meta.Notes != "" {
+			parts = append(parts, meta.Notes)
 		}
 		noteText := strings.Join(parts, " • ")
 		add(m.theme.RowNormal.Render("  " + truncate(noteText, max(12, innerW-2))))
 		fmt.Fprintf(&plain, "%s\n", noteText)
 	}
 
-	// 3. Recent grades
+	// 3. Recent grades — respects m.includeDrafts and EffectiveYearConfig(period) (Bug #22 fix).
 	add("")
 	add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecGrades))
+	droppedIDs := m.diary.DroppedGradeIDs(m.periodFilter, m.includeDrafts)
 	var subjGrades []domain.Grade
 	for _, g := range m.diary.FilterGrades(m.periodFilter, "", domain.SortByDateDesc) {
-		if g.Subject == o.subject {
-			subjGrades = append(subjGrades, g)
+		if g.Subject != o.subject || (g.Draft && !m.includeDrafts) {
+			continue
 		}
+		subjGrades = append(subjGrades, g)
 	}
 	if len(subjGrades) == 0 {
 		add(m.theme.Muted.Render(m.tr.SubjectCard.EmptyNone))
 	} else {
-		activeYC := m.diary.ActiveYearConfig()
 		limit := min(8, len(subjGrades))
 		for i := range limit {
 			g := subjGrades[i]
-			valLbl := domain.FormatGradeValue(g.Value, activeYC.GradingScale)
+			valLbl := domain.FormatGradeValue(g.Value100, scale)
 			if domain.NormalizeWeight(g.Weight) != 1.0 {
 				valLbl = fmt.Sprintf("%s×%s", valLbl, domain.FormatWeight(g.Weight))
 			}
-			var meta []string
+			var metaTags []string
+			if droppedIDs[g.ID] {
+				metaTags = append(metaTags, m.tr.Grades.DroppedTag)
+			}
 			if g.Draft {
-				meta = append(meta, "[~]")
+				metaTags = append(metaTags, "[~]")
 			}
 			if g.Category != "" {
 				if short := m.tr.FormatGradeCategoryShort(g.Category); short != "" {
-					meta = append(meta, "["+short+"]")
+					metaTags = append(metaTags, "["+short+"]")
 				}
 			}
 			if g.Comment != "" {
-				meta = append(meta, g.Comment)
+				metaTags = append(metaTags, g.Comment)
 			}
-			gStyle := m.theme.GradeStyle(g.Value, activeYC)
+			gStyle := m.theme.GradeStyle(g.Value100, yc)
 			if g.Draft {
 				gStyle = m.theme.Soon
+			} else if droppedIDs[g.ID] {
+				gStyle = m.theme.Muted
 			}
-			tail := strings.Join(meta, " ")
+			tail := strings.Join(metaTags, " ")
 			row := fmt.Sprintf("  %s  %-3s  ", g.Date.Format("2006-01-02"), m.tr.PeriodShort(g.Period, pMode))
 			add(m.theme.Muted.Render(row) +
 				gStyle.Render(fmt.Sprintf("%-9s", truncate(valLbl, 9))) + " " +
@@ -241,51 +253,49 @@ func (o *subjectCardOverlay) buildLines(m Model, innerW int, now time.Time) (hea
 		}
 	}
 
-	// 6. Active homework & upcoming exams (PrimaryYear only)
-	if m.diary.IsPrimaryYear() {
-		var subjHW []domain.Homework
-		for _, h := range m.diary.FilterHomeworks("", true) {
-			if h.Subject == o.subject {
-				subjHW = append(subjHW, h)
-			}
+	// 6. Active homework & upcoming exams (year-scoped)
+	var subjHW []domain.Homework
+	for _, h := range m.diary.FilterHomeworks("", true) {
+		if h.Subject == o.subject {
+			subjHW = append(subjHW, h)
 		}
-		if len(subjHW) > 0 {
-			add("")
-			add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecHomework))
-			for _, h := range subjHW {
-				dueLbl, dueStyle := m.theme.DeadlineStyle(h.DueDate, h.Done, now, m.tr)
-				desc := h.Task
-				if doneSub, totalSub := h.SubtaskProgress(); totalSub > 0 {
-					desc = fmt.Sprintf("%s [%d/%d]", desc, doneSub, totalSub)
-				}
-				if h.Priority {
-					desc = "! " + desc
-				}
-				prefix := "  " + dueStyle.Render(fmt.Sprintf("%-11s", truncate(dueLbl, 11))) + " "
-				add(prefix + m.theme.RowNormal.Render(truncate(desc, max(8, innerW-14))))
+	}
+	if len(subjHW) > 0 {
+		add("")
+		add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecHomework))
+		for _, h := range subjHW {
+			dueLbl, dueStyle := m.theme.DeadlineStyle(h.DueDate, h.Done, now, m.tr)
+			desc := h.Task
+			if doneSub, totalSub := h.SubtaskProgress(); totalSub > 0 {
+				desc = fmt.Sprintf("%s [%d/%d]", desc, doneSub, totalSub)
 			}
+			if h.Priority {
+				desc = "! " + desc
+			}
+			prefix := "  " + dueStyle.Render(fmt.Sprintf("%-11s", truncate(dueLbl, 11))) + " "
+			add(prefix + m.theme.RowNormal.Render(truncate(desc, max(8, innerW-14))))
 		}
+	}
 
-		var subjExams []domain.Exam
-		for _, ex := range m.diary.FilterExams("", true, now) {
-			if ex.Subject == o.subject {
-				subjExams = append(subjExams, ex)
-			}
+	var subjExams []domain.Exam
+	for _, ex := range m.diary.FilterExams("", true, now) {
+		if ex.Subject == o.subject {
+			subjExams = append(subjExams, ex)
 		}
-		if len(subjExams) > 0 {
-			add("")
-			add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecExams))
-			for _, ex := range subjExams {
-				cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
-				mark := "[ ]"
-				if ex.Prepared {
-					mark = "[✓]"
-				}
-				prefix := fmt.Sprintf("  %s ", mark)
-				add(m.theme.Muted.Render(prefix) +
-					cdStyle.Render(fmt.Sprintf("%-12s", truncate(cdText, 12))) + " " +
-					m.theme.RowNormal.Render(truncate(fmt.Sprintf("%s (%s)", ex.Title, ex.Kind), max(8, innerW-19))))
+	}
+	if len(subjExams) > 0 {
+		add("")
+		add(m.theme.SectionTitle.Render(m.tr.SubjectCard.SecExams))
+		for _, ex := range subjExams {
+			cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
+			mark := "[ ]"
+			if ex.Prepared {
+				mark = "[✓]"
 			}
+			prefix := fmt.Sprintf("  %s ", mark)
+			add(m.theme.Muted.Render(prefix) +
+				cdStyle.Render(fmt.Sprintf("%-12s", truncate(cdText, 12))) + " " +
+				m.theme.RowNormal.Render(truncate(fmt.Sprintf("%s (%s)", ex.Title, ex.Kind), max(8, innerW-19))))
 		}
 	}
 
@@ -336,10 +346,10 @@ func (o *subjectCardOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.scroll < maxScroll {
 			o.scroll++
 		}
-	case "pgup", "b":
-		o.scroll = max(0, o.scroll-maxR)
-	case "pgdown", "f", "space", " ":
-		o.scroll = min(maxScroll, o.scroll+maxR)
+	case "pgup", "b", "ctrl+u":
+		o.scroll = max(0, o.scroll-maxR/2)
+	case "pgdown", "f", "space", " ", "ctrl+d":
+		o.scroll = min(maxScroll, o.scroll+maxR/2)
 	case "home", "g":
 		o.scroll = 0
 	case "end", "G":

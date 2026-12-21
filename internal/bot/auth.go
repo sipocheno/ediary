@@ -34,6 +34,8 @@ type authorizer struct {
 	store          storage.BotStore
 	staticAllowed  []int64
 	pairedUsers    map[int64]storage.BotUser
+	lastDataVer    int64
+	hasDataVer     bool
 	nowFn          func() time.Time
 	pairCode       string
 	pairExpiresAt  time.Time
@@ -66,7 +68,23 @@ func (a *authorizer) reloadPairedLocked() error {
 	for _, u := range users {
 		a.pairedUsers[u.UserID] = u
 	}
+	if dv, dvErr := a.store.DataVersion(); dvErr == nil {
+		a.lastDataVer = dv
+		a.hasDataVer = true
+	}
 	return nil
+}
+
+// refreshIfExternalChangeLocked checks SQLite PRAGMA data_version so CLI `-bot-unpair`
+// takes effect immediately in a running bot daemon without requiring a restart (Bug #17 fix).
+func (a *authorizer) refreshIfExternalChangeLocked() {
+	dv, err := a.store.DataVersion()
+	if err != nil {
+		return
+	}
+	if !a.hasDataVer || dv != a.lastDataVer {
+		_ = a.reloadPairedLocked()
+	}
 }
 
 func (a *authorizer) hasAnyAuthorizedLocked() bool {
@@ -77,6 +95,7 @@ func (a *authorizer) hasAnyAuthorizedLocked() bool {
 func (a *authorizer) NeedsPairing() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.refreshIfExternalChangeLocked()
 	return !a.hasAnyAuthorizedLocked()
 }
 
@@ -108,7 +127,7 @@ func (a *authorizer) IsStaticAllowed(userID int64) bool {
 	return slices.Contains(a.staticAllowed, userID)
 }
 
-// IsAuthorized reports whether userID is allowed either via config or SQLite bot_users.
+// IsAuthorized reports whether userID is allowed either via config or live SQLite bot_users.
 func (a *authorizer) IsAuthorized(userID int64) bool {
 	if userID <= 0 {
 		return false
@@ -118,6 +137,7 @@ func (a *authorizer) IsAuthorized(userID int64) bool {
 	if slices.Contains(a.staticAllowed, userID) {
 		return true
 	}
+	a.refreshIfExternalChangeLocked()
 	_, ok := a.pairedUsers[userID]
 	return ok
 }
@@ -178,6 +198,10 @@ func (a *authorizer) VerifyAndPair(user User, chatID int64, candidate string) (p
 		return pairResultInactive, 0, err
 	}
 	a.pairedUsers[user.ID] = bu
+	if dv, dvErr := a.store.DataVersion(); dvErr == nil {
+		a.lastDataVer = dv
+		a.hasDataVer = true
+	}
 	a.pairActive = false
 	a.pairCode = ""
 	return pairResultOK, 0, nil
@@ -190,6 +214,7 @@ func (a *authorizer) EnsureChatRecorded(user User, chatID int64) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.refreshIfExternalChangeLocked()
 	if existing, ok := a.pairedUsers[user.ID]; ok && existing.ChatID == chatID {
 		return
 	}
@@ -205,6 +230,10 @@ func (a *authorizer) EnsureChatRecorded(user User, chatID int64) {
 	}
 	if err := a.store.UpsertBotUser(bu); err == nil {
 		a.pairedUsers[user.ID] = bu
+		if dv, dvErr := a.store.DataVersion(); dvErr == nil {
+			a.lastDataVer = dv
+			a.hasDataVer = true
+		}
 	}
 }
 
@@ -216,13 +245,18 @@ func (a *authorizer) Unpair(userID int64) error {
 		return err
 	}
 	delete(a.pairedUsers, userID)
+	if dv, dvErr := a.store.DataVersion(); dvErr == nil {
+		a.lastDataVer = dv
+		a.hasDataVer = true
+	}
 	return nil
 }
 
-// PairedChats returns all paired BotUser records for reminder delivery.
+// PairedChats returns all currently paired BotUser records for reminder delivery.
 func (a *authorizer) PairedChats() []storage.BotUser {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.refreshIfExternalChangeLocked()
 	out := make([]storage.BotUser, 0, len(a.pairedUsers))
 	for _, u := range a.pairedUsers {
 		out = append(out, u)

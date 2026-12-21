@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	DefaultDBFile = "diary.db"
-	BackupDirName = ".ediary_backups"
-	MaxBackups    = 5
+	DefaultDBFile      = "diary.db"
+	BackupDirName      = ".ediary_backups"
+	MaxBackups         = 5
+	EncryptedBackupExt = ".ediary.enc"
 
-	privateFilePerm = 0600
-	exportFilePerm  = 0644
+	privateFilePerm = 0o600
+	exportFilePerm  = 0o644
 )
 
 var (
@@ -31,6 +32,10 @@ var (
 	ErrNotFound = errors.New("diary file not found")
 	// ErrUninitializedDB is returned when opening an existing SQLite file in read-only mode that has no diary data.
 	ErrUninitializedDB = errors.New("database is empty or uninitialized")
+	// ErrEncryptedBackup is returned when attempting to open an encrypted backup without a passphrase.
+	ErrEncryptedBackup = errors.New("backup is encrypted (passphrase required)")
+	// ErrInvalidPassphrase is returned when AES-256-GCM decryption fails due to a wrong password or corrupted ciphertext.
+	ErrInvalidPassphrase = errors.New("invalid passphrase or corrupted encrypted backup")
 )
 
 // Store defines the persistence and cross-process synchronization contract
@@ -39,12 +44,21 @@ type Store interface {
 	Load() (*domain.Diary, error)
 	Save(*domain.Diary) error
 	Update(fn func(*domain.Diary) error) (*domain.Diary, error)
+	UpdateWithMeta(origin, label string, fn func(*domain.Diary) error) (*domain.Diary, error)
 	DiaryRevision() (int64, error)
 	Reload() (*domain.Diary, int64, error)
 	Backup() (string, error)
 	Path() string
 	Kind() string
 	Close() error
+}
+
+// UndoStore manages the persistent cross-process undo_log table in SQLite v12.
+type UndoStore interface {
+	ListUndoLog(limit int) ([]domain.UndoRecord, error)
+	PushUndo(origin, label string, snapshot *domain.Diary, createdAt time.Time) error
+	DeleteUndoEntry(id int64) error
+	ClearUndoLog() error
 }
 
 // BotUser stores one paired Telegram user authorized to interact with the local bot.
@@ -56,8 +70,8 @@ type BotUser struct {
 	PairedAt  time.Time `json:"paired_at"`
 }
 
-// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v11
-// without touching domain.Diary, diary_revision, or Undo/Redo history.
+// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v12
+// without touching domain.Diary, diary_revision, or undo_log.
 type BotStore interface {
 	ListBotUsers() ([]BotUser, error)
 	UpsertBotUser(u BotUser) error
@@ -65,17 +79,19 @@ type BotStore interface {
 	ClearBotUsers() error
 	GetBotState(key string) (string, error)
 	SetBotState(key, value string) error
+	DataVersion() (int64, error)
 }
 
 // BackupInfo describes a single snapshot file stored in .ediary_backups/.
 type BackupInfo struct {
-	Name    string
-	Path    string
-	ModTime time.Time
-	Size    int64
+	Name      string
+	Path      string
+	ModTime   time.Time
+	Size      int64
+	Encrypted bool
 }
 
-// ExpandUserPath expands a leading "~" or "~/" path into the current user's home directory.
+// ExpandUserPath expands a leading "~", "~/", or "~\" path into the current user's home directory.
 func ExpandUserPath(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" || path == ":memory:" {
@@ -104,6 +120,12 @@ func FileExists(path string) bool {
 // IsJSONPath reports whether path targets a JSON storage backend.
 func IsJSONPath(path string) bool {
 	return strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".json")
+}
+
+// IsEncryptedPath reports whether path targets an encrypted .ediary.enc / .enc backup file.
+func IsEncryptedPath(path string) bool {
+	low := strings.ToLower(strings.TrimSpace(path))
+	return strings.HasSuffix(low, EncryptedBackupExt) || strings.HasSuffix(low, ".enc")
 }
 
 // Open opens either a JSONStore (when path ends with .json) or a pure-Go SQLiteStore (read-write).
@@ -168,17 +190,25 @@ func matchesBackupTimestamp(stem string) bool {
 	return true
 }
 
+func splitBackupExt(name string) (stem, ext string) {
+	low := strings.ToLower(name)
+	if strings.HasSuffix(low, EncryptedBackupExt) {
+		return name[:len(name)-len(EncryptedBackupExt)], name[len(name)-len(EncryptedBackupExt):]
+	}
+	ext = filepath.Ext(name)
+	return strings.TrimSuffix(name, ext), ext
+}
+
 func matchesBackupFilename(name, prefix, requiredExt string) bool {
-	ext := filepath.Ext(name)
+	stem, ext := splitBackupExt(name)
 	lowExt := strings.ToLower(ext)
 	if requiredExt != "" {
 		if !strings.EqualFold(ext, requiredExt) {
 			return false
 		}
-	} else if lowExt != ".db" && lowExt != ".sqlite" && lowExt != ".sqlite3" && lowExt != ".json" {
+	} else if lowExt != ".db" && lowExt != ".sqlite" && lowExt != ".sqlite3" && lowExt != ".json" && lowExt != EncryptedBackupExt && lowExt != ".enc" {
 		return false
 	}
-	stem := strings.TrimSuffix(name, ext)
 	if prefix != "" {
 		if !strings.HasPrefix(stem, prefix) {
 			return false
@@ -188,7 +218,7 @@ func matchesBackupFilename(name, prefix, requiredExt string) bool {
 	return matchesBackupTimestamp(stem)
 }
 
-// ListBackups returns all .db/.sqlite/.json backup snapshots belonging strictly to storagePath, newest first.
+// ListBackups returns all .db/.sqlite/.json/.ediary.enc backup snapshots belonging strictly to storagePath, newest first.
 func ListBackups(storagePath string) ([]BackupInfo, error) {
 	if storagePath == "" || storagePath == ":memory:" {
 		return nil, nil
@@ -218,10 +248,11 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 			continue
 		}
 		out = append(out, BackupInfo{
-			Name:    name,
-			Path:    filepath.Join(backupDir, name),
-			ModTime: info.ModTime(),
-			Size:    info.Size(),
+			Name:      name,
+			Path:      filepath.Join(backupDir, name),
+			ModTime:   info.ModTime(),
+			Size:      info.Size(),
+			Encrypted: IsEncryptedPath(name),
 		})
 	}
 	slices.SortFunc(out, func(a, b BackupInfo) int {
@@ -233,8 +264,47 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 	return out, nil
 }
 
-// LoadBackup reads a diary snapshot from a .db/.sqlite or .json backup file strictly in read-only mode.
+// BackupEncrypted creates a timestamped AES-256-GCM encrypted backup (.ediary.enc) in .ediary_backups/ (or outPath if provided).
+func BackupEncrypted(d *domain.Diary, storagePath, outPath, passphrase string) (string, error) {
+	if d == nil {
+		return "", fmt.Errorf("diary is nil")
+	}
+	blob, err := EncryptDiary(d, passphrase)
+	if err != nil {
+		return "", err
+	}
+	var target, dir, prefix string
+	if strings.TrimSpace(outPath) != "" {
+		target = ExpandUserPath(outPath)
+		if !IsEncryptedPath(target) {
+			target += EncryptedBackupExt
+		}
+	} else {
+		if storagePath == "" || storagePath == ":memory:" {
+			return "", fmt.Errorf("cannot determine backup directory for in-memory database")
+		}
+		var errPath error
+		dir, target, prefix, _, errPath = makeBackupPathWithExt(storagePath, EncryptedBackupExt)
+		if errPath != nil {
+			return "", errPath
+		}
+	}
+	if err := writeFileAtomic(target, blob, privateFilePerm); err != nil {
+		return "", err
+	}
+	if dir != "" {
+		pruneBackups(dir, prefix, EncryptedBackupExt, MaxBackups)
+	}
+	return target, nil
+}
+
+// LoadBackup reads an unencrypted .db/.sqlite or .json backup file strictly in read-only mode.
 func LoadBackup(backupPath string) (*domain.Diary, error) {
+	return LoadBackupWithPass(backupPath, "")
+}
+
+// LoadBackupWithPass reads a .db/.sqlite, .json, or AES-256-GCM encrypted .ediary.enc backup strictly in read-only mode.
+func LoadBackupWithPass(backupPath, passphrase string) (*domain.Diary, error) {
 	backupPath = ExpandUserPath(backupPath)
 	if backupPath == "" {
 		return nil, fmt.Errorf("backup file path is required")
@@ -249,6 +319,29 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("%w: backup file is empty", ErrDatabaseCorrupted)
 	}
+
+	if IsEncryptedPath(backupPath) {
+		raw, err := os.ReadFile(backupPath)
+		if err != nil {
+			return nil, err
+		}
+		return DecryptDiary(raw, passphrase)
+	}
+
+	// Also sniff magic header in case an encrypted file was renamed.
+	if f, err := os.Open(backupPath); err == nil {
+		hdr := make([]byte, len(encryptedMagic))
+		n, _ := f.Read(hdr)
+		_ = f.Close()
+		if n == len(encryptedMagic) && IsEncryptedBlob(hdr) {
+			raw, rErr := os.ReadFile(backupPath)
+			if rErr != nil {
+				return nil, rErr
+			}
+			return DecryptDiary(raw, passphrase)
+		}
+	}
+
 	if IsJSONPath(backupPath) {
 		return ImportJSON(backupPath)
 	}
@@ -261,7 +354,18 @@ func LoadBackup(backupPath string) (*domain.Diary, error) {
 }
 
 // ValidateBackup verifies that a backup file can be opened and decoded cleanly without modifying it.
+// For encrypted backups, ValidateBackup checks that the header is valid and returns ErrEncryptedBackup if passphrase is empty.
 func ValidateBackup(backupPath string) error {
+	if IsEncryptedPath(backupPath) {
+		raw, err := os.ReadFile(ExpandUserPath(backupPath))
+		if err != nil {
+			return err
+		}
+		if !IsEncryptedBlob(raw) {
+			return fmt.Errorf("%w: invalid encrypted backup header", ErrDatabaseCorrupted)
+		}
+		return nil
+	}
 	_, err := LoadBackup(backupPath)
 	return err
 }
@@ -292,11 +396,28 @@ func QuarantineCorrupted(path string) (string, error) {
 	return quarantined, nil
 }
 
+// RestoreQuarantined moves a previously quarantined file back to origPath if recovery failed (Bug #31 fix).
+func RestoreQuarantined(origPath, quarantinedPath string) error {
+	origPath = ExpandUserPath(origPath)
+	quarantinedPath = ExpandUserPath(quarantinedPath)
+	if origPath == "" || quarantinedPath == "" {
+		return nil
+	}
+	if _, err := os.Stat(quarantinedPath); err != nil {
+		return err
+	}
+	_ = os.Remove(origPath)
+	_ = os.Remove(origPath + "-wal")
+	_ = os.Remove(origPath + "-shm")
+	_ = os.Remove(origPath + "-journal")
+	return os.Rename(quarantinedPath, origPath)
+}
+
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	path = ExpandUserPath(path)
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
@@ -334,15 +455,19 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 func makeBackupPath(storagePath string) (dir, target, prefix, ext string, err error) {
-	storagePath = ExpandUserPath(storagePath)
-	dir = filepath.Join(filepath.Dir(storagePath), BackupDirName)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", "", "", "", err
-	}
-	base := filepath.Base(storagePath)
+	base := filepath.Base(ExpandUserPath(storagePath))
 	ext = filepath.Ext(base)
 	if ext == "" {
 		ext = ".db"
+	}
+	return makeBackupPathWithExt(storagePath, ext)
+}
+
+func makeBackupPathWithExt(storagePath, ext string) (dir, target, prefix, outExt string, err error) {
+	storagePath = ExpandUserPath(storagePath)
+	dir = filepath.Join(filepath.Dir(storagePath), BackupDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", "", "", err
 	}
 	prefix = backupPrefixFor(storagePath)
 	now := time.Now()

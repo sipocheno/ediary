@@ -7,11 +7,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"ediary/internal/domain"
 	"ediary/internal/storage"
 )
 
 // overlay is the unified contract implemented by every modal overlay and input form.
-// Each overlay owns its own ephemeral UI state, replacing monolithic mode switches on Model.
 type overlay interface {
 	UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd
 	UpdateMsg(m *Model, msg tea.Msg) tea.Cmd
@@ -28,10 +28,9 @@ type resizableOverlay interface {
 }
 
 // overlayBodyStartY computes the exact terminal Y coordinate of the first line of body
-// inside renderOverlayFrame using lipgloss.Height (no hardcoded row offsets).
+// inside renderOverlayFrame using lipgloss.Height.
 func (m Model) overlayBodyStartY(headerBlock string) int {
 	headerBlock = strings.TrimRight(headerBlock, "\n")
-	// contentStartY + Modal top border (1) + Modal top padding (1).
 	y := m.contentStartY() + 2
 	if headerBlock != "" {
 		y += lipgloss.Height(headerBlock) + 1
@@ -56,7 +55,8 @@ func (m Model) renderOverlayFrame(boxW int, headerBlock, body string) string {
 // ── Scrollable Help Overlay ──────────────────────────────────────────────────
 
 type helpOverlay struct {
-	scroll int
+	scroll   int
+	pendingG bool
 }
 
 func (o *helpOverlay) maxRows(m Model) int {
@@ -74,7 +74,18 @@ func (o *helpOverlay) clampScroll(m Model) int {
 func (o *helpOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	maxScroll := o.clampScroll(*m)
 	maxR := o.maxRows(*m)
-	switch msg.String() {
+	half := max(2, maxR/2)
+	key := msg.String()
+
+	if o.pendingG {
+		o.pendingG = false
+		if key == "g" {
+			o.scroll = 0
+			return nil
+		}
+	}
+
+	switch key {
 	case "esc", "?", "q", "enter":
 		m.closeOverlay()
 	case "up", "k":
@@ -85,12 +96,18 @@ func (o *helpOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.scroll < maxScroll {
 			o.scroll++
 		}
+	case "ctrl+u":
+		o.scroll = max(0, o.scroll-half)
+	case "ctrl+d":
+		o.scroll = min(maxScroll, o.scroll+half)
 	case "pgup", "b":
 		o.scroll = max(0, o.scroll-maxR)
 	case "pgdown", "f", "space", " ":
 		o.scroll = min(maxScroll, o.scroll+maxR)
-	case "home", "g":
+	case "home":
 		o.scroll = 0
+	case "g":
+		o.pendingG = true
 	case "end", "G":
 		o.scroll = maxScroll
 	}
@@ -116,8 +133,6 @@ func (o *helpOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	return nil
 }
 
-// HandleClick closes help only when clicking outside the modal frame so clicking inside to focus
-// the terminal window before scrolling never accidentally dismisses the overlay.
 func (o *helpOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
@@ -193,12 +208,8 @@ func (o *backupsOverlay) firstRowY(m Model) int {
 	return m.overlayBodyStartY(o.headerBlock(m))
 }
 
-func (o *backupsOverlay) restoreSelected(m *Model) {
-	if len(o.backups) == 0 || o.cursor >= len(o.backups) {
-		return
-	}
-	target := o.backups[o.cursor]
-	restored, err := storage.LoadBackup(target.Path)
+func (m *Model) applyBackupRestore(target storage.BackupInfo, passphrase string) {
+	restored, err := storage.LoadBackupWithPass(target.Path, passphrase)
 	if err != nil {
 		m.setStatus(fmt.Sprintf(m.tr.Status.RestoreErr, err), true)
 		return
@@ -210,15 +221,61 @@ func (o *backupsOverlay) restoreSelected(m *Model) {
 		}
 	}
 	msg := fmt.Sprintf(m.tr.Status.Restored, target.Name)
-	m.history.PushLabeled(m.diary, msg, m.now())
-	m.diary = restored
-	m.overrideActiveYear = false
-	m.overrideLanguage = false
-	m.clearSelections()
-	m.syncPreferences()
-	m.clampCursors()
-	m.saveAndNotify(msg)
-	m.closeOverlay()
+	// Bug #31 fix: restore atomically via commitUpdate while preserving any active Pomodoro timer.
+	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		cp := restored.Clone()
+		if m.focus.hasActiveTimer() {
+			cp.ActiveTimer = m.buildTimerState()
+		}
+		*d = *cp
+		return msg, nil
+	}) {
+		m.overrideLanguage = false
+		m.viewYear = m.diary.OperationalYear()
+		m.diary.SetViewYear(m.viewYear)
+		m.clearSelections()
+		m.syncPreferences()
+		m.clampCursors()
+		m.closeOverlay()
+	}
+}
+
+func (o *backupsOverlay) openRestoreFlow(m *Model) tea.Cmd {
+	if len(o.backups) == 0 || o.cursor >= len(o.backups) {
+		return nil
+	}
+	target := o.backups[o.cursor]
+	if target.Encrypted {
+		passIn := newTextInput("passphrase", 128, m.inputWidth(), m.theme.IsDark)
+		form := &formOverlay{
+			title:  target.Name,
+			fields: []formField{{id: "pass", label: "Passphrase (.ediary.enc):", input: passIn}},
+			onCancel: func(m *Model) {
+				m.openBackupsOverlay()
+			},
+			onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+				m.applyBackupRestore(target, f.value("pass"))
+				return nil
+			},
+		}
+		cmd := form.focusIndex(0)
+		m.openOverlay(form)
+		return cmd
+	}
+
+	doRestore := func(m *Model) tea.Cmd {
+		m.applyBackupRestore(target, "")
+		return nil
+	}
+	if m.appCfg.ConfirmDestructive {
+		m.openConfirmOverlayWithCancel(
+			fmt.Sprintf(m.tr.Confirm.RestoreBkFmt, target.Name),
+			doRestore,
+			func(m *Model) { m.openBackupsOverlay() },
+		)
+		return nil
+	}
+	return doRestore(m)
 }
 
 func (o *backupsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
@@ -240,7 +297,7 @@ func (o *backupsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			o.cursor = 0
 		}
 	case "enter":
-		o.restoreSelected(m)
+		return o.openRestoreFlow(m)
 	}
 	return nil
 }
@@ -304,6 +361,10 @@ func (o *backupsOverlay) View(m Model) string {
 		if sel {
 			prefix = "▸ "
 		}
+		name := bk.Name
+		if bk.Encrypted {
+			name = "🔒 " + name
+		}
 		sizeKB := float64(bk.Size) / 1024.0
 		tsFmt := "2006-01-02 15:04"
 		if dateW < 18 {
@@ -311,7 +372,7 @@ func (o *backupsOverlay) View(m Model) string {
 		}
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(nameW, sel, nil).Render(truncate(bk.Name, max(6, nameW-2))),
+			m.theme.Cell(nameW, sel, nil).Render(truncate(name, max(6, nameW-2))),
 			m.theme.Cell(dateW, sel, nil).Render(bk.ModTime.Format(tsFmt)),
 			m.theme.Cell(sizeW, sel, nil).Render(fmt.Sprintf("%.1f KB", sizeKB)),
 		)

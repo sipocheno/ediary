@@ -33,6 +33,38 @@ type rawICSEvent struct {
 	dtEndPar    string
 }
 
+// windowsTZToIANA maps common Windows / Microsoft Outlook TZID names to IANA time zones (Bug #8A fix).
+var windowsTZToIANA = map[string]string{
+	"utc":                            "UTC",
+	"gmt standard time":              "Europe/London",
+	"w. europe standard time":        "Europe/Berlin",
+	"central europe standard time":   "Europe/Budapest",
+	"romance standard time":          "Europe/Paris",
+	"central european standard time": "Europe/Warsaw",
+	"e. europe standard time":        "Europe/Chisinau",
+	"fle standard time":              "Europe/Kyiv",
+	"gtb standard time":              "Europe/Bucharest",
+	"turkey standard time":           "Europe/Istanbul",
+	"russian standard time":          "Europe/Moscow",
+	"kaliningrad standard time":      "Europe/Kaliningrad",
+	"russia time zone 3":             "Europe/Samara",
+	"ekaterinburg standard time":     "Asia/Yekaterinburg",
+	"n. central asia standard time":  "Asia/Novosibirsk",
+	"north asia standard time":       "Asia/Krasnoyarsk",
+	"north asia east standard time":  "Asia/Irkutsk",
+	"yakutsk standard time":          "Asia/Yakutsk",
+	"vladivostok standard time":      "Asia/Vladivostok",
+	"eastern standard time":          "America/New_York",
+	"central standard time":          "America/Chicago",
+	"mountain standard time":         "America/Denver",
+	"pacific standard time":          "America/Los_Angeles",
+	"china standard time":            "Asia/Shanghai",
+	"tokyo standard time":            "Asia/Tokyo",
+	"korea standard time":            "Asia/Seoul",
+	"india standard time":            "Asia/Kolkata",
+	"aus eastern standard time":      "Australia/Sydney",
+}
+
 func unfoldICSLines(raw []byte) []string {
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
@@ -50,7 +82,6 @@ func unfoldICSLines(raw []byte) []string {
 	return out
 }
 
-// splitICSPropLine splits a content line on the first ':' outside double-quoted parameter values.
 func splitICSPropLine(line string) (head, val string, ok bool) {
 	inQuotes := false
 	for i := 0; i < len(line); i++ {
@@ -96,7 +127,65 @@ func unescapeICSText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func parseICSTimestamp(val, params string) (t time.Time, allDay bool, ok bool) {
+// parseICSOffset parses a TZOFFSETTO value such as "+0300" or "-0500" into seconds east of UTC.
+func parseICSOffset(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) != 5 && len(s) != 7 {
+		return 0, false
+	}
+	sign := 1
+	switch s[0] {
+	case '+':
+		sign = 1
+	case '-':
+		sign = -1
+	default:
+		return 0, false
+	}
+	hh, errH := strconv.Atoi(s[1:3])
+	mm, errM := strconv.Atoi(s[3:5])
+	if errH != nil || errM != nil || hh > 14 || mm > 59 {
+		return 0, false
+	}
+	ss := 0
+	if len(s) == 7 {
+		var errS error
+		ss, errS = strconv.Atoi(s[5:7])
+		if errS != nil || ss > 59 {
+			return 0, false
+		}
+	}
+	return sign * (hh*3600 + mm*60 + ss), true
+}
+
+func resolveICSTimezone(tzid string, vtzOffsets map[string]int) *time.Location {
+	tzid = strings.Trim(strings.TrimSpace(tzid), `"`)
+	if tzid == "" {
+		return time.Local
+	}
+	if loc, err := time.LoadLocation(tzid); err == nil {
+		return loc
+	}
+	if iana, ok := windowsTZToIANA[strings.ToLower(tzid)]; ok {
+		if loc, err := time.LoadLocation(iana); err == nil {
+			return loc
+		}
+	}
+	if off, ok := vtzOffsets[strings.ToLower(tzid)]; ok {
+		return time.FixedZone(tzid, off)
+	}
+	// Handle explicit UTC+HH:MM / UTC-HH:MM labels.
+	upper := strings.ToUpper(tzid)
+	if strings.HasPrefix(upper, "UTC") && len(upper) >= 6 {
+		rest := strings.ReplaceAll(upper[3:], ":", "")
+		if off, ok := parseICSOffset(rest); ok {
+			return time.FixedZone(tzid, off)
+		}
+	}
+	return time.Local
+}
+
+func parseICSTimestamp(val, params string, vtzOffsets map[string]int) (t time.Time, allDay bool, ok bool) {
 	val = strings.TrimSpace(val)
 	if val == "" {
 		return time.Time{}, false, false
@@ -112,9 +201,7 @@ func parseICSTimestamp(val, params string) (t time.Time, allDay bool, ok bool) {
 			k := strings.ToUpper(strings.TrimSpace(part[:idx]))
 			v := strings.Trim(strings.TrimSpace(part[idx+1:]), `"`)
 			if k == "TZID" && v != "" {
-				if loaded, err := time.LoadLocation(v); err == nil {
-					loc = loaded
-				}
+				loc = resolveICSTimezone(v, vtzOffsets)
 			}
 		}
 	}
@@ -255,8 +342,10 @@ func parseICSHWRecurrence(rr map[string]string) string {
 	return domain.RecurrenceWeekly
 }
 
+// splitSubjectAndBody prioritizes strong separators (" — ", ": ") before " - " so hyphenated subjects
+// like "English - B2 — Essay" are never split prematurely (Bug #8B fix).
 func splitSubjectAndBody(s string) (subj, body string, ok bool) {
-	for _, sep := range []string{" — ", " - ", ": "} {
+	for _, sep := range []string{" — ", " – ", ": ", " - "} {
 		if idx := strings.Index(s, sep); idx > 0 {
 			left := strings.TrimSpace(s[:idx])
 			right := strings.TrimSpace(s[idx+len(sep):])
@@ -284,15 +373,26 @@ func ImportICS(filename string) (ICSImportResult, error) {
 	}
 
 	lines := unfoldICSLines(raw)
+	vtzOffsets := make(map[string]int)
 	var events []rawICSEvent
 	var cur rawICSEvent
 	inEvent := false
 	inAlarm := false
+	inVTimezone := false
+	curTZID := ""
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		upper := strings.ToUpper(trimmed)
 		switch upper {
+		case "BEGIN:VTIMEZONE":
+			inVTimezone = true
+			curTZID = ""
+			continue
+		case "END:VTIMEZONE":
+			inVTimezone = false
+			curTZID = ""
+			continue
 		case "BEGIN:VEVENT":
 			inEvent = true
 			inAlarm = false
@@ -312,6 +412,29 @@ func ImportICS(filename string) (ICSImportResult, error) {
 			inAlarm = false
 			continue
 		}
+
+		if inVTimezone {
+			if head, val, okLine := splitICSPropLine(line); okLine {
+				prop := strings.ToUpper(strings.TrimSpace(head))
+				if semi := strings.IndexByte(prop, ';'); semi >= 0 {
+					prop = prop[:semi]
+				}
+				switch prop {
+				case "TZID":
+					curTZID = strings.Trim(strings.TrimSpace(val), `"`)
+				case "TZOFFSETTO":
+					if curTZID != "" {
+						if off, okOff := parseICSOffset(val); okOff {
+							if _, exists := vtzOffsets[strings.ToLower(curTZID)]; !exists {
+								vtzOffsets[strings.ToLower(curTZID)] = off
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+
 		if !inEvent || inAlarm {
 			continue
 		}
@@ -358,12 +481,12 @@ func ImportICS(filename string) (ICSImportResult, error) {
 			res.SkippedRows++
 			continue
 		}
-		startTime, allDay, okStart := parseICSTimestamp(ev.dtStartVal, ev.dtStartPar)
+		startTime, allDay, okStart := parseICSTimestamp(ev.dtStartVal, ev.dtStartPar, vtzOffsets)
 		if !okStart {
 			res.SkippedRows++
 			continue
 		}
-		endTime, _, okEnd := parseICSTimestamp(ev.dtEndVal, ev.dtEndPar)
+		endTime, _, okEnd := parseICSTimestamp(ev.dtEndVal, ev.dtEndPar, vtzOffsets)
 		rr := parseRRULE(ev.rrule)
 
 		// 1. Recurring weekly/bi-weekly timed events -> Lessons + Bell schedule inference.
@@ -498,7 +621,7 @@ func ImportICS(filename string) (ICSImportResult, error) {
 	return res, nil
 }
 
-// DeduplicateICSAgainstDiary filters out lessons, bells, exams, and homeworks already present in d.
+// DeduplicateICSAgainstDiary filters out lessons, bells, exams, and homeworks already present in d.ActiveYear().
 func DeduplicateICSAgainstDiary(d *domain.Diary, res ICSImportResult) (unique ICSImportResult, lessonDups, totalDups int) {
 	type lessonKey struct {
 		day     int
@@ -524,18 +647,25 @@ func DeduplicateICSAgainstDiary(d *domain.Diary, res ICSImportResult) (unique IC
 	seenHWs := make(map[hwKey]struct{})
 
 	if d != nil {
+		year := d.ActiveYear()
 		for _, l := range d.Schedule {
-			seenLessons[lessonKey{day: l.Day, start: l.StartTime, subject: strings.ToLower(l.Subject), parity: domain.NormalizeWeekParity(l.WeekParity)}] = struct{}{}
+			if l.AcademicYear == year {
+				seenLessons[lessonKey{day: l.Day, start: l.StartTime, subject: strings.ToLower(l.Subject), parity: domain.NormalizeWeekParity(l.WeekParity)}] = struct{}{}
+			}
 		}
-		for _, bs := range d.BellSchedule {
+		for _, bs := range d.BellsForYear(year) {
 			seenBellStarts[bs.StartTime] = struct{}{}
 			usedBellNums[bs.LessonNumber] = struct{}{}
 		}
 		for _, ex := range d.Exams {
-			seenExams[examKey{date: ex.Date, subject: strings.ToLower(ex.Subject), title: strings.ToLower(ex.Title)}] = struct{}{}
+			if ex.AcademicYear == year {
+				seenExams[examKey{date: ex.Date, subject: strings.ToLower(ex.Subject), title: strings.ToLower(ex.Title)}] = struct{}{}
+			}
 		}
 		for _, h := range d.Homeworks {
-			seenHWs[hwKey{due: h.DueDate, subject: strings.ToLower(h.Subject), task: strings.ToLower(h.Task)}] = struct{}{}
+			if h.AcademicYear == year {
+				seenHWs[hwKey{due: h.DueDate, subject: strings.ToLower(h.Subject), task: strings.ToLower(h.Task)}] = struct{}{}
+			}
 		}
 	}
 

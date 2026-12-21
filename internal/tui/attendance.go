@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/quickcmd"
 )
 
 type attendanceOverlay struct {
@@ -114,7 +115,7 @@ func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 		lessons.SetValue("1")
 		p := m.periodFilter
 		if p < 1 || p > maxP {
-			p = domain.DefaultPeriod(now, yc.PeriodMode)
+			p = m.diary.PeriodForDate(m.diary.ActiveYear(), now)
 		}
 		period.SetValue(strconv.Itoa(p))
 		dateIn.SetValue(now.Format("2006-01-02"))
@@ -137,7 +138,8 @@ func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 			now := m.now()
 			maxP := m.diary.ActiveYearConfig().PeriodCount()
 
-			subject := strings.TrimSpace(f.value("subject"))
+			// Bug #25 fix: normalize subject casing against existing subjects.
+			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if subject == "" {
 				m.setStatus(m.tr.Errors.SubjectEmpty, true)
 				return f.focusByID("subject")

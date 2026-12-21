@@ -261,6 +261,33 @@ func (m *Model) openImportPreviewOverlay(preview *storage.ImportPreview) {
 	m.openOverlay(&importPreviewOverlay{preview: preview})
 }
 
+func (o *importPreviewOverlay) applyJSONReplacement(m *Model, p *storage.ImportPreview) tea.Cmd {
+	if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
+		if _, err := m.store.Backup(); err != nil {
+			m.setStatus(fmt.Sprintf(m.tr.Import.StatusBackupErr, err), true)
+			return nil
+		}
+	}
+	// Bug #31 fix: commit JSON import atomically via commitUpdate while preserving any active Pomodoro timer.
+	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		cp := p.ImportedDiary.Clone()
+		if m.focus.hasActiveTimer() {
+			cp.ActiveTimer = m.buildTimerState()
+		}
+		*d = *cp
+		return m.tr.Import.StatusImported, nil
+	}) {
+		m.overrideLanguage = false
+		m.viewYear = m.diary.OperationalYear()
+		m.diary.SetViewYear(m.viewYear)
+		m.clearSelections()
+		m.syncPreferences()
+		m.clampCursors()
+		m.closeOverlay()
+	}
+	return nil
+}
+
 func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc", "q":
@@ -351,7 +378,7 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				for _, g := range grades {
 					d.AddGrade(domain.GradeInput{
-						Subject: g.Subject, Value: g.Value, Weight: g.Weight,
+						Subject: g.Subject, Value100: g.Value100, Weight: g.Weight,
 						Period: g.Period, Category: g.Category, Comment: g.Comment,
 						Date: g.Date, Draft: g.Draft,
 					}, now)
@@ -368,22 +395,8 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 			return nil
 		}
 
-		// JSON full diary replacement: require an on-disk safety backup before overwriting.
-		if m.store.Path() != ":memory:" && storage.FileExists(m.store.Path()) {
-			if _, err := m.store.Backup(); err != nil {
-				m.setStatus(fmt.Sprintf(m.tr.Import.StatusBackupErr, err), true)
-				return nil
-			}
-		}
-		m.history.PushLabeled(m.diary, m.tr.Import.StatusImported, m.now())
-		m.diary = p.ImportedDiary
-		m.overrideActiveYear = false
-		m.overrideLanguage = false
-		m.clearSelections()
-		m.syncPreferences()
-		m.clampCursors()
-		m.saveAndNotify(m.tr.Import.StatusImported)
-		m.closeOverlay()
+		// JSON full diary replacement.
+		return o.applyJSONReplacement(m, p)
 	}
 	return nil
 }
@@ -523,7 +536,7 @@ type snapshotsOverlay struct {
 func (m *Model) openSnapshotsOverlay() tea.Cmd {
 	yc := m.diary.ActiveYearConfig()
 	pCount := yc.PeriodCount()
-	cur := max(0, min(pCount-1, domain.DefaultPeriod(m.now(), yc.PeriodMode)-1))
+	cur := max(0, min(pCount-1, m.diary.PeriodForDate(m.diary.ActiveYear(), m.now())-1))
 	if m.periodFilter >= 1 && m.periodFilter <= pCount {
 		cur = m.periodFilter - 1
 	}

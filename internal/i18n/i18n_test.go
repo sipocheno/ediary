@@ -71,20 +71,42 @@ func TestCatalogCompletenessAndFormatSpecifiers(t *testing.T) {
 	compareCatalogValues(t, "Catalog", reflect.ValueOf(en), reflect.ValueOf(ru))
 }
 
-func TestFormattingHelpers(t *testing.T) {
+func TestFormattingHelpersAndCustomLocale(t *testing.T) {
 	en := Get(LangEN)
 	ru := Get(LangRU)
 
 	if NormalizeLang("RU") != LangRU || NormalizeLang("unknown") != LangEN {
 		t.Fatalf("NormalizeLang unexpected result")
 	}
-	if NextLang(LangEN) != LangRU || NextLang(LangRU) != LangEN {
-		t.Fatalf("NextLang unexpected result")
-	}
 	if en.FormatDuration(125) != "2h 5m" || ru.FormatDuration(60) != "1ч" {
 		t.Fatalf("FormatDuration mismatch: en=%q ru=%q", en.FormatDuration(125), ru.FormatDuration(60))
 	}
+	if en.FormatDeadline("2026-12-20", 0, true) != "Today" || ru.FormatDeadline("2026-12-20", 1, true) != "Завтра" {
+		t.Fatalf("FormatDeadline mismatch")
+	}
 	if en.FormatCountdown("2026-12-20", 1, true) != "Tomorrow" || ru.FormatCountdown("2026-12-20", 2, true) != "Через 2 дня" {
 		t.Fatalf("FormatCountdown mismatch")
+	}
+
+	// Custom locale support without hardcoded language checks.
+	de := en
+	de.LangName = "Deutsch (de)"
+	de.Nav.TodayWord = "Heute"
+	de.Nav.TomorrowWord = "Morgen"
+	RegisterCatalog("de", de)
+	t.Cleanup(func() {
+		customMu.Lock()
+		delete(customCatalogs, "de")
+		customMu.Unlock()
+	})
+
+	if NormalizeLang("DE") != "de" {
+		t.Fatalf("expected custom locale 'de' to normalize")
+	}
+	gotDE := Get("de")
+	if gotDE.FormatDeadline("2026-12-20", 0, true) != "Heute" || gotDE.FormatCountdown("2026-12-20", 1, true) != "Morgen" {
+		t.Fatalf("custom locale FormatDeadline/Countdown failed: %q / %q",
+			gotDE.FormatDeadline("2026-12-20", 0, true),
+			gotDE.FormatCountdown("2026-12-20", 1, true))
 	}
 }

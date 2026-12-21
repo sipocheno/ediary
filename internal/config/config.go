@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,11 +20,17 @@ import (
 const (
 	// EnvTelegramToken overrides telegram.token from config.json.
 	EnvTelegramToken = "EDIARY_TG_TOKEN"
+	// EnvWebToken overrides web.token from config.json.
+	EnvWebToken = "EDIARY_WEB_TOKEN"
 
 	DefaultTelegramAPIBaseURL  = "https://api.telegram.org"
 	DefaultTelegramPollTimeout = 30
 	DefaultMorningReminderTime = "07:30"
 	DefaultEveningReminderTime = "19:30"
+	DefaultWebAddr             = "127.0.0.1:8765"
+
+	configFilePerm = 0o600
+	configDirPerm  = 0o700
 )
 
 // PomodoroPreset defines one work/break timer pair in minutes.
@@ -40,7 +47,7 @@ type TelegramRemindersConfig struct {
 	BeforeLessonMin int    `json:"before_lesson_min"`
 }
 
-// TelegramConfig holds local Telegram bot settings loaded from ~/.config/ediary/config.json.
+// TelegramConfig holds local Telegram bot settings stored in ~/.config/ediary/config.json.
 // Secrets are never written into diary.db.
 type TelegramConfig struct {
 	Token          string                  `json:"token"`
@@ -51,7 +58,13 @@ type TelegramConfig struct {
 	Reminders      TelegramRemindersConfig `json:"reminders"`
 }
 
-// Config holds user-customizable defaults loaded from ~/.config/ediary/config.json.
+// WebConfig configures the optional local HTTP dashboard & JSON REST API (ediary -web).
+type WebConfig struct {
+	Addr  string `json:"addr"`
+	Token string `json:"token,omitempty"`
+}
+
+// Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.
 type Config struct {
 	DefaultDB               string             `json:"default_db"`
 	PomodoroPresets         []PomodoroPreset   `json:"pomodoro_presets"`
@@ -59,7 +72,11 @@ type Config struct {
 	CategoryWeights         map[string]float64 `json:"category_weights"`
 	FocusGoalDailyMin       int                `json:"focus_goal_daily_min"`
 	FocusGoalWeeklyMin      int                `json:"focus_goal_weekly_min"`
+	RestWeekdays            []int              `json:"rest_weekdays,omitempty"`
+	ConfirmDestructive      bool               `json:"confirm_destructive"`
+	OnEventHook             string             `json:"on_event_hook,omitempty"`
 	Telegram                TelegramConfig     `json:"telegram"`
+	Web                     WebConfig          `json:"web"`
 }
 
 // LoadStatus describes how Config was loaded for diagnostics in Settings, CLI stderr, and TUI status bar.
@@ -83,6 +100,13 @@ func DefaultTelegramConfig() TelegramConfig {
 	}
 }
 
+// DefaultWebConfig returns safe loopback defaults for the optional local Web UI/API.
+func DefaultWebConfig() WebConfig {
+	return WebConfig{
+		Addr: DefaultWebAddr,
+	}
+}
+
 // Default returns the built-in safe configuration.
 func Default() Config {
 	return Config{
@@ -102,7 +126,10 @@ func Default() Config {
 		},
 		FocusGoalDailyMin:  domain.DefaultFocusDailyGoalMin,
 		FocusGoalWeeklyMin: domain.DefaultFocusWeeklyGoalMin,
+		RestWeekdays:       []int{6}, // Sunday protected from streak decay by default
+		ConfirmDestructive: true,
 		Telegram:           DefaultTelegramConfig(),
+		Web:                DefaultWebConfig(),
 	}
 }
 
@@ -160,6 +187,157 @@ func LoadFromWithStatus(path string) (Config, LoadStatus) {
 	return cfg, st
 }
 
+// Save writes cfg atomically to ~/.config/ediary/config.json with strict 0600 permissions on Unix.
+func Save(cfg Config) (string, error) {
+	p := FilePath()
+	if p == "" {
+		return "", fmt.Errorf("cannot determine home directory for config.json")
+	}
+	if err := SaveTo(p, cfg); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// SaveTo writes cfg atomically to path with 0600 permissions so stored tokens are owner-readable only.
+func SaveTo(path string, cfg Config) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fmt.Errorf("config path is empty")
+	}
+	cfg.Normalize()
+
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, configDirPerm); err != nil {
+			return fmt.Errorf("create config directory: %w", err)
+		}
+	}
+
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	raw = append(raw, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".ediary-cfg-*")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmpPath, configFilePerm); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+// Normalize clamps and canonicalizes all Config fields prior to saving or runtime use.
+func (c *Config) Normalize() {
+	def := Default()
+	if strings.TrimSpace(c.DefaultDB) == "" {
+		c.DefaultDB = def.DefaultDB
+	} else {
+		c.DefaultDB = strings.TrimSpace(c.DefaultDB)
+	}
+	if len(c.PomodoroPresets) == 0 {
+		c.PomodoroPresets = slices.Clone(def.PomodoroPresets)
+	}
+	if c.AttendanceWarnThreshold < 1 || c.AttendanceWarnThreshold > 50 {
+		c.AttendanceWarnThreshold = def.AttendanceWarnThreshold
+	}
+	if len(c.CategoryWeights) == 0 {
+		c.CategoryWeights = def.CategoryWeights
+	}
+	if c.FocusGoalDailyMin < 0 || c.FocusGoalDailyMin > 1440 {
+		c.FocusGoalDailyMin = def.FocusGoalDailyMin
+	}
+	if c.FocusGoalWeeklyMin < 0 || c.FocusGoalWeeklyMin > 10080 {
+		c.FocusGoalWeeklyMin = def.FocusGoalWeeklyMin
+	}
+	if len(c.RestWeekdays) > 0 {
+		seen := [7]bool{}
+		clean := make([]int, 0, 7)
+		for _, wd := range c.RestWeekdays {
+			if wd >= 0 && wd <= 6 && !seen[wd] {
+				seen[wd] = true
+				clean = append(clean, wd)
+			}
+		}
+		c.RestWeekdays = clean
+	}
+	c.OnEventHook = strings.TrimSpace(c.OnEventHook)
+
+	c.Telegram.Token = strings.TrimSpace(c.Telegram.Token)
+	base := strings.TrimRight(strings.TrimSpace(c.Telegram.APIBaseURL), "/")
+	if !IsValidHTTPURL(base) {
+		base = DefaultTelegramAPIBaseURL
+	}
+	c.Telegram.APIBaseURL = base
+
+	proxy := strings.TrimSpace(c.Telegram.ProxyURL)
+	if proxy != "" && !IsValidHTTPURL(proxy) {
+		proxy = ""
+	}
+	c.Telegram.ProxyURL = proxy
+
+	if len(c.Telegram.AllowedUserIDs) > 0 {
+		uniq := make([]int64, 0, len(c.Telegram.AllowedUserIDs))
+		for _, id := range c.Telegram.AllowedUserIDs {
+			if id > 0 && !slices.Contains(uniq, id) {
+				uniq = append(uniq, id)
+			}
+		}
+		c.Telegram.AllowedUserIDs = uniq
+	}
+	if c.Telegram.PollTimeoutSec < 1 || c.Telegram.PollTimeoutSec > 60 {
+		c.Telegram.PollTimeoutSec = DefaultTelegramPollTimeout
+	}
+	if norm, ok := NormalizeReminderClock(c.Telegram.Reminders.MorningTime); ok {
+		c.Telegram.Reminders.MorningTime = norm
+	} else {
+		c.Telegram.Reminders.MorningTime = DefaultMorningReminderTime
+	}
+	if norm, ok := NormalizeReminderClock(c.Telegram.Reminders.EveningTime); ok {
+		c.Telegram.Reminders.EveningTime = norm
+	} else {
+		c.Telegram.Reminders.EveningTime = DefaultEveningReminderTime
+	}
+	if c.Telegram.Reminders.BeforeLessonMin < 0 || c.Telegram.Reminders.BeforeLessonMin > 60 {
+		c.Telegram.Reminders.BeforeLessonMin = 0
+	}
+
+	if strings.TrimSpace(c.Web.Addr) == "" {
+		c.Web.Addr = DefaultWebAddr
+	} else {
+		c.Web.Addr = strings.TrimSpace(c.Web.Addr)
+	}
+	c.Web.Token = strings.TrimSpace(c.Web.Token)
+}
+
 // Parse decodes raw JSON into a validated Config merged on top of Default().
 func Parse(raw []byte) Config {
 	cfg, err := ParseStrict(raw)
@@ -169,7 +347,8 @@ func Parse(raw []byte) Config {
 	return cfg
 }
 
-func parseReminderClock(raw string) (string, bool) {
+// NormalizeReminderClock parses "" (disabled) or HH:MM into canonical 24h HH:MM.
+func NormalizeReminderClock(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", true
@@ -181,7 +360,8 @@ func parseReminderClock(raw string) (string, bool) {
 	return t.Format("15:04"), true
 }
 
-func isValidHTTPURL(raw string) bool {
+// IsValidHTTPURL reports whether raw is a syntactically valid http:// or https:// URL with a host.
+func IsValidHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return false
@@ -192,6 +372,61 @@ func isValidHTTPURL(raw string) bool {
 	default:
 		return false
 	}
+}
+
+// ParseAllowedUserIDs parses a comma/space-separated list of positive Telegram user IDs.
+func ParseAllowedUserIDs(raw string) ([]int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	tokens := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	out := make([]int64, 0, len(tokens))
+	for _, tok := range tokens {
+		id, err := strconv.ParseInt(tok, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("invalid Telegram user ID %q", tok)
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// FormatAllowedUserIDs formats allowed user IDs as a comma-separated string for form editing.
+func FormatAllowedUserIDs(ids []int64) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// MaskToken redacts the secret part of a Telegram bot token for safe UI display.
+func MaskToken(token string) string {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return ""
+	}
+	if colon := strings.IndexByte(tok, ':'); colon > 0 && colon < len(tok)-1 {
+		prefix := tok[:colon+1]
+		secret := []rune(tok[colon+1:])
+		if len(secret) <= 6 {
+			return prefix + "••••••"
+		}
+		return prefix + "••••••" + string(secret[len(secret)-4:])
+	}
+	r := []rune(tok)
+	if len(r) <= 8 {
+		return "••••••••"
+	}
+	return string(r[:3]) + "••••••" + string(r[len(r)-4:])
 }
 
 // ParseStrict decodes raw JSON into a validated Config, returning an error if the JSON syntax is invalid.
@@ -209,6 +444,9 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		CategoryWeights         map[string]float64 `json:"category_weights"`
 		FocusGoalDailyMin       *int               `json:"focus_goal_daily_min"`
 		FocusGoalWeeklyMin      *int               `json:"focus_goal_weekly_min"`
+		RestWeekdays            *[]int             `json:"rest_weekdays"`
+		ConfirmDestructive      *bool              `json:"confirm_destructive"`
+		OnEventHook             *string            `json:"on_event_hook"`
 		Telegram                *struct {
 			Token          *string `json:"token"`
 			APIBaseURL     *string `json:"api_base_url"`
@@ -222,6 +460,10 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 				BeforeLessonMin *int    `json:"before_lesson_min"`
 			} `json:"reminders"`
 		} `json:"telegram"`
+		Web *struct {
+			Addr  *string `json:"addr"`
+			Token *string `json:"token"`
+		} `json:"web"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return def, nil, err
@@ -280,13 +522,33 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		}
 	}
 
+	if parsed.RestWeekdays != nil {
+		seen := [7]bool{}
+		clean := make([]int, 0, 7)
+		for _, wd := range *parsed.RestWeekdays {
+			if wd >= 0 && wd <= 6 && !seen[wd] {
+				seen[wd] = true
+				clean = append(clean, wd)
+			}
+		}
+		cfg.RestWeekdays = clean
+	}
+
+	if parsed.ConfirmDestructive != nil {
+		cfg.ConfirmDestructive = *parsed.ConfirmDestructive
+	}
+
+	if parsed.OnEventHook != nil {
+		cfg.OnEventHook = strings.TrimSpace(*parsed.OnEventHook)
+	}
+
 	if tg := parsed.Telegram; tg != nil {
 		if tg.Token != nil {
 			cfg.Telegram.Token = strings.TrimSpace(*tg.Token)
 		}
 		if tg.APIBaseURL != nil {
 			base := strings.TrimRight(strings.TrimSpace(*tg.APIBaseURL), "/")
-			if isValidHTTPURL(base) {
+			if IsValidHTTPURL(base) {
 				cfg.Telegram.APIBaseURL = base
 			} else if base != "" {
 				warnings = append(warnings, fmt.Sprintf("invalid telegram.api_base_url %q (use http:// or https://)", base))
@@ -296,7 +558,7 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			proxy := strings.TrimSpace(*tg.ProxyURL)
 			if proxy == "" {
 				cfg.Telegram.ProxyURL = ""
-			} else if isValidHTTPURL(proxy) {
+			} else if IsValidHTTPURL(proxy) {
 				cfg.Telegram.ProxyURL = proxy
 			} else {
 				u, parseErr := url.Parse(proxy)
@@ -331,12 +593,12 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 				cfg.Telegram.Reminders.Enabled = *rem.Enabled
 			}
 			if rem.MorningTime != nil {
-				if norm, ok := parseReminderClock(*rem.MorningTime); ok {
+				if norm, ok := NormalizeReminderClock(*rem.MorningTime); ok {
 					cfg.Telegram.Reminders.MorningTime = norm
 				}
 			}
 			if rem.EveningTime != nil {
-				if norm, ok := parseReminderClock(*rem.EveningTime); ok {
+				if norm, ok := NormalizeReminderClock(*rem.EveningTime); ok {
 					cfg.Telegram.Reminders.EveningTime = norm
 				}
 			}
@@ -346,6 +608,17 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 					cfg.Telegram.Reminders.BeforeLessonMin = v
 				}
 			}
+		}
+	}
+
+	if w := parsed.Web; w != nil {
+		if w.Addr != nil {
+			if addr := strings.TrimSpace(*w.Addr); addr != "" {
+				cfg.Web.Addr = addr
+			}
+		}
+		if w.Token != nil {
+			cfg.Web.Token = strings.TrimSpace(*w.Token)
 		}
 	}
 
@@ -385,6 +658,24 @@ func (c Config) ResolveTelegramTokenWithEnv(getenv func(string) string) (token s
 	return "", false
 }
 
+// ResolveWebToken returns the local Web API bearer token prioritizing EDIARY_WEB_TOKEN over config.json.
+func (c Config) ResolveWebToken() (token string, fromConfig bool) {
+	return c.ResolveWebTokenWithEnv(os.Getenv)
+}
+
+// ResolveWebTokenWithEnv resolves the local Web API bearer token using a custom env lookup.
+func (c Config) ResolveWebTokenWithEnv(getenv func(string) string) (token string, fromConfig bool) {
+	if getenv != nil {
+		if envTok := strings.TrimSpace(getenv(EnvWebToken)); envTok != "" {
+			return envTok, false
+		}
+	}
+	if cfgTok := strings.TrimSpace(c.Web.Token); cfgTok != "" {
+		return cfgTok, true
+	}
+	return "", false
+}
+
 // CheckConfigFilePermissions returns a warning on Unix if path has group/other permissions wider than 0600.
 func CheckConfigFilePermissions(path string) string {
 	if runtime.GOOS == "windows" || strings.TrimSpace(path) == "" {
@@ -396,7 +687,7 @@ func CheckConfigFilePermissions(path string) string {
 	}
 	perm := info.Mode().Perm()
 	if perm&0o077 != 0 {
-		return fmt.Sprintf("config file %s has permissions %04o while containing telegram.token; run: chmod 600 %s", path, perm, path)
+		return fmt.Sprintf("config file %s has permissions %04o while containing secrets; run: chmod 600 %s", path, perm, path)
 	}
 	return ""
 }

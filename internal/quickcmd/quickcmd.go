@@ -41,12 +41,14 @@ type Options struct {
 type Command struct {
 	Kind       Kind
 	Subject    string
-	Value      int
+	Value100   int
 	Weight     float64
 	Category   string
 	Draft      bool
 	Priority   bool
 	Recurrence string
+	EstMinutes int
+	Tags       []string
 	DueDate    string
 	ExamKind   string
 	Room       string
@@ -63,7 +65,7 @@ type Command struct {
 // ApplyOptions configures executing a parsed Command against a domain.Diary.
 type ApplyOptions struct {
 	AcademicYear string // optional; defaults to diary.ActiveYear()
-	Period       int    // 0 = auto-infer from Now and active year's PeriodMode
+	Period       int    // 0 = auto-infer from Now and PeriodRanges / PeriodMode
 	Now          time.Time
 	Catalog      i18n.Catalog
 }
@@ -73,6 +75,7 @@ type ApplyResult struct {
 	Kind          Kind
 	ID            int
 	Day           int
+	Period        int
 	StatusMessage string
 }
 
@@ -175,6 +178,27 @@ func ParseRelativeDateWithDefault(raw string, defaultDays int, now time.Time) (s
 		return parsed, nil
 	}
 	return "", fmt.Errorf("invalid date %q (use YYYY-MM-DD, +Nd, today, tomorrow, or blank)", raw)
+}
+
+// ParseEstMinutes parses homework duration tokens like "~30m", "~45м", or "~2h".
+func ParseEstMinutes(tok string) (int, bool) {
+	low := strings.ToLower(strings.TrimSpace(tok))
+	if !strings.HasPrefix(low, "~") || len(low) < 2 {
+		return 0, false
+	}
+	body := low[1:]
+	if strings.HasSuffix(body, "h") || strings.HasSuffix(body, "ч") {
+		num := strings.TrimSuffix(strings.TrimSuffix(body, "h"), "ч")
+		if h, err := strconv.Atoi(num); err == nil && h >= 1 && h <= 24 {
+			return h * 60, true
+		}
+		return 0, false
+	}
+	body = strings.TrimSuffix(strings.TrimSuffix(body, "m"), "м")
+	if m, err := strconv.Atoi(body); err == nil && m >= 1 && m <= 1440 {
+		return m, true
+	}
+	return 0, false
 }
 
 // ParseWeekday parses EN/RU weekday names or 1..6 into a 0-based weekday index (0=Mon .. 5=Sat).
@@ -283,7 +307,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 			}, "", true
 		}
 
-		val, okVal := domain.ParseGradeValue(tokens[2], scale)
+		val100, okVal := domain.ParseGradeValue(tokens[2], scale)
 		if !okVal {
 			errMsg := fmt.Sprintf(tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale))
 			return Command{}, errMsg + " • " + tr.Palette.HintGrade, false
@@ -312,7 +336,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 						continue
 					}
 				}
-				if !draft && (low == "draft" || low == "~" || low == "черновик") {
+				if !draft && (low == "draft" || low == "~" || low == "черновик" || low == "черн") {
 					draft = true
 					continue
 				}
@@ -327,7 +351,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		}
 
 		comment := strings.Join(commentParts, " ")
-		preview := fmt.Sprintf("+ %s: %s (×%s)", subj, domain.FormatGradeValue(val, scale), domain.FormatWeight(weight))
+		preview := fmt.Sprintf("+ %s: %s (×%s)", subj, domain.FormatGradeValue(val100, scale), domain.FormatWeight(weight))
 		if category != domain.GradeCatNone {
 			preview += " [" + tr.FormatGradeCategoryShort(category) + "]"
 		}
@@ -341,7 +365,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		return Command{
 			Kind:     KindGrade,
 			Subject:  subj,
-			Value:    val,
+			Value100: val100,
 			Weight:   weight,
 			Category: category,
 			Draft:    draft,
@@ -364,6 +388,8 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		dueExplicit := false
 		priority := false
 		recurrence := domain.RecurrenceNone
+		estMin := 0
+		var tags []string
 		var taskParts []string
 
 		for _, tok := range tokens[2:] {
@@ -377,6 +403,16 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 						recurrence = rec
 						continue
 					}
+				}
+				if estMin == 0 {
+					if m, okEst := ParseEstMinutes(tok); okEst {
+						estMin = m
+						continue
+					}
+				}
+				if strings.HasPrefix(tok, "#") && len(tok) > 1 {
+					tags = append(tags, tok[1:])
+					continue
 				}
 				if !dueExplicit {
 					if parsedDate, ok := ParseRelativeDate(tok, now); ok {
@@ -392,6 +428,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		if task == "" {
 			return Command{}, tr.Palette.HintHW, false
 		}
+		tags = domain.NormalizeTags(tags)
 
 		var badges strings.Builder
 		if priority {
@@ -402,12 +439,23 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 			badges.WriteString(tr.RecurrenceShort(recurrence))
 			badges.WriteByte(']')
 		}
+		if estMin > 0 {
+			badges.WriteString(" [~")
+			badges.WriteString(tr.FormatDuration(estMin))
+			badges.WriteByte(']')
+		}
+		for _, tg := range tags {
+			badges.WriteString(" #")
+			badges.WriteString(tg)
+		}
 		return Command{
 			Kind:       KindHW,
 			Subject:    subj,
 			DueDate:    dueDate,
 			Priority:   priority,
 			Recurrence: recurrence,
+			EstMinutes: estMin,
+			Tags:       tags,
 			Text:       task,
 			Preview:    fmt.Sprintf("+ %s %s%s (%s): %s", tr.Dash.QueueTagHW, subj, badges.String(), dueDate, task),
 		}, "", true
@@ -693,11 +741,10 @@ func ParseCLIGrade(spec string, opts Options) (Command, error) {
 		}, nil
 	}
 
-	value, okVal := domain.ParseGradeValue(valToken, scale)
+	val100, okVal := domain.ParseGradeValue(valToken, scale)
 	if !okVal {
-		scaleSpec := domain.GetScaleSpec(scale)
-		return Command{}, fmt.Errorf("grade value %q is outside active scale %s (%d–%d) or '!' for remark",
-			valToken, scaleSpec.ID, scaleSpec.Min, scaleSpec.Max)
+		return Command{}, fmt.Errorf("grade value %q is outside active scale %s (%s) or '!' for remark",
+			valToken, scale, domain.FormatScaleRange(scale))
 	}
 
 	weight := 1.0
@@ -740,7 +787,7 @@ func ParseCLIGrade(spec string, opts Options) (Command, error) {
 	return Command{
 		Kind:     KindGrade,
 		Subject:  subject,
-		Value:    value,
+		Value100: val100,
 		Weight:   weight,
 		Category: category,
 		Draft:    draft,
@@ -748,12 +795,12 @@ func ParseCLIGrade(spec string, opts Options) (Command, error) {
 	}, nil
 }
 
-// ParseCLIHW parses `-add-hw "Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ]Task"`.
+// ParseCLIHW parses `-add-hw "Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task"`.
 func ParseCLIHW(spec string, opts Options) (Command, error) {
 	now := resolveNow(opts.Now)
 	parts := strings.SplitN(spec, ":", 3)
 	if len(parts) < 3 {
-		return Command{}, fmt.Errorf("expected format \"Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ]Task\"")
+		return Command{}, fmt.Errorf("expected format \"Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task\"")
 	}
 	subject := ResolveSubjectCasing(parts[0], opts.Subjects)
 	if subject == "" {
@@ -767,6 +814,8 @@ func ParseCLIHW(spec string, opts Options) (Command, error) {
 	rest := strings.TrimSpace(parts[2])
 	priority := false
 	recurrence := domain.RecurrenceNone
+	estMin := 0
+	var tags []string
 	for {
 		fields := strings.Fields(rest)
 		if len(fields) == 0 {
@@ -785,6 +834,18 @@ func ParseCLIHW(spec string, opts Options) (Command, error) {
 				continue
 			}
 		}
+		if estMin == 0 {
+			if m, okEst := ParseEstMinutes(tok); okEst {
+				estMin = m
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
+				continue
+			}
+		}
+		if strings.HasPrefix(tok, "#") && len(tok) > 1 {
+			tags = append(tags, tok[1:])
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, tok))
+			continue
+		}
 		break
 	}
 	if rest == "" {
@@ -796,6 +857,8 @@ func ParseCLIHW(spec string, opts Options) (Command, error) {
 		DueDate:    dueStr,
 		Priority:   priority,
 		Recurrence: recurrence,
+		EstMinutes: estMin,
+		Tags:       domain.NormalizeTags(tags),
 		Text:       rest,
 	}, nil
 }
@@ -917,13 +980,28 @@ func ParseCLIAttendance(spec string, opts Options) (Command, error) {
 	}, nil
 }
 
+// ResolveTargetPeriod determines the canonical (academicYear, period) that Apply will write to.
+func ResolveTargetPeriod(d *domain.Diary, opts ApplyOptions) (year string, period int) {
+	now := resolveNow(opts.Now)
+	year = d.ActiveYear()
+	if strings.TrimSpace(opts.AcademicYear) != "" {
+		year = domain.NormalizeAcademicYear(opts.AcademicYear, now)
+	}
+	yc := d.YearConfigFor(year)
+	period = opts.Period
+	if period < 1 || period > yc.PeriodCount() {
+		period = d.PeriodForDate(year, now)
+	}
+	return year, period
+}
+
 // FormatStatus returns the localized confirmation message for a Command.
 func FormatStatus(cmd Command, gradingScale string, tr i18n.Catalog) string {
 	tr = resolveCatalog(tr)
 	scale := domain.NormalizeGradingScale(gradingScale)
 	switch cmd.Kind {
 	case KindGrade:
-		return fmt.Sprintf(tr.Grades.StatusAdded, domain.FormatGradeValue(cmd.Value, scale), domain.FormatWeight(cmd.Weight), cmd.Subject)
+		return fmt.Sprintf(tr.Grades.StatusAdded, domain.FormatGradeValue(cmd.Value100, scale), domain.FormatWeight(cmd.Weight), cmd.Subject)
 	case KindRemark:
 		return fmt.Sprintf(tr.Grades.StatusRemarkAdded, cmd.Subject)
 	case KindHW:
@@ -941,7 +1019,7 @@ func FormatStatus(cmd Command, gradingScale string, tr i18n.Catalog) string {
 	}
 }
 
-// Apply executes cmd against d and returns the created record ID and localized confirmation status.
+// Apply executes cmd against d and returns the created record ID, resolved period, and localized confirmation status.
 func Apply(d *domain.Diary, cmd Command, opts ApplyOptions) ApplyResult {
 	now := resolveNow(opts.Now)
 	tr := resolveCatalog(opts.Catalog)
@@ -953,12 +1031,13 @@ func Apply(d *domain.Diary, cmd Command, opts ApplyOptions) ApplyResult {
 	yc := d.YearConfigFor(year)
 	p := opts.Period
 	if p < 1 || p > yc.PeriodCount() {
-		p = domain.DefaultPeriod(now, yc.PeriodMode)
+		p = d.PeriodForDate(year, now)
 	}
 
 	res := ApplyResult{
 		Kind:          cmd.Kind,
 		Day:           cmd.Day,
+		Period:        p,
 		StatusMessage: FormatStatus(cmd, yc.GradingScale, tr),
 	}
 
@@ -967,7 +1046,7 @@ func Apply(d *domain.Diary, cmd Command, opts ApplyOptions) ApplyResult {
 		res.ID = d.AddGrade(domain.GradeInput{
 			AcademicYear: year,
 			Subject:      cmd.Subject,
-			Value:        cmd.Value,
+			Value100:     cmd.Value100,
 			Weight:       cmd.Weight,
 			Period:       p,
 			Category:     cmd.Category,
@@ -987,29 +1066,34 @@ func Apply(d *domain.Diary, cmd Command, opts ApplyOptions) ApplyResult {
 
 	case KindHW:
 		res.ID = d.AddHomework(domain.HomeworkInput{
-			Subject:    cmd.Subject,
-			Task:       cmd.Text,
-			DueDate:    cmd.DueDate,
-			Priority:   cmd.Priority,
-			Recurrence: cmd.Recurrence,
+			AcademicYear: year,
+			Subject:      cmd.Subject,
+			Task:         cmd.Text,
+			DueDate:      cmd.DueDate,
+			Priority:     cmd.Priority,
+			Recurrence:   cmd.Recurrence,
+			EstMinutes:   cmd.EstMinutes,
+			Tags:         cmd.Tags,
 		}, now)
 
 	case KindExam:
 		res.ID = d.AddExam(domain.ExamInput{
-			Subject: cmd.Subject,
-			Title:   cmd.Text,
-			Kind:    cmd.ExamKind,
-			Date:    cmd.DueDate,
-			Room:    cmd.Room,
+			AcademicYear: year,
+			Subject:      cmd.Subject,
+			Title:        cmd.Text,
+			Kind:         cmd.ExamKind,
+			Date:         cmd.DueDate,
+			Room:         cmd.Room,
 		}, now)
 
 	case KindLesson:
 		res.ID = d.AddLesson(domain.LessonInput{
-			Day:        cmd.Day,
-			StartTime:  cmd.StartTime,
-			Subject:    cmd.Subject,
-			Room:       cmd.Room,
-			WeekParity: cmd.WeekParity,
+			AcademicYear: year,
+			Day:          cmd.Day,
+			StartTime:    cmd.StartTime,
+			Subject:      cmd.Subject,
+			Room:         cmd.Room,
+			WeekParity:   cmd.WeekParity,
 		}, now)
 
 	case KindAttendance:
@@ -1025,10 +1109,11 @@ func Apply(d *domain.Diary, cmd Command, opts ApplyOptions) ApplyResult {
 
 	case KindStudy:
 		res.ID = d.AddStudySession(domain.StudySessionInput{
-			Subject:     cmd.Subject,
-			Minutes:     cmd.Minutes,
-			Notes:       cmd.Text,
-			CompletedAt: now,
+			AcademicYear: year,
+			Subject:      cmd.Subject,
+			Minutes:      cmd.Minutes,
+			Notes:        cmd.Text,
+			CompletedAt:  now,
 		}, now)
 	}
 

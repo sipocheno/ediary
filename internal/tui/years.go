@@ -51,8 +51,8 @@ func (o *yearsOverlay) headerBlock(m Model, innerW int) string {
 	sub := fmt.Sprintf(
 		m.tr.Periods.YearsHeaderFmt,
 		m.diary.ActiveYear(),
+		m.diary.OperationalYear(),
 		m.tr.PeriodModeLabel(yc.PeriodMode),
-		m.tr.GradingScaleLabel(yc.GradingScale),
 	)
 	return m.theme.SectionTitle.Render(truncate(m.tr.Periods.ModalYears, innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(sub, innerW))
@@ -64,13 +64,22 @@ func (o *yearsOverlay) firstRowY(m Model) int {
 }
 
 func (m *Model) openAddYearForm() tea.Cmd {
-	ti := newTextInput(m.tr.Periods.PhNewYear, 20, m.inputWidth(), m.theme.IsDark)
+	w, dark := m.inputWidth(), m.theme.IsDark
+	ti := newTextInput(m.tr.Periods.PhNewYear, 20, w, dark)
 	ti.SetValue(domain.DefaultAcademicYear(m.now().AddDate(1, 0, 0)))
+
+	copySubj := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
+	copySubj.SetValue(m.tr.Nav.YesWord)
+
+	copyBells := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
+	copyBells.SetValue(m.tr.Nav.YesWord)
 
 	form := &formOverlay{
 		title: m.tr.Periods.ModalAddYear,
 		fields: []formField{
 			{id: "year", label: m.tr.Periods.LblNewYear, input: ti},
+			{id: "copy_subj", label: m.tr.Periods.LblCopySubj, input: copySubj},
+			{id: "copy_bells", label: m.tr.Periods.LblCopyBells, input: copyBells},
 		},
 		onCancel: func(m *Model) {
 			m.openYearsOverlay("")
@@ -83,12 +92,16 @@ func (m *Model) openAddYearForm() tea.Cmd {
 				return f.focusByID("year")
 			}
 			normYear := domain.NormalizeAcademicYear(raw, now)
-			m.overrideActiveYear = false
-			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-				_, _ = d.AddAcademicYear(normYear, true, now)
+			cSubj := parseYesNo(f.value("copy_subj"))
+			cBells := parseYesNo(f.value("copy_bells"))
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				_, _ = d.AddAcademicYear(normYear, d.OperationalYear(), cSubj, cBells, true, now)
 				m.periodFilter = 0
 				return fmt.Sprintf(m.tr.Periods.StatusYearAdded, normYear), nil
-			})
+			}) {
+				m.viewYear = normYear
+				m.diary.SetViewYear(normYear)
+			}
 			return m.openYearsOverlay(normYear)
 		},
 	}
@@ -127,7 +140,6 @@ func (m *Model) openRenameYearForm(oldYear string) tea.Cmd {
 					dupErr = true
 					return "", errNoOpMutation
 				}
-				m.overrideActiveYear = false
 				return fmt.Sprintf(m.tr.Periods.StatusYearRenamed, oldYear, renamed), nil
 			})
 			if !ok {
@@ -136,6 +148,10 @@ func (m *Model) openRenameYearForm(oldYear string) tea.Cmd {
 					return f.focusByID("year")
 				}
 				return m.openYearsOverlay(oldYear)
+			}
+			if m.viewYear == oldYear {
+				m.viewYear = renamed
+				m.diary.SetViewYear(renamed)
 			}
 			return m.openYearsOverlay(renamed)
 		},
@@ -146,27 +162,33 @@ func (m *Model) openRenameYearForm(oldYear string) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) activateAcademicYear(year string) {
+// switchViewYear changes only the local TUI ViewYear without hijacking OperationalYear for Telegram bot/CLI (Bug #19 fix).
+func (m *Model) switchViewYear(year string) {
 	if year == "" || year == m.diary.ActiveYear() {
 		return
 	}
-	m.overrideActiveYear = false
-	m.clearSelections()
-	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-		d.SetActiveYear(year, m.now())
-		m.periodFilter = 0
-		return fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year), nil
-	})
-}
-
-func (m *Model) setPrimaryAcademicYear(year string) {
-	if year == "" || year == m.diary.PrimaryYear() {
+	if !m.diary.SetViewYear(year) {
 		return
 	}
-	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-		d.SetPrimaryYear(year, m.now())
+	m.viewYear = year
+	m.periodFilter = 0
+	m.clearSelections()
+	m.syncPreferences()
+	m.clampCursors()
+	m.setStatus(fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year, m.diary.OperationalYear()), false)
+}
+
+func (m *Model) setOperationalAcademicYear(year string) {
+	if year == "" || year == m.diary.OperationalYear() {
+		return
+	}
+	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		d.SetOperationalYear(year, m.now())
 		return fmt.Sprintf(m.tr.Periods.StatusPrimaryYearSet, year), nil
-	})
+	}) {
+		m.viewYear = year
+		m.diary.SetViewYear(year)
+	}
 }
 
 func (m *Model) cyclePeriodMode() {
@@ -202,15 +224,17 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case "enter":
 		if len(summaries) > 0 {
-			m.activateAcademicYear(summaries[o.cursor].Year)
+			m.switchViewYear(summaries[o.cursor].Year)
 			m.closeOverlay()
 		}
 	case "m":
 		if len(summaries) > 0 {
-			m.setPrimaryAcademicYear(summaries[o.cursor].Year)
+			m.setOperationalAcademicYear(summaries[o.cursor].Year)
 		}
 	case "a":
 		return m.openAddYearForm()
+	case "h":
+		return m.openHolidaysOverlay()
 	case "r":
 		if len(summaries) > 0 {
 			return m.openRenameYearForm(summaries[o.cursor].Year)
@@ -221,18 +245,31 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		target := summaries[o.cursor].Year
-		m.overrideActiveYear = false
-		m.clearSelections()
-		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-			if !d.DeleteAcademicYear(target, m.now()) {
-				return "", errRecordNotFound
+		doDelete := func(m *Model) tea.Cmd {
+			m.clearSelections()
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.DeleteAcademicYear(target, m.now()) {
+					return "", errRecordNotFound
+				}
+				m.periodFilter = 0
+				return fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target), nil
+			}) {
+				if m.viewYear == target {
+					m.viewYear = m.diary.OperationalYear()
+					m.diary.SetViewYear(m.viewYear)
+				}
 			}
-			m.periodFilter = 0
-			return fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target), nil
-		})
-		if o.cursor >= len(m.diary.Years) && o.cursor > 0 {
-			o.cursor = len(m.diary.Years) - 1
+			return m.openYearsOverlay("")
 		}
+		if m.appCfg.ConfirmDestructive {
+			m.openConfirmOverlayWithCancel(
+				fmt.Sprintf(m.tr.Confirm.DeleteYearFmt, target),
+				doDelete,
+				func(m *Model) { m.openYearsOverlay(target) },
+			)
+			return nil
+		}
+		return doDelete(m)
 	case "p":
 		m.cyclePeriodMode()
 	}
@@ -269,7 +306,7 @@ func (o *yearsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 		alreadySel := o.cursor == idx
 		o.cursor = idx
 		if alreadySel {
-			m.activateAcademicYear(summaries[idx].Year)
+			m.switchViewYear(summaries[idx].Year)
 			m.closeOverlay()
 		}
 	}
@@ -313,7 +350,7 @@ func (o *yearsOverlay) View(m Model) string {
 			m.tr.Periods.YearRowMetaFmt,
 			shortScaleBadge(ys.GradingScale), avgStr, ys.GradeCount, ys.RemarkCount, ys.AttendanceCount, ys.FrozenPeriods,
 		)
-		if ys.Primary {
+		if ys.Operational {
 			meta = m.tr.Periods.PrimaryTag + " " + meta
 		}
 		tierStyle := m.theme.Muted

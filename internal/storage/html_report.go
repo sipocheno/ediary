@@ -94,7 +94,7 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, yc domain.YearConfig) string
 		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="11" font-weight="600" fill="%s">%s (%s)</text>`,
 			leftPad+barMaxW+8, y+15, color,
 			html.EscapeString(domain.FormatAverage(s.Average, yc.GradingScale)),
-			html.EscapeString(domain.FormatGradeValue(s.PeriodGrade, yc.GradingScale)),
+			html.EscapeString(domain.FormatGradeValue(s.PeriodGrade100, yc.GradingScale)),
 		)
 	}
 	b.WriteString(`</svg>`)
@@ -178,7 +178,8 @@ func buildHeatmapSVG(hm domain.StudyHeatmap, tr i18n.Catalog) string {
 	return b.String()
 }
 
-// buildHTMLBytes produces a standalone zero-JS HTML report with embedded SVG charts and print-to-PDF styling.
+// buildHTMLBytes produces a standalone zero-JS HTML report with embedded SVG charts,
+// Focus Time Summary & Linked Study Sessions (Bug #7B fix), and strict year-scoping (Bug #7A fix).
 func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, attWarnThreshold int, now time.Time, tr i18n.Catalog) []byte {
 	if now.IsZero() {
 		now = time.Now()
@@ -209,7 +210,7 @@ func buildHTMLBytes(d *domain.Diary, period int, includeDrafts bool, attWarnThre
 	overall := 0.0
 	overallColor := "#64748b"
 	if wTotal > 0 {
-		overall = float64(wSum) / float64(wTotal)
+		overall = float64(wSum) / (float64(wTotal) * 100.0)
 		overallColor = tierHexColor(domain.ScaleTierFromWeighted(wSum, wTotal, yc))
 	}
 
@@ -258,6 +259,7 @@ body{margin:0;padding:28px 20px;font-family:-apple-system,BlinkMacSystemFont,"Se
 .wrap{max-width:980px;margin:0 auto}
 header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;border-bottom:2px solid var(--border);padding-bottom:12px;margin-bottom:20px}
 h1{margin:0;font-size:24px;color:var(--accent)}
+h3{margin:14px 0 8px;font-size:14px;color:var(--ink)}
 .meta{font-size:13px;color:var(--muted)}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
@@ -362,7 +364,7 @@ ul.alerts li{margin-bottom:6px}
 				subjHTML, s.Count,
 				html.EscapeString(domain.FormatAverage(s.Average, scale)),
 				tierHexColor(s.Tier),
-				html.EscapeString(domain.FormatGradeValue(s.PeriodGrade, scale)),
+				html.EscapeString(domain.FormatGradeValue(s.PeriodGrade100, scale)),
 				html.EscapeString(driftStr),
 				html.EscapeString(formatMDTarget(s.Targets[1], scale, tr)),
 				html.EscapeString(formatMDTarget(s.Targets[2], scale, tr)),
@@ -394,7 +396,7 @@ ul.alerts li{margin-bottom:6px}
 				worst := s.Anomalies[0]
 				details = append(details, fmt.Sprintf(tr.Stats.AnomalyTagFmt,
 					len(s.Anomalies),
-					domain.FormatGradeValue(worst.Value, scale),
+					domain.FormatGradeValue(worst.Value100, scale),
 					domain.FormatWeight(worst.Weight),
 					worst.Date, worst.Impact,
 				))
@@ -447,7 +449,7 @@ ul.alerts li{margin-bottom:6px}
 					fmt.Fprintf(&b, "<td class=\"num\">%s</td><td class=\"num\" style=\"font-weight:700;color:%s\">%s</td></tr>\n",
 						html.EscapeString(domain.FormatAverage(r.YearWeighted, scale)),
 						tierHexColor(r.AnnualTier),
-						html.EscapeString(domain.FormatGradeValue(r.AnnualGrade, scale)),
+						html.EscapeString(domain.FormatGradeValue(r.AnnualGrade100, scale)),
 					)
 				} else {
 					b.WriteString("<td class=\"num\">—</td><td class=\"num\">—</td></tr>\n")
@@ -466,6 +468,7 @@ ul.alerts li{margin-bottom:6px}
 		numericGrades = append(numericGrades, g)
 	}
 	if len(numericGrades) > 0 {
+		droppedIDs := d.DroppedGradeIDs(period, includeDrafts)
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th class=\"num\">%s</th><th>%s</th><th class=\"num\">%s</th><th class=\"num\">%s</th><th>%s</th><th>%s</th></tr></thead><tbody>\n",
 			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.GradesSec, "# \n"))),
@@ -479,14 +482,17 @@ ul.alerts li{margin-bottom:6px}
 				catStr = tr.FormatGradeCategoryShort(g.Category)
 			}
 			commHTML := html.EscapeString(g.Comment)
+			if droppedIDs[g.ID] {
+				commHTML = fmt.Sprintf(`<span class="badge b-info">%s</span> `, html.EscapeString(tr.Grades.DroppedTag)) + commHTML
+			}
 			if g.Draft {
 				commHTML = `<span class="badge b-warn">~</span> ` + commHTML
 			}
 			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%d</td><td>%s</td><td class=\"num\" style=\"font-weight:700;color:%s\">%s</td><td class=\"num\">×%s</td><td>%s</td><td>%s</td></tr>\n",
 				html.EscapeString(g.Date.Format("2006-01-02")), g.Period,
 				html.EscapeString(g.Subject),
-				tierHexColor(domain.ScaleTierForValue(g.Value, activeYC)),
-				html.EscapeString(domain.FormatGradeValue(g.Value, activeYC.GradingScale)),
+				tierHexColor(domain.ScaleTierForValue(g.Value100, yc)),
+				html.EscapeString(domain.FormatGradeValue(g.Value100, scale)),
 				html.EscapeString(domain.FormatWeight(g.Weight)),
 				html.EscapeString(catStr), commHTML,
 			)
@@ -509,6 +515,9 @@ ul.alerts li{margin-bottom:6px}
 			}
 			if rec := tr.RecurrenceShort(h.Recurrence); rec != "" {
 				fmt.Fprintf(&badges, `<span class="badge b-info">%s</span> `, html.EscapeString(rec))
+			}
+			for _, tg := range h.Tags {
+				fmt.Fprintf(&badges, `<span class="badge b-info">#%s</span> `, html.EscapeString(tg))
 			}
 
 			var subHTML strings.Builder
@@ -565,8 +574,13 @@ ul.alerts li{margin-bottom:6px}
 		b.WriteString("</tbody></table></section>\n")
 	}
 
-	notes := d.ActiveYearNotes()
-	if len(notes) > 0 {
+	var metaSubjects []domain.Subject
+	for _, s := range d.SubjectsForActiveYear() {
+		if s.HasMetadata() {
+			metaSubjects = append(metaSubjects, s)
+		}
+	}
+	if len(metaSubjects) > 0 {
 		b.WriteString("<section>")
 		fmt.Fprintf(&b, "<h2>%s</h2>\n<table><thead><tr><th>%s</th><th>%s</th><th class=\"num\">%s</th><th class=\"num\">%s</th><th>%s</th></tr></thead><tbody>\n",
 			html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.NotesSec, "# \n"))),
@@ -575,22 +589,63 @@ ul.alerts li{margin-bottom:6px}
 			html.EscapeString(tr.Cols.Notes),
 		)
 		activeSpec := activeYC.ScaleSpec()
-		for _, n := range notes {
+		for _, s := range metaSubjects {
 			goal := "—"
-			if n.TargetGrade >= activeSpec.MinGoal {
-				goal = domain.FormatGradeValue(n.TargetGrade, activeYC.GradingScale)
+			if s.TargetGrade100 >= activeSpec.MinGoal100 {
+				goal = domain.FormatGradeValue(s.TargetGrade100, activeYC.GradingScale)
 			}
 			cred := "—"
-			if n.Credits > 0 {
-				cred = domain.FormatCredits(n.Credits)
+			if s.Credits > 0 {
+				cred = domain.FormatCredits(s.Credits)
 			}
 			fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td class=\"num\">%s</td><td class=\"num\">%s</td><td>%s</td></tr>\n",
-				html.EscapeString(n.Subject), html.EscapeString(n.Teacher),
+				html.EscapeString(s.Name), html.EscapeString(s.Teacher),
 				html.EscapeString(goal), html.EscapeString(cred),
-				html.EscapeString(n.Notes),
+				html.EscapeString(s.Notes),
 			)
 		}
 		b.WriteString("</tbody></table></section>\n")
+	}
+
+	// Focus Time Summary & Linked Study Sessions (Bug #7B fix).
+	if study.TotalCount > 0 {
+		b.WriteString("<section>")
+		fmt.Fprintf(&b, "<h2>%s</h2>\n", html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.StudySec, "# \n"))))
+		fmt.Fprintf(&b, `<div class="meta" style="margin-bottom:10px">%s • %s • %s</div>`+"\n",
+			html.EscapeString(fmt.Sprintf(tr.Focus.TodayLabel, tr.FormatDuration(study.TodayMinutes))),
+			html.EscapeString(fmt.Sprintf(tr.Focus.WeekLabel, tr.FormatDuration(study.WeekMinutes))),
+			html.EscapeString(fmt.Sprintf(tr.Focus.StreakLabel, study.StreakDays)),
+		)
+		fmt.Fprintf(&b, "<table><thead><tr><th>%s</th><th class=\"num\">%s</th></tr></thead><tbody>\n",
+			html.EscapeString(tr.Cols.Subject), html.EscapeString(tr.Cols.Minutes))
+		for _, st := range study.BySubject {
+			fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%s</td></tr>\n",
+				html.EscapeString(tr.FormatStudySubject(st.Subject)),
+				html.EscapeString(tr.FormatDuration(st.Minutes)),
+			)
+		}
+		b.WriteString("</tbody></table>\n")
+
+		if len(study.ByTarget) > 0 {
+			fmt.Fprintf(&b, "<h3>%s</h3>\n", html.EscapeString(strings.TrimSpace(strings.TrimLeft(tr.Report.LinkedSec, "# \n"))))
+			fmt.Fprintf(&b, "<table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th class=\"num\">%s</th></tr></thead><tbody>\n",
+				html.EscapeString(tr.Cols.Type), html.EscapeString(tr.Cols.Subject),
+				html.EscapeString(tr.Cols.TitleNotes), html.EscapeString(tr.Cols.Minutes))
+			for _, lt := range study.ByTarget {
+				tag := tr.Dash.QueueTagHW
+				if lt.TargetKind == domain.TargetKindExam {
+					tag = tr.Dash.QueueTagExam
+				}
+				fmt.Fprintf(&b, "<tr><td><span class=\"badge b-info\">%s</span></td><td>%s</td><td>%s</td><td class=\"num\">%s</td></tr>\n",
+					html.EscapeString(tag),
+					html.EscapeString(tr.FormatStudySubject(lt.Subject)),
+					html.EscapeString(lt.TargetTitle),
+					html.EscapeString(tr.FormatDuration(lt.Minutes)),
+				)
+			}
+			b.WriteString("</tbody></table>\n")
+		}
+		b.WriteString("</section>\n")
 	}
 
 	attList := d.FilterAttendance(period, "")

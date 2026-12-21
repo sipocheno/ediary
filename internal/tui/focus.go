@@ -77,7 +77,6 @@ func (f focusState) formatClock() string {
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
 }
 
-// hasActiveTimer reports whether a Pomodoro timer is currently running, paused mid-block, or in break phase.
 func (f focusState) hasActiveTimer() bool {
 	return f.running || f.remaining < f.total || f.onBreak
 }
@@ -110,7 +109,6 @@ func renderGoalBar(done, goal, width int) (bar string, pct int) {
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled), pct
 }
 
-// buildTimerState constructs a serializable TimerState snapshot from m.focus (or nil if idle at full duration).
 func (m Model) buildTimerState() *domain.TimerState {
 	switch {
 	case m.focus.running && !m.focus.deadline.IsZero():
@@ -147,8 +145,7 @@ func (m Model) buildTimerState() *domain.TimerState {
 }
 
 // persistFocusTimer atomically stores the running or paused Pomodoro timer inside SQLite/JSON
-// via Store.Update so it never overwrites concurrent external edits.
-// When silent is false, any persistence failure is surfaced in the TUI status bar.
+// via Store.Update without polluting undo_log or clobbering concurrent external writes.
 func (m *Model) persistFocusTimer(silent bool) bool {
 	if m.diary == nil {
 		return true
@@ -157,26 +154,24 @@ func (m *Model) persistFocusTimer(silent bool) bool {
 	if ts == nil && m.diary.ActiveTimer == nil {
 		return true
 	}
+	prevTimer := m.diary.ActiveTimer
 	m.diary.ActiveTimer = ts
 	if m.store == nil {
 		return true
 	}
 
 	prevLocal := m.diary
-	sessionYear := prevLocal.Settings.ActiveYear
+	curViewYear := m.viewYear
 	sessionLang := prevLocal.Settings.Language
-	now := m.now()
 
 	var (
 		externalChanged bool
-		diskYear        string
 		diskLang        string
 	)
 	updated, err := m.store.Update(func(d *domain.Diary) error {
-		diskYear = d.Settings.ActiveYear
 		diskLang = d.Settings.Language
-		if m.overrideActiveYear && sessionYear != "" {
-			d.Settings.ActiveYear = d.EnsureAcademicYear(sessionYear, now)
+		if curViewYear != "" && d.HasAcademicYear(curViewYear) {
+			d.SetViewYear(curViewYear)
 		}
 		if m.overrideLanguage && sessionLang != "" {
 			d.Settings.Language = i18n.NormalizeLang(sessionLang)
@@ -185,24 +180,21 @@ func (m *Model) persistFocusTimer(silent bool) bool {
 			externalChanged = true
 		}
 		d.ActiveTimer = ts
-		if m.overrideActiveYear && diskYear != "" {
-			d.Settings.ActiveYear = diskYear
-		}
 		if m.overrideLanguage && diskLang != "" {
 			d.Settings.Language = diskLang
 		}
 		return nil
 	})
 	if err != nil {
+		m.diary.ActiveTimer = prevTimer
 		if !silent {
 			m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
 		}
 		return false
 	}
 
-	if m.overrideActiveYear && sessionYear != "" {
-		m.savedActiveYear = diskYear
-		updated.Settings.ActiveYear = updated.EnsureAcademicYear(sessionYear, now)
+	if curViewYear != "" && updated.HasAcademicYear(curViewYear) {
+		updated.SetViewYear(curViewYear)
 	}
 	if m.overrideLanguage && sessionLang != "" {
 		m.savedLanguage = diskLang
@@ -216,7 +208,9 @@ func (m *Model) persistFocusTimer(silent bool) bool {
 			m.pendingExternalSync = true
 		} else {
 			m.diary = updated
-			m.history.Clear()
+			if !m.hasPersistentUndo() {
+				m.history.Clear()
+			}
 			m.clearSelections()
 			m.syncPreferences()
 			m.validateActiveOverlayAfterSync()
@@ -228,8 +222,6 @@ func (m *Model) persistFocusTimer(silent bool) bool {
 	return true
 }
 
-// restorePersistedTimer resumes an active or paused Pomodoro timer persisted before the last exit,
-// or logs a completed focus block if the deadline elapsed while the app was closed.
 func (m *Model) restorePersistedTimer() {
 	if m.diary == nil || m.diary.ActiveTimer == nil {
 		return
@@ -265,7 +257,6 @@ func (m *Model) restorePersistedTimer() {
 			}
 			return
 		}
-		// Deadline elapsed while ediary was closed: preserve the linked task that was actually studied.
 		loggedKind, loggedID, loggedTitle := ts.TargetKind, ts.TargetID, ts.TargetTitle
 		loggedSubj := ts.Subject
 		m.diary.ActiveTimer = nil
@@ -275,7 +266,7 @@ func (m *Model) restorePersistedTimer() {
 			m.syncFocusTarget()
 			nextTimer := m.buildTimerState()
 			if m.store != nil {
-				if updated, err := m.store.Update(func(d *domain.Diary) error {
+				if updated, err := m.store.UpdateWithMeta(domain.OriginTUI, "Offline Pomodoro", func(d *domain.Diary) error {
 					d.ActiveTimer = nextTimer
 					d.AddStudySession(domain.StudySessionInput{
 						Subject:     loggedSubj,
@@ -288,6 +279,9 @@ func (m *Model) restorePersistedTimer() {
 					}, now)
 					return nil
 				}); err == nil {
+					if m.viewYear != "" && updated.HasAcademicYear(m.viewYear) {
+						updated.SetViewYear(m.viewYear)
+					}
 					m.diary = updated
 				} else {
 					m.diary.AddStudySession(domain.StudySessionInput{
@@ -396,7 +390,7 @@ func (m *Model) setFocusSubjectByName(subject string) {
 		return
 	}
 	for _, s := range m.diary.UniqueSubjects() {
-		if s == subject {
+		if strings.EqualFold(s, subject) {
 			m.focus.subject = s
 			return
 		}
@@ -495,8 +489,11 @@ func (m *Model) focusOnTarget(kind string, id int, subject, title string) {
 	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusJump, tag, subject, truncate(title, 34)), false)
 }
 
+// toggleFocusTimer rolls back in-memory m.focus if persistFocusTimer fails (Bug #31 fix).
 func (m *Model) toggleFocusTimer() tea.Cmd {
 	now := m.now()
+	prevFocus := m.focus
+
 	if m.focus.running {
 		if !m.focus.deadline.IsZero() {
 			m.focus.remaining = max(0, m.focus.deadline.Sub(now))
@@ -504,11 +501,14 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 		m.focus.running = false
 		m.focus.deadline = time.Time{}
 		m.focus.tickID++
-		if m.persistFocusTimer(false) {
-			m.setStatus(m.tr.Focus.StatusPause, false)
+		if !m.persistFocusTimer(false) {
+			m.focus = prevFocus
+			return nil
 		}
+		m.setStatus(m.tr.Focus.StatusPause, false)
 		return nil
 	}
+
 	if m.focus.remaining <= 0 {
 		m.focus.resetPhase()
 	}
@@ -519,9 +519,11 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 	if m.focus.onBreak {
 		phase = m.tr.Focus.PhaseBreak
 	}
-	if m.persistFocusTimer(false) {
-		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusStart, phase), false)
+	if !m.persistFocusTimer(false) {
+		m.focus = prevFocus
+		return nil
 	}
+	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusStart, phase), false)
 	return scheduleFocusTick(m.focus.tickID)
 }
 
@@ -536,14 +538,12 @@ func (m Model) notifyCmd(title, body string) tea.Cmd {
 	}
 }
 
+// handleFocusTick evaluates elapsed time against m.now() (Bug #31 fix) and triggers OS notification + event hook.
 func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	if !m.focus.running || msg.id != m.focus.tickID {
 		return nil
 	}
-	now := msg.at
-	if now.IsZero() {
-		now = m.now()
-	}
+	now := m.now()
 
 	if !m.focus.deadline.IsZero() {
 		m.focus.remaining = m.focus.deadline.Sub(now)
@@ -561,7 +561,6 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	p := m.focus.currentPreset()
 
 	if !m.focus.onBreak {
-		// Preserve the target that was worked on during this block before syncFocusTarget detaches completed items.
 		storedSubj := m.focus.subject
 		displaySubj := m.currentFocusSubject()
 		mins := p.Work
@@ -591,9 +590,9 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		if tTitle != "" {
 			label = fmt.Sprintf("%s (%s)", displaySubj, tTitle)
 		}
-		return m.notifyCmd(
-			m.tr.Focus.NotifyWorkT,
-			fmt.Sprintf(m.tr.Focus.NotifyWorkB, mins, label, p.Break),
+		return tea.Batch(
+			m.notifyCmd(m.tr.Focus.NotifyWorkT, fmt.Sprintf(m.tr.Focus.NotifyWorkB, mins, label, p.Break)),
+			m.fireEventHook("pomodoro_complete", displaySubj, fmt.Sprintf("%dm", mins)),
 		)
 	}
 
@@ -610,25 +609,31 @@ func (m *Model) cycleFocusPreset() {
 	if len(m.focus.presets) == 0 {
 		m.focus.presets = config.Default().PomodoroPresets
 	}
+	prev := m.focus
 	m.focus.presetIdx = (m.focus.presetIdx + 1) % len(m.focus.presets)
 	m.focus.onBreak = false
 	m.focus.resetPhase()
 	p := m.focus.currentPreset()
-	if m.persistFocusTimer(false) {
-		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.Work, p.Break), false)
+	if !m.persistFocusTimer(false) {
+		m.focus = prev
+		return
 	}
+	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.Work, p.Break), false)
 }
 
 func (m *Model) skipFocusPhase() {
+	prev := m.focus
 	m.focus.onBreak = !m.focus.onBreak
 	m.focus.resetPhase()
 	phase := m.tr.Focus.PhaseWork
 	if m.focus.onBreak {
 		phase = m.tr.Focus.PhaseBreak
 	}
-	if m.persistFocusTimer(false) {
-		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusSkip, phase), false)
+	if !m.persistFocusTimer(false) {
+		m.focus = prev
+		return
 	}
+	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusSkip, phase), false)
 }
 
 func (m *Model) toggleFocusHeatmapScope() {
@@ -831,7 +836,6 @@ func (m Model) renderFocusBySubject(study domain.StudySummary, rightColW int) st
 	return b.String()
 }
 
-// focusHeatmapOrigin returns the exact terminal (X, Y) coordinates of cell (week=0, day=0 Mon) on the Focus tab.
 func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 	totalW := m.boxWidth(104)
 	innerW := max(20, totalW-6)
@@ -843,7 +847,6 @@ func (m Model) focusHeatmapOrigin(now time.Time) (gridX, gridY int) {
 	return gridX, gridY
 }
 
-// focusSessionsOrigin returns the exact terminal (X, Y) coordinates of the first visible session row on the Focus tab.
 func (m Model) focusSessionsOrigin(now time.Time) (sessX, sessY int) {
 	totalW := m.boxWidth(104)
 	innerW := max(20, totalW-6)
@@ -862,7 +865,7 @@ func (m Model) focusSessionsOrigin(now time.Time) (sessX, sessY int) {
 
 	if totalW >= 96 {
 		sessX = layoutLeftPad + 3 + 42
-		sessY = splitY + bySubjH + 2 // +1 blank line +1 RecentSec header
+		sessY = splitY + bySubjH + 2
 		return sessX, sessY
 	}
 	leftText := m.renderStudyHeatmap(now, leftMaxW)

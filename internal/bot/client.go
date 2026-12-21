@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -125,23 +127,12 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, payload any, out any) error {
-	var bodyReader io.Reader
-	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		bodyReader = bytes.NewReader(raw)
-	} else {
-		bodyReader = bytes.NewReader([]byte("{}"))
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bodyReader)
+func (c *Client) doRaw(ctx context.Context, hc *http.Client, method, contentType string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bytes.NewReader(body))
 	if err != nil {
 		return c.sanitizeErr(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -185,6 +176,18 @@ func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, pay
 	return nil
 }
 
+func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, payload any, out any) error {
+	body := []byte("{}")
+	if payload != nil {
+		var err error
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+	}
+	return c.doRaw(ctx, hc, method, "application/json", body, out)
+}
+
 func (c *Client) retryAfterWait(retryAfterSec int) time.Duration {
 	wait := time.Duration(retryAfterSec) * time.Second
 	capWait := c.maxRetryAfter
@@ -197,7 +200,7 @@ func (c *Client) retryAfterWait(retryAfterSec int) time.Duration {
 	return wait
 }
 
-func (c *Client) call(ctx context.Context, method string, payload any, out any) error {
+func (c *Client) retryLoop(ctx context.Context, attemptFn func() error) error {
 	delay := c.retryInitial
 	if delay <= 0 {
 		delay = defaultRetryInitial
@@ -209,7 +212,7 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
-		err := c.doOnce(ctx, c.httpClient, method, payload, out)
+		err := attemptFn()
 		if err == nil {
 			return nil
 		}
@@ -234,7 +237,6 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 			continue
 		}
 
-		// Network/transport error: retry with exponential backoff.
 		if attempt == c.maxRetries {
 			return err
 		}
@@ -244,6 +246,12 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 		delay = min(maxDelay, delay*2)
 	}
 	return lastErr
+}
+
+func (c *Client) call(ctx context.Context, method string, payload any, out any) error {
+	return c.retryLoop(ctx, func() error {
+		return c.doOnce(ctx, c.httpClient, method, payload, out)
+	})
 }
 
 // GetMe verifies the bot token and returns the bot's identity.
@@ -290,6 +298,45 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, htmlText string,
 	}
 	var msg Message
 	if err := c.call(ctx, "sendMessage", req, &msg); err != nil {
+		return Message{}, err
+	}
+	return msg, nil
+}
+
+// SendDocument uploads a binary/text file directly to chatID via multipart/form-data (stdlib mime/multipart).
+func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (Message, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+
+	if err := mw.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
+		return Message{}, err
+	}
+	if strings.TrimSpace(caption) != "" {
+		if err := mw.WriteField("caption", truncateRunes(caption, 1000)); err != nil {
+			return Message{}, err
+		}
+		if err := mw.WriteField("parse_mode", "HTML"); err != nil {
+			return Message{}, err
+		}
+	}
+	part, err := mw.CreateFormFile("document", filename)
+	if err != nil {
+		return Message{}, err
+	}
+	if _, err := part.Write(data); err != nil {
+		return Message{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return Message{}, err
+	}
+
+	contentType := mw.FormDataContentType()
+	bodyBytes := buf.Bytes()
+	var msg Message
+	err = c.retryLoop(ctx, func() error {
+		return c.doRaw(ctx, c.httpClient, "sendDocument", contentType, bodyBytes, &msg)
+	})
+	if err != nil {
 		return Message{}, err
 	}
 	return msg, nil
@@ -380,7 +427,7 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 func closingTagRunes(name string) int {
-	return utf8.RuneCountInString(name) + 3 // "</" + name + ">"
+	return utf8.RuneCountInString(name) + 3
 }
 
 // TruncateTelegramHTML clips an HTML message to at most maxRunes runes without leaving

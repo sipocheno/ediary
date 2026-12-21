@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +42,15 @@ type OnboardingModel struct {
 
 // NewOnboardingModel initializes the 3-step onboarding wizard with defaults from appCfg.
 func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry, appCfg config.Config) OnboardingModel {
-	now := time.Now()
+	return NewOnboardingModelWithNow(targetPath, initialLang, reg, appCfg, time.Now)
+}
+
+// NewOnboardingModelWithNow initializes OnboardingModel using an injectable clock (Bug #31 fix).
+func NewOnboardingModelWithNow(targetPath, initialLang string, reg *ThemeRegistry, appCfg config.Config, nowFn func() time.Time) OnboardingModel {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
 	cfg := domain.DefaultSettings(now)
 	cfg.Language = i18n.NormalizeLang(initialLang)
 	if appCfg.FocusGoalDailyMin >= 0 && appCfg.FocusGoalDailyMin <= 1440 {
@@ -50,8 +59,11 @@ func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry, appC
 	if appCfg.FocusGoalWeeklyMin >= 0 && appCfg.FocusGoalWeeklyMin <= 10080 {
 		cfg.FocusWeeklyGoalMin = appCfg.FocusGoalWeeklyMin
 	}
+	if len(appCfg.RestWeekdays) > 0 {
+		cfg.RestWeekdays = slices.Clone(appCfg.RestWeekdays)
+	}
 	cfg.Normalize(now)
-	yc := domain.DefaultYearConfig(cfg.ActiveYear)
+	yc := domain.DefaultYearConfig(cfg.OperationalYear)
 	tr := i18n.Get(cfg.Language)
 	const defaultDark = true
 
@@ -72,7 +84,7 @@ func NewOnboardingModel(targetPath, initialLang string, reg *ThemeRegistry, appC
 		themeReg:     reg,
 		theme:        NewTheme("auto", defaultDark, reg),
 		terminalDark: defaultDark,
-		nowFn:        time.Now,
+		nowFn:        nowFn,
 		width:        96,
 		height:       30,
 	}
@@ -85,7 +97,6 @@ func (m OnboardingModel) now() time.Time {
 	return time.Now()
 }
 
-// Result returns the newly created diary and true if the wizard completed (false if user quit via Ctrl+C).
 func (m OnboardingModel) Result() (*domain.Diary, bool) {
 	return m.resultDiary, m.completed && !m.canceled
 }
@@ -117,7 +128,6 @@ func (m OnboardingModel) boxInnerWidth() (boxW, innerW int) {
 
 func (m OnboardingModel) step0OptionStartY() int {
 	_, innerW := m.boxInnerWidth()
-	// ContainerPad top (1) + Modal border (1) + Modal padding top (1) = 3.
 	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
 	promptH := lipgloss.Height(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Startup.WizStep1Prompt, m.targetPath), innerW)))
 	return 3 + titleH + 1 + promptH + 1
@@ -134,6 +144,7 @@ func (m OnboardingModel) finishDemo() (OnboardingModel, tea.Cmd) {
 	d := domain.NewDemoDiary(m.cfg.Language, m.now())
 	d.Settings.FocusDailyGoalMin = m.cfg.FocusDailyGoalMin
 	d.Settings.FocusWeeklyGoalMin = m.cfg.FocusWeeklyGoalMin
+	d.Settings.RestWeekdays = slices.Clone(m.cfg.RestWeekdays)
 	m.resultDiary = d
 	m.completed = true
 	return m, tea.Quit
@@ -177,7 +188,6 @@ func (m OnboardingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch m.step {
 		case 0:
 			baseY := m.step0OptionStartY()
-			// Each option occupies 2 lines + 1 blank line = 3 rows.
 			if msg.Y >= baseY && msg.Y < baseY+2 {
 				if m.modeCursor == 0 {
 					return m.finishDemo()
@@ -392,7 +402,6 @@ func (m OnboardingModel) View() tea.View {
 
 // ── 2. Interactive Corrupted-DB Recovery Screen ──────────────────────────────
 
-// RecoveryAction describes how the user chose to proceed from the DB recovery screen.
 type RecoveryAction int
 
 const (
@@ -407,8 +416,6 @@ type recoveryCandidate struct {
 	err   string
 }
 
-// RecoveryModel inspects .ediary_backups/ when opening a corrupted DB/JSON file and lets the user
-// quarantine the damaged file and either restore a verified snapshot or start fresh via the wizard.
 type RecoveryModel struct {
 	dbPath       string
 	openErr      error
@@ -427,7 +434,6 @@ type RecoveryModel struct {
 	statusNote    string
 }
 
-// NewRecoveryModel scans and validates available backups next to dbPath in strict read-only mode.
 func NewRecoveryModel(dbPath string, openErr error, lang string, reg *ThemeRegistry) RecoveryModel {
 	tr := i18n.Get(lang)
 	const defaultDark = true
@@ -482,6 +488,7 @@ func (m RecoveryModel) firstCandidateRowY() int {
 	return 3 + titleH + 1 + errH + 1 + hdrH + 1
 }
 
+// restoreSelected rolls back quarantine if Open or Save fails (Bug #31 fix).
 func (m RecoveryModel) restoreSelected() (RecoveryModel, tea.Cmd) {
 	if len(m.candidates) == 0 || m.cursor >= len(m.candidates) {
 		return m, nil
@@ -496,17 +503,20 @@ func (m RecoveryModel) restoreSelected() (RecoveryModel, tea.Cmd) {
 		m.statusErr = err.Error()
 		return m, nil
 	}
-	if _, err := storage.QuarantineCorrupted(m.dbPath); err != nil {
+	quarantined, err := storage.QuarantineCorrupted(m.dbPath)
+	if err != nil {
 		m.statusErr = err.Error()
 		return m, nil
 	}
 	st, err := storage.Open(m.dbPath, loaded.Settings.Language)
 	if err != nil {
+		_ = storage.RestoreQuarantined(m.dbPath, quarantined)
 		m.statusErr = err.Error()
 		return m, nil
 	}
 	if err := st.Save(loaded); err != nil {
 		_ = st.Close()
+		_ = storage.RestoreQuarantined(m.dbPath, quarantined)
 		m.statusErr = err.Error()
 		return m, nil
 	}

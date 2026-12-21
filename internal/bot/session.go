@@ -1,9 +1,10 @@
 package bot
 
 import (
-	"slices"
 	"sync"
 	"time"
+
+	"ediary/internal/domain"
 )
 
 const sessionTTL = 15 * time.Minute
@@ -22,6 +23,9 @@ const (
 	inputHWDue
 	inputHWTask
 	inputSubtaskTitle
+	inputExamSubj
+	inputExamDate
+	inputExamTitle
 	inputRemSubj
 	inputRemText
 	inputAttSubj
@@ -30,7 +34,7 @@ const (
 
 type gradeWizardDraft struct {
 	subject  string
-	value    int
+	value100 int
 	hasValue bool
 	weight   float64
 	category string
@@ -56,6 +60,12 @@ type hwWizardDraft struct {
 	subtaskHWID int
 }
 
+type examWizardDraft struct {
+	subject string
+	date    string
+	kind    string
+}
+
 type remWizardDraft struct {
 	subject string
 }
@@ -66,14 +76,24 @@ type attWizardDraft struct {
 	lessons int
 }
 
+type calcDraft struct {
+	subjectID int
+	simGrades []domain.SimulatedGrade
+}
+
+type reviewDraft struct {
+	cardID   int
+	revealed bool
+}
+
 type chatSession struct {
 	updatedAt     time.Time
 	menuMessageID int
-	subjects      []string
 
 	period        int
 	includeDrafts bool
 	schedDay      int
+	schedDate     string // YYYY-MM-DD of last schedDay refresh (Bug #21 fix)
 	schedParity   int
 	gradesPage    int
 	hwPage        int
@@ -84,33 +104,32 @@ type chatSession struct {
 	grade    gradeWizardDraft
 	lesson   lessonWizardDraft
 	hw       hwWizardDraft
+	exam     examWizardDraft
 	rem      remWizardDraft
 	att      attWizardDraft
+	calc     calcDraft
+	review   reviewDraft
 }
 
 func (s *chatSession) clearInput() {
 	s.awaiting = inputNone
 }
 
-func (s *chatSession) setSubjects(subjs []string) {
-	s.subjects = slices.Clone(subjs)
+func currentWeekdayIdx(now time.Time) int {
+	todayDay := int(now.In(time.Local).Weekday()) - 1
+	if todayDay < 0 || todayDay >= domain.WeekdayCount {
+		return 0
+	}
+	return todayDay
 }
 
-func (s *chatSession) subjectAt(idx int) (string, bool) {
-	if idx < 0 || idx >= len(s.subjects) {
-		return "", false
+// syncDate resets schedDay to the new calendar day whenever midnight passes (Bug #21 fix).
+func (s *chatSession) syncDate(now time.Time) {
+	todayKey := now.In(time.Local).Format("2006-01-02")
+	if s.schedDate != todayKey {
+		s.schedDate = todayKey
+		s.schedDay = currentWeekdayIdx(now)
 	}
-	return s.subjects[idx], true
-}
-
-func (s *chatSession) ensureSubjectIndex(name string) int {
-	for i, existing := range s.subjects {
-		if existing == name {
-			return i
-		}
-	}
-	s.subjects = append(s.subjects, name)
-	return len(s.subjects) - 1
 }
 
 type sessionStore struct {
@@ -137,7 +156,7 @@ func (st *sessionStore) pruneLocked(now time.Time) {
 	}
 }
 
-// Get retrieves or initializes a chatSession, pruning expired entries automatically.
+// Get retrieves or initializes a chatSession, pruning expired entries and rolling schedDay past midnight.
 func (st *sessionStore) Get(chatID int64) (*chatSession, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -146,17 +165,15 @@ func (st *sessionStore) Get(chatID int64) (*chatSession, bool) {
 
 	s, existed := st.sessions[chatID]
 	if !existed {
-		todayDay := int(now.In(time.Local).Weekday()) - 1
-		if todayDay < 0 || todayDay > 5 {
-			todayDay = 0
-		}
 		s = &chatSession{
 			updatedAt: now,
-			schedDay:  todayDay,
+			schedDay:  currentWeekdayIdx(now),
+			schedDate: now.In(time.Local).Format("2006-01-02"),
 		}
 		st.sessions[chatID] = s
 	} else {
 		s.updatedAt = now
+		s.syncDate(now)
 	}
 	return s, existed
 }

@@ -3,13 +3,17 @@ package notify
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 )
 
-const sendTimeout = 3 * time.Second
+const (
+	sendTimeout = 3 * time.Second
+	hookTimeout = 5 * time.Second
+)
 
 // Send dispatches a native OS desktop notification (macOS, Linux, or Windows).
 // It silently succeeds as a no-op if the platform tool is unavailable or title/body are empty.
@@ -33,6 +37,55 @@ func Send(title, body string) error {
 
 	cmd := exec.CommandContext(ctx, name, args...)
 	return cmd.Run()
+}
+
+// RunEventHook runs the optional user-configured shell command from config.json (on_event_hook)
+// passing event metadata strictly via environment variables (EDIARY_EVENT, EDIARY_SUBJECT, EDIARY_DETAIL).
+func RunEventHook(hookCmd, event, subject, detail string) error {
+	hookCmd = strings.TrimSpace(hookCmd)
+	if hookCmd == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookTimeout)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd", "/C", hookCmd)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", hookCmd)
+	}
+	cmd.Env = append(os.Environ(),
+		"EDIARY_EVENT="+strings.TrimSpace(event),
+		"EDIARY_SUBJECT="+strings.TrimSpace(subject),
+		"EDIARY_DETAIL="+strings.TrimSpace(detail),
+	)
+	return cmd.Run()
+}
+
+// OpenURL opens a URL or local file path using the OS default handler (zero CGO).
+func OpenURL(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return fmt.Errorf("empty link target")
+	}
+	var name string
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		name, args = "open", []string{target}
+	case "linux":
+		name, args = "xdg-open", []string{target}
+	case "windows":
+		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", target}
+	default:
+		return fmt.Errorf("opening links is not supported on %s", runtime.GOOS)
+	}
+	if _, err := exec.LookPath(name); err != nil {
+		return fmt.Errorf("%s not found: %w", name, err)
+	}
+	cmd := exec.Command(name, args...)
+	return cmd.Start()
 }
 
 func buildCommand(goos, title, body string) (name string, args []string, ok bool) {

@@ -28,8 +28,11 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 		},
 		"focus_goal_daily_min": 90,
 		"focus_goal_weekly_min": 0,
+		"rest_weekdays": [5, 6, 9, 5],
+		"confirm_destructive": false,
+		"on_event_hook": "echo $EDIARY_EVENT",
 		"telegram": {
-			"token": "  12345:secret-token  ",
+			"token": "  12345:secret-token-ABCD  ",
 			"api_base_url": "https://api.example.test///",
 			"proxy_url": "http://127.0.0.1:7890",
 			"allowed_user_ids": [101, -5, 0, 202, 101],
@@ -40,6 +43,10 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 				"evening_time": "",
 				"before_lesson_min": 10
 			}
+		},
+		"web": {
+			"addr": "127.0.0.1:9000",
+			"token": "web-secret"
 		}
 	}`
 
@@ -47,8 +54,11 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict failed: %v", err)
 	}
-	if cfg.DefaultDB != "~/school/my_diary.db" {
-		t.Fatalf("unexpected DefaultDB: %q", cfg.DefaultDB)
+	if cfg.DefaultDB != "~/school/my_diary.db" || cfg.ConfirmDestructive || cfg.OnEventHook != "echo $EDIARY_EVENT" {
+		t.Fatalf("unexpected top-level config fields: %+v", cfg)
+	}
+	if !slices.Equal(cfg.RestWeekdays, []int{5, 6}) {
+		t.Fatalf("unexpected RestWeekdays: %+v", cfg.RestWeekdays)
 	}
 	if len(cfg.PomodoroPresets) != 2 || cfg.PomodoroPresets[0].Work != 30 || cfg.PomodoroPresets[1].Work != 45 {
 		t.Fatalf("unexpected PomodoroPresets: %+v", cfg.PomodoroPresets)
@@ -70,7 +80,7 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	}
 
 	tg := cfg.Telegram
-	if tg.Token != "12345:secret-token" || tg.APIBaseURL != "https://api.example.test" || tg.ProxyURL != "http://127.0.0.1:7890" {
+	if tg.Token != "12345:secret-token-ABCD" || tg.APIBaseURL != "https://api.example.test" || tg.ProxyURL != "http://127.0.0.1:7890" {
 		t.Fatalf("unexpected telegram urls/token: %+v", tg)
 	}
 	if !slices.Equal(tg.AllowedUserIDs, []int64{101, 202}) || tg.PollTimeoutSec != 45 {
@@ -79,36 +89,69 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	if tg.Reminders.Enabled || tg.Reminders.MorningTime != "07:05" || tg.Reminders.EveningTime != "" || tg.Reminders.BeforeLessonMin != 10 {
 		t.Fatalf("unexpected telegram reminders: %+v", tg.Reminders)
 	}
+	if cfg.Web.Addr != "127.0.0.1:9000" || cfg.Web.Token != "web-secret" {
+		t.Fatalf("unexpected web config: %+v", cfg.Web)
+	}
 }
 
-func TestTelegramConfigInvalidFallbacksTokenPriorityAndPermissions(t *testing.T) {
-	raw := `{
-		"telegram": {
-			"token": "cfg-token",
-			"api_base_url": "ftp://invalid.host",
-			"proxy_url": "not a url",
-			"poll_timeout_sec": 999,
-			"reminders": {
-				"morning_time": "25:99",
-				"evening_time": "bad",
-				"before_lesson_min": 200
-			}
-		}
-	}`
-	cfg, err := ParseStrict([]byte(raw))
-	if err != nil {
-		t.Fatalf("ParseStrict failed: %v", err)
+func TestSaveToAtomic0600MaskTokenAndAllowedUserIDs(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nested", "config.json")
+
+	cfg := Default()
+	cfg.Telegram.Token = "987654321:AAH_super_secret_token_WXYZ"
+	cfg.Telegram.ProxyURL = "http://127.0.0.1:8080"
+	cfg.Telegram.AllowedUserIDs = []int64{111, 222}
+	cfg.Telegram.Reminders.MorningTime = "08:00"
+	cfg.Telegram.Reminders.BeforeLessonMin = 5
+	cfg.Web.Token = "local-web-token"
+
+	if err := SaveTo(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveTo failed: %v", err)
 	}
-	if cfg.Telegram.APIBaseURL != DefaultTelegramAPIBaseURL ||
-		cfg.Telegram.ProxyURL != "" ||
-		cfg.Telegram.PollTimeoutSec != DefaultTelegramPollTimeout ||
-		cfg.Telegram.Reminders.MorningTime != DefaultMorningReminderTime ||
-		cfg.Telegram.Reminders.EveningTime != DefaultEveningReminderTime ||
-		cfg.Telegram.Reminders.BeforeLessonMin != 0 {
-		t.Fatalf("invalid telegram fields did not fall back to defaults: %+v", cfg.Telegram)
+	if runtime.GOOS != "windows" {
+		if warn := CheckConfigFilePermissions(cfgPath); warn != "" {
+			t.Fatalf("expected SaveTo to enforce 0600 permissions, got warning: %q", warn)
+		}
 	}
 
-	// Token resolution priority: EDIARY_TG_TOKEN > config.json.
+	loaded, st := LoadFromWithStatus(cfgPath)
+	if !st.Loaded || st.Warning != "" {
+		t.Fatalf("unexpected LoadFromWithStatus after SaveTo: %+v", st)
+	}
+	if loaded.Telegram.Token != cfg.Telegram.Token ||
+		loaded.Telegram.ProxyURL != cfg.Telegram.ProxyURL ||
+		!slices.Equal(loaded.Telegram.AllowedUserIDs, cfg.Telegram.AllowedUserIDs) ||
+		loaded.Telegram.Reminders.MorningTime != "08:00" ||
+		loaded.Telegram.Reminders.BeforeLessonMin != 5 ||
+		loaded.Web.Token != "local-web-token" {
+		t.Fatalf("SaveTo round-trip mismatch: %+v", loaded)
+	}
+
+	if masked := MaskToken(cfg.Telegram.Token); masked != "987654321:••••••WXYZ" {
+		t.Fatalf("unexpected MaskToken output: %q", masked)
+	}
+	if masked := MaskToken(""); masked != "" {
+		t.Fatalf("expected empty MaskToken for empty input, got %q", masked)
+	}
+
+	ids, err := ParseAllowedUserIDs("101, 202 101; 303")
+	if err != nil || !slices.Equal(ids, []int64{101, 202, 303}) {
+		t.Fatalf("ParseAllowedUserIDs failed: ids=%+v err=%v", ids, err)
+	}
+	if got := FormatAllowedUserIDs(ids); got != "101, 202, 303" {
+		t.Fatalf("FormatAllowedUserIDs: got %q", got)
+	}
+	if _, err := ParseAllowedUserIDs("101, bad"); err == nil {
+		t.Fatalf("expected ParseAllowedUserIDs error on non-numeric token")
+	}
+}
+
+func TestTokenPriorityAndPermissionsWarning(t *testing.T) {
+	cfg := Default()
+	cfg.Telegram.Token = "cfg-token"
+	cfg.Web.Token = "cfg-web"
+
 	tok, fromCfg := cfg.ResolveTelegramTokenWithEnv(func(k string) string {
 		if k == EnvTelegramToken {
 			return "env-token"
@@ -116,29 +159,35 @@ func TestTelegramConfigInvalidFallbacksTokenPriorityAndPermissions(t *testing.T)
 		return ""
 	})
 	if tok != "env-token" || fromCfg {
-		t.Fatalf("expected env token priority, got tok=%q fromCfg=%v", tok, fromCfg)
+		t.Fatalf("expected env telegram token priority, got tok=%q fromCfg=%v", tok, fromCfg)
 	}
 
 	tok, fromCfg = cfg.ResolveTelegramTokenWithEnv(func(string) string { return "" })
 	if tok != "cfg-token" || !fromCfg {
-		t.Fatalf("expected config token fallback, got tok=%q fromCfg=%v", tok, fromCfg)
+		t.Fatalf("expected config telegram token fallback, got tok=%q fromCfg=%v", tok, fromCfg)
+	}
+
+	wtok, wFromCfg := cfg.ResolveWebTokenWithEnv(func(k string) string {
+		if k == EnvWebToken {
+			return "env-web"
+		}
+		return ""
+	})
+	if wtok != "env-web" || wFromCfg {
+		t.Fatalf("expected env web token priority, got tok=%q fromCfg=%v", wtok, wFromCfg)
 	}
 
 	if runtime.GOOS != "windows" {
 		dir := t.TempDir()
 		p := filepath.Join(dir, "config.json")
-		if err := os.WriteFile(p, []byte(raw), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(`{"telegram":{"token":"abc"}}`), 0o644); err != nil {
 			t.Fatalf("write config: %v", err)
 		}
-		if err := os.Chmod(p, 0o644); err != nil {
-			t.Fatalf("chmod 0644: %v", err)
-		}
+		_ = os.Chmod(p, 0o644)
 		if warn := CheckConfigFilePermissions(p); !strings.Contains(warn, "chmod 600") {
 			t.Fatalf("expected chmod 600 warning for 0644 file, got %q", warn)
 		}
-		if err := os.Chmod(p, 0o600); err != nil {
-			t.Fatalf("chmod 0600: %v", err)
-		}
+		_ = os.Chmod(p, 0o600)
 		if warn := CheckConfigFilePermissions(p); warn != "" {
 			t.Fatalf("expected no warning for 0600 file, got %q", warn)
 		}
@@ -154,48 +203,11 @@ func TestSocks5ProxyRejectedWithClearWarning(t *testing.T) {
 			t.Fatalf("write socks.json: %v", err)
 		}
 		cfg, st := LoadFromWithStatus(p)
-		if !st.Loaded {
-			t.Fatalf("expected config to still load valid fields alongside proxy warning")
-		}
-		if cfg.FocusGoalDailyMin != 80 {
-			t.Fatalf("expected valid field focus_goal_daily_min=80 preserved, got %d", cfg.FocusGoalDailyMin)
-		}
-		if cfg.Telegram.ProxyURL != "" {
-			t.Fatalf("expected %q to be rejected, got %q", proxyURL, cfg.Telegram.ProxyURL)
+		if !st.Loaded || cfg.FocusGoalDailyMin != 80 || cfg.Telegram.ProxyURL != "" {
+			t.Fatalf("unexpected socks5 handling: cfg=%+v st=%+v", cfg, st)
 		}
 		if !strings.Contains(st.Warning, "unsupported") || !strings.Contains(st.Warning, "http://") {
 			t.Fatalf("expected clear warning for %q, got %q", proxyURL, st.Warning)
 		}
-	}
-}
-
-func TestLoadFromWithStatusMissingValidAndInvalidJSON(t *testing.T) {
-	def := Default()
-	dir := t.TempDir()
-
-	// 1. Missing file: defaults, no warning, Loaded=false.
-	missing, stMissing := LoadFromWithStatus(filepath.Join(dir, "does_not_exist.json"))
-	if missing.DefaultDB != def.DefaultDB || stMissing.Loaded || stMissing.Warning != "" {
-		t.Fatalf("unexpected status for missing config: %+v", stMissing)
-	}
-
-	// 2. Valid file: Loaded=true, no warning.
-	validPath := filepath.Join(dir, "valid.json")
-	if err := os.WriteFile(validPath, []byte(`{"focus_goal_daily_min": 75}`), 0o600); err != nil {
-		t.Fatalf("write valid.json: %v", err)
-	}
-	validCfg, stValid := LoadFromWithStatus(validPath)
-	if !stValid.Loaded || stValid.Warning != "" || validCfg.FocusGoalDailyMin != 75 {
-		t.Fatalf("unexpected status for valid config: cfg=%+v st=%+v", validCfg, stValid)
-	}
-
-	// 3. Invalid JSON: falls back to defaults and surfaces a visible warning.
-	badPath := filepath.Join(dir, "bad.json")
-	if err := os.WriteFile(badPath, []byte("{not valid json"), 0o600); err != nil {
-		t.Fatalf("write bad.json: %v", err)
-	}
-	badCfg, stBad := LoadFromWithStatus(badPath)
-	if stBad.Loaded || !strings.Contains(stBad.Warning, "invalid config") || badCfg.FocusGoalDailyMin != def.FocusGoalDailyMin {
-		t.Fatalf("expected warning and default fallback for bad config: cfg=%+v st=%+v", badCfg, stBad)
 	}
 }

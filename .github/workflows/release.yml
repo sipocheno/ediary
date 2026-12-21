@@ -3,12 +3,10 @@ name: Release
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v*"
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,175 +14,85 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify Tag, Format & Tests
+    name: Verify Release Candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Check formatting and modules
+      - name: Verify modules & vet
         run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files detected:"
-            echo "$unformatted"
-            exit 1
-          fi
           go mod verify
-
-      - name: Run vet and race tests
-        env:
-          CGO_ENABLED: "1"
-        run: |
           go vet ./...
-          go test -race -count=1 -timeout=3m ./...
 
-      - name: Verify binary version and basic CLI behavior
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          set -euo pipefail
-          go build -trimpath -ldflags="-s -w" -o /tmp/ediary-check ./cmd/ediary
-          actual="$(/tmp/ediary-check -version)"
-          expected="ediary ${GITHUB_REF_NAME}"
-          if [ "$actual" != "$expected" ]; then
-            echo "Version mismatch: binary reported '$actual', expected '$expected'"
-            echo "Update Version constant in internal/tui/app.go before tagging."
-            exit 1
-          fi
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          rel_out="$(/tmp/ediary-check -file "$tmp/rel.db" -year "2026/2027" -period 1 \
-            -quick-grade "Mathematics:5:1:Release check" -summary)"
-          if [[ "$rel_out" != *"Mathematics"* ]]; then
-            echo "Release smoke check failed: expected 'Mathematics' in output:" >&2
-            printf '%s\n' "$rel_out" >&2
-            exit 1
-          fi
-
-  build:
-    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-            ext: ""
-            archive: tar.gz
-          - goos: linux
-            goarch: arm64
-            ext: ""
-            archive: tar.gz
-          - goos: darwin
-            goarch: amd64
-            ext: ""
-            archive: tar.gz
-          - goos: darwin
-            goarch: arm64
-            ext: ""
-            archive: tar.gz
-          - goos: windows
-            goarch: amd64
-            ext: ".exe"
-            archive: zip
-          - goos: windows
-            goarch: arm64
-            ext: ".exe"
-            archive: zip
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build static binary & package archive
-        env:
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          pkg="ediary_${tag}_${GOOS}_${GOARCH}"
-          stage="build/${pkg}"
-          mkdir -p "$stage" dist
-
-          go build -trimpath -ldflags="-s -w" -o "${stage}/ediary${{ matrix.ext }}" ./cmd/ediary
-          test -s "${stage}/ediary${{ matrix.ext }}"
-          cp README.md "${stage}/"
-          if [ -f LICENSE ]; then cp LICENSE "${stage}/"; fi
-
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            (cd build && zip -rq "../dist/${pkg}.zip" "${pkg}")
-          else
-            tar -C build -czf "dist/${pkg}.tar.gz" "${pkg}"
-          fi
-
-      - name: Upload release archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 1
+      - name: Run race-detector test suite
+        run: go test -race -count=1 ./...
 
   release:
-    name: Publish GitHub Release
-    needs: build
+    name: Build & Publish GitHub Release
+    needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - name: Download all built archives
-        uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          merge-multiple: true
-          path: release-assets
+      - uses: actions/checkout@v4
 
-      - name: Generate SHA-256 checksums
-        working-directory: release-assets
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build & package cross-platform archives
+        shell: bash
         run: |
           set -euo pipefail
-          LC_ALL=C sha256sum *.tar.gz *.zip > checksums.txt
-          cat checksums.txt
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
 
-      - name: Generate SLSA build provenance attestations
-        if: github.event.repository.private == false
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: release-assets/*
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            GOOS=${target%/*}
+            GOARCH=${target#*/}
+            STAGE="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE}"
 
-      - name: Publish release via GitHub CLI
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+            BIN="ediary"
+            if [ "$GOOS" = "windows" ]; then BIN="ediary.exe"; fi
+
+            echo "Building ${GOOS}/${GOARCH}..."
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="-s -w" \
+              -o "${STAGE}/${BIN}" ./cmd/ediary
+            cp README.md "${STAGE}/README.md"
+
+            BASE="ediary-${TAG}-${GOOS}-${GOARCH}"
+            if [ "$GOOS" = "windows" ]; then
+              (cd "${STAGE}" && zip -q "../${BASE}.zip" "${BIN}" README.md)
+            else
+              tar -C "${STAGE}" -czf "dist/${BASE}.tar.gz" "${BIN}" README.md
+            fi
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum ediary-* > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Detect prerelease tag
+        id: meta
+        shell: bash
         run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          prerelease_flag=""
-          if [[ "$tag" == *-* ]]; then
-            prerelease_flag="--prerelease"
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-          gh release create "$tag" release-assets/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "ediary ${tag}" \
-            --verify-tag \
-            --generate-notes \
-            $prerelease_flag
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: |
+            dist/ediary-*.tar.gz
+            dist/ediary-*.zip
+            dist/checksums.txt

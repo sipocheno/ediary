@@ -20,24 +20,26 @@ var ScaleOrder = []string{Scale5, Scale10, Scale12, Scale100, ScaleGPA4}
 
 // TierSpec describes one target threshold row for the period calculator and scenarios solver.
 type TierSpec struct {
-	Tier       int // 1=Pass, 2=Good, 3=Excellent
-	TargetMark int
-	Threshold  float64
-	Options    []int // Incoming quick marks able to lift toward this tier (high to low)
-	MarginMark int   // Reference lower mark for safety margin above this tier
+	Tier          int // 1=Pass, 2=Good, 3=Excellent
+	TargetMark100 int
+	Threshold     float64
+	Options100    []int // Incoming quick marks (in hundredths) able to lift toward this tier (high to low)
+	MarginMark100 int   // Reference lower mark (in hundredths) for safety margin above this tier
 }
 
 // ScaleSpec defines numeric bounds, canonical thresholds, calculator quick presets,
-// chart axes, and anomaly thresholds for a grading scale.
+// chart axes, and anomaly thresholds for a grading scale. All discrete marks are in hundredths (Value100).
 type ScaleSpec struct {
 	ID                string
 	Min               int
 	Max               int
-	MinGoal           int
+	Min100            int
+	Max100            int
+	MinGoal100        int
 	DefaultThresholds [3]float64 // [0]=Pass, [1]=Good, [2]=Excellent
-	TargetMarks       [3]int     // Representative discrete marks for tiers 1..3
-	QuickMarks        [4]int     // 4 quick-pick marks from low to high for calculator & scenarios
-	MarginMarks       [3]int     // Reference lower mark for safety margin above each threshold
+	TargetMarks100    [3]int     // Representative discrete marks (hundredths) for tiers 1..3
+	QuickMarks100     [4]int     // 4 quick-pick marks (hundredths) from low to high
+	MarginMarks100    [3]int     // Reference lower mark (hundredths) for safety margin
 	ChartMin          float64
 	ChartMax          float64
 	ChartStep         float64
@@ -52,11 +54,13 @@ var scaleSpecs = map[string]ScaleSpec{
 		ID:                Scale5,
 		Min:               1,
 		Max:               5,
-		MinGoal:           3,
+		Min100:            100,
+		Max100:            500,
+		MinGoal100:        300,
 		DefaultThresholds: [3]float64{2.50, 3.50, 4.50},
-		TargetMarks:       [3]int{3, 4, 5},
-		QuickMarks:        [4]int{2, 3, 4, 5},
-		MarginMarks:       [3]int{2, 3, 4},
+		TargetMarks100:    [3]int{300, 400, 500},
+		QuickMarks100:     [4]int{200, 300, 400, 500},
+		MarginMarks100:    [3]int{200, 300, 400},
 		ChartMin:          2.0,
 		ChartMax:          5.0,
 		ChartStep:         0.5,
@@ -69,11 +73,13 @@ var scaleSpecs = map[string]ScaleSpec{
 		ID:                Scale10,
 		Min:               1,
 		Max:               10,
-		MinGoal:           5,
+		Min100:            100,
+		Max100:            1000,
+		MinGoal100:        500,
 		DefaultThresholds: [3]float64{4.50, 6.50, 8.50},
-		TargetMarks:       [3]int{5, 7, 9},
-		QuickMarks:        [4]int{4, 6, 8, 10},
-		MarginMarks:       [3]int{4, 6, 8},
+		TargetMarks100:    [3]int{500, 700, 900},
+		QuickMarks100:     [4]int{400, 600, 800, 1000},
+		MarginMarks100:    [3]int{400, 600, 800},
 		ChartMin:          4.0,
 		ChartMax:          10.0,
 		ChartStep:         1.0,
@@ -86,11 +92,13 @@ var scaleSpecs = map[string]ScaleSpec{
 		ID:                Scale12,
 		Min:               1,
 		Max:               12,
-		MinGoal:           5,
+		Min100:            100,
+		Max100:            1200,
+		MinGoal100:        500,
 		DefaultThresholds: [3]float64{4.50, 7.50, 10.50},
-		TargetMarks:       [3]int{5, 8, 11},
-		QuickMarks:        [4]int{4, 7, 10, 12},
-		MarginMarks:       [3]int{4, 7, 10},
+		TargetMarks100:    [3]int{500, 800, 1100},
+		QuickMarks100:     [4]int{400, 700, 1000, 1200},
+		MarginMarks100:    [3]int{400, 700, 1000},
 		ChartMin:          3.0,
 		ChartMax:          12.0,
 		ChartStep:         1.5,
@@ -103,11 +111,13 @@ var scaleSpecs = map[string]ScaleSpec{
 		ID:                Scale100,
 		Min:               0,
 		Max:               100,
-		MinGoal:           60,
+		Min100:            0,
+		Max100:            10000,
+		MinGoal100:        6000,
 		DefaultThresholds: [3]float64{60.00, 75.00, 90.00},
-		TargetMarks:       [3]int{60, 75, 90},
-		QuickMarks:        [4]int{55, 70, 85, 100},
-		MarginMarks:       [3]int{55, 70, 85},
+		TargetMarks100:    [3]int{6000, 7500, 9000},
+		QuickMarks100:     [4]int{5500, 7000, 8500, 10000},
+		MarginMarks100:    [3]int{5500, 7000, 8500},
 		ChartMin:          40.0,
 		ChartMax:          100.0,
 		ChartStep:         10.0,
@@ -120,11 +130,13 @@ var scaleSpecs = map[string]ScaleSpec{
 		ID:                ScaleGPA4,
 		Min:               0,
 		Max:               4,
-		MinGoal:           2,
+		Min100:            0,
+		Max100:            400,
+		MinGoal100:        200,
 		DefaultThresholds: [3]float64{1.50, 2.50, 3.50},
-		TargetMarks:       [3]int{2, 3, 4},
-		QuickMarks:        [4]int{1, 2, 3, 4},
-		MarginMarks:       [3]int{1, 2, 3},
+		TargetMarks100:    [3]int{200, 300, 400},
+		QuickMarks100:     [4]int{100, 200, 300, 400},
+		MarginMarks100:    [3]int{100, 200, 300},
 		ChartMin:          1.0,
 		ChartMax:          4.0,
 		ChartStep:         0.5,
@@ -181,7 +193,8 @@ func GetScaleSpec(scale string) ScaleSpec {
 	return scaleSpecs[Scale5]
 }
 
-// ParseGradeValue parses a numeric or letter mark valid for the active grading scale.
+// ParseGradeValue parses an integer, fractional (e.g. 4.5, 87.5%), +/- numeric (e.g. 4+, 5-),
+// or GPA4 letter mark (A+/A/A-/B+/B/B-/C+/C/C-/D+/D/D-/F) into exact hundredths (Value100).
 func ParseGradeValue(raw, scale string) (int, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -191,50 +204,101 @@ func ParseGradeValue(raw, scale string) (int, bool) {
 
 	if spec.ID == ScaleGPA4 {
 		switch strings.ToUpper(s) {
+		case "A+", "A":
+			return 400, true
+		case "A-":
+			return 370, true
+		case "B+":
+			return 330, true
+		case "B":
+			return 300, true
+		case "B-":
+			return 270, true
+		case "C+":
+			return 230, true
+		case "C":
+			return 200, true
+		case "C-":
+			return 170, true
+		case "D+":
+			return 130, true
+		case "D":
+			return 100, true
+		case "D-":
+			return 70, true
 		case "F":
 			return 0, true
-		case "D":
-			return 1, true
-		case "C":
-			return 2, true
-		case "B":
-			return 3, true
-		case "A":
-			return 4, true
 		}
 	}
 
 	if spec.ID == Scale100 {
 		s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	} else if len(s) >= 2 && (strings.HasSuffix(s, "+") || strings.HasSuffix(s, "-")) {
+		sign := s[len(s)-1]
+		baseStr := strings.TrimSpace(s[:len(s)-1])
+		if baseInt, err := strconv.Atoi(baseStr); err == nil && baseInt >= spec.Min && baseInt <= spec.Max {
+			val100 := baseInt * 100
+			if sign == '+' {
+				val100 = min(spec.Max100, val100+25)
+			} else {
+				val100 = max(spec.Min100, val100-25)
+			}
+			return val100, true
+		}
 	}
 
-	v, err := strconv.Atoi(s)
-	if err != nil || v < spec.Min || v > spec.Max {
+	s = strings.ReplaceAll(s, ",", ".")
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
-	return v, true
+	val100 := int(math.Round(f * 100))
+	if val100 < spec.Min100 || val100 > spec.Max100 {
+		return 0, false
+	}
+	return val100, true
 }
 
-// FormatGradeValue renders a discrete grade value according to the active grading scale.
-func FormatGradeValue(val int, scale string) string {
+// FormatGradeValue renders a Value100 mark concisely according to the active grading scale.
+func FormatGradeValue(val100 int, scale string) string {
 	switch NormalizeGradingScale(scale) {
 	case ScaleGPA4:
 		switch {
-		case val >= 4:
+		case val100 >= 385:
 			return "A"
-		case val == 3:
+		case val100 >= 350:
+			return "A-"
+		case val100 >= 315:
+			return "B+"
+		case val100 >= 285:
 			return "B"
-		case val == 2:
+		case val100 >= 250:
+			return "B-"
+		case val100 >= 215:
+			return "C+"
+		case val100 >= 185:
 			return "C"
-		case val == 1:
+		case val100 >= 150:
+			return "C-"
+		case val100 >= 115:
+			return "D+"
+		case val100 >= 85:
 			return "D"
+		case val100 >= 50:
+			return "D-"
 		default:
 			return "F"
 		}
 	case Scale100:
-		return fmt.Sprintf("%d%%", val)
+		if val100%100 == 0 {
+			return fmt.Sprintf("%d%%", val100/100)
+		}
+		return strconv.FormatFloat(float64(val100)/100.0, 'f', -1, 64) + "%"
 	default:
-		return strconv.Itoa(val)
+		if val100%100 == 0 {
+			return strconv.Itoa(val100 / 100)
+		}
+		return strconv.FormatFloat(float64(val100)/100.0, 'f', -1, 64)
 	}
 }
 
@@ -256,7 +320,7 @@ func FormatScaleRange(scale string) string {
 	case Scale100:
 		return "0–100%"
 	case ScaleGPA4:
-		return "F–A / 0–4"
+		return "F–A+ / 0–4.0"
 	default:
 		return "1–5"
 	}
@@ -272,38 +336,36 @@ func FormatGoalRange(scale string) string {
 	case Scale100:
 		return "60–100%"
 	case ScaleGPA4:
-		return "C–A / 2–4"
+		return "C–A / 2.0–4.0"
 	default:
 		return "3–5"
 	}
 }
 
 // ScaleTierFromWeighted returns the semantic tier (0=fail, 1=pass, 2=good, 3=excellent)
-// using exact 64-bit integer-hundredths comparisons against yc.Thresholds.
-func ScaleTierFromWeighted(weightedSum100, totalWeight100 int, yc YearConfig) int {
-	if totalWeight100 <= 0 {
+// using exact 64-bit integer arithmetic where weightedSum = sum(Value100 * weight100) and totalWeight = sum(weight100).
+func ScaleTierFromWeighted(weightedSum, totalWeight int64, yc YearConfig) int {
+	if totalWeight <= 0 {
 		return 0
 	}
-	s100 := int64(weightedSum100) * 100
-	w := int64(totalWeight100)
 	switch {
-	case s100 >= int64(yc.ThresholdHundredths(3))*w:
+	case weightedSum >= int64(yc.ThresholdHundredths(3))*totalWeight:
 		return 3
-	case s100 >= int64(yc.ThresholdHundredths(2))*w:
+	case weightedSum >= int64(yc.ThresholdHundredths(2))*totalWeight:
 		return 2
-	case s100 >= int64(yc.ThresholdHundredths(1))*w:
+	case weightedSum >= int64(yc.ThresholdHundredths(1))*totalWeight:
 		return 1
 	default:
 		return 0
 	}
 }
 
-// ScaleTierForValue maps a single discrete grade value to semantic tier 0..3.
-func ScaleTierForValue(val int, yc YearConfig) int {
-	return ScaleTierFromWeighted(val*100, 100, yc)
+// ScaleTierForValue maps a single Value100 mark to semantic tier 0..3.
+func ScaleTierForValue(val100 int, yc YearConfig) int {
+	return ScaleTierFromWeighted(int64(val100)*100, 100, yc)
 }
 
-// ScaleNormRatio normalizes a numeric value on the active scale into [0.0, 1.0].
+// ScaleNormRatio normalizes a numeric value (in natural scale units, e.g. 4.5 or 87.5) into [0.0, 1.0].
 func ScaleNormRatio(val float64, scale string) float64 {
 	spec := GetScaleSpec(scale)
 	span := float64(spec.Max - spec.Min)
@@ -314,15 +376,8 @@ func ScaleNormRatio(val float64, scale string) float64 {
 	return math.Max(0, math.Min(1, ratio))
 }
 
-// ScaleSparkLevel maps a discrete grade value to a 5-step sparkline level (0..4).
-func ScaleSparkLevel(val int, scale string) int {
-	spec := GetScaleSpec(scale)
-	if spec.ID == Scale5 {
-		return max(0, min(4, val-1))
-	}
-	if spec.ID == ScaleGPA4 {
-		return max(0, min(4, val))
-	}
-	ratio := ScaleNormRatio(float64(val), scale)
+// ScaleSparkLevel maps a Value100 mark to a 5-step sparkline level (0..4).
+func ScaleSparkLevel(val100 int, scale string) int {
+	ratio := ScaleNormRatio(float64(val100)/100.0, scale)
 	return max(0, min(4, int(math.Round(ratio*4))))
 }

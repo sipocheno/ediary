@@ -18,7 +18,7 @@ type bellsOverlay struct {
 
 func (m *Model) openBellsOverlay(selectLessonNum int) tea.Cmd {
 	ov := &bellsOverlay{}
-	for i, bs := range m.diary.BellSchedule {
+	for i, bs := range m.diary.ActiveBells() {
 		if bs.LessonNumber == selectLessonNum {
 			ov.cursor = i
 			break
@@ -58,8 +58,9 @@ func (m *Model) openBellForm(existing *domain.BellSlot) tea.Cmd {
 		endIn.SetValue(existing.EndTime)
 	} else {
 		nextNum := 1
-		if n := len(m.diary.BellSchedule); n > 0 {
-			nextNum = min(20, m.diary.BellSchedule[n-1].LessonNumber+1)
+		bells := m.diary.ActiveBells()
+		if n := len(bells); n > 0 {
+			nextNum = min(20, bells[n-1].LessonNumber+1)
 		}
 		numIn.SetValue(strconv.Itoa(nextNum))
 		startIn.SetValue("08:30")
@@ -109,7 +110,7 @@ func (m *Model) openBellForm(existing *domain.BellSlot) tea.Cmd {
 }
 
 func (o *bellsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
-	bells := m.diary.BellSchedule
+	bells := m.diary.ActiveBells()
 	if len(bells) > 0 && o.cursor >= len(bells) {
 		o.cursor = len(bells) - 1
 	}
@@ -138,7 +139,7 @@ func (o *bellsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			m.commitMutation(func() {
 				m.diary.DeleteBellSlot(num, m.now())
 			}, m.tr.Bells.StatusDeleted)
-			if o.cursor >= len(m.diary.BellSchedule) && o.cursor > 0 {
+			if o.cursor >= len(m.diary.ActiveBells()) && o.cursor > 0 {
 				o.cursor--
 			}
 		}
@@ -162,7 +163,7 @@ func (o *bellsOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 			o.cursor--
 		}
 	case tea.MouseWheelDown:
-		if o.cursor < len(m.diary.BellSchedule)-1 {
+		if o.cursor < len(m.diary.ActiveBells())-1 {
 			o.cursor++
 		}
 	}
@@ -173,7 +174,7 @@ func (o *bellsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
 	}
-	bells := m.diary.BellSchedule
+	bells := m.diary.ActiveBells()
 	start, end := visibleWindow(len(bells), o.cursor, o.maxRows(*m))
 	relRow := msg.Y - o.firstRowY(*m)
 	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
@@ -188,7 +189,7 @@ func (o *bellsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 }
 
 func (o *bellsOverlay) View(m Model) string {
-	bells := m.diary.BellSchedule
+	bells := m.diary.ActiveBells()
 	boxW := m.boxWidth(76)
 	innerW := max(24, boxW-6)
 	header := o.headerBlock(m, innerW)

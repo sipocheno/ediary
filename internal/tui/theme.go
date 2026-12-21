@@ -79,7 +79,6 @@ type ThemeRegistry struct {
 	custom []CustomTheme
 }
 
-// NewThemeRegistry loads custom themes from ~/.config/ediary/themes.json (ignoring invalid files).
 func NewThemeRegistry() *ThemeRegistry {
 	p := customThemesFilePath()
 	if p == "" {
@@ -92,12 +91,10 @@ func NewThemeRegistry() *ThemeRegistry {
 	return &ThemeRegistry{custom: ParseCustomThemesJSON(raw)}
 }
 
-// NewEmptyThemeRegistry creates a registry containing only the 8 built-in themes (ideal for tests).
 func NewEmptyThemeRegistry() *ThemeRegistry {
 	return &ThemeRegistry{}
 }
 
-// NewThemeRegistryWith creates a registry with the 8 built-in themes plus explicit custom themes.
 func NewThemeRegistryWith(custom []CustomTheme) *ThemeRegistry {
 	return &ThemeRegistry{custom: slices.Clone(custom)}
 }
@@ -153,7 +150,6 @@ func customThemesFilePath() string {
 	return filepath.Join(home, ".config", "ediary", "themes.json")
 }
 
-// ParseCustomThemesJSON parses custom theme definitions from JSON, skipping invalid entries.
 func ParseCustomThemesJSON(raw []byte) []CustomTheme {
 	var parsed []CustomTheme
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -529,7 +525,6 @@ func applyCustomOverrides(base themePalette, ct CustomTheme) themePalette {
 	return base
 }
 
-// NewTheme builds a Theme using reg (or built-ins only when reg is nil).
 func NewTheme(name string, terminalDark bool, reg *ThemeRegistry) Theme {
 	resolvedName, pal, ok := builtinPalette(strings.ToLower(strings.TrimSpace(name)), terminalDark)
 	if !ok {
@@ -554,15 +549,14 @@ func NewTheme(name string, terminalDark bool, reg *ThemeRegistry) Theme {
 	}
 
 	return Theme{
-		Name:        resolvedName,
-		IsDark:      pal.isDark,
-		SelBg:       pal.cSelBg,
-		AppTitle:    lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cAccentBg).Padding(0, 2),
-		Badge:       lipgloss.NewStyle().Bold(true).Foreground(pal.cBadgeFg).Padding(0, 1),
-		PeriodBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cPeriodFg).Background(pal.cPeriodBg).Padding(0, 1),
-		FilterBadge: lipgloss.NewStyle().Bold(true).Foreground(pal.cFilterFg).Background(pal.cFilterBg).Padding(0, 1),
-		TabActive:   lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cTabActiveBg).Padding(0, 1),
-
+		Name:         resolvedName,
+		IsDark:       pal.isDark,
+		SelBg:        pal.cSelBg,
+		AppTitle:     lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cAccentBg).Padding(0, 2),
+		Badge:        lipgloss.NewStyle().Bold(true).Foreground(pal.cBadgeFg).Padding(0, 1),
+		PeriodBadge:  lipgloss.NewStyle().Bold(true).Foreground(pal.cPeriodFg).Background(pal.cPeriodBg).Padding(0, 1),
+		FilterBadge:  lipgloss.NewStyle().Bold(true).Foreground(pal.cFilterFg).Background(pal.cFilterBg).Padding(0, 1),
+		TabActive:    lipgloss.NewStyle().Bold(true).Foreground(pal.cAccentFg).Background(pal.cTabActiveBg).Padding(0, 1),
 		TabInactive:  lipgloss.NewStyle().Foreground(pal.cTabInactFg).Background(pal.cTabInactBg).Padding(0, 1),
 		TableHeader:  lipgloss.NewStyle().Bold(true).Foreground(pal.cHeaderFg).BorderBottom(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(pal.cBorder),
 		RowSelected:  lipgloss.NewStyle().Bold(true).Background(pal.cSelBg).Foreground(pal.cSelFg),
@@ -613,8 +607,8 @@ func (t Theme) TierStyle(tier int) lipgloss.Style {
 	return t.TierStyles[max(0, min(3, tier))]
 }
 
-func (t Theme) GradeStyle(val int, yc domain.YearConfig) lipgloss.Style {
-	return t.TierStyle(domain.ScaleTierForValue(val, yc))
+func (t Theme) GradeStyle(val100 int, yc domain.YearConfig) lipgloss.Style {
+	return t.TierStyle(domain.ScaleTierForValue(val100, yc))
 }
 
 func (t Theme) DeadlineStyle(dueStr string, done bool, now time.Time, tr i18n.Catalog) (string, lipgloss.Style) {
@@ -658,14 +652,14 @@ func (t Theme) ExamCountdownStyle(dateStr string, prepared bool, now time.Time, 
 	}
 }
 
-// Sparkline renders a compact Unicode bar chart normalized for any grading scale.
-func Sparkline(values []int, scale string) string {
-	if len(values) == 0 {
+// Sparkline renders a compact Unicode bar chart normalized for any grading scale from Value100 marks.
+func Sparkline(values100 []int, scale string) string {
+	if len(values100) == 0 {
 		return "—"
 	}
 	bars := [5]rune{'▁', '▂', '▄', '▆', '█'}
 	var b strings.Builder
-	for _, v := range values {
+	for _, v := range values100 {
 		b.WriteRune(bars[domain.ScaleSparkLevel(v, scale)])
 	}
 	return b.String()

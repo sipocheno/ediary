@@ -125,7 +125,7 @@ func (o *gpaPlannerOverlay) buildHeaderLayout(m Model, plan domain.GlobalGPAPlan
 
 func (o *gpaPlannerOverlay) summaryBlock(m Model, plan domain.GlobalGPAPlan, yc domain.YearConfig, cg domain.CreditGPASummary, innerW int) string {
 	scale := yc.GradingScale
-	topLbl := domain.FormatGradeValue(plan.TopMark, scale)
+	topLbl := domain.FormatGradeValue(plan.TopMark100, scale)
 	var b strings.Builder
 
 	hdr := fmt.Sprintf(
@@ -327,7 +327,7 @@ func (o *gpaPlannerOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd
 func (o *gpaPlannerOverlay) View(m Model) string {
 	plan, yc, cg := o.computePlan(m)
 	scale := yc.GradingScale
-	topLbl := domain.FormatGradeValue(plan.TopMark, scale)
+	topLbl := domain.FormatGradeValue(plan.TopMark100, scale)
 
 	boxW := m.boxWidth(90)
 	innerW := max(24, boxW-6)

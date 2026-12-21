@@ -1,7 +1,9 @@
 package main
 
-import "os"
+import (
+	"os"
+)
 
 func main() {
-	os.Exit(newCLIApp(os.Stdout, os.Stderr).run(os.Args[1:]))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }

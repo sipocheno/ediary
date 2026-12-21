@@ -12,57 +12,88 @@ import (
 
 const copyTimeout = 3 * time.Second
 
-// Write copies text into the OS clipboard using native platform utilities (zero CGO).
-func Write(text string) error {
-	if text == "" {
-		return fmt.Errorf("clipboard text is empty")
-	}
-	name, args, ok := selectCommand(runtime.GOOS, os.Getenv, exec.LookPath)
-	if !ok {
-		return fmt.Errorf("no clipboard utility found for %s", runtime.GOOS)
-	}
+type clipCommand struct {
+	name string
+	args []string
+}
 
+// Write copies text into the OS clipboard using native platform utilities (zero CGO),
+// falling back automatically when a primary utility fails (e.g. wl-copy -> xclip/xsel on XWayland/SSH, Bug #32 fix).
+func Write(text string) error {
+	return writeWithRunner(text, runtime.GOOS, os.Getenv, exec.LookPath, runCommand)
+}
+
+func runCommand(cmdSpec clipCommand, text string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), copyTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, cmdSpec.name, cmdSpec.args...)
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
 }
 
-func selectCommand(goos string, getenv func(string) string, lookPath func(string) (string, error)) (name string, args []string, ok bool) {
+func writeWithRunner(
+	text string,
+	goos string,
+	getenv func(string) string,
+	lookPath func(string) (string, error),
+	runner func(clipCommand, string) error,
+) error {
+	if text == "" {
+		return fmt.Errorf("clipboard text is empty")
+	}
+	candidates := selectCommands(goos, getenv, lookPath)
+	if len(candidates) == 0 {
+		return fmt.Errorf("no clipboard utility found for %s", goos)
+	}
+	var lastErr error
+	for _, c := range candidates {
+		if err := runner(c, text); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+func selectCommands(goos string, getenv func(string) string, lookPath func(string) (string, error)) []clipCommand {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
+	var out []clipCommand
 	switch goos {
 	case "darwin":
 		if _, err := lookPath("pbcopy"); err == nil {
-			return "pbcopy", nil, true
+			out = append(out, clipCommand{name: "pbcopy"})
 		}
 	case "linux":
 		if strings.TrimSpace(getenv("WAYLAND_DISPLAY")) != "" {
 			if _, err := lookPath("wl-copy"); err == nil {
-				return "wl-copy", nil, true
+				out = append(out, clipCommand{name: "wl-copy"})
 			}
 		}
 		if _, err := lookPath("xclip"); err == nil {
-			return "xclip", []string{"-selection", "clipboard"}, true
+			out = append(out, clipCommand{name: "xclip", args: []string{"-selection", "clipboard"}})
 		}
 		if _, err := lookPath("xsel"); err == nil {
-			return "xsel", []string{"--clipboard", "--input"}, true
+			out = append(out, clipCommand{name: "xsel", args: []string{"--clipboard", "--input"}})
 		}
 	case "windows":
 		if _, err := lookPath("powershell"); err == nil {
-			return "powershell", []string{
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-			}, true
+			out = append(out, clipCommand{
+				name: "powershell",
+				args: []string{
+					"-NoProfile",
+					"-NonInteractive",
+					"-Command",
+					"[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+				},
+			})
 		}
 		if _, err := lookPath("clip"); err == nil {
-			return "clip", nil, true
+			out = append(out, clipCommand{name: "clip"})
 		}
 	}
-	return "", nil, false
+	return out
 }

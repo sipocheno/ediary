@@ -3,7 +3,6 @@ package bot
 import (
 	"fmt"
 	"html"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +39,9 @@ func clampSessionPeriod(d *domain.Diary, sess *chatSession) int {
 }
 
 func (b *Bot) formatLiveLessonHTML(live domain.LiveLessonInfo, tr i18n.Catalog) string {
+	if live.OnHoliday {
+		return "🌴 " + esc(fmt.Sprintf(tr.Bells.HolidayDashFmt, live.HolidayName))
+	}
 	switch live.State {
 	case domain.LiveLessonInClass:
 		line := tr.FormatInClassDash(live.CurrentLessonNumber, esc(live.CurrentLesson.Subject), esc(live.CurrentEndTime), live.MinutesLeft)
@@ -56,7 +58,8 @@ func (b *Bot) formatLiveLessonHTML(live domain.LiveLessonInfo, tr i18n.Catalog) 
 	}
 }
 
-func buildSubjectPickerKeyboard(subjects []string, page int, itemPrefix, pagePrefix, newCB, backCB string, tr i18n.Catalog) *InlineKeyboardMarkup {
+// buildSubjectPickerKeyboard uses stable Subject.ID values in callback_data (Bug #18 fix).
+func buildSubjectPickerKeyboard(subjects []domain.Subject, page int, itemPrefix, pagePrefix, newCB, backCB string, tr i18n.Catalog) *InlineKeyboardMarkup {
 	totalPages := max(1, (len(subjects)+pageSizeSubjects-1)/pageSizeSubjects)
 	page = max(0, min(totalPages-1, page))
 	start := page * pageSizeSubjects
@@ -65,10 +68,10 @@ func buildSubjectPickerKeyboard(subjects []string, page int, itemPrefix, pagePre
 	var rows [][]InlineKeyboardButton
 	for i := start; i < end; i += 2 {
 		row := []InlineKeyboardButton{
-			btn(truncateRunes(subjects[i], 24), fmt.Sprintf("%s:%d", itemPrefix, i)),
+			btn(truncateRunes(subjects[i].Name, 24), fmt.Sprintf("%s:%d", itemPrefix, subjects[i].ID)),
 		}
 		if i+1 < end {
-			row = append(row, btn(truncateRunes(subjects[i+1], 24), fmt.Sprintf("%s:%d", itemPrefix, i+1)))
+			row = append(row, btn(truncateRunes(subjects[i+1].Name, 24), fmt.Sprintf("%s:%d", itemPrefix, subjects[i+1].ID)))
 		}
 		rows = append(rows, row)
 	}
@@ -118,27 +121,25 @@ func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKey
 	}
 	sb.WriteString("\n\n")
 
-	if !dash.IsArchiveYear {
-		sb.WriteString(b.formatLiveLessonHTML(dash.LiveLesson, tr))
-		sb.WriteString("\n\n")
+	sb.WriteString(b.formatLiveLessonHTML(dash.LiveLesson, tr))
+	sb.WriteString("\n\n")
 
-		hwLine := fmt.Sprintf("📝 %s", fmt.Sprintf(tr.Dash.ActiveHW, dash.ActiveHW))
-		if dash.OverdueHW > 0 {
-			hwLine += " • ⚠️ " + fmt.Sprintf(tr.Dash.Overdue, dash.OverdueHW)
-		}
-		sb.WriteString(esc(hwLine) + "\n")
-
-		if len(dash.UpcomingExams) > 0 {
-			ex := dash.UpcomingExams[0]
-			days, ok := domain.DaysUntilDue(ex.Date, now)
-			fmt.Fprintf(&sb, tr.Bot.NextExamFmt+"\n", esc(ex.Subject), esc(ex.Title), esc(tr.FormatCountdown(ex.Date, days, ok)))
-		}
-	} else {
-		sb.WriteString("<i>" + esc(strings.TrimSpace(tr.Dash.ArchiveNote)) + "</i>\n")
+	hwLine := fmt.Sprintf("📝 %s", fmt.Sprintf(tr.Dash.ActiveHW, dash.ActiveHW))
+	if dash.OverdueHW > 0 {
+		hwLine += " • ⚠️ " + fmt.Sprintf(tr.Dash.Overdue, dash.OverdueHW)
 	}
+	sb.WriteString(esc(hwLine) + "\n")
 
+	if len(dash.UpcomingExams) > 0 {
+		ex := dash.UpcomingExams[0]
+		days, ok := domain.DaysUntilDue(ex.Date, now)
+		fmt.Fprintf(&sb, tr.Bot.NextExamFmt+"\n", esc(ex.Subject), esc(ex.Title), esc(tr.FormatCountdown(ex.Date, days, ok)))
+	}
 	if dash.ActiveRemarks > 0 {
 		fmt.Fprintf(&sb, tr.Bot.ActiveRemarksFmt+"\n", dash.ActiveRemarks)
+	}
+	if dash.DueReviews > 0 {
+		fmt.Fprintf(&sb, "🧠 %s\n", esc(fmt.Sprintf(tr.Dash.DueReviewsFmt, dash.DueReviews)))
 	}
 	fmt.Fprintf(&sb, tr.Bot.FocusTodayFmt+"\n", esc(tr.FormatDuration(dash.Study.TodayMinutes)))
 
@@ -147,6 +148,7 @@ func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKey
 			{btn(tr.Bot.BtnAddGrade, "ga:start"), btn(tr.Bot.BtnGrades, "nav:gr:0")},
 			{btn(fmt.Sprintf(tr.Bot.BtnHWFmt, dash.ActiveHW), "nav:hw:0"), btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))},
 			{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)), btn(tr.Bot.BtnExams, "nav:ex:0")},
+			{btn(tr.Bot.BtnCalc, "nav:calc"), btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnReview, "nav:rv")},
 			{btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnNow, "nav:now")},
 			{btn(tr.Bot.BtnSettings, "nav:cfg"), btn(tr.Bot.BtnRefresh, "nav:home")},
 		},
@@ -184,8 +186,8 @@ func (b *Bot) renderNow(d *domain.Diary, sess *chatSession) (string, *InlineKeyb
 
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
-			{btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity)), btn(tr.Bot.BtnRefresh, "nav:now")},
-			{btn(tr.Bot.BtnHome, "nav:home")},
+			{btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity)), btn(tr.Bot.BtnFocus, "nav:fo")},
+			{btn(tr.Bot.BtnRefresh, "nav:now"), btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
 	return sb.String(), kb
@@ -204,7 +206,9 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 	fmt.Fprintf(&sb, tr.Bot.TodayTitleFmt+"\n\n", esc(dayLabel), esc(tr.Schedule.WeekParityShort[dash.WeekParity]))
 
 	sb.WriteString(tr.Bot.TodaySchedHeader + "\n")
-	if len(dash.TodayLessons) == 0 {
+	if dash.LiveLesson.OnHoliday {
+		sb.WriteString("🌴 " + esc(fmt.Sprintf(tr.Bells.HolidayDashFmt, dash.LiveLesson.HolidayName)) + "\n")
+	} else if len(dash.TodayLessons) == 0 {
 		sb.WriteString("<i>" + esc(strings.TrimSpace(tr.Dash.NoLessons)) + "</i>\n")
 	} else {
 		for i, l := range dash.TodayLessons {
@@ -221,11 +225,15 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 			if l.Room != "" {
 				room = fmt.Sprintf(" (%s %s)", tr.Dash.RoomShort, l.Room)
 			}
+			ovTag := ""
+			if l.Overridden {
+				ovTag = " " + tr.Schedule.OverrideTag
+			}
 			numPrefix := fmt.Sprintf("%d.", i+1)
 			if bellNum := d.LessonBellNumber(l.StartTime); bellNum > 0 {
 				numPrefix = fmt.Sprintf("%d.", bellNum)
 			}
-			fmt.Fprintf(&sb, "%s%s <code>%s</code> <b>%s</b>%s\n", marker, numPrefix, esc(timeRange), esc(l.Subject), esc(room))
+			fmt.Fprintf(&sb, "%s%s <code>%s</code> <b>%s</b>%s%s\n", marker, numPrefix, esc(timeRange), esc(l.Subject), esc(ovTag), esc(room))
 		}
 	}
 
@@ -252,7 +260,7 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 	return sb.String(), kb
 }
 
-// ── 2. Grades & Grade Wizard ─────────────────────────────────────────────────
+// ── 2. Grades & Grade Wizard (ID-based & Scale/Frozen Validated) ─────────────
 
 func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
@@ -270,7 +278,7 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 	if len(entries) == 0 {
 		sb.WriteString("<i>" + esc(tr.Bot.GradesEmpty) + "</i>\n")
 	} else {
-		activeScale := d.ActiveYearConfig().GradingScale
+		activeScale := yc.GradingScale
 		for _, e := range entries[start:end] {
 			if e.IsRemark {
 				r := e.Remark
@@ -282,7 +290,7 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 				continue
 			}
 			g := e.Grade
-			valStr := domain.FormatGradeValue(g.Value, activeScale)
+			valStr := domain.FormatGradeValue(g.Value100, activeScale)
 			extra := ""
 			if g.Draft {
 				extra += " [~]"
@@ -323,8 +331,7 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 
 func (b *Bot) renderGradeSubjStep(d *domain.Diary, sess *chatSession, page int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	subjects := d.UniqueSubjects()
-	sess.setSubjects(subjects)
+	subjects := d.SubjectsForActiveYear()
 	sess.subjPage = page
 	kb := buildSubjectPickerKeyboard(subjects, page, "ga:s", "ga:sp", "ga:s:new", "nav:home", tr)
 	return tr.Bot.GradeStepSubj, kb
@@ -342,28 +349,24 @@ func (b *Bot) renderGradeValStep(d *domain.Diary, sess *chatSession) (string, *I
 	case domain.Scale5:
 		var row []InlineKeyboardButton
 		for v := 5; v >= 1; v-- {
-			row = append(row, btn(strconv.Itoa(v), fmt.Sprintf("ga:v:%d", v)))
+			row = append(row, btn(fmt.Sprintf("%d", v), fmt.Sprintf("ga:v:%d", v*100)))
 		}
 		rows = append(rows, row)
+		rows = append(rows, []InlineKeyboardButton{btn("4.5", "ga:v:450"), btn("3.5", "ga:v:350"), btn(tr.Bot.BtnCustomValue, "ga:v:custom")})
 
 	case domain.ScaleGPA4:
-		labels := [5]struct {
-			lbl string
-			val int
-		}{
-			{"A (4)", 4}, {"B (3)", 3}, {"C (2)", 2}, {"D (1)", 1}, {"F (0)", 0},
-		}
-		var row []InlineKeyboardButton
-		for _, item := range labels {
-			row = append(row, btn(item.lbl, fmt.Sprintf("ga:v:%d", item.val)))
-		}
-		rows = append(rows, row)
+		rows = append(rows, []InlineKeyboardButton{
+			btn("A", "ga:v:400"), btn("A-", "ga:v:370"), btn("B+", "ga:v:330"), btn("B", "ga:v:300"),
+		})
+		rows = append(rows, []InlineKeyboardButton{
+			btn("B-", "ga:v:270"), btn("C+", "ga:v:230"), btn("C", "ga:v:200"), btn("D", "ga:v:100"), btn("F", "ga:v:0"),
+		})
 
 	case domain.Scale10:
 		for _, vals := range [][]int{{10, 9, 8, 7, 6}, {5, 4, 3, 2, 1}} {
 			var row []InlineKeyboardButton
 			for _, v := range vals {
-				row = append(row, btn(strconv.Itoa(v), fmt.Sprintf("ga:v:%d", v)))
+				row = append(row, btn(fmt.Sprintf("%d", v), fmt.Sprintf("ga:v:%d", v*100)))
 			}
 			rows = append(rows, row)
 		}
@@ -372,7 +375,7 @@ func (b *Bot) renderGradeValStep(d *domain.Diary, sess *chatSession) (string, *I
 		for _, vals := range [][]int{{12, 11, 10, 9}, {8, 7, 6, 5}, {4, 3, 2, 1}} {
 			var row []InlineKeyboardButton
 			for _, v := range vals {
-				row = append(row, btn(strconv.Itoa(v), fmt.Sprintf("ga:v:%d", v)))
+				row = append(row, btn(fmt.Sprintf("%d", v), fmt.Sprintf("ga:v:%d", v*100)))
 			}
 			rows = append(rows, row)
 		}
@@ -381,7 +384,7 @@ func (b *Bot) renderGradeValStep(d *domain.Diary, sess *chatSession) (string, *I
 		for _, vals := range [][]int{{100, 95, 90, 85}, {80, 75, 70, 60}} {
 			var row []InlineKeyboardButton
 			for _, v := range vals {
-				row = append(row, btn(fmt.Sprintf("%d%%", v), fmt.Sprintf("ga:v:%d", v)))
+				row = append(row, btn(fmt.Sprintf("%d%%", v), fmt.Sprintf("ga:v:%d", v*100)))
 			}
 			rows = append(rows, row)
 		}
@@ -396,7 +399,7 @@ func (b *Bot) renderGradeOptsStep(d *domain.Diary, sess *chatSession) (string, *
 	tr := i18n.Get(d.Settings.Language)
 	yc := d.ActiveYearConfig()
 	if sess.grade.period < 1 || sess.grade.period > yc.PeriodCount() {
-		sess.grade.period = domain.DefaultPeriod(b.now(), yc.PeriodMode)
+		sess.grade.period = d.PeriodForDate(d.ActiveYear(), b.now())
 	}
 	if sess.grade.weight < domain.MinWeight {
 		sess.grade.weight = 1.0
@@ -405,10 +408,13 @@ func (b *Bot) renderGradeOptsStep(d *domain.Diary, sess *chatSession) (string, *
 	var sb strings.Builder
 	fmt.Fprintf(&sb, tr.Bot.GradeStepOptsFmt,
 		esc(sess.grade.subject),
-		esc(domain.FormatGradeValue(sess.grade.value, yc.GradingScale)),
+		esc(domain.FormatGradeValue(sess.grade.value100, yc.GradingScale)),
 		esc(domain.FormatWeight(sess.grade.weight)),
 		esc(tr.PeriodLabel(sess.grade.period, yc.PeriodMode)),
 	)
+	if d.IsPeriodFrozen(sess.grade.period) {
+		sb.WriteString("\n" + esc(fmt.Sprintf(tr.Bot.FrozenPeriodWarn, tr.PeriodLabel(sess.grade.period, yc.PeriodMode))))
+	}
 	if sess.grade.category != "" {
 		fmt.Fprintf(&sb, "\n%s: <b>%s</b>", esc(tr.Grades.ColCategory), esc(tr.FormatGradeCategory(sess.grade.category)))
 	}
@@ -431,7 +437,10 @@ func (b *Bot) renderGradeOptsStep(d *domain.Diary, sess *chatSession) (string, *
 		return btn(lbl, fmt.Sprintf("ga:w:%s:%d", cat, domain.WeightHundredths(w)))
 	}
 
-	subjIdx := sess.ensureSubjectIndex(sess.grade.subject)
+	backCB := "ga:start"
+	if subj, ok := d.GetSubject(sess.grade.subject); ok {
+		backCB = fmt.Sprintf("ga:s:%d", subj.ID)
+	}
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{catBtn(domain.GradeCatHW), catBtn(domain.GradeCatClasswork), catBtn(domain.GradeCatQuiz)},
@@ -442,13 +451,13 @@ func (b *Bot) renderGradeOptsStep(d *domain.Diary, sess *chatSession) (string, *
 				btn(tr.Bot.BtnComment, "ga:comm"),
 			},
 			{btn(tr.Bot.BtnSaveGrade, "ga:save")},
-			{btn(tr.Bot.BtnBack, fmt.Sprintf("ga:s:%d", subjIdx)), btn(tr.Bot.BtnHome, "nav:home")},
+			{btn(tr.Bot.BtnBack, backCB), btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
 	return sb.String(), kb
 }
 
-func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, subj string, val int, weight float64, targetPeriod int) (string, *InlineKeyboardMarkup) {
+func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, subj string, val100 int, weight float64, targetPeriod int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	activeYC := d.ActiveYearConfig()
 	statPeriod := targetPeriod
@@ -456,34 +465,37 @@ func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, 
 		statPeriod = clampSessionPeriod(d, sess)
 	}
 	yc := d.EffectiveYearConfig(statPeriod)
-	avg := float64(val)
-	finalMark := val
+	avg := float64(val100) / 100.0
+	finalMark100 := val100
 	for _, st := range d.SubjectStats(statPeriod, "", sess.includeDrafts, b.now()) {
 		if st.Subject == subj {
 			avg = st.Average
-			finalMark = st.PeriodGrade
+			finalMark100 = st.PeriodGrade100
 			break
 		}
 	}
 
 	text := fmt.Sprintf(tr.Bot.GradeSavedFmt,
-		esc(domain.FormatGradeValue(val, activeYC.GradingScale)),
+		esc(domain.FormatGradeValue(val100, activeYC.GradingScale)),
 		esc(domain.FormatWeight(weight)),
 		esc(subj),
 		esc(domain.FormatAverage(avg, yc.GradingScale)),
-		esc(domain.FormatGradeValue(finalMark, yc.GradingScale)),
+		esc(domain.FormatGradeValue(finalMark100, yc.GradingScale)),
 	)
-	subjIdx := sess.ensureSubjectIndex(subj)
+	moreCB := "ga:start"
+	if s, ok := d.GetSubject(subj); ok {
+		moreCB = fmt.Sprintf("ga:s:%d", s.ID)
+	}
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
-			{btn(tr.Bot.BtnUndoGrade, fmt.Sprintf("ga:undo:%d", gradeID)), btn(fmt.Sprintf(tr.Bot.BtnMoreGradeFmt, truncateRunes(subj, 14)), fmt.Sprintf("ga:s:%d", subjIdx))},
+			{btn(tr.Bot.BtnUndoGrade, fmt.Sprintf("ga:undo:%d", gradeID)), btn(fmt.Sprintf(tr.Bot.BtnMoreGradeFmt, truncateRunes(subj, 14)), moreCB)},
 			{btn(tr.Bot.BtnGrades, "nav:gr:0"), btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
 	return text, kb
 }
 
-// ── 3. Schedule & Lessons ────────────────────────────────────────────────────
+// ── 3. Schedule, Bells & Single-Date Overrides ───────────────────────────────
 
 func (b *Bot) renderSchedule(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
@@ -541,7 +553,6 @@ func (b *Bot) renderSchedule(d *domain.Diary, sess *chatSession) (string, *Inlin
 	}
 
 	var rows [][]InlineKeyboardButton
-	// Weekday bar (6 buttons).
 	var dayRow []InlineKeyboardButton
 	for i := range domain.WeekdayCount {
 		lbl := tr.Nav.ShortWeekdays[i]
@@ -552,14 +563,13 @@ func (b *Bot) renderSchedule(d *domain.Diary, sess *chatSession) (string, *Inlin
 	}
 	rows = append(rows, dayRow)
 
-	// Parity toggle + Add lesson.
 	nextParity := (parity + 1) % 3
 	rows = append(rows, []InlineKeyboardButton{
 		btn(fmt.Sprintf(tr.Bot.BtnWeekFmt, tr.Schedule.WeekParityShort[parity]), fmt.Sprintf("nav:sc:%d:%d", day, nextParity)),
 		btn(tr.Bot.BtnAddLesson, fmt.Sprintf("la:d:%d", day)),
+		btn(tr.Bot.BtnBells, "sc:bells"),
 	})
 
-	// Individual lesson buttons for quick editing (2 per row).
 	for i := 0; i < len(lessons); i += 2 {
 		l1 := lessons[i]
 		row := []InlineKeyboardButton{
@@ -577,6 +587,26 @@ func (b *Bot) renderSchedule(d *domain.Diary, sess *chatSession) (string, *Inlin
 		btn(tr.Bot.BtnHome, "nav:home"),
 	})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (b *Bot) renderBells(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	tr := i18n.Get(d.Settings.Language)
+	bells := d.ActiveBells()
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "🔔 <b>%s</b>\n\n", esc(tr.Bells.Modal))
+	if len(bells) == 0 {
+		sb.WriteString("<i>" + esc(strings.TrimSpace(tr.Bells.Empty)) + "</i>\n")
+	} else {
+		for _, bs := range bells {
+			fmt.Fprintf(&sb, "%d. <code>%s–%s</code>\n", bs.LessonNumber, esc(bs.StartTime), esc(bs.EndTime))
+		}
+	}
+	kb := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{btn(tr.Bot.BtnBack, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity)), btn(tr.Bot.BtnHome, "nav:home")},
+		},
+	}
+	return sb.String(), kb
 }
 
 func (b *Bot) renderLessonCard(d *domain.Diary, sess *chatSession, lessonID int) (string, *InlineKeyboardMarkup, bool) {
@@ -605,7 +635,7 @@ func (b *Bot) renderLessonCard(d *domain.Diary, sess *chatSession, lessonID int)
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{btn(tr.Bot.BtnCycleParity, fmt.Sprintf("le:par:%d", l.ID)), btn(tr.Bot.BtnChangeTime, fmt.Sprintf("le:tm:%d", l.ID))},
 			{btn(tr.Bot.BtnChangeSubject, fmt.Sprintf("le:sb:%d", l.ID)), btn(tr.Bot.BtnChangeRoom, fmt.Sprintf("le:rm:%d", l.ID))},
-			{btn(tr.Bot.BtnDelete, fmt.Sprintf("le:del:%d", l.ID))},
+			{btn(tr.Bot.BtnOverrideToday, fmt.Sprintf("le:ov:%d", l.ID)), btn(tr.Bot.BtnDelete, fmt.Sprintf("le:del:%d", l.ID))},
 			{btn(tr.Bot.BtnBack, fmt.Sprintf("nav:sc:%d:%d", l.Day, sess.schedParity)), btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
@@ -630,19 +660,19 @@ func (b *Bot) renderLessonDeleteConfirm(d *domain.Diary, lessonID int) (string, 
 func (b *Bot) renderLessonTimePicker(d *domain.Diary, sess *chatSession, editID int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	var rows [][]InlineKeyboardButton
-	bells := d.BellSchedule
+	bells := d.ActiveBells()
 	for i := 0; i < len(bells); i += 2 {
 		b1 := bells[i]
-		cb1 := fmt.Sprintf("la:t:%d", i)
+		cb1 := fmt.Sprintf("la:t:%d", b1.LessonNumber)
 		if editID > 0 {
-			cb1 = fmt.Sprintf("le:ts:%d:%d", editID, i)
+			cb1 = fmt.Sprintf("le:ts:%d:%d", editID, b1.LessonNumber)
 		}
 		row := []InlineKeyboardButton{btn(fmt.Sprintf("#%d %s–%s", b1.LessonNumber, b1.StartTime, b1.EndTime), cb1)}
 		if i+1 < len(bells) {
 			b2 := bells[i+1]
-			cb2 := fmt.Sprintf("la:t:%d", i+1)
+			cb2 := fmt.Sprintf("la:t:%d", b2.LessonNumber)
 			if editID > 0 {
-				cb2 = fmt.Sprintf("le:ts:%d:%d", editID, i+1)
+				cb2 = fmt.Sprintf("le:ts:%d:%d", editID, b2.LessonNumber)
 			}
 			row = append(row, btn(fmt.Sprintf("#%d %s–%s", b2.LessonNumber, b2.StartTime, b2.EndTime), cb2))
 		}
@@ -660,8 +690,7 @@ func (b *Bot) renderLessonTimePicker(d *domain.Diary, sess *chatSession, editID 
 
 func (b *Bot) renderLessonSubjPicker(d *domain.Diary, sess *chatSession, editID, page int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	subjects := d.UniqueSubjects()
-	sess.setSubjects(subjects)
+	subjects := d.SubjectsForActiveYear()
 	if editID > 0 {
 		kb := buildSubjectPickerKeyboard(subjects, page, fmt.Sprintf("le:ss:%d", editID), fmt.Sprintf("le:sp:%d", editID), fmt.Sprintf("le:sn:%d", editID), fmt.Sprintf("le:v:%d", editID), tr)
 		return tr.Bot.AddLessonStepSubj, kb
@@ -809,9 +838,7 @@ func (b *Bot) renderHomeworkCard(d *domain.Diary, sess *chatSession, hwID int) (
 
 func (b *Bot) renderHWSubjPicker(d *domain.Diary, sess *chatSession, page int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	subjects := d.UniqueSubjects()
-	sess.setSubjects(subjects)
-	kb := buildSubjectPickerKeyboard(subjects, page, "hwa:s", "hwa:sp", "hwa:s:new", fmt.Sprintf("nav:hw:%d", sess.hwPage), tr)
+	kb := buildSubjectPickerKeyboard(d.SubjectsForActiveYear(), page, "hwa:s", "hwa:sp", "hwa:s:new", fmt.Sprintf("nav:hw:%d", sess.hwPage), tr)
 	return tr.Bot.HWStepSubj, kb
 }
 
@@ -848,7 +875,7 @@ func (b *Bot) renderHWOptsStep(d *domain.Diary, sess *chatSession) (string, *Inl
 	return text, kb
 }
 
-// ── 5. Exams ─────────────────────────────────────────────────────────────────
+// ── 5. Exams & Exam Wizard ───────────────────────────────────────────────────
 
 func (b *Bot) renderExams(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
@@ -901,11 +928,30 @@ func (b *Bot) renderExams(d *domain.Diary, sess *chatSession) (string, *InlineKe
 			rows = append(rows, nav)
 		}
 	}
-	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnAddExam, "ex:add"), btn(tr.Bot.BtnHome, "nav:home")})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-// ── 6. Stats & Subject Card ──────────────────────────────────────────────────
+func (b *Bot) renderExamSubjPicker(d *domain.Diary, sess *chatSession, page int) (string, *InlineKeyboardMarkup) {
+	tr := i18n.Get(d.Settings.Language)
+	kb := buildSubjectPickerKeyboard(d.SubjectsForActiveYear(), page, "exa:s", "exa:sp", "exa:s:new", fmt.Sprintf("nav:ex:%d", sess.examsPage), tr)
+	return tr.Bot.ExamStepSubj, kb
+}
+
+func (b *Bot) renderExamDatePicker(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	tr := i18n.Get(d.Settings.Language)
+	text := fmt.Sprintf(tr.Bot.ExamStepDate, esc(sess.exam.subject))
+	kb := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{btn(tr.Bot.BtnTomorrow, "exa:d:1"), btn(tr.Bot.BtnPlus2d, "exa:d:2")},
+			{btn(tr.Bot.BtnPlus7d, "exa:d:7"), btn(tr.Bot.BtnManualDate, "exa:d:c")},
+			{btn(tr.Bot.BtnBack, "ex:add")},
+		},
+	}
+	return text, kb
+}
+
+// ── 6. Stats & Subject Card (ID-based) ───────────────────────────────────────
 
 func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
@@ -939,13 +985,11 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	}
 	sb.WriteByte('\n')
 
-	subjects := make([]string, 0, len(stats))
 	if len(stats) == 0 {
 		sb.WriteString("<i>" + esc(tr.Bot.StatsEmpty) + "</i>\n")
 	} else {
-		topMarkLbl := domain.FormatGradeValue(spec.QuickMarks[3], scale)
+		topMarkLbl := domain.FormatGradeValue(spec.QuickMarks100[3], scale)
 		for _, s := range stats {
-			subjects = append(subjects, s.Subject)
 			extra := ""
 			if s.HasDrift {
 				extra += fmt.Sprintf(" (%+.2f)", s.Drift30d)
@@ -956,15 +1000,13 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 			fmt.Fprintf(&sb, "• <b>%s</b>: <code>%s</code> → «%s»%s\n",
 				esc(s.Subject),
 				esc(domain.FormatAverage(s.Average, scale)),
-				esc(domain.FormatGradeValue(s.PeriodGrade, scale)),
+				esc(domain.FormatGradeValue(s.PeriodGrade100, scale)),
 				esc(extra),
 			)
 		}
 	}
-	sess.setSubjects(subjects)
 
 	var rows [][]InlineKeyboardButton
-	// Period switcher bar: All, 1..N.
 	var pRow []InlineKeyboardButton
 	allLbl := tr.PeriodLabel(0, yc.PeriodMode)
 	if period == 0 {
@@ -980,15 +1022,25 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	}
 	rows = append(rows, pRow)
 
-	// Subject cards (2 per row).
-	for i := 0; i < len(subjects); i += 2 {
-		row := []InlineKeyboardButton{
-			btn(truncateRunes(subjects[i], 22), fmt.Sprintf("scard:%d", i)),
+	// ID-based subject buttons (2 per row).
+	var statBtns []InlineKeyboardButton
+	for _, s := range stats {
+		id := s.SubjectID
+		if id <= 0 {
+			if meta, ok := d.GetSubject(s.Subject); ok {
+				id = meta.ID
+			}
 		}
-		if i+1 < len(subjects) {
-			row = append(row, btn(truncateRunes(subjects[i+1], 22), fmt.Sprintf("scard:%d", i+1)))
+		if id > 0 {
+			statBtns = append(statBtns, btn(truncateRunes(s.Subject, 22), fmt.Sprintf("scard:%d", id)))
 		}
-		rows = append(rows, row)
+	}
+	for i := 0; i < len(statBtns); i += 2 {
+		if i+1 < len(statBtns) {
+			rows = append(rows, []InlineKeyboardButton{statBtns[i], statBtns[i+1]})
+		} else {
+			rows = append(rows, []InlineKeyboardButton{statBtns[i]})
+		}
 	}
 
 	rows = append(rows, []InlineKeyboardButton{
@@ -999,11 +1051,12 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int) (string, *InlineKeyboardMarkup, bool) {
-	subj, ok := sess.subjectAt(subjIdx)
-	if !ok {
+func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjID int) (string, *InlineKeyboardMarkup, bool) {
+	subjMeta, ok := d.GetSubjectByID(subjID)
+	if !ok || subjMeta.AcademicYear != d.ActiveYear() {
 		return "", nil, false
 	}
+	subj := subjMeta.Name
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
 	period := clampSessionPeriod(d, sess)
@@ -1026,23 +1079,23 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 			esc(subj),
 			esc(tr.PeriodLabel(period, yc.PeriodMode)),
 			esc(domain.FormatAverage(stat.Average, scale)),
-			esc(domain.FormatGradeValue(stat.PeriodGrade, scale)),
+			esc(domain.FormatGradeValue(stat.PeriodGrade100, scale)),
 			stat.Count,
 		)
 		if stat.Credits > 0 {
 			fmt.Fprintf(&sb, tr.Bot.SubjectCardCredits+"\n", esc(domain.FormatCredits(stat.Credits)))
 		}
-		if stat.PersonalGoal >= spec.MinGoal {
-			goalLbl := domain.FormatGradeValue(stat.PersonalGoal, scale)
+		if stat.PersonalGoal100 >= spec.MinGoal100 {
+			goalLbl := domain.FormatGradeValue(stat.PersonalGoal100, scale)
 			if stat.GoalMet {
 				fmt.Fprintf(&sb, tr.Bot.SubjectCardGoalMet+"\n", esc(goalLbl))
 			} else if stat.GoalNeedTop > 0 {
-				fmt.Fprintf(&sb, tr.Bot.SubjectCardGoalNeed+"\n", esc(goalLbl), stat.GoalNeedTop, esc(domain.FormatGradeValue(spec.QuickMarks[3], scale)))
+				fmt.Fprintf(&sb, tr.Bot.SubjectCardGoalNeed+"\n", esc(goalLbl), stat.GoalNeedTop, esc(domain.FormatGradeValue(spec.QuickMarks100[3], scale)))
 			}
 		}
 		for _, tgt := range stat.Targets[1:] {
 			if !tgt.Reached && tgt.NeedTop > 0 {
-				fmt.Fprintf(&sb, "• %s\n", esc(fmt.Sprintf(tr.Dash.ToTargetFmt, domain.FormatGradeValue(tgt.TargetGrade, scale), tgt.NeedTop, domain.FormatGradeValue(tgt.TopMark, scale))))
+				fmt.Fprintf(&sb, "• %s\n", esc(fmt.Sprintf(tr.Dash.ToTargetFmt, domain.FormatGradeValue(tgt.TargetGrade100, scale), tgt.NeedTop, domain.FormatGradeValue(tgt.TopMark100, scale))))
 			}
 		}
 	} else {
@@ -1064,7 +1117,7 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 	if len(recent) > 0 {
 		sb.WriteString("\n" + esc(tr.Bot.SubjectCardRecent) + "\n")
 		for _, g := range recent {
-			valStr := domain.FormatGradeValue(g.Value, scale)
+			valStr := domain.FormatGradeValue(g.Value100, scale)
 			extra := ""
 			if g.Draft {
 				extra += " [~]"
@@ -1074,20 +1127,176 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 			}
 			fmt.Fprintf(&sb, "• <code>%s</code> <b>%s</b> (×%s)%s\n", g.Date.Format("01-02"), esc(valStr), esc(domain.FormatWeight(g.Weight)), esc(extra))
 			rows = append(rows, []InlineKeyboardButton{
-				btn(fmt.Sprintf(tr.Bot.BtnDeleteGradeFmt, valStr+" ×"+domain.FormatWeight(g.Weight), g.Date.Format("01-02")), fmt.Sprintf("scard:del:%d:%d", subjIdx, g.ID)),
+				btn(fmt.Sprintf(tr.Bot.BtnDeleteGradeFmt, valStr+" ×"+domain.FormatWeight(g.Weight), g.Date.Format("01-02")), fmt.Sprintf("scard:del:%d:%d", subjID, g.ID)),
 			})
 		}
 	}
 
 	rows = append(rows, []InlineKeyboardButton{
-		btn(tr.Bot.BtnAddGrade, fmt.Sprintf("ga:s:%d", subjIdx)),
-		btn(tr.Bot.BtnBack, fmt.Sprintf("nav:st:%d", period)),
+		btn(tr.Bot.BtnAddGrade, fmt.Sprintf("ga:s:%d", subjID)),
+		btn(tr.Bot.BtnCalc, fmt.Sprintf("calc:s:%d", subjID)),
 	})
-	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
+	rows = append(rows, []InlineKeyboardButton{
+		btn(tr.Bot.BtnBack, fmt.Sprintf("nav:st:%d", period)),
+		btn(tr.Bot.BtnHome, "nav:home"),
+	})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}, true
 }
 
-// ── 7. Remarks & Attendance ──────────────────────────────────────────────────
+// ── 7. Interactive What-If Calculator, Pomodoro Focus & SM-2 Review ──────────
+
+func (b *Bot) renderCalcSubjPicker(d *domain.Diary, page int) (string, *InlineKeyboardMarkup) {
+	tr := i18n.Get(d.Settings.Language)
+	kb := buildSubjectPickerKeyboard(d.SubjectsForActiveYear(), page, "calc:s", "calc:sp", "", "nav:home", tr)
+	return "🧮 <b>" + esc(tr.Bot.BtnCalc) + "</b>\n" + esc(tr.Bot.AskSubjectName), kb
+}
+
+func (b *Bot) renderCalc(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	tr := i18n.Get(d.Settings.Language)
+	subjMeta, ok := d.GetSubjectByID(sess.calc.subjectID)
+	if !ok {
+		return b.renderCalcSubjPicker(d, 0)
+	}
+	period := clampSessionPeriod(d, sess)
+	yc := d.EffectiveYearConfig(period)
+	scale := yc.GradingScale
+	spec := yc.ScaleSpec()
+
+	base := domain.SubjectStat{Subject: subjMeta.Name, SubjectID: subjMeta.ID}
+	for _, s := range d.SubjectStats(period, "", sess.includeDrafts, b.now()) {
+		if s.Subject == subjMeta.Name {
+			base = s
+			break
+		}
+	}
+	sim := domain.SimulateSubject(base, sess.calc.simGrades, yc)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, tr.Bot.CalcTitleFmt+"\n",
+		esc(subjMeta.Name),
+		esc(domain.FormatAverage(base.Average, scale)),
+		esc(domain.FormatGradeValue(base.PeriodGrade100, scale)),
+	)
+	if len(sess.calc.simGrades) > 0 {
+		added := make([]string, len(sess.calc.simGrades))
+		for i, sg := range sess.calc.simGrades {
+			added[i] = domain.FormatGradeValue(sg.Value100, scale)
+		}
+		delta := sim.Average - base.Average
+		fmt.Fprintf(&sb, "\n"+tr.Bot.CalcSimFmt+"\n",
+			esc(domain.FormatAverage(sim.Average, scale)),
+			esc(domain.FormatGradeValue(sim.PeriodGrade100, scale)),
+			fmt.Sprintf("%+.2f", delta),
+			esc(strings.Join(added, ", ")),
+		)
+	}
+	for _, tgt := range sim.Targets[1:] {
+		if !tgt.Reached && tgt.NeedTop > 0 {
+			fmt.Fprintf(&sb, "• %s\n", esc(fmt.Sprintf(tr.Dash.ToTargetFmt, domain.FormatGradeValue(tgt.TargetGrade100, scale), tgt.NeedTop, domain.FormatGradeValue(tgt.TopMark100, scale))))
+		}
+	}
+
+	var quickRow []InlineKeyboardButton
+	for i := 3; i >= 0; i-- {
+		m100 := spec.QuickMarks100[i]
+		quickRow = append(quickRow, btn("+"+domain.FormatGradeValue(m100, scale), fmt.Sprintf("calc:a:%d", m100)))
+	}
+	rows := [][]InlineKeyboardButton{
+		quickRow,
+		{btn(tr.Bot.CalcResetBtn, "calc:clr"), btn(tr.Bot.BtnBack, "nav:calc")},
+		{btn(tr.Bot.BtnHome, "nav:home")},
+	}
+	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (b *Bot) renderFocus(d *domain.Diary) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	tr := i18n.Get(d.Settings.Language)
+	study := d.StudyAnalytics(now)
+
+	var sb strings.Builder
+	sb.WriteString(tr.Bot.FocusTitle + "\n\n")
+
+	var rows [][]InlineKeyboardButton
+	ts := d.ActiveTimer
+	switch {
+	case ts != nil && ts.Running && !ts.Deadline.IsZero():
+		rem := max(0, ts.Deadline.Sub(now))
+		clock := fmt.Sprintf("%02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60)
+		phase := tr.Focus.PhaseWork
+		if ts.OnBreak {
+			phase = tr.Focus.PhaseBreak
+		}
+		fmt.Fprintf(&sb, tr.Bot.FocusRunFmt+"\n", esc(phase), esc(clock), esc(tr.FormatStudySubject(ts.Subject)))
+		rows = append(rows, []InlineKeyboardButton{
+			btn(tr.Bot.BtnFocusPause, "fo:pause"),
+			btn(tr.Bot.BtnFocusFinish, "fo:done"),
+		})
+		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnFocusReset, "fo:reset"), btn(tr.Bot.BtnRefresh, "nav:fo")})
+
+	case ts != nil && ts.RemainingSec > 0:
+		clock := fmt.Sprintf("%02d:%02d", ts.RemainingSec/60, ts.RemainingSec%60)
+		phase := tr.Focus.PhaseWork
+		if ts.OnBreak {
+			phase = tr.Focus.PhaseBreak
+		}
+		fmt.Fprintf(&sb, tr.Bot.FocusPauseFmt+"\n", esc(phase), esc(clock), esc(tr.FormatStudySubject(ts.Subject)))
+		rows = append(rows, []InlineKeyboardButton{
+			btn(tr.Bot.BtnFocusStart, "fo:start"),
+			btn(tr.Bot.BtnFocusReset, "fo:reset"),
+		})
+
+	default:
+		fmt.Fprintf(&sb, tr.Bot.FocusIdleFmt+"\n", esc(tr.FormatDuration(study.TodayMinutes)), study.StreakDays)
+		rows = append(rows, []InlineKeyboardButton{
+			btn(tr.Bot.BtnFocusStart, "fo:start"),
+			btn(tr.Bot.BtnRefresh, "nav:fo"),
+		})
+	}
+
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
+	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (b *Bot) renderReview(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	tr := i18n.Get(d.Settings.Language)
+	due := d.FilterReviewCards("", true, now)
+	if len(due) == 0 {
+		sess.review = reviewDraft{}
+		kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnHome, "nav:home")}}}
+		return esc(tr.Bot.ReviewEmpty), kb
+	}
+
+	card := due[0]
+	if sess.review.cardID != card.ID {
+		sess.review = reviewDraft{cardID: card.ID, revealed: false}
+	}
+
+	text := fmt.Sprintf(tr.Bot.ReviewTitleFmt, len(due), esc(card.Subject), esc(card.Prompt))
+	var rows [][]InlineKeyboardButton
+	if !sess.review.revealed {
+		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnReveal, fmt.Sprintf("rv:rev:%d", card.ID))})
+	} else {
+		ans := card.Answer
+		if ans == "" {
+			ans = "—"
+		}
+		text += "\n\n💡 <b>" + esc(tr.Review.AnswerLabel) + "</b>\n" + esc(ans)
+		rows = append(rows, []InlineKeyboardButton{
+			btn(tr.Review.RateAgain, fmt.Sprintf("rv:r:%d:1", card.ID)),
+			btn(tr.Review.RateHard, fmt.Sprintf("rv:r:%d:2", card.ID)),
+		})
+		rows = append(rows, []InlineKeyboardButton{
+			btn(tr.Review.RateGood, fmt.Sprintf("rv:r:%d:3", card.ID)),
+			btn(tr.Review.RateEasy, fmt.Sprintf("rv:r:%d:4", card.ID)),
+		})
+	}
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
+	return text, &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+// ── 8. Remarks & Attendance (ID-based) ───────────────────────────────────────
 
 func (b *Bot) renderRemarksAndAttendance(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
@@ -1131,19 +1340,15 @@ func (b *Bot) renderRemarksAndAttendance(d *domain.Diary, sess *chatSession) (st
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func (b *Bot) renderRemSubjPicker(d *domain.Diary, sess *chatSession, page int) (string, *InlineKeyboardMarkup) {
+func (b *Bot) renderRemSubjPicker(d *domain.Diary, page int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	subjects := d.UniqueSubjects()
-	sess.setSubjects(subjects)
-	kb := buildSubjectPickerKeyboard(subjects, page, "rar:s", "rar:sp", "rar:s:new", "nav:ra", tr)
+	kb := buildSubjectPickerKeyboard(d.SubjectsForActiveYear(), page, "rar:s", "rar:sp", "rar:s:new", "nav:ra", tr)
 	return tr.Bot.BtnAddRemark + "\n" + tr.Bot.AskSubjectName, kb
 }
 
-func (b *Bot) renderAttSubjPicker(d *domain.Diary, sess *chatSession, page int) (string, *InlineKeyboardMarkup) {
+func (b *Bot) renderAttSubjPicker(d *domain.Diary, page int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	subjects := d.UniqueSubjects()
-	sess.setSubjects(subjects)
-	kb := buildSubjectPickerKeyboard(subjects, page, "raa:s", "raa:sp", "raa:s:new", "nav:ra", tr)
+	kb := buildSubjectPickerKeyboard(d.SubjectsForActiveYear(), page, "raa:s", "raa:sp", "raa:s:new", "nav:ra", tr)
 	return tr.Bot.BtnAddAttendance + "\n" + tr.Bot.AskSubjectName, kb
 }
 
@@ -1182,13 +1387,13 @@ func (b *Bot) renderAttReasonPrompt(d *domain.Diary) (string, *InlineKeyboardMar
 	return esc(tr.Bot.AskAttReason), kb
 }
 
-// ── 8. Settings & Unpair ─────────────────────────────────────────────────────
+// ── 9. Settings & Unpair ─────────────────────────────────────────────────────
 
 func (b *Bot) renderSettings(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	yc := d.ActiveYearConfig()
 	remState := tr.Bot.RemindersOff
-	if b.remindersEnabled() {
+	if b.remindersEnabled() && !b.isMuted(b.now()) {
 		remState = tr.Bot.RemindersOn
 	}
 	morning := b.cfg.Telegram.Reminders.MorningTime
@@ -1213,7 +1418,7 @@ func (b *Bot) renderSettings(d *domain.Diary, sess *chatSession) (string, *Inlin
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{btn(fmt.Sprintf(tr.Bot.BtnLangFmt, strings.ToUpper(tr.LangCode)), "cfg:lang")},
 			{btn(fmt.Sprintf(tr.Bot.BtnDraftsFmt, yesNoWord(sess.includeDrafts, tr)), "cfg:drafts:cfg")},
-			{btn(fmt.Sprintf(tr.Bot.BtnRemindersFmt, remState), "cfg:rem")},
+			{btn(fmt.Sprintf(tr.Bot.BtnRemindersFmt, remState), "cfg:rem"), btn(tr.Bot.BtnMute24h, "cfg:mute24")},
 			{btn(tr.Bot.BtnUnpair, "cfg:unpair")},
 			{btn(tr.Bot.BtnHome, "nav:home")},
 		},

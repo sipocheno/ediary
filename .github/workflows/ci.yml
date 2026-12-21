@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,25 +13,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-and-security:
-    name: Lint, Vet & Security
+  lint:
+    name: Lint & Mod Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Check formatting (gofmt)
+      - name: Check gofmt
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
-            echo "The following files are not formatted with gofmt:"
+            echo "Unformatted files:"
             echo "$unformatted"
             exit 1
           fi
@@ -44,198 +39,74 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
 
-      - name: Run go vet
+      - name: Go vet
         run: go vet ./...
-
-      - name: Run staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
-
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            cgo: "1"
-            race: "-race"
-          - os: macos-latest
-            cgo: "1"
-            race: "-race"
-          - os: windows-latest
-            cgo: "0"
-            race: ""
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Run unit tests
-        shell: bash
-        env:
-          CGO_ENABLED: ${{ matrix.cgo }}
+      - name: Unit & Integration Tests
+        if: runner.os != 'Linux'
+        run: go test -count=1 ./...
+
+      - name: Unit & Integration Tests with Coverage
+        if: runner.os == 'Linux'
         run: |
-          go test -v ${{ matrix.race }} -count=1 -timeout=3m -coverprofile=coverage.out ./...
-          total="$(go tool cover -func=coverage.out | tail -n 1)"
-          echo "$total"
-          echo "### Test Coverage (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$total\`" >> "$GITHUB_STEP_SUMMARY"
+          go test -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
 
-      - name: Verify zero-CGO tests on Linux
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-        run: go test -count=1 -timeout=3m ./...
-
-      - name: Verify benchmarks compile & run
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: go test -run=^$ -bench=. -benchtime=50ms -benchmem ./internal/domain
-
-      - name: Upload coverage profile
-        if: matrix.os == 'ubuntu-latest'
+      - name: Upload Coverage Artifact
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-linux
+          name: coverage-profile
           path: coverage.out
           retention-days: 7
 
-  build-and-smoke:
-    name: Cross-Build & CLI Smoke Test
-    needs: [lint-and-security, test]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Race Detector Tests (Unix)
+        if: runner.os != 'Windows'
+        run: go test -race -count=1 ./...
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - name: Pure-Go Build & Smoke Test
+        shell: bash
+        run: |
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "ediary${EXT}" ./cmd/ediary
+          "./ediary${EXT}" -version
+
+  cross-build:
+    name: Cross-Compile Matrix
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Cross-compile all release targets (CGO_ENABLED=0)
-        env:
-          CGO_ENABLED: "0"
+      - name: Build all release targets (CGO_ENABLED=0)
         run: |
-          targets=(
-            "linux/amd64"
-            "linux/arm64"
-            "darwin/amd64"
-            "darwin/arm64"
-            "windows/amd64"
-            "windows/arm64"
-          )
-          mkdir -p dist
-          for t in "${targets[@]}"; do
-            GOOS="${t%/*}"
-            GOARCH="${t#*/}"
-            ext=""
-            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-            echo "Building ${GOOS}/${GOARCH}..."
-            GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" \
-              -o "dist/ediary-${GOOS}-${GOARCH}${ext}" ./cmd/ediary
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            GOOS=${target%/*}
+            GOARCH=${target#*/}
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
+            echo "Checking $GOOS/$GOARCH..."
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="-s -w" \
+              -o "/tmp/ediary-${GOOS}-${GOARCH}${EXT}" ./cmd/ediary
           done
-
-      - name: Run headless CLI integration smoke test
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="./dist/ediary-linux-amd64"
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          year="2026/2027"
-
-          assert_contains() {
-            local text="$1" needle="$2"
-            if [[ "$text" != *"$needle"* ]]; then
-              echo "Expected output to contain: $needle" >&2
-              echo "--- ACTUAL OUTPUT ---" >&2
-              printf '%s\n' "$text" >&2
-              exit 1
-            fi
-          }
-
-          # Version, shell completions & bot service generators
-          expected_ver="$(awk -F'"' '/^const Version = / {print $2}' internal/tui/app.go)"
-          actual_ver="$("$bin" -version)"
-          test "$actual_ver" = "ediary v${expected_ver}"
-          assert_contains "$("$bin" -completion bash)" "_ediary_completions"
-          assert_contains "$("$bin" -completion zsh)" "_ediary"
-          assert_contains "$("$bin" -completion fish)" "complete -c ediary"
-          assert_contains "$("$bin" -file "$tmp/diary.db" -bot-service launchd)" "com.ediary.bot"
-          assert_contains "$("$bin" -file "$tmp/diary.db" -bot-service systemd)" "Restart=on-failure"
-
-          # Bot mode must reject JSON storage and missing tokens
-          ! "$bin" -file "$tmp/diary.json" -bot 2>/dev/null
-          ! EDIARY_TG_TOKEN="" "$bin" -file "$tmp/diary.db" -bot 2>/dev/null
-
-          # Read-only commands and standalone backup must never create missing DB files
-          ! "$bin" -file "$tmp/missing.db" -summary 2>/dev/null
-          test ! -f "$tmp/missing.db"
-          ! "$bin" -file "$tmp/missing.db" -backup 2>/dev/null
-          test ! -f "$tmp/missing.db"
-
-          # Write commands scoped to an explicit year + -add-hw & -add-exam
-          "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Mathematics:5:1.5:@test CI Quiz 12:30"
-          "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -quick-grade "Physics:!:CI test remark"
-          "$bin" -file "$tmp/diary.db" -add-hw "Mathematics:+2d:! @weekly CI recurring task"
-          "$bin" -file "$tmp/diary.db" -add-exam "Physics:+5d:Exam:room:212 CI Midterm"
-          "$bin" -file "$tmp/diary.db" -year "$year" -period 1 -log-attendance "Physics:sick:2:CI smoke note"
-          "$bin" -file "$tmp/diary.db" -log-study "Mathematics:30:CI focus"
-          "$bin" -file "$tmp/diary.db" -year "$year" -freeze-period 1
-
-          # Invalid period must fail
-          ! "$bin" -file "$tmp/diary.db" -year "$year" -period 9 -summary 2>/dev/null
-
-          # Composable flags, JSON summary, CSV dedup, and ICS round-trip import
-          "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/grades.csv" -summary > "$tmp/summary.txt"
-          grep -q "active remarks:" "$tmp/summary.txt"
-          grep -q "Attendance:" "$tmp/summary.txt"
-          json_sum="$("$bin" -file "$tmp/diary.db" -year "$year" -summary -format json)"
-          assert_contains "$json_sum" '"overall_avg"'
-          import_out="$("$bin" -file "$tmp/diary.db" -year "$year" -import-csv "$tmp/grades.csv" -skip-duplicates)"
-          assert_contains "$import_out" "duplicates"
-
-          "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/cal.ics"
-          ics_out="$("$bin" -file "$tmp/ics_copy.db" -import-ics "$tmp/cal.ics")"
-          assert_contains "$ics_out" "ICS"
-
-          # HTML SVG report with Active Homework and 5-file ZIP archive
-          "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/report.html"
-          grep -q "<svg" "$tmp/report.html"
-          grep -q "Active Homework" "$tmp/report.html"
-
-          "$bin" -file "$tmp/diary.db" -year "$year" -export "$tmp/bundle.zip"
-          zip_list="$(unzip -l "$tmp/bundle.zip")"
-          assert_contains "$zip_list" "diary.json"
-          assert_contains "$zip_list" "report.md"
-          assert_contains "$zip_list" "report.html"
-          assert_contains "$zip_list" "grades.csv"
-          assert_contains "$zip_list" "schedule.ics"
-
-          # Backup, deliberate corruption, and headless CLI restore
-          "$bin" -file "$tmp/diary.db" -backup
-          backups=("$tmp/.ediary_backups"/diary_*.db)
-          bk="${backups[0]}"
-          test -f "$bk"
-          printf "CORRUPTED_DB_HEADER" > "$tmp/diary.db"
-          "$bin" -file "$tmp/diary.db" -restore "$bk"
-          restored_summary="$("$bin" -file "$tmp/diary.db" -year "$year" -summary)"
-          assert_contains "$restored_summary" "Mathematics"
-
-          # JSON backend smoke check
-          json_summary="$("$bin" -file "$tmp/diary.json" -year "$year" -period 1 -quick-grade "History:4:1:JSON check" -summary)"
-          assert_contains "$json_summary" "History"

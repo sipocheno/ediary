@@ -23,6 +23,7 @@ const (
 	stateKeyEveningDate = "last_evening_date"
 	stateKeyLessonAlert = "last_lesson_alert"
 	stateKeyReminders   = "reminders_enabled"
+	stateKeyMutedUntil  = "reminders_muted_until"
 )
 
 // Options configures constructing a local Telegram Bot instance.
@@ -36,7 +37,7 @@ type Options struct {
 	NowFn     func() time.Time
 }
 
-// Bot runs the local Telegram long-polling daemon, inline menu FSM, slash commands, and reminder scheduler.
+// Bot runs the local Telegram long-polling daemon, ID-based inline menu FSM, slash commands, and reminder scheduler.
 type Bot struct {
 	store     *storage.SQLiteStore
 	client    *Client
@@ -51,6 +52,7 @@ type Bot struct {
 	diaryMu     sync.Mutex
 	cachedDiary *domain.Diary
 	cachedRev   int64
+	lastCmdLang string
 	botUser     User
 
 	pollBackoffInitial time.Duration
@@ -115,19 +117,25 @@ func (b *Bot) now() time.Time {
 	return time.Now()
 }
 
-// withDiary runs fn against a fresh diary snapshot.
-// Write operations execute atomically inside SQLiteStore.Update (BEGIN IMMEDIATE).
-// Never perform network I/O inside fn so b.diaryMu is released immediately.
+// withDiary runs fn against a fresh diary snapshot pinned to OperationalYear (Bug #19 fix).
 func (b *Bot) withDiary(write bool, fn func(*domain.Diary) error) error {
+	return b.withDiaryLabeled(write, "Telegram update", fn)
+}
+
+func (b *Bot) withDiaryLabeled(write bool, label string, fn func(*domain.Diary) error) error {
 	b.diaryMu.Lock()
 	defer b.diaryMu.Unlock()
 
 	if write {
-		updated, err := b.store.Update(fn)
+		updated, err := b.store.UpdateWithMeta(domain.OriginTG, label, func(d *domain.Diary) error {
+			d.SetViewYear(d.OperationalYear())
+			return fn(d)
+		})
 		if err != nil {
 			b.cachedDiary = nil
 			return err
 		}
+		updated.SetViewYear(updated.OperationalYear())
 		b.cachedDiary = updated
 		if rev, revErr := b.store.DiaryRevision(); revErr == nil {
 			b.cachedRev = rev
@@ -140,6 +148,7 @@ func (b *Bot) withDiary(write bool, fn func(*domain.Diary) error) error {
 		if err != nil {
 			return err
 		}
+		d.SetViewYear(d.OperationalYear())
 		b.cachedDiary = d
 		b.cachedRev = rev
 	} else {
@@ -152,6 +161,7 @@ func (b *Bot) withDiary(write bool, fn func(*domain.Diary) error) error {
 			if err != nil {
 				return err
 			}
+			d.SetViewYear(d.OperationalYear())
 			b.cachedDiary = d
 			b.cachedRev = newRev
 		}
@@ -186,7 +196,33 @@ func (b *Bot) toggleRemindersEnabled() bool {
 	return next
 }
 
+func (b *Bot) mutedUntil() time.Time {
+	raw, err := b.store.GetBotState(stateKeyMutedUntil)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func (b *Bot) isMuted(now time.Time) bool {
+	until := b.mutedUntil()
+	return !until.IsZero() && now.Before(until)
+}
+
+func (b *Bot) setMutedUntil(until time.Time) {
+	if until.IsZero() {
+		_ = b.store.SetBotState(stateKeyMutedUntil, "")
+		return
+	}
+	_ = b.store.SetBotState(stateKeyMutedUntil, until.Format(time.RFC3339))
+}
+
 func (b *Bot) syncCommands(ctx context.Context, lang string) {
+	lang = i18n.NormalizeLang(lang)
 	tr := i18n.Get(lang)
 	cmds := []BotCommand{
 		{Command: "menu", Description: tr.Bot.CmdMenu},
@@ -200,11 +236,31 @@ func (b *Bot) syncCommands(ctx context.Context, lang string) {
 		{Command: "att", Description: tr.Bot.CmdAtt},
 		{Command: "study", Description: tr.Bot.CmdStudy},
 		{Command: "stats", Description: tr.Bot.CmdStats},
+		{Command: "calc", Description: tr.Bot.CmdCalc},
+		{Command: "focus", Description: tr.Bot.CmdFocus},
+		{Command: "review", Description: tr.Bot.CmdReview},
+		{Command: "export", Description: tr.Bot.CmdExport},
+		{Command: "mute", Description: tr.Bot.CmdMute},
 		{Command: "unpair", Description: tr.Bot.CmdUnpair},
 		{Command: "cancel", Description: tr.Bot.CmdCancel},
 	}
 	if err := b.client.SetMyCommands(ctx, cmds); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(b.stderr, "Warning: failed to register Telegram bot commands: %v\n", err)
+		return
+	}
+	b.diaryMu.Lock()
+	b.lastCmdLang = lang
+	b.diaryMu.Unlock()
+}
+
+// syncCommandsIfLangChanged refreshes Telegram's slash-command menu when language changes externally (Bug #21 fix).
+func (b *Bot) syncCommandsIfLangChanged(ctx context.Context) {
+	lang := b.diaryLang()
+	b.diaryMu.Lock()
+	changed := b.lastCmdLang != "" && b.lastCmdLang != lang
+	b.diaryMu.Unlock()
+	if changed {
+		b.syncCommands(ctx, lang)
 	}
 }
 
@@ -319,6 +375,8 @@ func (b *Bot) Run(ctx context.Context) error {
 			backoff = time.Second
 		}
 
+		b.syncCommandsIfLangChanged(ctx)
+
 		for _, upd := range updates {
 			if upd.UpdateID >= offset {
 				offset = upd.UpdateID + 1
@@ -346,7 +404,6 @@ func (b *Bot) sendOrEditMenu(ctx context.Context, chatID int64, sess *chatSessio
 		if err == nil {
 			return nil
 		}
-		// Fallback to a fresh message if the original menu message was deleted or too old.
 	}
 	msg, err := b.client.SendMessage(ctx, chatID, htmlText, kb)
 	if err != nil {

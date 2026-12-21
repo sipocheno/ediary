@@ -2,6 +2,7 @@ package clipboard
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -24,37 +25,42 @@ func mockEnv(kv map[string]string) func(string) string {
 	}
 }
 
-func TestSelectCommandPlatforms(t *testing.T) {
+func TestSelectCommandsAndWaylandFallback(t *testing.T) {
 	noEnv := mockEnv(nil)
 
-	if name, _, ok := selectCommand("darwin", noEnv, mockLookPath("pbcopy")); !ok || name != "pbcopy" {
-		t.Fatalf("expected pbcopy on darwin, got %q ok=%v", name, ok)
+	if cmds := selectCommands("darwin", noEnv, mockLookPath("pbcopy")); len(cmds) != 1 || cmds[0].name != "pbcopy" {
+		t.Fatalf("expected pbcopy on darwin, got %+v", cmds)
 	}
 
-	// On Linux Wayland, wl-copy is preferred when WAYLAND_DISPLAY is set.
+	// Bug #32 fix: on Linux Wayland, wl-copy is tried first, with xclip & xsel kept as fallbacks.
 	waylandEnv := mockEnv(map[string]string{"WAYLAND_DISPLAY": "wayland-0"})
-	if name, _, ok := selectCommand("linux", waylandEnv, mockLookPath("wl-copy", "xclip")); !ok || name != "wl-copy" {
-		t.Fatalf("expected wl-copy on Wayland, got %q ok=%v", name, ok)
+	var tried []string
+	err := writeWithRunner("hello", "linux", waylandEnv, mockLookPath("wl-copy", "xclip", "xsel"), func(c clipCommand, _ string) error {
+		tried = append(tried, c.name)
+		if c.name == "wl-copy" {
+			return errors.New("failed to connect to Wayland compositor")
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(tried, []string{"wl-copy", "xclip"}) {
+		t.Fatalf("expected wl-copy -> xclip fallback, tried=%v err=%v", tried, err)
 	}
 
-	// On Linux X11 (WAYLAND_DISPLAY empty), skip wl-copy and pick xclip instead.
+	// On Linux X11 (WAYLAND_DISPLAY empty), skip wl-copy and pick xclip -> xsel.
 	x11Env := mockEnv(map[string]string{"DISPLAY": ":0"})
-	if name, args, ok := selectCommand("linux", x11Env, mockLookPath("wl-copy", "xclip")); !ok || name != "xclip" || len(args) != 2 {
-		t.Fatalf("expected xclip on X11 when WAYLAND_DISPLAY is empty, got %q args=%v ok=%v", name, args, ok)
-	}
-	if name, args, ok := selectCommand("linux", x11Env, mockLookPath("xsel")); !ok || name != "xsel" || len(args) != 2 {
-		t.Fatalf("expected xsel fallback on linux, got %q args=%v ok=%v", name, args, ok)
+	cmdsX11 := selectCommands("linux", x11Env, mockLookPath("wl-copy", "xclip", "xsel"))
+	if len(cmdsX11) != 2 || cmdsX11[0].name != "xclip" || cmdsX11[1].name != "xsel" {
+		t.Fatalf("expected xclip then xsel on X11, got %+v", cmdsX11)
 	}
 
-	// On Windows, prefer PowerShell UTF-8 Set-Clipboard over legacy clip.exe.
-	if name, args, ok := selectCommand("windows", noEnv, mockLookPath("powershell", "clip")); !ok || name != "powershell" || len(args) < 3 {
-		t.Fatalf("expected powershell on windows for UTF-8 clipboard, got %q args=%v ok=%v", name, args, ok)
+	// On Windows, prefer PowerShell UTF-8 Set-Clipboard with clip fallback.
+	cmdsWin := selectCommands("windows", noEnv, mockLookPath("powershell", "clip"))
+	if len(cmdsWin) != 2 || cmdsWin[0].name != "powershell" || cmdsWin[1].name != "clip" {
+		t.Fatalf("expected powershell then clip on windows, got %+v", cmdsWin)
 	}
-	if name, _, ok := selectCommand("windows", noEnv, mockLookPath("clip")); !ok || name != "clip" {
-		t.Fatalf("expected clip fallback on windows, got %q ok=%v", name, ok)
-	}
-	if _, _, ok := selectCommand("linux", noEnv, mockLookPath()); ok {
-		t.Fatalf("expected ok=false when no clipboard binary exists")
+
+	if cmds := selectCommands("linux", noEnv, mockLookPath()); len(cmds) != 0 {
+		t.Fatalf("expected no commands when no utility exists")
 	}
 }
 

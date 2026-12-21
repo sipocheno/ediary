@@ -7,12 +7,15 @@ import (
 	"ediary/internal/domain"
 )
 
+// diaryStamp includes domain.Diary.MutationSeq() and ViewYear() so in-place mutations
+// within the same OS clock tick or fixed-clock tests always invalidate the cache (Bug #29 fix).
 type diaryStamp struct {
 	ptr             *domain.Diary
 	rev             uint64
+	mutationSeq     uint64
 	updatedAt       int64
 	activeYear      string
-	primaryYear     string
+	operationalYear string
 	yearCfg         domain.YearConfig
 	lessonDurMin    int
 	focusDailyGoal  int
@@ -23,8 +26,12 @@ type diaryStamp struct {
 	hws             int
 	exams           int
 	schedule        int
+	overrides       int
 	bells           int
-	notes           int
+	subjects        int
+	holidays        int
+	prepTracks      int
+	reviewCards     int
 	sessions        int
 	snapshots       int
 	years           int
@@ -37,9 +44,10 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 	return diaryStamp{
 		ptr:             d,
 		rev:             rev,
+		mutationSeq:     d.MutationSeq(),
 		updatedAt:       d.UpdatedAt.UnixNano(),
 		activeYear:      d.ActiveYear(),
-		primaryYear:     d.PrimaryYear(),
+		operationalYear: d.OperationalYear(),
 		yearCfg:         d.ActiveYearConfig(),
 		lessonDurMin:    d.Settings.LessonDurationMin,
 		focusDailyGoal:  d.Settings.FocusDailyGoalMin,
@@ -50,8 +58,12 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		hws:             len(d.Homeworks),
 		exams:           len(d.Exams),
 		schedule:        len(d.Schedule),
+		overrides:       len(d.ScheduleOverrides),
 		bells:           len(d.BellSchedule),
-		notes:           len(d.Notes),
+		subjects:        len(d.Subjects),
+		holidays:        len(d.Holidays),
+		prepTracks:      len(d.ExamPrepTracks),
+		reviewCards:     len(d.ReviewCards),
 		sessions:        len(d.StudySessions),
 		snapshots:       len(d.PeriodSnapshots),
 		years:           len(d.Years),

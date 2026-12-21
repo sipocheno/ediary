@@ -15,8 +15,6 @@ type calendarOverlay struct {
 	date time.Time
 }
 
-// shiftMonth moves d by deltaMonths while clamping day-of-month to the target month's length
-// (e.g. Jan 31 + 1 month -> Feb 28/29 instead of overflowing into March).
 func shiftMonth(d time.Time, deltaMonths int) time.Time {
 	firstOfTarget := time.Date(d.Year(), d.Month()+time.Month(deltaMonths), 1, 0, 0, 0, 0, time.Local)
 	lastDay := firstOfTarget.AddDate(0, 1, -1).Day()
@@ -95,8 +93,18 @@ func (o *calendarOverlay) selectedDay(m Model, now time.Time) (domain.CalendarDa
 func (o *calendarOverlay) formatAgendaText(m Model, day domain.CalendarDay) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", day.Date)
+	if day.HolidayName != "" {
+		fmt.Fprintf(&b, m.tr.Calendar.HolidayTagFmt+"\n", day.HolidayName)
+	}
 	if day.Overloaded {
 		fmt.Fprintf(&b, "%s\n", m.tr.Calendar.OverloadTag)
+	}
+	for _, ov := range day.Overrides {
+		if ov.Canceled {
+			fmt.Fprintf(&b, "- %s #%d %s\n", m.tr.Schedule.CanceledTag, ov.LessonID, ov.Notes)
+		} else {
+			fmt.Fprintf(&b, "- %s %s %s %s\n", m.tr.Schedule.OverrideTag, ov.StartTime, ov.Subject, ov.Notes)
+		}
 	}
 	for _, ex := range day.Exams {
 		fmt.Fprintf(&b, "- [%s] %s — %s\n", m.tr.Dash.QueueTagExam, ex.Subject, ex.Title)
@@ -232,6 +240,9 @@ func (o *calendarOverlay) View(m Model) string {
 			}
 
 			var markers strings.Builder
+			if day.HolidayName != "" {
+				markers.WriteByte('*')
+			}
 			if day.Overloaded {
 				markers.WriteByte('!')
 			}
@@ -268,6 +279,9 @@ func (o *calendarOverlay) View(m Model) string {
 			case day.Overloaded:
 				st := m.theme.Urgent
 				accent = &st
+			case day.HolidayName != "":
+				st := m.theme.StatusOK
+				accent = &st
 			case len(day.Exams) > 0:
 				st := m.theme.Soon
 				accent = &st
@@ -291,13 +305,28 @@ func (o *calendarOverlay) View(m Model) string {
 
 	dayHdr := fmt.Sprintf(m.tr.Calendar.DayHeaderFmt, selectedDay.Date)
 	body.WriteString(m.theme.SectionTitle.Render(dayHdr))
+	if selectedDay.HolidayName != "" {
+		body.WriteString("  ")
+		body.WriteString(m.theme.StatusOK.Render(fmt.Sprintf(m.tr.Calendar.HolidayTagFmt, selectedDay.HolidayName)))
+	}
 	if selectedDay.Overloaded {
 		body.WriteString("  ")
 		body.WriteString(m.theme.Urgent.Render(m.tr.Calendar.OverloadTag))
 	}
 	body.WriteByte('\n')
 
-	hasItems := false
+	hasItems := selectedDay.HolidayName != ""
+	for _, ov := range selectedDay.Overrides {
+		hasItems = true
+		var line string
+		if ov.Canceled {
+			line = fmt.Sprintf("  %s #%d %s", m.tr.Schedule.CanceledTag, ov.LessonID, ov.Notes)
+		} else {
+			line = fmt.Sprintf("  %s %s %s %s", m.tr.Schedule.OverrideTag, ov.StartTime, ov.Subject, ov.Notes)
+		}
+		body.WriteString(m.theme.Soon.Render(truncate(line, innerW)))
+		body.WriteByte('\n')
+	}
 	for _, ex := range selectedDay.Exams {
 		hasItems = true
 		mark := "[ ]"

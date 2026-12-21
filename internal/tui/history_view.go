@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/storage"
 )
 
 const maxHistoryLogEntries = 20
@@ -25,8 +26,34 @@ func (o *historyOverlay) maxRows(m Model) int {
 	return max(5, min(10, m.height-18))
 }
 
+func (o *historyOverlay) entries(m Model) ([]domain.HistoryEntryInfo, []domain.UndoRecord) {
+	if us, ok := m.store.(storage.UndoStore); ok {
+		recs, err := us.ListUndoLog(maxHistoryLogEntries)
+		if err != nil || len(recs) == 0 {
+			return nil, nil
+		}
+		out := make([]domain.HistoryEntryInfo, 0, len(recs))
+		for i, r := range recs {
+			orig := r.Origin
+			if orig == "" {
+				orig = domain.OriginTUI
+			}
+			out = append(out, domain.HistoryEntryInfo{
+				ID:        r.ID,
+				StepsBack: i + 1,
+				Origin:    orig,
+				Label:     r.Label,
+				Timestamp: r.CreatedAt,
+				Diff:      domain.DiffDiaries(m.diary, r.Snapshot),
+			})
+		}
+		return out, recs
+	}
+	return m.history.UndoEntries(m.diary, maxHistoryLogEntries), nil
+}
+
 func (o *historyOverlay) headerBlock(m Model, innerW int) string {
-	sub := fmt.Sprintf(m.tr.History.HeaderFmt, m.history.UndoLen(), m.history.RedoLen())
+	sub := fmt.Sprintf(m.tr.History.HeaderFmt, m.undoCount(), m.redoCount())
 	return m.theme.SectionTitle.Render(m.tr.History.Modal) + "\n" +
 		m.theme.Muted.Render(truncate(sub, innerW))
 }
@@ -36,36 +63,52 @@ func (o *historyOverlay) firstRowY(m Model) int {
 	return m.overlayBodyStartY(o.headerBlock(m, innerW))
 }
 
-func (o *historyOverlay) restoreSelected(m *Model, entries []domain.HistoryEntryInfo) {
+func (o *historyOverlay) restoreSelected(m *Model) {
+	entries, recs := o.entries(*m)
 	if len(entries) == 0 || o.cursor >= len(entries) {
 		return
 	}
-	if m.store != nil {
-		if rev, err := m.store.DiaryRevision(); err == nil && rev != m.lastDiaryRev {
-			m.syncFromExternalStore(true)
-			m.closeOverlay()
-			return
+
+	if us, ok := m.store.(storage.UndoStore); ok && len(recs) > o.cursor {
+		targetRec := recs[o.cursor]
+		stepsBack := entries[o.cursor].StepsBack
+		currentBefore := m.diary.Clone()
+		if m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+			cp := targetRec.Snapshot.Clone()
+			if m.focus.hasActiveTimer() {
+				cp.ActiveTimer = m.buildTimerState()
+			}
+			*d = *cp
+			return fmt.Sprintf(m.tr.History.RestoredFmt, stepsBack), nil
+		}) {
+			_ = us.DeleteUndoEntry(targetRec.ID)
+			m.redoStack = append(m.redoStack, currentBefore)
+			m.clearSelections()
 		}
+		m.closeOverlay()
+		return
 	}
+
 	stepsBack := entries[o.cursor].StepsBack
 	restored, count, ok := m.history.RestoreUndoAt(stepsBack, m.diary, m.now())
 	if !ok {
 		m.setStatus(m.tr.Status.UndoEmpty, true)
 		return
 	}
-	if m.focus.hasActiveTimer() {
-		restored.ActiveTimer = m.buildTimerState()
-	}
-	m.diary = restored
+	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+		cp := restored.Clone()
+		if m.focus.hasActiveTimer() {
+			cp.ActiveTimer = m.buildTimerState()
+		}
+		*d = *cp
+		return fmt.Sprintf(m.tr.History.RestoredFmt, count), nil
+	})
 	m.clearSelections()
-	m.syncPreferences()
-	m.clampCursors()
-	m.saveAndNotify(fmt.Sprintf(m.tr.History.RestoredFmt, count))
 	m.closeOverlay()
 }
 
 func (o *historyOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
-	entries := m.history.UndoEntries(m.diary, maxHistoryLogEntries)
+	entries, _ := o.entries(*m)
 	if len(entries) > 0 && o.cursor >= len(entries) {
 		o.cursor = len(entries) - 1
 	}
@@ -88,7 +131,7 @@ func (o *historyOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		m.applyUndoOrRedo(true)
 
 	case "enter":
-		o.restoreSelected(m, entries)
+		o.restoreSelected(m)
 	}
 	return nil
 }
@@ -98,7 +141,7 @@ func (o *historyOverlay) SyncTheme(*Model)                  {}
 func (o *historyOverlay) Footer(m Model) string             { return m.tr.Footers.History }
 
 func (o *historyOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
-	entries := m.history.UndoEntries(m.diary, maxHistoryLogEntries)
+	entries, _ := o.entries(*m)
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		if o.cursor > 0 {
@@ -116,21 +159,21 @@ func (o *historyOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
 	}
-	entries := m.history.UndoEntries(m.diary, maxHistoryLogEntries)
+	entries, _ := o.entries(*m)
 	start, end := visibleWindow(len(entries), o.cursor, o.maxRows(*m))
 	relRow := msg.Y - o.firstRowY(*m)
 	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
 		alreadySel := o.cursor == idx
 		o.cursor = idx
 		if alreadySel {
-			o.restoreSelected(m, entries)
+			o.restoreSelected(m)
 		}
 	}
 	return nil
 }
 
 func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
-	parts := make([]string, 0, 12)
+	parts := make([]string, 0, 16)
 	add := func(delta int, name string) {
 		if delta != 0 {
 			parts = append(parts, fmt.Sprintf("%+d %s", delta, name))
@@ -142,8 +185,12 @@ func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
 	add(diff.HWDelta, m.tr.History.DiffHW)
 	add(diff.ExamsDelta, m.tr.History.DiffExams)
 	add(diff.LessonsDelta, m.tr.History.DiffLessons)
+	add(diff.OverridesDelta, m.tr.History.DiffOverrides)
 	add(diff.BellsDelta, m.tr.History.DiffBells)
-	add(diff.NotesDelta, m.tr.History.DiffNotes)
+	add(diff.SubjectsDelta, m.tr.History.DiffSubjects)
+	add(diff.HolidaysDelta, m.tr.History.DiffHolidays)
+	add(diff.PrepTracksDelta, m.tr.History.DiffPrep)
+	add(diff.ReviewCardsDelta, m.tr.History.DiffReview)
 	add(diff.SessionsDelta, m.tr.History.DiffSess)
 	add(diff.SnapshotsDelta, m.tr.History.DiffSnaps)
 	add(diff.YearsDelta, m.tr.History.DiffYears)
@@ -160,7 +207,7 @@ func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
 }
 
 func (o *historyOverlay) View(m Model) string {
-	entries := m.history.UndoEntries(m.diary, maxHistoryLogEntries)
+	entries, _ := o.entries(m)
 	boxW := m.boxWidth(88)
 	innerW := max(36, boxW-6)
 	header := o.headerBlock(m, innerW)
@@ -172,8 +219,9 @@ func (o *historyOverlay) View(m Model) string {
 	cur := max(0, min(len(entries)-1, o.cursor))
 	start, end := visibleWindow(len(entries), cur, o.maxRows(m))
 
-	labelW := max(16, (innerW-16)*55/100)
-	diffW := max(12, innerW-16-labelW)
+	origW := 7
+	labelW := max(14, (innerW-16-origW)*55/100)
+	diffW := max(10, innerW-16-origW-labelW)
 
 	var body strings.Builder
 	for i := start; i < end; i++ {
@@ -187,6 +235,14 @@ func (o *historyOverlay) View(m Model) string {
 		if lbl == "" {
 			lbl = m.tr.History.DefaultLbl
 		}
+		orig := e.Origin
+		if orig == "" {
+			orig = domain.OriginTUI
+		}
+		origStyle := m.theme.FilterBadge
+		if orig != domain.OriginTUI {
+			origStyle = m.theme.SimBadge
+		}
 		diffText := m.formatDiaryDiff(e.Diff)
 		stepStyle := m.theme.PeriodBadge
 		diffStyle := m.theme.Soon
@@ -197,6 +253,7 @@ func (o *historyOverlay) View(m Model) string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(5, sel, &stepStyle).Render(fmt.Sprintf("-%d", e.StepsBack)),
+			m.theme.Cell(origW, sel, &origStyle).Render("["+orig+"]"),
 			m.theme.Cell(9, sel, nil).Render(e.Timestamp.Format("15:04:05")),
 			m.theme.Cell(labelW, sel, nil).Render(truncate(lbl, max(8, labelW-2))),
 			m.theme.Cell(diffW, sel, &diffStyle).Render(truncate(diffText, max(8, diffW-1))),
@@ -216,9 +273,9 @@ func (o *historyOverlay) View(m Model) string {
 		selLabel = m.tr.History.DefaultLbl
 	}
 	body.WriteByte('\n')
-	body.WriteString(m.theme.FilterBadge.Render(fmt.Sprintf("-%d", selected.StepsBack)))
+	body.WriteString(m.theme.FilterBadge.Render(fmt.Sprintf("-%d [%s]", selected.StepsBack, selected.Origin)))
 	body.WriteByte(' ')
-	body.WriteString(m.theme.RowNormal.Render(truncate(selLabel, max(16, innerW/2))))
+	body.WriteString(m.theme.RowNormal.Render(truncate(selLabel, max(14, innerW/2))))
 	body.WriteString("  →  ")
 	body.WriteString(m.theme.Soon.Render(m.formatDiaryDiff(selected.Diff)))
 
