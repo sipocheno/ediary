@@ -35,6 +35,18 @@ func TestParseAllSevenCommandsENAndRU(t *testing.T) {
 			},
 		},
 		{
+			name:   "add grade RU with Cyrillic x weight",
+			raw:    `оценка физика 5 х1,5 Контрольная`,
+			lang:   i18n.LangRU,
+			scale:  domain.Scale5,
+			wantOK: true,
+			checkFunc: func(t *testing.T, c Command) {
+				if c.Kind != KindGrade || c.Subject != "Физика" || c.Value != 5 || c.Weight != 1.5 || c.Text != "Контрольная" {
+					t.Fatalf("unexpected RU Cyrillic weight cmd: %+v", c)
+				}
+			},
+		},
+		{
 			name:   "add grade RU auto-weight from category on 100-point scale",
 			raw:    `/оценка@ediary_bot физика 92% @кр черновик Итоговая работа`,
 			lang:   i18n.LangRU,

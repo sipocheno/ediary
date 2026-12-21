@@ -419,6 +419,7 @@ var catalogRU = Catalog{
 		StatusExamsReady:   "Отмечено готовыми %d экз. (u — отменить)",
 		StatusSelectedAll:  "Выбраны все видимые записи (%d)",
 		StatusCleared:      "Выделение снято",
+		StatusNoChange:     "Выбранные записи не требовали изменений",
 	},
 
 	Calc: CalcStrings{
@@ -848,6 +849,7 @@ var catalogRU = Catalog{
 		OwnerEmpty:      "Имя владельца не может быть пустым",
 		ThreshOrder:     "Пороги должны удовлетворять условию: min < T1 < T2 < T3 <= max",
 		NoSubjectPick:   "Сначала выберите оценку или предмет",
+		RecordNotFound:  "Запись больше не существует (удалена снаружи)",
 	},
 
 	Footers: FooterStrings{
@@ -934,6 +936,7 @@ var catalogRU = Catalog{
 		PairUsage:        "Отправьте: /pair XXX-XXX",
 		UnpairPrompt:     "Отвязать этот Telegram-аккаунт от дневника ediary?",
 		UnpairDone:       "🔓 Аккаунт отвязан. Запустите с -bot-pair для новой привязки.",
+		UnpairStaticNote: "Этот аккаунт авторизован через telegram.allowed_user_ids в config.json. Удалите свой ID из config.json для отзыва доступа.",
 		BtnConfirmUnpair: "Да, отвязать",
 
 		BtnHome:     "🏠 В меню",
@@ -943,6 +946,7 @@ var catalogRU = Catalog{
 		BtnPrev:     "◀ Назад",
 		BtnNext:     "Далее ▶",
 		BtnAddGrade: "➕ Оценка",
+		BtnGrades:   "📘 Оценки",
 		BtnHWFmt:    "📝 ДЗ (%d)",
 		BtnSchedule: "📅 Расписание",
 		BtnStats:    "📊 Статистика",
@@ -952,6 +956,7 @@ var catalogRU = Catalog{
 		BtnSettings: "⚙️ Настройки",
 
 		HomeTitleFmt:     "📚 <b>%s</b> • %s • %s",
+		HomeAvgFmt:       "Средний балл: <b>%s</b> (%d)",
 		NoLiveLesson:     "Сейчас уроков нет.",
 		NextExamFmt:      "🎓 Ближайший экзамен: <b>%s</b> — %s (%s)",
 		FocusTodayFmt:    "⏱ Фокус сегодня: %s",
@@ -1073,6 +1078,7 @@ var catalogRU = Catalog{
 		ActionCanceled:  "Отменено.",
 		InvalidInputFmt: "❌ %s",
 		ErrNotFound:     "Запись не найдена.",
+		ErrSaveFailed:   "❌ Не удалось сохранить изменения в базу данных. Попробуйте ещё раз.",
 		SessionExpired:  "Сессия истекла — возврат в меню.",
 		Refreshed:       "Обновлено.",
 		UnknownCmd:      "Неизвестная команда. Используйте /menu.",
@@ -1084,6 +1090,7 @@ var catalogRU = Catalog{
 		TomorrowHWHeader:    "📝 <b>ДЗ на завтра</b>",
 		OverdueHWHeader:     "⚠️ <b>Просроченные ДЗ</b>",
 		UpcomingExamsHeader: "🎓 <b>Экзамены в ближайшие 3 дня</b>",
+		TomorrowExamsHeader: "🎓 <b>Экзамены на завтра</b>",
 		OpenMenuBtn:         "🏠 Открыть меню",
 	},
 }

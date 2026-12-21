@@ -39,7 +39,6 @@ type authorizer struct {
 	pairExpiresAt  time.Time
 	pairFailedLeft int
 	pairActive     bool
-	pairBurned     bool
 }
 
 func newAuthorizer(store storage.BotStore, allowedUserIDs []int64, nowFn func() time.Time) (*authorizer, error) {
@@ -96,8 +95,17 @@ func (a *authorizer) GeneratePairCode() (string, error) {
 	a.pairExpiresAt = a.nowFn().Add(pairCodeTTL)
 	a.pairFailedLeft = pairMaxFailedTries
 	a.pairActive = true
-	a.pairBurned = false
 	return formatted, nil
+}
+
+// IsStaticAllowed reports whether userID is statically authorized via config.json allowed_user_ids.
+func (a *authorizer) IsStaticAllowed(userID int64) bool {
+	if userID <= 0 {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Contains(a.staticAllowed, userID)
 }
 
 // IsAuthorized reports whether userID is allowed either via config or SQLite bot_users.
@@ -114,11 +122,11 @@ func (a *authorizer) IsAuthorized(userID int64) bool {
 	return ok
 }
 
-// HasActivePairFlow reports whether /pair commands should be processed (active or recently burned/expired).
+// HasActivePairFlow reports whether an active one-time pairing code is currently awaiting verification.
 func (a *authorizer) HasActivePairFlow() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.pairActive || a.pairBurned
+	return a.pairActive
 }
 
 func normalizePairCode(raw string) string {
@@ -136,9 +144,6 @@ func (a *authorizer) VerifyAndPair(user User, chatID int64, candidate string) (p
 	defer a.mu.Unlock()
 
 	if !a.pairActive {
-		if a.pairBurned {
-			return pairResultLocked, 0, nil
-		}
 		return pairResultInactive, 0, nil
 	}
 
@@ -156,7 +161,6 @@ func (a *authorizer) VerifyAndPair(user User, chatID int64, candidate string) (p
 		a.pairFailedLeft--
 		if a.pairFailedLeft <= 0 {
 			a.pairActive = false
-			a.pairBurned = true
 			a.pairCode = ""
 			return pairResultLocked, 0, nil
 		}
@@ -175,7 +179,6 @@ func (a *authorizer) VerifyAndPair(user User, chatID int64, candidate string) (p
 	}
 	a.pairedUsers[user.ID] = bu
 	a.pairActive = false
-	a.pairBurned = false
 	a.pairCode = ""
 	return pairResultOK, 0, nil
 }

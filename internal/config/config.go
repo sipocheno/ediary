@@ -136,7 +136,8 @@ func LoadFrom(path string) Config {
 	return cfg
 }
 
-// LoadFromWithStatus reads path and returns a populated LoadStatus with a clear warning if the file exists but fails to parse.
+// LoadFromWithStatus reads path and returns a populated LoadStatus with a clear warning
+// if the file fails to parse or contains unsupported field values (such as socks5:// proxy_url).
 func LoadFromWithStatus(path string) (Config, LoadStatus) {
 	st := LoadStatus{Path: path}
 	raw, err := os.ReadFile(path)
@@ -147,12 +148,15 @@ func LoadFromWithStatus(path string) (Config, LoadStatus) {
 		st.Warning = fmt.Sprintf("config %s: %v (using defaults)", path, err)
 		return Default(), st
 	}
-	cfg, err := ParseStrict(raw)
+	cfg, warnings, err := parseStrictWithWarnings(raw)
 	if err != nil {
 		st.Warning = fmt.Sprintf("invalid config %s: %v (using defaults)", path, err)
 		return Default(), st
 	}
 	st.Loaded = true
+	if len(warnings) > 0 {
+		st.Warning = fmt.Sprintf("config %s: %s", path, strings.Join(warnings, "; "))
+	}
 	return cfg, st
 }
 
@@ -177,7 +181,7 @@ func parseReminderClock(raw string) (string, bool) {
 	return t.Format("15:04"), true
 }
 
-func isValidHTTPURL(raw string, allowSocks bool) bool {
+func isValidHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return false
@@ -185,8 +189,6 @@ func isValidHTTPURL(raw string, allowSocks bool) bool {
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 		return true
-	case "socks5", "socks5h":
-		return allowSocks
 	default:
 		return false
 	}
@@ -194,6 +196,11 @@ func isValidHTTPURL(raw string, allowSocks bool) bool {
 
 // ParseStrict decodes raw JSON into a validated Config, returning an error if the JSON syntax is invalid.
 func ParseStrict(raw []byte) (Config, error) {
+	cfg, _, err := parseStrictWithWarnings(raw)
+	return cfg, err
+}
+
+func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	def := Default()
 	var parsed struct {
 		DefaultDB               *string            `json:"default_db"`
@@ -217,9 +224,10 @@ func ParseStrict(raw []byte) (Config, error) {
 		} `json:"telegram"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return def, err
+		return def, nil, err
 	}
 
+	var warnings []string
 	cfg := def
 	if parsed.DefaultDB != nil {
 		if db := strings.TrimSpace(*parsed.DefaultDB); db != "" {
@@ -278,14 +286,29 @@ func ParseStrict(raw []byte) (Config, error) {
 		}
 		if tg.APIBaseURL != nil {
 			base := strings.TrimRight(strings.TrimSpace(*tg.APIBaseURL), "/")
-			if isValidHTTPURL(base, false) {
+			if isValidHTTPURL(base) {
 				cfg.Telegram.APIBaseURL = base
+			} else if base != "" {
+				warnings = append(warnings, fmt.Sprintf("invalid telegram.api_base_url %q (use http:// or https://)", base))
 			}
 		}
 		if tg.ProxyURL != nil {
 			proxy := strings.TrimSpace(*tg.ProxyURL)
-			if proxy == "" || isValidHTTPURL(proxy, true) {
+			if proxy == "" {
+				cfg.Telegram.ProxyURL = ""
+			} else if isValidHTTPURL(proxy) {
 				cfg.Telegram.ProxyURL = proxy
+			} else {
+				u, parseErr := url.Parse(proxy)
+				scheme := ""
+				if parseErr == nil {
+					scheme = strings.ToLower(u.Scheme)
+				}
+				if scheme == "socks5" || scheme == "socks5h" {
+					warnings = append(warnings, fmt.Sprintf("telegram.proxy_url %q uses unsupported %s:// scheme (only http:// and https:// proxies are supported); ignoring proxy_url", proxy, scheme))
+				} else {
+					warnings = append(warnings, fmt.Sprintf("invalid telegram.proxy_url %q (only http:// and https:// proxies are supported); ignoring proxy_url", proxy))
+				}
 			}
 		}
 		if len(tg.AllowedUserIDs) > 0 {
@@ -326,7 +349,7 @@ func ParseStrict(raw []byte) (Config, error) {
 		}
 	}
 
-	return cfg, nil
+	return cfg, warnings, nil
 }
 
 // DefaultWeightForCategory returns the configured weight for cat, falling back to domain defaults.

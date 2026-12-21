@@ -226,6 +226,10 @@ func normalizeVerb(tok string) string {
 	return strings.ToLower(v)
 }
 
+func hasWeightPrefix(low string) bool {
+	return strings.HasPrefix(low, "x") || strings.HasPrefix(low, "×") || strings.HasPrefix(low, "х")
+}
+
 // Parse parses a space-separated quick command (TUI Command Palette or Telegram slash-command).
 // It returns (cmd, hintOrError, ok). When ok is false and hintOrError is non-empty,
 // the input started with a known quick-command verb but was incomplete or invalid.
@@ -294,8 +298,8 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		for _, tok := range tokens[3:] {
 			if len(commentParts) == 0 {
 				low := strings.ToLower(tok)
-				if !explicitWeight && (strings.HasPrefix(low, "x") || strings.HasPrefix(low, "×")) {
-					wStr := strings.ReplaceAll(strings.TrimLeft(low, "x×"), ",", ".")
+				if !explicitWeight && hasWeightPrefix(low) {
+					wStr := strings.ReplaceAll(strings.TrimLeft(low, "x×х"), ",", ".")
 					if w, errW := strconv.ParseFloat(wStr, 64); errW == nil && w >= domain.MinWeight && w <= domain.MaxWeight {
 						weight = domain.NormalizeWeight(w)
 						explicitWeight = true

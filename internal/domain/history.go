@@ -155,7 +155,7 @@ func snapshotsEqual(a, b []PeriodSnapshot) bool {
 			a[i].OverallAvg != b[i].OverallAvg || !a[i].FrozenAt.Equal(b[i].FrozenAt) {
 			return false
 		}
-		if !slices.Equal(a[i].Subjects, b[i].Subjects) {
+		if !slices.Equal(a[i].Subjects, b[i].Subjects) || !slices.Equal(a[i].Buckets, b[i].Buckets) {
 			return false
 		}
 	}
@@ -220,6 +220,12 @@ func NewHistory(maxSize int) *History {
 		maxSize = 50
 	}
 	return &History{maxSize: maxSize}
+}
+
+// Clear drops all Undo and Redo entries (e.g. after syncing external DB mutations).
+func (h *History) Clear() {
+	h.undoStack = nil
+	h.redoStack = nil
 }
 
 // PushLabeled records a timestamped, human-labeled snapshot before a mutation and clears redo history.

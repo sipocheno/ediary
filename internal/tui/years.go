@@ -84,10 +84,11 @@ func (m *Model) openAddYearForm() tea.Cmd {
 			}
 			normYear := domain.NormalizeAcademicYear(raw, now)
 			m.overrideActiveYear = false
-			m.commitMutation(func() {
-				_, _ = m.diary.AddAcademicYear(normYear, true, now)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				_, _ = d.AddAcademicYear(normYear, true, now)
 				m.periodFilter = 0
-			}, fmt.Sprintf(m.tr.Periods.StatusYearAdded, normYear))
+				return fmt.Sprintf(m.tr.Periods.StatusYearAdded, normYear), nil
+			})
 			return m.openYearsOverlay(normYear)
 		},
 	}
@@ -117,20 +118,25 @@ func (m *Model) openRenameYearForm(oldYear string) tea.Cmd {
 				m.setStatus(m.tr.Periods.ErrYearFormat, true)
 				return f.focusByID("year")
 			}
-			snap := m.diary.Clone()
-			renamed, ok := m.diary.RenameAcademicYear(oldYear, raw, now)
+			var renamed string
+			var dupErr bool
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				var okRename bool
+				renamed, okRename = d.RenameAcademicYear(oldYear, raw, now)
+				if !okRename {
+					dupErr = true
+					return "", errNoOpMutation
+				}
+				m.overrideActiveYear = false
+				return fmt.Sprintf(m.tr.Periods.StatusYearRenamed, oldYear, renamed), nil
+			})
 			if !ok {
-				m.setStatus(m.tr.Periods.ErrYearRenameDup, true)
-				return f.focusByID("year")
+				if dupErr {
+					m.setStatus(m.tr.Periods.ErrYearRenameDup, true)
+					return f.focusByID("year")
+				}
+				return m.openYearsOverlay(oldYear)
 			}
-			m.overrideActiveYear = false
-			msg := fmt.Sprintf(m.tr.Periods.StatusYearRenamed, oldYear, renamed)
-			m.history.PushLabeled(snap, msg, now)
-			if m.cache != nil {
-				m.cache.Invalidate()
-			}
-			m.clampCursors()
-			m.saveAndNotify(msg)
 			return m.openYearsOverlay(renamed)
 		},
 	}
@@ -146,32 +152,35 @@ func (m *Model) activateAcademicYear(year string) {
 	}
 	m.overrideActiveYear = false
 	m.clearSelections()
-	m.commitMutation(func() {
-		m.diary.SetActiveYear(year, m.now())
+	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		d.SetActiveYear(year, m.now())
 		m.periodFilter = 0
-	}, fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year))
+		return fmt.Sprintf(m.tr.Periods.StatusYearSwitched, year), nil
+	})
 }
 
 func (m *Model) setPrimaryAcademicYear(year string) {
 	if year == "" || year == m.diary.PrimaryYear() {
 		return
 	}
-	m.commitMutation(func() {
-		m.diary.SetPrimaryYear(year, m.now())
-	}, fmt.Sprintf(m.tr.Periods.StatusPrimaryYearSet, year))
+	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		d.SetPrimaryYear(year, m.now())
+		return fmt.Sprintf(m.tr.Periods.StatusPrimaryYearSet, year), nil
+	})
 }
 
 func (m *Model) cyclePeriodMode() {
 	next := domain.NextPeriodMode(m.diary.ActiveYearConfig().PeriodMode)
 	maxP := domain.PeriodCount(next)
-	m.commitMutation(func() {
-		m.diary.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		d.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
 			yc.PeriodMode = next
 		}, m.now())
 		if m.periodFilter > maxP {
 			m.periodFilter = 0
 		}
-	}, fmt.Sprintf(m.tr.Periods.StatusPeriodModeSet, m.tr.PeriodModeLabel(next)))
+		return fmt.Sprintf(m.tr.Periods.StatusPeriodModeSet, m.tr.PeriodModeLabel(next)), nil
+	})
 }
 
 func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
@@ -214,12 +223,15 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		target := summaries[o.cursor].Year
 		m.overrideActiveYear = false
 		m.clearSelections()
-		m.commitMutation(func() {
-			m.diary.DeleteAcademicYear(target, m.now())
+		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if !d.DeleteAcademicYear(target, m.now()) {
+				return "", errRecordNotFound
+			}
 			m.periodFilter = 0
-		}, fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target))
+			return fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target), nil
+		})
 		if o.cursor >= len(m.diary.Years) && o.cursor > 0 {
-			o.cursor--
+			o.cursor = len(m.diary.Years) - 1
 		}
 	case "p":
 		m.cyclePeriodMode()

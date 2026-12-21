@@ -62,56 +62,72 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	wasAwaiting := sess.awaiting != inputNone
 	sess.clearInput()
 
+	var (
+		outText  string
+		outKB    *InlineKeyboardMarkup
+		useMenu  bool
+		forceNew bool
+	)
+
 	switch cmd {
 	case "pair":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
-			tr := i18n.Get(d.Settings.Language)
-			_, _ = b.client.SendMessage(ctx, msg.Chat.ID, esc(tr.Bot.PairAlready), nil)
-			return nil
-		})
+		tr := i18n.Get(b.diaryLang())
+		outText = esc(tr.Bot.PairAlready)
 
 	case "unpair":
-		_ = b.withDiary(false, func(d *domain.Diary) error {
-			outText, outKB := b.renderUnpairConfirm(d)
-			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, outText, outKB, true)
-			return nil
-		})
+		if b.auth.IsStaticAllowed(msg.From.ID) {
+			tr := i18n.Get(b.diaryLang())
+			outText = esc(tr.Bot.UnpairStaticNote)
+		} else {
+			_ = b.withDiary(false, func(d *domain.Diary) error {
+				outText, outKB = b.renderUnpairConfirm(d)
+				return nil
+			})
+			useMenu = true
+			forceNew = true
+		}
 
 	case "cancel":
 		_ = b.withDiary(false, func(d *domain.Diary) error {
 			tr := i18n.Get(d.Settings.Language)
 			if wasAwaiting {
-				outText, outKB := b.renderHome(d, sess)
-				_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, esc(tr.Bot.ActionCanceled)+"\n\n"+outText, outKB, false)
+				homeText, homeKB := b.renderHome(d, sess)
+				outText = esc(tr.Bot.ActionCanceled) + "\n\n" + homeText
+				outKB = homeKB
+				useMenu = true
 			} else {
-				_, _ = b.client.SendMessage(ctx, msg.Chat.ID, esc(tr.Bot.ActionCanceled), nil)
+				outText = esc(tr.Bot.ActionCanceled)
 			}
 			return nil
 		})
 
 	case "start", "menu":
 		_ = b.withDiary(false, func(d *domain.Diary) error {
-			outText, outKB := b.renderHome(d, sess)
-			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, outText, outKB, true)
+			outText, outKB = b.renderHome(d, sess)
 			return nil
 		})
+		useMenu = true
+		forceNew = true
 
 	case "now":
 		_ = b.withDiary(false, func(d *domain.Diary) error {
-			outText, outKB := b.renderNow(d, sess)
-			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, outText, outKB, true)
+			outText, outKB = b.renderNow(d, sess)
 			return nil
 		})
+		useMenu = true
+		forceNew = true
 
 	case "today":
 		_ = b.withDiary(false, func(d *domain.Diary) error {
-			outText, outKB := b.renderToday(d, sess.includeDrafts)
-			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, outText, outKB, true)
+			outText, outKB = b.renderToday(d, sess.includeDrafts)
 			return nil
 		})
+		useMenu = true
+		forceNew = true
 
 	case "stats":
 		b.handleStatsCommand(ctx, msg.Chat.ID, sess, args)
+		return
 
 	case "add", "grade", "оценка",
 		"hw", "дз",
@@ -121,26 +137,28 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		"att", "attend", "пропуск",
 		"study", "focus", "фокус":
 		b.handleQuickSlashCommand(ctx, msg.Chat.ID, sess, text)
+		return
 
 	default:
-		_ = b.withDiary(false, func(d *domain.Diary) error {
-			tr := i18n.Get(d.Settings.Language)
-			kb := &InlineKeyboardMarkup{
-				InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
-			}
-			_, _ = b.client.SendMessage(ctx, msg.Chat.ID, esc(tr.Bot.UnknownCmd), kb)
-			return nil
-		})
+		tr := i18n.Get(b.diaryLang())
+		outText = esc(tr.Bot.UnknownCmd)
+		outKB = &InlineKeyboardMarkup{
+			InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
+		}
+	}
+
+	if outText == "" {
+		return
+	}
+	if useMenu {
+		_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, outText, outKB, forceNew)
+	} else {
+		_, _ = b.client.SendMessage(ctx, msg.Chat.ID, outText, outKB)
 	}
 }
 
 func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) {
-	lang := i18n.LangEN
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		lang = d.Settings.Language
-		return nil
-	})
-	tr := i18n.Get(lang)
+	tr := i18n.Get(b.diaryLang())
 
 	code := strings.TrimSpace(args)
 	if code == "" {
@@ -157,12 +175,17 @@ func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) 
 	switch res {
 	case pairResultOK:
 		sess, _ := b.sessions.Get(msg.Chat.ID)
+		var welcome string
+		var homeKB *InlineKeyboardMarkup
 		_ = b.withDiary(false, func(d *domain.Diary) error {
-			homeText, homeKB := b.renderHome(d, sess)
-			welcome := esc(tr.Bot.PairOK) + "\n\n" + homeText
-			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, welcome, homeKB, true)
+			homeText, kb := b.renderHome(d, sess)
+			welcome = esc(tr.Bot.PairOK) + "\n\n" + homeText
+			homeKB = kb
 			return nil
 		})
+		if welcome != "" {
+			_ = b.sendOrEditMenu(ctx, msg.Chat.ID, sess, welcome, homeKB, true)
+		}
 	case pairResultInvalid:
 		_, _ = b.client.SendMessage(ctx, msg.Chat.ID, esc(fmt.Sprintf(tr.Bot.PairInvalidFmt, triesLeft)), nil)
 	case pairResultExpired:
@@ -174,11 +197,17 @@ func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) 
 
 func (b *Bot) handleStatsCommand(ctx context.Context, chatID int64, sess *chatSession, subjectQuery string) {
 	q := strings.TrimSpace(subjectQuery)
+	var (
+		outText string
+		outKB   *InlineKeyboardMarkup
+		useMenu bool
+	)
+
 	_ = b.withDiary(false, func(d *domain.Diary) error {
 		tr := i18n.Get(d.Settings.Language)
 		if q == "" {
-			outText, outKB := b.renderStats(d, sess)
-			_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+			outText, outKB = b.renderStats(d, sess)
+			useMenu = true
 			return nil
 		}
 
@@ -209,19 +238,29 @@ func (b *Bot) handleStatsCommand(ctx context.Context, chatID int64, sess *chatSe
 			}
 		}
 		if matchedIdx < 0 {
-			kb := &InlineKeyboardMarkup{
+			outText = esc(tr.Bot.ErrNotFound)
+			outKB = &InlineKeyboardMarkup{
 				InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", sess.period))}},
 			}
-			_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ErrNotFound), kb)
 			return nil
 		}
 
-		outText, outKB, ok := b.renderSubjectCard(d, sess, matchedIdx)
+		text, kb, ok := b.renderSubjectCard(d, sess, matchedIdx)
 		if ok {
-			_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+			outText, outKB = text, kb
+			useMenu = true
 		}
 		return nil
 	})
+
+	if outText == "" {
+		return
+	}
+	if useMenu {
+		_ = b.sendOrEditMenu(ctx, chatID, sess, outText, outKB, true)
+	} else {
+		_, _ = b.client.SendMessage(ctx, chatID, outText, outKB)
+	}
 }
 
 func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *chatSession, rawText string) {
@@ -229,9 +268,11 @@ func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *c
 	var parsed quickcmd.Command
 	var hint string
 	var ok bool
+	var lang string
 
 	_ = b.withDiary(false, func(d *domain.Diary) error {
-		tr := i18n.Get(d.Settings.Language)
+		lang = d.Settings.Language
+		tr := i18n.Get(lang)
 		parsed, hint, ok = quickcmd.Parse(rawText, quickcmd.Options{
 			GradingScale:      d.ActiveYearConfig().GradingScale,
 			Subjects:          d.UniqueSubjects(),
@@ -262,7 +303,7 @@ func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *c
 		})
 
 		if parsed.Kind == quickcmd.KindGrade {
-			outText, outKB = b.renderGradeSaved(d, sess, res.ID, parsed.Subject, parsed.Value, parsed.Weight)
+			outText, outKB = b.renderGradeSaved(d, sess, res.ID, parsed.Subject, parsed.Value, parsed.Weight, sess.period)
 			return nil
 		}
 
@@ -274,6 +315,8 @@ func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *c
 	})
 	if err != nil {
 		fmt.Fprintf(b.stderr, "Bot save error: %v\n", err)
+		tr := i18n.Get(lang)
+		_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ErrSaveFailed), nil)
 		return
 	}
 

@@ -115,6 +115,16 @@ func TestScheduleGapsCopyDayParityAndYearRenameDelete(t *testing.T) {
 	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212"}, now)
 	d.AddLesson(LessonInput{Day: 0, StartTime: "11:25", Subject: "History", Room: "105"}, now)
 
+	// Out-of-bounds day in AddLesson must clamp safely; UpdateLessonByID must update Day.
+	clampedID := d.AddLesson(LessonInput{Day: 99, StartTime: "12:25", Subject: "Art", Room: "101"}, now)
+	if l, ok := d.GetLessonByID(clampedID); !ok || l.Day != 0 {
+		t.Fatalf("expected invalid Day=99 to clamp to 0, got %+v", l)
+	}
+	d.UpdateLessonByID(clampedID, LessonInput{Day: 4, StartTime: "12:25", Subject: "Art", Room: "102"}, now)
+	if l, ok := d.GetLessonByID(clampedID); !ok || l.Day != 4 || l.Room != "102" {
+		t.Fatalf("expected UpdateLessonByID to update Day=4, got %+v", l)
+	}
+
 	gaps := d.ScheduleGapsForDay(0, WeekAll, DefaultScheduleGapMinMinutes)
 	if len(gaps) != 1 || gaps[0].StartTime != "10:10" || gaps[0].EndTime != "11:25" || gaps[0].Minutes != 75 {
 		t.Fatalf("unexpected ScheduleGapsForDay: %+v", gaps)
@@ -224,6 +234,7 @@ func TestNonDestructiveScaleAndPeriodSwitchingAndBuckets(t *testing.T) {
 	d := NewEmptyDiary("Alex", DefaultSettings(now), yc100, now)
 	d.AddGrade(GradeInput{Subject: "Math", Value: 92, Weight: 1, Period: 4, Date: now}, now)
 	d.AddGrade(GradeInput{Subject: "Math", Value: 85, Weight: 1, Period: 3, Date: now}, now)
+	d.UpsertSubjectNote("Math", "", "", 90, 4.0, now)
 
 	d.UpdateActiveYearConfig(func(yc *YearConfig) {
 		yc.ApplyGradingScale(Scale5)
@@ -245,8 +256,11 @@ func TestNonDestructiveScaleAndPeriodSwitchingAndBuckets(t *testing.T) {
 	}
 
 	rows := d.AnnualMatrix("", false)
-	if len(rows) != 1 || rows[0].YearWeighted != d.OverallAverage(0, false) {
-		t.Fatalf("AnnualMatrix YearWeighted (%.2f) diverged from OverallAverage (%.2f)", rows[0].YearWeighted, d.OverallAverage(0, false))
+	if len(rows) != 1 || !rows[0].HasAnnual || rows[0].YearWeighted != d.OverallAverage(0, false) {
+		t.Fatalf("AnnualMatrix YearWeighted (%.2f) / HasAnnual (%v) diverged from OverallAverage (%.2f)", rows[0].YearWeighted, rows[0].HasAnnual, d.OverallAverage(0, false))
+	}
+	if annCG := AnnualCreditGPA(rows, d.ActiveYearConfig()); !annCG.Valid || annCG.CoveredSubjects != 1 {
+		t.Fatalf("expected AnnualCreditGPA to include extra-period subject when HasAnnual=true: %+v", annCG)
 	}
 
 	d.UpdateActiveYearConfig(func(yc *YearConfig) {
@@ -258,16 +272,18 @@ func TestNonDestructiveScaleAndPeriodSwitchingAndBuckets(t *testing.T) {
 	}
 }
 
-func TestFrozenPeriodSnapshotImmutabilityAndScalePreservation(t *testing.T) {
+func TestFrozenPeriodSnapshotImmutabilityBucketsAndScalePreservation(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
-	gID := d.AddGrade(GradeInput{Subject: "Physics", Value: 5, Weight: 1.0, Period: 1, Date: now}, now)
+	d.ActiveTimer = &TimerState{Running: true, Subject: "Physics", RemainingSec: 600}
+	gID := d.AddGrade(GradeInput{Subject: "Physics", Value: 5, Weight: 1.0, Period: 1, Category: GradeCatTest, Date: now}, now)
 	snap, ok := d.FreezePeriod(1, now)
-	if !ok || snap.GradingScale != Scale5 {
-		t.Fatalf("expected frozen snapshot with scale5, got ok=%v snap=%+v", ok, snap)
+	if !ok || snap.GradingScale != Scale5 || len(snap.Buckets) == 0 {
+		t.Fatalf("expected frozen snapshot with scale5 and buckets, got ok=%v snap=%+v", ok, snap)
 	}
 
 	d.UpdateGradeByID(gID, GradeInput{Subject: "Physics", Value: 2, Weight: 1.0, Period: 1, Date: now}, now)
+	d.AddGrade(GradeInput{Subject: "Physics", Value: 3, Weight: 1.0, Period: 1, Date: now}, now)
 	d.UpdateActiveYearConfig(func(yc *YearConfig) {
 		yc.ApplyGradingScale(Scale10)
 	}, now)
@@ -284,13 +300,38 @@ func TestFrozenPeriodSnapshotImmutabilityAndScalePreservation(t *testing.T) {
 		t.Fatalf("unexpected frozen period stats: %+v", stats)
 	}
 	dash := d.Dashboard(1, now, false)
-	if !dash.PeriodFrozen || dash.OverallAvg != 5.0 {
+	if !dash.PeriodFrozen || dash.OverallAvg != 5.0 || dash.TotalGrades != 1 {
 		t.Fatalf("Dashboard(1) must reflect frozen period: %+v", dash)
+	}
+	bucketSum := 0
+	for _, bk := range dash.Buckets {
+		bucketSum += bk.Count
+		if bk.Label == "5" && bk.Count != 1 {
+			t.Fatalf("expected frozen bucket '5' count=1, got %+v", dash.Buckets)
+		}
+	}
+	if bucketSum != dash.TotalGrades {
+		t.Fatalf("frozen period bucket sum (%d) must match TotalGrades (%d)", bucketSum, dash.TotalGrades)
+	}
+	if cats := d.CategoryStats(1, "", false); len(cats) != 0 {
+		t.Fatalf("expected CategoryStats to return nil for frozen period, got %+v", cats)
+	}
+	if wk := d.WeeklyAverages(1, "", 12, false); len(wk) != 0 {
+		t.Fatalf("expected WeeklyAverages to return nil for frozen period, got %+v", wk)
+	}
+
+	// AnnualMatrix must not assign a fake 0 annual grade when only a mismatched-scale frozen period exists.
+	rows := d.AnnualMatrix("", false)
+	if len(rows) != 1 || rows[0].HasAnnual {
+		t.Fatalf("expected HasAnnual=false for mismatched-scale frozen-only subject, got %+v", rows)
 	}
 
 	d.RenameSubject("Physics", "Applied Physics", now)
 	if slices.Contains(d.UniqueSubjects(), "Physics") || !slices.Contains(d.UniqueSubjects(), "Applied Physics") {
 		t.Fatalf("RenameSubject failed to update frozen snapshot subject: %v", d.UniqueSubjects())
+	}
+	if d.ActiveTimer.Subject != "Applied Physics" {
+		t.Fatalf("RenameSubject failed to update ActiveTimer.Subject: got %q", d.ActiveTimer.Subject)
 	}
 }
 
@@ -303,6 +344,8 @@ func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
 	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "Physics", Room: "212", WeekParity: WeekEven}, now)
 	d.AddLesson(LessonInput{Day: 0, StartTime: "09:25", Subject: "CS", Room: "401", WeekParity: WeekOdd}, now)
 	d.AddLesson(LessonInput{Day: 0, StartTime: "16:00", Subject: "Club", Room: "105", WeekParity: WeekAll}, now)
+	// Back-to-back lesson (0-minute break after Club 16:00-16:50).
+	d.AddLesson(LessonInput{Day: 0, StartTime: "16:50", Subject: "Chess", Room: "106", WeekParity: WeekAll}, now)
 
 	if d.Schedule[0].StartTime != "08:30" {
 		t.Fatalf("expected AddLesson to canonicalize '8:30' -> '08:30', got %q", d.Schedule[0].StartTime)
@@ -324,22 +367,22 @@ func TestBellScheduleAndLiveLessonStatus(t *testing.T) {
 		return time.Date(2026, 12, 21, h, m, 0, 0, time.Local)
 	}
 
-	if st := d.LiveLessonStatus(mon(8, 0)); st.State != LiveLessonUpcoming || st.MinutesLeft != 30 ||
+	if st := d.LiveLessonStatus(mon(8, 0)); st.State != LiveLessonUpcoming || st.MinutesLeft != 30 || st.NextStartsIn != 30 ||
 		st.NextLesson.Subject != "Mathematics" || st.NextLessonNumber != 1 || st.CurrentLessonNumber != 0 {
 		t.Fatalf("unexpected upcoming status: %+v", st)
 	}
 	if st := d.LiveLessonStatus(mon(8, 50)); st.State != LiveLessonInClass ||
 		st.CurrentLesson.Subject != "Mathematics" || st.CurrentLessonNumber != 1 || st.MinutesLeft != 25 ||
-		st.NextLesson == nil || st.NextLesson.Subject != "Physics" || st.NextLessonNumber != 2 {
+		st.NextLesson == nil || st.NextLesson.Subject != "Physics" || st.NextLessonNumber != 2 || st.NextStartsIn != 35 {
 		t.Fatalf("unexpected in_class status: %+v", st)
 	}
-	if st := d.LiveLessonStatus(mon(9, 18)); st.State != LiveLessonBreak || st.MinutesLeft != 7 ||
+	if st := d.LiveLessonStatus(mon(9, 18)); st.State != LiveLessonBreak || st.MinutesLeft != 7 || st.NextStartsIn != 7 ||
 		st.NextLesson.Subject != "Physics" || st.NextLessonNumber != 2 || st.CurrentLessonNumber != 0 {
 		t.Fatalf("unexpected break status: %+v", st)
 	}
-	if st := d.LiveLessonStatus(mon(16, 10)); st.State != LiveLessonInClass ||
-		st.CurrentLesson.Subject != "Club" || st.CurrentLessonNumber != 0 || st.NextLesson != nil || st.NextLessonNumber != 0 {
-		t.Fatalf("unexpected non-bell custom slot status: %+v", st)
+	if st := d.LiveLessonStatus(mon(16, 46)); st.State != LiveLessonInClass ||
+		st.CurrentLesson.Subject != "Club" || st.NextLesson == nil || st.NextLesson.Subject != "Chess" || st.NextStartsIn != 4 {
+		t.Fatalf("unexpected back-to-back lesson status: %+v", st)
 	}
 	sun := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
 	if st := d.LiveLessonStatus(sun); st.State != LiveLessonNone {

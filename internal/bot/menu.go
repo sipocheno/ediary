@@ -31,6 +31,14 @@ func yesNoWord(v bool, tr i18n.Catalog) string {
 	return tr.Nav.NoWord
 }
 
+func clampSessionPeriod(d *domain.Diary, sess *chatSession) int {
+	maxP := d.ActiveYearConfig().PeriodCount()
+	if sess.period < 0 || sess.period > maxP {
+		sess.period = 0
+	}
+	return sess.period
+}
+
 func (b *Bot) formatLiveLessonHTML(live domain.LiveLessonInfo, tr i18n.Catalog) string {
 	switch live.State {
 	case domain.LiveLessonInClass:
@@ -92,17 +100,13 @@ func buildSubjectPickerKeyboard(subjects []string, page int, itemPrefix, pagePre
 func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
-	period := sess.period
+	period := clampSessionPeriod(d, sess)
 	yc := d.EffectiveYearConfig(period)
-	if period > yc.PeriodCount() {
-		period = 0
-		sess.period = 0
-	}
 	dash := d.DashboardWithWarnThreshold(period, now, sess.includeDrafts, b.cfg.AttendanceWarnThreshold)
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, tr.Bot.HomeTitleFmt+"\n", esc(d.Owner), esc(d.ActiveYear()), esc(tr.PeriodLabel(period, yc.PeriodMode)))
-	fmt.Fprintf(&sb, "%s<b>%s</b> (%d)", esc(tr.Dash.Avg), esc(domain.FormatAverage(dash.OverallAvg, yc.GradingScale)), dash.TotalGrades)
+	fmt.Fprintf(&sb, tr.Bot.HomeAvgFmt, esc(domain.FormatAverage(dash.OverallAvg, yc.GradingScale)), dash.TotalGrades)
 	if dash.CreditGPA.Valid {
 		fmt.Fprintf(&sb, " • %s", esc(fmt.Sprintf(
 			tr.Dash.CreditGPAFmt,
@@ -140,11 +144,11 @@ func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKey
 
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
-			{btn(tr.Bot.BtnAddGrade, "ga:start"), btn(fmt.Sprintf(tr.Bot.BtnHWFmt, dash.ActiveHW), "nav:hw:0")},
-			{btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity)), btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", sess.period))},
-			{btn(tr.Bot.BtnExams, "nav:ex:0"), btn(tr.Bot.BtnRemAtt, "nav:ra")},
-			{btn(tr.Bot.BtnNow, "nav:now"), btn(tr.Bot.BtnSettings, "nav:cfg")},
-			{btn(tr.Bot.BtnRefresh, "nav:home")},
+			{btn(tr.Bot.BtnAddGrade, "ga:start"), btn(tr.Bot.BtnGrades, "nav:gr:0")},
+			{btn(fmt.Sprintf(tr.Bot.BtnHWFmt, dash.ActiveHW), "nav:hw:0"), btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))},
+			{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)), btn(tr.Bot.BtnExams, "nav:ex:0")},
+			{btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnNow, "nav:now")},
+			{btn(tr.Bot.BtnSettings, "nav:cfg"), btn(tr.Bot.BtnRefresh, "nav:home")},
 		},
 	}
 	return sb.String(), kb
@@ -217,7 +221,11 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 			if l.Room != "" {
 				room = fmt.Sprintf(" (%s %s)", tr.Dash.RoomShort, l.Room)
 			}
-			fmt.Fprintf(&sb, "%s%d. <code>%s</code> <b>%s</b>%s\n", marker, i+1, esc(timeRange), esc(l.Subject), esc(room))
+			numPrefix := fmt.Sprintf("%d.", i+1)
+			if bellNum := d.LessonBellNumber(l.StartTime); bellNum > 0 {
+				numPrefix = fmt.Sprintf("%d.", bellNum)
+			}
+			fmt.Fprintf(&sb, "%s%s <code>%s</code> <b>%s</b>%s\n", marker, numPrefix, esc(timeRange), esc(l.Subject), esc(room))
 		}
 	}
 
@@ -248,8 +256,9 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 
 func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	yc := d.EffectiveYearConfig(sess.period)
-	entries := d.FilterGradesAndRemarks(sess.period, "", domain.SortByDateDesc)
+	period := clampSessionPeriod(d, sess)
+	yc := d.EffectiveYearConfig(period)
+	entries := d.FilterGradesAndRemarks(period, "", domain.SortByDateDesc)
 
 	totalPages := max(1, (len(entries)+pageSizeList-1)/pageSizeList)
 	sess.gradesPage = max(0, min(totalPages-1, sess.gradesPage))
@@ -257,10 +266,11 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 	end := min(len(entries), start+pageSizeList)
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, tr.Bot.GradesTitleFmt+"\n\n", esc(tr.PeriodLabel(sess.period, yc.PeriodMode)))
+	fmt.Fprintf(&sb, tr.Bot.GradesTitleFmt+"\n\n", esc(tr.PeriodLabel(period, yc.PeriodMode)))
 	if len(entries) == 0 {
 		sb.WriteString("<i>" + esc(tr.Bot.GradesEmpty) + "</i>\n")
 	} else {
+		activeScale := d.ActiveYearConfig().GradingScale
 		for _, e := range entries[start:end] {
 			if e.IsRemark {
 				r := e.Remark
@@ -272,7 +282,7 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 				continue
 			}
 			g := e.Grade
-			valStr := domain.FormatGradeValue(g.Value, yc.GradingScale)
+			valStr := domain.FormatGradeValue(g.Value, activeScale)
 			extra := ""
 			if g.Draft {
 				extra += " [~]"
@@ -291,7 +301,10 @@ func (b *Bot) renderGrades(d *domain.Diary, sess *chatSession) (string, *InlineK
 	}
 
 	var rows [][]InlineKeyboardButton
-	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnAddGrade, "ga:start")})
+	rows = append(rows, []InlineKeyboardButton{
+		btn(tr.Bot.BtnAddGrade, "ga:start"),
+		btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)),
+	})
 	if totalPages > 1 {
 		var nav []InlineKeyboardButton
 		if sess.gradesPage > 0 {
@@ -435,12 +448,17 @@ func (b *Bot) renderGradeOptsStep(d *domain.Diary, sess *chatSession) (string, *
 	return sb.String(), kb
 }
 
-func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, subj string, val int, weight float64) (string, *InlineKeyboardMarkup) {
+func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, subj string, val int, weight float64, targetPeriod int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
-	yc := d.ActiveYearConfig()
+	activeYC := d.ActiveYearConfig()
+	statPeriod := targetPeriod
+	if statPeriod < 0 || statPeriod > activeYC.PeriodCount() {
+		statPeriod = clampSessionPeriod(d, sess)
+	}
+	yc := d.EffectiveYearConfig(statPeriod)
 	avg := float64(val)
 	finalMark := val
-	for _, st := range d.SubjectStats(sess.period, "", sess.includeDrafts, b.now()) {
+	for _, st := range d.SubjectStats(statPeriod, "", sess.includeDrafts, b.now()) {
 		if st.Subject == subj {
 			avg = st.Average
 			finalMark = st.PeriodGrade
@@ -449,7 +467,7 @@ func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, 
 	}
 
 	text := fmt.Sprintf(tr.Bot.GradeSavedFmt,
-		esc(domain.FormatGradeValue(val, yc.GradingScale)),
+		esc(domain.FormatGradeValue(val, activeYC.GradingScale)),
 		esc(domain.FormatWeight(weight)),
 		esc(subj),
 		esc(domain.FormatAverage(avg, yc.GradingScale)),
@@ -459,7 +477,7 @@ func (b *Bot) renderGradeSaved(d *domain.Diary, sess *chatSession, gradeID int, 
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{btn(tr.Bot.BtnUndoGrade, fmt.Sprintf("ga:undo:%d", gradeID)), btn(fmt.Sprintf(tr.Bot.BtnMoreGradeFmt, truncateRunes(subj, 14)), fmt.Sprintf("ga:s:%d", subjIdx))},
-			{btn(tr.Bot.BtnHome, "nav:home")},
+			{btn(tr.Bot.BtnGrades, "nav:gr:0"), btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
 	return text, kb
@@ -609,7 +627,7 @@ func (b *Bot) renderLessonDeleteConfirm(d *domain.Diary, lessonID int) (string, 
 	return text, kb, true
 }
 
-func (b *Bot) renderLessonTimePicker(d *domain.Diary, editID int) (string, *InlineKeyboardMarkup) {
+func (b *Bot) renderLessonTimePicker(d *domain.Diary, sess *chatSession, editID int) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	var rows [][]InlineKeyboardButton
 	bells := d.BellSchedule
@@ -631,7 +649,7 @@ func (b *Bot) renderLessonTimePicker(d *domain.Diary, editID int) (string, *Inli
 		rows = append(rows, row)
 	}
 	manualCB := "la:t:custom"
-	backCB := "nav:sc:0:0"
+	backCB := fmt.Sprintf("nav:sc:%d:%d", sess.lesson.day, sess.schedParity)
 	if editID > 0 {
 		manualCB = fmt.Sprintf("le:tc:%d", editID)
 		backCB = fmt.Sprintf("le:v:%d", editID)
@@ -729,7 +747,7 @@ func (b *Bot) renderHomeworks(d *domain.Diary, sess *chatSession) (string, *Inli
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func (b *Bot) renderHomeworkCard(d *domain.Diary, hwID int) (string, *InlineKeyboardMarkup, bool) {
+func (b *Bot) renderHomeworkCard(d *domain.Diary, sess *chatSession, hwID int) (string, *InlineKeyboardMarkup, bool) {
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
 	h, ok := d.GetHomeworkByID(hwID)
@@ -785,7 +803,7 @@ func (b *Bot) renderHomeworkCard(d *domain.Diary, hwID int) (string, *InlineKeyb
 		btn(tr.Bot.BtnAddSubtask, fmt.Sprintf("hw:addsub:%d", h.ID)),
 		btn(tr.Bot.BtnDelete, fmt.Sprintf("hw:del:%d", h.ID)),
 	})
-	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnBack, "nav:hw:0"), btn(tr.Bot.BtnHome, "nav:home")})
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnBack, fmt.Sprintf("nav:hw:%d", sess.hwPage)), btn(tr.Bot.BtnHome, "nav:home")})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}, true
 }
 
@@ -793,7 +811,7 @@ func (b *Bot) renderHWSubjPicker(d *domain.Diary, sess *chatSession, page int) (
 	tr := i18n.Get(d.Settings.Language)
 	subjects := d.UniqueSubjects()
 	sess.setSubjects(subjects)
-	kb := buildSubjectPickerKeyboard(subjects, page, "hwa:s", "hwa:sp", "hwa:s:new", "nav:hw:0", tr)
+	kb := buildSubjectPickerKeyboard(subjects, page, "hwa:s", "hwa:sp", "hwa:s:new", fmt.Sprintf("nav:hw:%d", sess.hwPage), tr)
 	return tr.Bot.HWStepSubj, kb
 }
 
@@ -824,7 +842,7 @@ func (b *Bot) renderHWOptsStep(d *domain.Diary, sess *chatSession) (string, *Inl
 				btn(fmt.Sprintf(tr.Bot.BtnRecurrenceFmt, recLbl), "hwa:rec"),
 			},
 			{btn(tr.Bot.BtnSaveHW, "hwa:save")},
-			{btn(tr.Bot.BtnCancel, "nav:hw:0")},
+			{btn(tr.Bot.BtnCancel, fmt.Sprintf("nav:hw:%d", sess.hwPage))},
 		},
 	}
 	return text, kb
@@ -892,11 +910,12 @@ func (b *Bot) renderExams(d *domain.Diary, sess *chatSession) (string, *InlineKe
 func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
-	yc := d.EffectiveYearConfig(sess.period)
+	period := clampSessionPeriod(d, sess)
+	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
-	stats := d.SubjectStats(sess.period, "", sess.includeDrafts, now)
-	overall := d.OverallAverage(sess.period, sess.includeDrafts)
+	stats := d.SubjectStats(period, "", sess.includeDrafts, now)
+	overall := d.OverallAverage(period, sess.includeDrafts)
 
 	totalGrades := 0
 	for _, s := range stats {
@@ -905,7 +924,7 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, tr.Bot.StatsTitleFmt+"\n",
-		esc(tr.PeriodLabel(sess.period, yc.PeriodMode)),
+		esc(tr.PeriodLabel(period, yc.PeriodMode)),
 		esc(domain.FormatAverage(overall, scale)),
 		totalGrades,
 	)
@@ -948,13 +967,13 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	// Period switcher bar: All, 1..N.
 	var pRow []InlineKeyboardButton
 	allLbl := tr.PeriodLabel(0, yc.PeriodMode)
-	if sess.period == 0 {
+	if period == 0 {
 		allLbl = "•" + allLbl + "•"
 	}
 	pRow = append(pRow, btn(truncateRunes(allLbl, 12), "nav:st:0"))
 	for p := 1; p <= yc.PeriodCount(); p++ {
 		lbl := tr.PeriodShort(p, yc.PeriodMode)
-		if sess.period == p {
+		if period == p {
 			lbl = "•" + lbl + "•"
 		}
 		pRow = append(pRow, btn(lbl, fmt.Sprintf("nav:st:%d", p)))
@@ -974,8 +993,9 @@ func (b *Bot) renderStats(d *domain.Diary, sess *chatSession) (string, *InlineKe
 
 	rows = append(rows, []InlineKeyboardButton{
 		btn(fmt.Sprintf(tr.Bot.BtnDraftsFmt, yesNoWord(sess.includeDrafts, tr)), "cfg:drafts:st"),
-		btn(tr.Bot.BtnHome, "nav:home"),
+		btn(tr.Bot.BtnGrades, "nav:gr:0"),
 	})
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
@@ -986,12 +1006,13 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 	}
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
-	yc := d.EffectiveYearConfig(sess.period)
+	period := clampSessionPeriod(d, sess)
+	yc := d.EffectiveYearConfig(period)
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 
 	var stat *domain.SubjectStat
-	for _, s := range d.SubjectStats(sess.period, "", sess.includeDrafts, now) {
+	for _, s := range d.SubjectStats(period, "", sess.includeDrafts, now) {
 		if s.Subject == subj {
 			cp := s
 			stat = &cp
@@ -1003,7 +1024,7 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 	if stat != nil {
 		fmt.Fprintf(&sb, tr.Bot.SubjectCardTitleFmt+"\n",
 			esc(subj),
-			esc(tr.PeriodLabel(sess.period, yc.PeriodMode)),
+			esc(tr.PeriodLabel(period, yc.PeriodMode)),
 			esc(domain.FormatAverage(stat.Average, scale)),
 			esc(domain.FormatGradeValue(stat.PeriodGrade, scale)),
 			stat.Count,
@@ -1029,12 +1050,13 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 	}
 
 	var recent []domain.Grade
-	for _, g := range d.FilterGrades(sess.period, "", domain.SortByDateDesc) {
-		if g.Subject == subj {
-			recent = append(recent, g)
-			if len(recent) >= 5 {
-				break
-			}
+	for _, g := range d.FilterGrades(period, "", domain.SortByDateDesc) {
+		if g.Subject != subj || (g.Draft && !sess.includeDrafts) {
+			continue
+		}
+		recent = append(recent, g)
+		if len(recent) >= 5 {
+			break
 		}
 	}
 
@@ -1042,12 +1064,15 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 	if len(recent) > 0 {
 		sb.WriteString("\n" + esc(tr.Bot.SubjectCardRecent) + "\n")
 		for _, g := range recent {
-			valStr := domain.FormatGradeValue(g.Value, d.ActiveYearConfig().GradingScale)
-			comm := ""
-			if g.Comment != "" {
-				comm = " — " + truncateRunes(g.Comment, 30)
+			valStr := domain.FormatGradeValue(g.Value, scale)
+			extra := ""
+			if g.Draft {
+				extra += " [~]"
 			}
-			fmt.Fprintf(&sb, "• <code>%s</code> <b>%s</b> (×%s)%s\n", g.Date.Format("01-02"), esc(valStr), esc(domain.FormatWeight(g.Weight)), esc(comm))
+			if g.Comment != "" {
+				extra += " — " + truncateRunes(g.Comment, 30)
+			}
+			fmt.Fprintf(&sb, "• <code>%s</code> <b>%s</b> (×%s)%s\n", g.Date.Format("01-02"), esc(valStr), esc(domain.FormatWeight(g.Weight)), esc(extra))
 			rows = append(rows, []InlineKeyboardButton{
 				btn(fmt.Sprintf(tr.Bot.BtnDeleteGradeFmt, valStr+" ×"+domain.FormatWeight(g.Weight), g.Date.Format("01-02")), fmt.Sprintf("scard:del:%d:%d", subjIdx, g.ID)),
 			})
@@ -1056,7 +1081,7 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 
 	rows = append(rows, []InlineKeyboardButton{
 		btn(tr.Bot.BtnAddGrade, fmt.Sprintf("ga:s:%d", subjIdx)),
-		btn(tr.Bot.BtnBack, fmt.Sprintf("nav:st:%d", sess.period)),
+		btn(tr.Bot.BtnBack, fmt.Sprintf("nav:st:%d", period)),
 	})
 	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}, true
@@ -1066,15 +1091,16 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjIdx int)
 
 func (b *Bot) renderRemarksAndAttendance(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
+	period := clampSessionPeriod(d, sess)
 	yc := d.ActiveYearConfig()
-	remarks := d.FilterRemarks(sess.period, "")
-	att := d.AttendanceAnalyticsWithThreshold(sess.period, b.cfg.AttendanceWarnThreshold)
+	remarks := d.FilterRemarks(period, "")
+	att := d.AttendanceAnalyticsWithThreshold(period, b.cfg.AttendanceWarnThreshold)
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, tr.Bot.RemAttTitleFmt+"\n\n", esc(tr.PeriodLabel(sess.period, yc.PeriodMode)))
+	fmt.Fprintf(&sb, tr.Bot.RemAttTitleFmt+"\n\n", esc(tr.PeriodLabel(period, yc.PeriodMode)))
 	fmt.Fprintf(&sb, "%s\n\n", esc(fmt.Sprintf(
 		tr.Attendance.HeaderFmt,
-		tr.PeriodLabel(sess.period, yc.PeriodMode),
+		tr.PeriodLabel(period, yc.PeriodMode),
 		att.TotalLessons, att.AbsentLessons, att.SickLessons, att.ExcusedLessons, att.LateCount,
 	)))
 

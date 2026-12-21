@@ -40,13 +40,24 @@ func (o *historyOverlay) restoreSelected(m *Model, entries []domain.HistoryEntry
 	if len(entries) == 0 || o.cursor >= len(entries) {
 		return
 	}
+	if m.store != nil {
+		if rev, err := m.store.DiaryRevision(); err == nil && rev != m.lastDiaryRev {
+			m.syncFromExternalStore(true)
+			m.closeOverlay()
+			return
+		}
+	}
 	stepsBack := entries[o.cursor].StepsBack
 	restored, count, ok := m.history.RestoreUndoAt(stepsBack, m.diary, m.now())
 	if !ok {
 		m.setStatus(m.tr.Status.UndoEmpty, true)
 		return
 	}
+	if m.focus.hasActiveTimer() {
+		restored.ActiveTimer = m.buildTimerState()
+	}
 	m.diary = restored
+	m.clearSelections()
 	m.syncPreferences()
 	m.clampCursors()
 	m.saveAndNotify(fmt.Sprintf(m.tr.History.RestoredFmt, count))
@@ -74,14 +85,7 @@ func (o *historyOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 
 	case "ctrl+r":
-		if next, ok := m.history.Redo(m.diary, m.now()); ok {
-			m.diary = next
-			m.syncPreferences()
-			m.clampCursors()
-			m.saveAndNotify(m.tr.Status.RedoOK)
-		} else {
-			m.setStatus(m.tr.Status.RedoEmpty, true)
-		}
+		m.applyUndoOrRedo(true)
 
 	case "enter":
 		o.restoreSelected(m, entries)

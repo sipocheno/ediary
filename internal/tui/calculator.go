@@ -14,6 +14,7 @@ import (
 
 type calcOverlay struct {
 	cursor    int
+	subject   string
 	filtered  bool
 	scenarios bool
 	remaining int
@@ -63,6 +64,7 @@ func (m *Model) openCalculatorForSubject(subject string, scenariosMode bool) tea
 
 	ov := &calcOverlay{
 		cursor:    cur,
+		subject:   stats[cur].Subject,
 		filtered:  filtered,
 		scenarios: scenariosMode,
 		remaining: 4,
@@ -98,6 +100,29 @@ func (o *calcOverlay) subjectStats(m Model, now time.Time) []domain.SubjectStat 
 		}
 	}
 	return m.cachedSubjectStats(now)
+}
+
+// reconcileSubject keeps cursor aligned to o.subject across external syncs that insert or delete other subjects.
+func (o *calcOverlay) reconcileSubject(stats []domain.SubjectStat) int {
+	if len(stats) == 0 {
+		o.cursor = 0
+		o.subject = ""
+		o.simGrades = nil
+		return -1
+	}
+	if o.subject != "" {
+		for i, s := range stats {
+			if s.Subject == o.subject {
+				o.cursor = i
+				return i
+			}
+		}
+		// Original subject disappeared externally: discard simulation so marks cannot be applied to another subject.
+		o.simGrades = nil
+	}
+	o.cursor = max(0, min(len(stats)-1, o.cursor))
+	o.subject = stats[o.cursor].Subject
+	return o.cursor
 }
 
 type calcHeaderLayout struct {
@@ -148,10 +173,10 @@ func (o *calcOverlay) buildHeaderLayout(m Model, base domain.SubjectStat, idx, t
 func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	now := m.now()
 	stats := o.subjectStats(*m, now)
-	if len(stats) > 0 {
-		o.cursor = max(0, min(len(stats)-1, o.cursor))
-	} else {
-		o.cursor = 0
+	idx := o.reconcileSubject(stats)
+	if idx < 0 {
+		m.closeOverlay()
+		return nil
 	}
 	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	spec := yc.ScaleSpec()
@@ -164,16 +189,14 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		o.scenarios = !o.scenarios
 
 	case "left", "h", "up", "k":
-		if len(stats) > 0 {
-			o.cursor = (o.cursor + len(stats) - 1) % len(stats)
-			o.simGrades = nil
-		}
+		o.cursor = (o.cursor + len(stats) - 1) % len(stats)
+		o.subject = stats[o.cursor].Subject
+		o.simGrades = nil
 
 	case "right", "l", "down", "j":
-		if len(stats) > 0 {
-			o.cursor = (o.cursor + 1) % len(stats)
-			o.simGrades = nil
-		}
+		o.cursor = (o.cursor + 1) % len(stats)
+		o.subject = stats[o.cursor].Subject
+		o.simGrades = nil
 
 	case "w":
 		if presets := m.diary.Settings.WeightPresets(); len(presets) > 0 {
@@ -222,10 +245,9 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 
 	case "A":
-		if o.scenarios || len(stats) == 0 {
+		if o.scenarios {
 			return nil
 		}
-		idx := max(0, min(len(stats)-1, o.cursor))
 		base := stats[idx]
 		activeYC := m.diary.ActiveYearConfig()
 		if base.Frozen {
@@ -250,13 +272,25 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		subj := base.Subject
 		count := len(o.simGrades)
 		simCopy := append([]domain.SimulatedGrade(nil), o.simGrades...)
-		m.commitMutation(func() {
+		var frozenErrLabel string
+		applied := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if _, frozen := d.GetPeriodSnapshot(p); frozen {
+				frozenErrLabel = m.tr.PeriodLabel(p, d.ActiveYearConfig().PeriodMode)
+				return "", errNoOpMutation
+			}
 			for _, sg := range simCopy {
-				m.diary.AddGrade(domain.GradeInput{
+				d.AddGrade(domain.GradeInput{
 					Subject: subj, Value: sg.Value, Weight: sg.Weight, Period: p, Date: now,
 				}, now)
 			}
-		}, fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj))
+			return fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj), nil
+		})
+		if !applied {
+			if frozenErrLabel != "" {
+				m.setStatus(fmt.Sprintf(m.tr.Calc.StatusFrozenApply, frozenErrLabel), true)
+			}
+			return nil
+		}
 		o.simGrades = nil
 
 		if o.filtered && len(m.visibleSubjectStats(now)) == 0 {
@@ -271,6 +305,7 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		for i, s := range updatedStats {
 			if s.Subject == subj {
 				o.cursor = i
+				o.subject = subj
 				found = true
 				break
 			}
@@ -280,6 +315,7 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			for i, s := range m.cachedSubjectStats(now) {
 				if s.Subject == subj {
 					o.cursor = i
+					o.subject = subj
 					break
 				}
 			}
@@ -296,10 +332,10 @@ func (o *calcOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 		return nil
 	}
 	stats := o.subjectStats(*m, m.now())
-	if len(stats) == 0 {
+	idx := o.reconcileSubject(stats)
+	if idx < 0 {
 		return nil
 	}
-	idx := max(0, min(len(stats)-1, o.cursor))
 	hdr := o.buildHeaderLayout(*m, stats[idx], idx, len(stats), m.boxWidth(92))
 	if msg.Y == hdr.headerRowY {
 		if msg.X >= hdr.whatIfX0 && msg.X < hdr.whatIfX1 {
@@ -313,16 +349,17 @@ func (o *calcOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 
 func (o *calcOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	stats := o.subjectStats(*m, m.now())
-	if len(stats) == 0 {
+	if o.reconcileSubject(stats) < 0 {
 		return nil
 	}
-	o.cursor = max(0, min(len(stats)-1, o.cursor))
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		o.cursor = (o.cursor + len(stats) - 1) % len(stats)
+		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
 	case tea.MouseWheelDown:
 		o.cursor = (o.cursor + 1) % len(stats)
+		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
 	}
 	return nil
@@ -342,6 +379,14 @@ func (o *calcOverlay) View(m Model) string {
 		return ""
 	}
 	idx := max(0, min(len(stats)-1, o.cursor))
+	if o.subject != "" {
+		for i, s := range stats {
+			if s.Subject == o.subject {
+				idx = i
+				break
+			}
+		}
+	}
 	base := stats[idx]
 	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	scale := yc.GradingScale

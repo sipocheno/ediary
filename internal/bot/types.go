@@ -82,11 +82,18 @@ type APIError struct {
 	RetryAfter  int
 }
 
-func (e *APIError) Error() string {
-	code := e.ErrorCode
-	if code == 0 {
-		code = e.StatusCode
+func (e *APIError) code() int {
+	if e == nil {
+		return 0
 	}
+	if e.ErrorCode != 0 {
+		return e.ErrorCode
+	}
+	return e.StatusCode
+}
+
+func (e *APIError) Error() string {
+	code := e.code()
 	if e.RetryAfter > 0 {
 		return fmt.Sprintf("telegram api error %d: %s (retry_after=%ds)", code, e.Description, e.RetryAfter)
 	}
@@ -101,6 +108,20 @@ func (e *APIError) IsNotModified() bool {
 // IsRateLimit reports whether the error is an HTTP 429 Too Many Requests response.
 func (e *APIError) IsRateLimit() bool {
 	return e != nil && (e.ErrorCode == 429 || e.StatusCode == 429)
+}
+
+// IsConflict reports whether another poller is already active with the same bot token (HTTP 409).
+func (e *APIError) IsConflict() bool {
+	return e != nil && (e.ErrorCode == 409 || e.StatusCode == 409)
+}
+
+// IsFatalAuth reports whether the bot token or endpoint is permanently unauthorized/invalid (401/403/404).
+func (e *APIError) IsFatalAuth() bool {
+	if e == nil {
+		return false
+	}
+	c := e.code()
+	return c == 401 || c == 403 || c == 404
 }
 
 // IsRetryable reports whether the API error is transient (429 or 5xx).

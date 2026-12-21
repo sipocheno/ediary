@@ -50,7 +50,7 @@ type Bot struct {
 
 	diaryMu     sync.Mutex
 	cachedDiary *domain.Diary
-	cachedDV    int64
+	cachedRev   int64
 	botUser     User
 
 	pollBackoffInitial time.Duration
@@ -115,45 +115,58 @@ func (b *Bot) now() time.Time {
 	return time.Now()
 }
 
+// withDiary runs fn against a fresh diary snapshot.
+// Write operations execute atomically inside SQLiteStore.Update (BEGIN IMMEDIATE).
+// Never perform network I/O inside fn so b.diaryMu is released immediately.
 func (b *Bot) withDiary(write bool, fn func(*domain.Diary) error) error {
 	b.diaryMu.Lock()
 	defer b.diaryMu.Unlock()
 
-	if write || b.cachedDiary == nil {
-		d, dv, err := b.store.Reload()
+	if write {
+		updated, err := b.store.Update(fn)
+		if err != nil {
+			b.cachedDiary = nil
+			return err
+		}
+		b.cachedDiary = updated
+		if rev, revErr := b.store.DiaryRevision(); revErr == nil {
+			b.cachedRev = rev
+		}
+		return nil
+	}
+
+	if b.cachedDiary == nil {
+		d, rev, err := b.store.Reload()
 		if err != nil {
 			return err
 		}
 		b.cachedDiary = d
-		b.cachedDV = dv
+		b.cachedRev = rev
 	} else {
-		dv, err := b.store.DataVersion()
+		rev, err := b.store.DiaryRevision()
 		if err != nil {
 			return err
 		}
-		if dv != b.cachedDV {
-			d, newDV, err := b.store.Reload()
+		if rev != b.cachedRev {
+			d, newRev, err := b.store.Reload()
 			if err != nil {
 				return err
 			}
 			b.cachedDiary = d
-			b.cachedDV = newDV
+			b.cachedRev = newRev
 		}
 	}
 
-	if err := fn(b.cachedDiary); err != nil {
-		return err
-	}
-	if write {
-		if err := b.store.Save(b.cachedDiary); err != nil {
-			b.cachedDiary = nil
-			return err
-		}
-		if dv, err := b.store.DataVersion(); err == nil {
-			b.cachedDV = dv
-		}
-	}
-	return nil
+	return fn(b.cachedDiary)
+}
+
+func (b *Bot) diaryLang() string {
+	lang := i18n.LangEN
+	_ = b.withDiary(false, func(d *domain.Diary) error {
+		lang = d.Settings.Language
+		return nil
+	})
+	return lang
 }
 
 func (b *Bot) remindersEnabled() bool {
@@ -215,7 +228,7 @@ func (b *Bot) saveUpdateOffset(offset int64) {
 }
 
 // Run validates the bot token, prints pairing instructions when needed, registers commands,
-// launches the background reminder scheduler, and polls Telegram until ctx is canceled.
+// launches the background reminder scheduler, and polls Telegram until ctx is canceled or a fatal API error occurs.
 func (b *Bot) Run(ctx context.Context) error {
 	me, err := b.client.GetMe(ctx)
 	if err != nil {
@@ -242,18 +255,18 @@ func (b *Bot) Run(ctx context.Context) error {
 		fmt.Fprintf(b.stdout, "ediary bot %s is running (DB: %s). Press Ctrl+C to stop.\n", handle, b.store.Path())
 	}
 
-	lang := i18n.LangEN
-	_ = b.withDiary(false, func(d *domain.Diary) error {
-		lang = d.Settings.Language
-		return nil
-	})
-	b.syncCommands(ctx, lang)
+	b.syncCommands(ctx, b.diaryLang())
 
+	schedCtx, cancelSched := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		b.runScheduler(ctx)
+		b.runScheduler(schedCtx)
+	}()
+	defer func() {
+		cancelSched()
+		wg.Wait()
 	}()
 
 	offset := b.loadUpdateOffset()
@@ -272,21 +285,30 @@ func (b *Bot) Run(ctx context.Context) error {
 
 	for {
 		if ctx.Err() != nil {
-			break
+			return nil
 		}
 		updates, err := b.client.GetUpdates(ctx, offset, pollTimeout)
 		if err != nil {
 			if ctx.Err() != nil {
-				break
+				return nil
 			}
-			wait := backoff
 			var apiErr *APIError
-			if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-				wait = min(maxBackoff, time.Duration(apiErr.RetryAfter)*time.Second)
+			if errors.As(err, &apiErr) {
+				if apiErr.IsConflict() {
+					return fmt.Errorf("telegram polling conflict (409): another bot instance is already polling with this token: %w", apiErr)
+				}
+				if apiErr.IsFatalAuth() {
+					return fmt.Errorf("telegram authentication error: %w", apiErr)
+				}
+			}
+
+			wait := backoff
+			if apiErr != nil && apiErr.RetryAfter > 0 {
+				wait = b.client.retryAfterWait(apiErr.RetryAfter)
 			}
 			fmt.Fprintf(b.stderr, "Telegram poll error (retrying in %s): %v\n", wait, err)
 			if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
-				break
+				return nil
 			}
 			backoff = min(maxBackoff, backoff*2)
 			continue
@@ -305,9 +327,6 @@ func (b *Bot) Run(ctx context.Context) error {
 			b.ProcessUpdate(ctx, upd)
 		}
 	}
-
-	wg.Wait()
-	return nil
 }
 
 // ProcessUpdate handles a single Telegram Update (message or callback_query).

@@ -18,10 +18,11 @@ import (
 
 // ExportOptions configures deterministic report export.
 type ExportOptions struct {
-	Period        int
-	Filename      string
-	IncludeDrafts bool
-	Now           time.Time
+	Period                  int
+	Filename                string
+	IncludeDrafts           bool
+	AttendanceWarnThreshold int
+	Now                     time.Time
 }
 
 // ConsoleSummaryJSON is the machine-readable payload printed by `-summary -format json`
@@ -64,6 +65,10 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 	if now.IsZero() {
 		now = time.Now()
 	}
+	attWarn := opts.AttendanceWarnThreshold
+	if attWarn <= 0 {
+		attWarn = domain.AttendanceUnexcusedWarnThreshold
+	}
 	filename := ExpandUserPath(opts.Filename)
 	if filename == "" {
 		filename = fmt.Sprintf("diary_export_%s.json", now.Format("2006-01-02_15-04-05"))
@@ -76,7 +81,7 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 
 	switch ext {
 	case ".json":
-		data, err := buildJSONBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
+		data, err := buildJSONBytes(d, opts.Period, opts.IncludeDrafts, attWarn, now, tr)
 		if err != nil {
 			return "", err
 		}
@@ -87,7 +92,7 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".html", ".htm":
-		data := buildHTMLBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
+		data := buildHTMLBytes(d, opts.Period, opts.IncludeDrafts, attWarn, now, tr)
 		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".csv":
@@ -102,7 +107,7 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 		return filename, writeFileAtomic(filename, data, exportFilePerm)
 
 	case ".zip":
-		data, err := buildZIPBundleBytes(d, opts.Period, opts.IncludeDrafts, now, tr)
+		data, err := buildZIPBundleBytes(d, opts.Period, opts.IncludeDrafts, attWarn, now, tr)
 		if err != nil {
 			return "", err
 		}
@@ -122,8 +127,8 @@ func formatReportPeriodWeights(yc domain.YearConfig) string {
 	return strings.Join(parts, ", ")
 }
 
-func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
-	jsonBytes, err := buildJSONBytes(d, period, includeDrafts, now, tr)
+func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, attWarn int, now time.Time, tr i18n.Catalog) ([]byte, error) {
+	jsonBytes, err := buildJSONBytes(d, period, includeDrafts, attWarn, now, tr)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +137,7 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 		return nil, err
 	}
 	mdBytes := buildMarkdownBytes(d, period, includeDrafts, now, tr)
-	htmlBytes := buildHTMLBytes(d, period, includeDrafts, now, tr)
+	htmlBytes := buildHTMLBytes(d, period, includeDrafts, attWarn, now, tr)
 	icsBytes := buildICSBytes(d, now, tr)
 
 	var buf bytes.Buffer
@@ -171,7 +176,7 @@ func buildZIPBundleBytes(d *domain.Diary, period int, includeDrafts bool, now ti
 	return buf.Bytes(), nil
 }
 
-func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) ([]byte, error) {
+func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, attWarn int, now time.Time, tr i18n.Catalog) ([]byte, error) {
 	yc := d.EffectiveYearConfig(period)
 	stats := d.SubjectStats(period, "", includeDrafts, now)
 	cg := domain.CreditWeightedGPA(stats, yc)
@@ -186,7 +191,7 @@ func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, now time.Ti
 		Stats:         stats,
 		Categories:    d.CategoryStats(period, "", includeDrafts),
 		Annual:        d.AnnualMatrix("", includeDrafts),
-		Attendance:    d.AttendanceAnalytics(period),
+		Attendance:    d.AttendanceAnalyticsWithThreshold(period, attWarn),
 		Study:         d.StudyAnalytics(now),
 		Diary:         *d,
 	}
@@ -210,6 +215,7 @@ func escapeMDCell(s string) string {
 func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now time.Time, tr i18n.Catalog) []byte {
 	var b strings.Builder
 	yc := d.EffectiveYearConfig(period)
+	activeScale := d.ActiveYearConfig().GradingScale
 	scale := yc.GradingScale
 	spec := yc.ScaleSpec()
 	pMode := yc.PeriodMode
@@ -307,10 +313,13 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 				for i := range pCount {
 					fmt.Fprintf(&b, " %s |", formatMDPeriodCell(r.Periods[i], scale))
 				}
-				fmt.Fprintf(&b, " %s | %s |\n",
-					domain.FormatAverage(r.YearWeighted, scale),
-					domain.FormatGradeValue(r.AnnualGrade, scale),
-				)
+				yrStr := "—"
+				annStr := "—"
+				if r.HasAnnual {
+					yrStr = domain.FormatAverage(r.YearWeighted, scale)
+					annStr = domain.FormatGradeValue(r.AnnualGrade, scale)
+				}
+				fmt.Fprintf(&b, " %s | %s |\n", yrStr, annStr)
 			}
 		}
 	}
@@ -375,7 +384,7 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 			}
 			fmt.Fprintf(&b, "| %s | %d | %s | %s | ×%s | %s | %s | %s |\n",
 				g.Date.Format("2006-01-02"), g.Period, escapeMDCell(g.Subject),
-				domain.FormatGradeValue(g.Value, scale),
+				domain.FormatGradeValue(g.Value, activeScale),
 				domain.FormatWeight(g.Weight),
 				escapeMDCell(catStr), draftMark, escapeMDCell(g.Comment))
 		}
@@ -460,10 +469,11 @@ func buildMarkdownBytes(d *domain.Diary, period int, includeDrafts bool, now tim
 		b.WriteString(tr.Report.NotesSec)
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", tr.Cols.Subject, tr.Cols.Teacher, tr.Cols.Target, tr.Cols.Credits, tr.Cols.Notes)
 		b.WriteString("|---|---|---:|---:|---|\n")
+		activeSpec := d.ActiveYearConfig().ScaleSpec()
 		for _, n := range notes {
 			goal := "—"
-			if n.TargetGrade >= spec.MinGoal {
-				goal = domain.FormatGradeValue(n.TargetGrade, scale)
+			if n.TargetGrade >= activeSpec.MinGoal {
+				goal = domain.FormatGradeValue(n.TargetGrade, activeScale)
 			}
 			cred := "—"
 			if n.Credits > 0 {
@@ -538,7 +548,7 @@ func buildCSVBytes(d *domain.Diary, period int, includeDrafts bool, tr i18n.Cata
 	if err := w.Write([]string{tr.Cols.Date, tr.Cols.Period, tr.Cols.Subject, tr.Cols.Grade, tr.Cols.Weight, tr.Cols.Comment, tr.Cols.Draft, tr.Grades.ColCategory}); err != nil {
 		return nil, err
 	}
-	scale := d.EffectiveYearConfig(period).GradingScale
+	scale := d.ActiveYearConfig().GradingScale
 	for _, entry := range d.FilterGradesAndRemarks(period, "", domain.SortByDateDesc) {
 		var row []string
 		if entry.IsRemark {

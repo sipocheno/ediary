@@ -457,6 +457,7 @@ type BulkStrings struct {
 	StatusExamsReady   string
 	StatusSelectedAll  string
 	StatusCleared      string
+	StatusNoChange     string
 }
 
 type CalcStrings struct {
@@ -856,6 +857,7 @@ type ErrorStrings struct {
 	OwnerEmpty      string
 	ThreshOrder     string
 	NoSubjectPick   string
+	RecordNotFound  string
 }
 
 type FooterStrings struct {
@@ -943,6 +945,7 @@ type BotStrings struct {
 	PairUsage        string
 	UnpairPrompt     string
 	UnpairDone       string
+	UnpairStaticNote string
 	BtnConfirmUnpair string
 
 	BtnHome     string
@@ -952,6 +955,7 @@ type BotStrings struct {
 	BtnPrev     string
 	BtnNext     string
 	BtnAddGrade string
+	BtnGrades   string
 	BtnHWFmt    string
 	BtnSchedule string
 	BtnStats    string
@@ -961,6 +965,7 @@ type BotStrings struct {
 	BtnSettings string
 
 	HomeTitleFmt     string
+	HomeAvgFmt       string
 	NoLiveLesson     string
 	NextExamFmt      string
 	FocusTodayFmt    string
@@ -1082,6 +1087,7 @@ type BotStrings struct {
 	ActionCanceled  string
 	InvalidInputFmt string
 	ErrNotFound     string
+	ErrSaveFailed   string
 	SessionExpired  string
 	Refreshed       string
 	UnknownCmd      string
@@ -1093,6 +1099,7 @@ type BotStrings struct {
 	TomorrowHWHeader    string
 	OverdueHWHeader     string
 	UpcomingExamsHeader string
+	TomorrowExamsHeader string
 	OpenMenuBtn         string
 }
 

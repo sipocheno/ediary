@@ -620,17 +620,20 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 			}
 
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateGradeByID(targetID, in, now)
-				}, m.tr.Grades.StatusUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddGrade(in, now)
-				}, fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal, scale), domain.FormatWeight(wVal), subject))
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateGradeByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Grades.StatusUpdated, nil
+				}
+				targetID = d.AddGrade(in, now)
+				return fmt.Sprintf(m.tr.Grades.StatusAdded, domain.FormatGradeValue(parsedVal, scale), domain.FormatWeight(wVal), subject), nil
+			})
+			if ok {
+				m.selectEntryByID(false, targetID)
 			}
-			m.selectEntryByID(false, targetID)
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}
@@ -756,24 +759,31 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 				Date:     remDate,
 			}
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateRemarkByID(targetID, in, now)
-				}, m.tr.Grades.StatusRemarkUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddRemark(in, now)
-				}, fmt.Sprintf(m.tr.Grades.StatusRemarkAdded, subject))
-			}
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateRemarkByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Grades.StatusRemarkUpdated, nil
+				}
+				targetID = d.AddRemark(in, now)
+				return fmt.Sprintf(m.tr.Grades.StatusRemarkAdded, subject), nil
+			})
 
 			switch {
 			case returnToCard:
 				return m.openSubjectCardOverlay(subject)
 			case returnToRemarks:
-				m.openRemarksOverlay(targetID)
+				if ok {
+					m.openRemarksOverlay(targetID)
+				} else {
+					m.openRemarksOverlay(0)
+				}
 			default:
-				m.selectEntryByID(true, targetID)
+				if ok {
+					m.selectEntryByID(true, targetID)
+				}
 				m.closeOverlay()
 			}
 			return nil
@@ -877,17 +887,20 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 				Recurrence: recVal,
 			}
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateHomeworkByID(targetID, in, now)
-				}, m.tr.Homework.StatusUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddHomework(in, now)
-				}, fmt.Sprintf(m.tr.Homework.StatusAdded, subject))
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateHomeworkByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Homework.StatusUpdated, nil
+				}
+				targetID = d.AddHomework(in, now)
+				return fmt.Sprintf(m.tr.Homework.StatusAdded, subject), nil
+			})
+			if ok {
+				m.selectHWByID(targetID)
 			}
-			m.selectHWByID(targetID)
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}
@@ -968,17 +981,20 @@ func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
 				Notes:   strings.TrimSpace(f.value("notes")),
 			}
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateExamByID(targetID, in, now)
-				}, m.tr.Status.ExamUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddExam(in, now)
-				}, fmt.Sprintf(m.tr.Status.ExamAdded, exTitle, dateStr))
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateExamByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Status.ExamUpdated, nil
+				}
+				targetID = d.AddExam(in, now)
+				return fmt.Sprintf(m.tr.Status.ExamAdded, exTitle, dateStr), nil
+			})
+			if ok {
+				m.selectExamByID(targetID)
 			}
-			m.selectExamByID(targetID)
 			m.closeOverlay()
 			return nil
 		},
@@ -1050,17 +1066,20 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 				WeekParity: parityVal,
 			}
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateLessonByID(targetID, in, now)
-				}, m.tr.Schedule.StatusUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddLesson(in, now)
-				}, fmt.Sprintf(m.tr.Schedule.StatusAdded, subject, m.tr.Nav.Weekdays[day]))
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateLessonByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Schedule.StatusUpdated, nil
+				}
+				targetID = d.AddLesson(in, now)
+				return fmt.Sprintf(m.tr.Schedule.StatusAdded, subject, m.tr.Nav.Weekdays[day]), nil
+			})
+			if ok {
+				m.selectLessonByID(targetID)
 			}
-			m.selectLessonByID(targetID)
 			m.closeOverlay()
 			return nil
 		},
@@ -1087,24 +1106,26 @@ func (m *Model) openCopyDayForm(fromDay int) tea.Cmd {
 				m.setStatus(m.tr.Schedule.ErrTargetDay, true)
 				return f.focusByID("day")
 			}
-			m.refreshBeforeMutation()
 			now := m.now()
-			snap := m.diary.Clone()
-			added := m.diary.CopyDaySchedule(fromDay, toDay, now)
-			if added == 0 {
-				m.setStatus(fmt.Sprintf(m.tr.Schedule.StatusDayCopyNone, m.tr.Nav.Weekdays[toDay]), false)
+			var noOp bool
+			updated := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				added := d.CopyDaySchedule(fromDay, toDay, now)
+				if added == 0 {
+					noOp = true
+					return "", errNoOpMutation
+				}
+				return fmt.Sprintf(m.tr.Schedule.StatusDayCopied, added, m.tr.Nav.Weekdays[fromDay], m.tr.Nav.Weekdays[toDay]), nil
+			})
+			if !updated {
+				if noOp {
+					m.setStatus(fmt.Sprintf(m.tr.Schedule.StatusDayCopyNone, m.tr.Nav.Weekdays[toDay]), false)
+				}
 				m.closeOverlay()
 				return nil
-			}
-			msg := fmt.Sprintf(m.tr.Schedule.StatusDayCopied, added, m.tr.Nav.Weekdays[fromDay], m.tr.Nav.Weekdays[toDay])
-			m.history.PushLabeled(snap, msg, now)
-			if m.cache != nil {
-				m.cache.Invalidate()
 			}
 			m.dayCursor = toDay
 			m.lessonCursor = 0
 			m.clampCursors()
-			m.saveAndNotify(msg)
 			m.closeOverlay()
 			return nil
 		},
@@ -1134,12 +1155,17 @@ func (m *Model) openBulkMovePeriodForm(gradeIDs, remarkIDs []int) tea.Cmd {
 				return f.focusByID("period")
 			}
 			now := m.now()
-			var moved int
-			m.commitMutation(func() {
-				moved = m.diary.MoveGradesToPeriod(gradeIDs, remarkIDs, pVal, now)
-			}, fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, total, m.tr.PeriodLabel(pVal, yc.PeriodMode)))
-			if moved > 0 {
-				m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, moved, m.tr.PeriodLabel(pVal, yc.PeriodMode)), false)
+			var noOp bool
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				moved := d.MoveGradesToPeriod(gradeIDs, remarkIDs, pVal, now)
+				if moved == 0 {
+					noOp = true
+					return "", errNoOpMutation
+				}
+				return fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, moved, m.tr.PeriodLabel(pVal, d.ActiveYearConfig().PeriodMode)), nil
+			})
+			if !ok && noOp {
+				m.setStatus(m.tr.Bulk.StatusNoChange, false)
 			}
 			m.clearSelections()
 			m.closeOverlay()
@@ -1215,27 +1241,21 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 				credVal = domain.NormalizeCredits(c)
 			}
 
-			m.refreshBeforeMutation()
-			snap := m.diary.Clone()
-			changed, deleted := m.diary.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, credVal, now)
-			if !changed {
-				m.setStatus(fmt.Sprintf(m.tr.Status.NoteUnchanged, subject), false)
-				if returnToCard {
-					return m.openSubjectCardOverlay(subject)
+			var noOp bool
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				changed, deleted := d.UpsertSubjectNote(subject, f.value("teacher"), f.value("notes"), targetGrade, credVal, now)
+				if !changed {
+					noOp = true
+					return "", errNoOpMutation
 				}
-				m.closeOverlay()
-				return nil
+				if deleted {
+					return fmt.Sprintf(m.tr.Status.NoteDeleted, subject), nil
+				}
+				return fmt.Sprintf(m.tr.Status.NoteSaved, subject), nil
+			})
+			if !ok && noOp {
+				m.setStatus(fmt.Sprintf(m.tr.Status.NoteUnchanged, subject), false)
 			}
-			if m.cache != nil {
-				m.cache.Invalidate()
-			}
-			m.clampCursors()
-			okMsg := fmt.Sprintf(m.tr.Status.NoteSaved, subject)
-			if deleted {
-				okMsg = fmt.Sprintf(m.tr.Status.NoteDeleted, subject)
-			}
-			m.history.PushLabeled(snap, okMsg, now)
-			m.saveAndNotify(okMsg)
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}
@@ -1266,24 +1286,20 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 				m.setStatus(m.tr.Errors.SameSubject, true)
 				return f.focusByID("name")
 			}
-			m.refreshBeforeMutation()
-			snap := m.diary.Clone()
-			count := m.diary.RenameSubject(oldName, newName, now)
-			if count == 0 {
-				m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
-				m.closeOverlay()
-				return nil
-			}
-			if m.focus.subject == oldName && m.diary.IsPrimaryYear() {
+			var noOp bool
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				count := d.RenameSubject(oldName, newName, now)
+				if count == 0 {
+					noOp = true
+					return "", errNoOpMutation
+				}
+				return fmt.Sprintf(m.tr.Status.SubjRenamed, oldName, newName, count), nil
+			})
+			if ok && m.focus.subject == oldName && m.diary.IsPrimaryYear() {
 				m.focus.subject = newName
+			} else if !ok && noOp {
+				m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
 			}
-			if m.cache != nil {
-				m.cache.Invalidate()
-			}
-			m.clampCursors()
-			msg := fmt.Sprintf(m.tr.Status.SubjRenamed, oldName, newName, count)
-			m.history.PushLabeled(snap, msg, now)
-			m.saveAndNotify(msg)
 			m.closeOverlay()
 			return nil
 		},
@@ -1343,25 +1359,31 @@ func (m *Model) openStudyForm(existing *domain.StudySession) tea.Cmd {
 				return f.focusByID("minutes")
 			}
 			notesVal := strings.TrimSpace(f.value("notes"))
-			if editID > 0 {
-				m.commitMutation(func() {
-					m.diary.UpdateStudySessionByID(editID, domain.StudySessionInput{
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					if !d.UpdateStudySessionByID(editID, domain.StudySessionInput{
 						Subject: subject,
 						Minutes: minsVal,
 						Notes:   notesVal,
-					}, now)
-				}, m.tr.Focus.StatusUpdated)
-				m.selectSessionByID(editID)
-			} else {
-				m.commitMutation(func() {
-					m.diary.AddStudySession(domain.StudySessionInput{
-						Subject:     subject,
-						Minutes:     minsVal,
-						Notes:       notesVal,
-						CompletedAt: now,
-					}, now)
-				}, fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)))
-				m.focus.sessionCursor = 0
+					}, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Focus.StatusUpdated, nil
+				}
+				d.AddStudySession(domain.StudySessionInput{
+					Subject:     subject,
+					Minutes:     minsVal,
+					Notes:       notesVal,
+					CompletedAt: now,
+				}, now)
+				return fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)), nil
+			})
+			if ok {
+				if editID > 0 {
+					m.selectSessionByID(editID)
+				} else {
+					m.focus.sessionCursor = 0
+				}
 			}
 			m.closeOverlay()
 			return nil
@@ -1456,16 +1478,17 @@ func (m *Model) openSettingsForm() tea.Cmd {
 				return f.focusByID("focus_weekly")
 			}
 
-			m.commitMutation(func() {
-				m.diary.Owner = ownerVal
-				m.diary.Settings.LessonDurationMin = durVal
-				m.diary.Settings.FocusDailyGoalMin = dailyVal
-				m.diary.Settings.FocusWeeklyGoalMin = weeklyVal
-				m.diary.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				d.Owner = ownerVal
+				d.Settings.LessonDurationMin = durVal
+				d.Settings.FocusDailyGoalMin = dailyVal
+				d.Settings.FocusWeeklyGoalMin = weeklyVal
+				d.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
 					yc.Thresholds = [3]float64{v1, v2, v3}
 					yc.PeriodWeights = pWeights
 				}, now)
-			}, m.tr.Settings.StatusSaved)
+				return m.tr.Settings.StatusSaved, nil
+			})
 			m.closeOverlay()
 			return nil
 		},
@@ -1520,10 +1543,11 @@ func (m *Model) openExportForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			outFile, err := storage.Export(m.diary, storage.ExportOptions{
-				Period:        m.periodFilter,
-				Filename:      f.value("path"),
-				IncludeDrafts: m.includeDrafts,
-				Now:           m.now(),
+				Period:                  m.periodFilter,
+				Filename:                f.value("path"),
+				IncludeDrafts:           m.includeDrafts,
+				AttendanceWarnThreshold: m.attendanceWarnThreshold(),
+				Now:                     m.now(),
 			}, m.tr)
 			if err != nil {
 				m.setStatus(fmt.Sprintf(m.tr.Status.ExportErr, err), true)
@@ -1550,7 +1574,7 @@ func (m *Model) openImportForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			path := strings.TrimSpace(f.value("path"))
-			preview, err := storage.PreviewImport(m.diary, path, m.defaultWeightForCategory)
+			preview, err := storage.PreviewImport(m.diary, path, m.defaultWeightForCategory, m.now())
 			if err != nil {
 				m.setStatus(fmt.Sprintf(m.tr.Status.ImportErr, err), true)
 				return f.focusByID("path")

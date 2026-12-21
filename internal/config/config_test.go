@@ -145,6 +145,30 @@ func TestTelegramConfigInvalidFallbacksTokenPriorityAndPermissions(t *testing.T)
 	}
 }
 
+func TestSocks5ProxyRejectedWithClearWarning(t *testing.T) {
+	dir := t.TempDir()
+	for _, proxyURL := range []string{"socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"} {
+		p := filepath.Join(dir, "socks.json")
+		raw := `{"focus_goal_daily_min": 80, "telegram": {"proxy_url": "` + proxyURL + `"}}`
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write socks.json: %v", err)
+		}
+		cfg, st := LoadFromWithStatus(p)
+		if !st.Loaded {
+			t.Fatalf("expected config to still load valid fields alongside proxy warning")
+		}
+		if cfg.FocusGoalDailyMin != 80 {
+			t.Fatalf("expected valid field focus_goal_daily_min=80 preserved, got %d", cfg.FocusGoalDailyMin)
+		}
+		if cfg.Telegram.ProxyURL != "" {
+			t.Fatalf("expected %q to be rejected, got %q", proxyURL, cfg.Telegram.ProxyURL)
+		}
+		if !strings.Contains(st.Warning, "unsupported") || !strings.Contains(st.Warning, "http://") {
+			t.Fatalf("expected clear warning for %q, got %q", proxyURL, st.Warning)
+		}
+	}
+}
+
 func TestLoadFromWithStatusMissingValidAndInvalidJSON(t *testing.T) {
 	def := Default()
 	dir := t.TempDir()

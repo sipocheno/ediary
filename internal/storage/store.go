@@ -38,7 +38,8 @@ var (
 type Store interface {
 	Load() (*domain.Diary, error)
 	Save(*domain.Diary) error
-	DataVersion() (int64, error)
+	Update(fn func(*domain.Diary) error) (*domain.Diary, error)
+	DiaryRevision() (int64, error)
 	Reload() (*domain.Diary, int64, error)
 	Backup() (string, error)
 	Path() string
@@ -55,8 +56,8 @@ type BotUser struct {
 	PairedAt  time.Time `json:"paired_at"`
 }
 
-// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v10
-// without touching domain.Diary or Undo/Redo history.
+// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v11
+// without touching domain.Diary, diary_revision, or Undo/Redo history.
 type BotStore interface {
 	ListBotUsers() ([]BotUser, error)
 	UpsertBotUser(u BotUser) error
@@ -144,7 +145,50 @@ func backupPrefixFor(storagePath string) string {
 	return stem + "_"
 }
 
-// ListBackups returns all .db/.sqlite/.json backup snapshots belonging to storagePath, newest first.
+// matchesBackupTimestamp verifies that stem is strictly YYYY-MM-DD_HH-MM-SS with an optional _NNN suffix.
+func matchesBackupTimestamp(stem string) bool {
+	const tsLen = len("2006-01-02_15-04-05")
+	if len(stem) != tsLen && len(stem) != tsLen+4 {
+		return false
+	}
+	if _, err := time.Parse("2006-01-02_15-04-05", stem[:tsLen]); err != nil {
+		return false
+	}
+	if len(stem) == tsLen {
+		return true
+	}
+	if stem[tsLen] != '_' {
+		return false
+	}
+	for i := tsLen + 1; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesBackupFilename(name, prefix, requiredExt string) bool {
+	ext := filepath.Ext(name)
+	lowExt := strings.ToLower(ext)
+	if requiredExt != "" {
+		if !strings.EqualFold(ext, requiredExt) {
+			return false
+		}
+	} else if lowExt != ".db" && lowExt != ".sqlite" && lowExt != ".sqlite3" && lowExt != ".json" {
+		return false
+	}
+	stem := strings.TrimSuffix(name, ext)
+	if prefix != "" {
+		if !strings.HasPrefix(stem, prefix) {
+			return false
+		}
+		stem = strings.TrimPrefix(stem, prefix)
+	}
+	return matchesBackupTimestamp(stem)
+}
+
+// ListBackups returns all .db/.sqlite/.json backup snapshots belonging strictly to storagePath, newest first.
 func ListBackups(storagePath string) ([]BackupInfo, error) {
 	if storagePath == "" || storagePath == ":memory:" {
 		return nil, nil
@@ -166,11 +210,7 @@ func ListBackups(storagePath string) ([]BackupInfo, error) {
 			continue
 		}
 		name := entry.Name()
-		if prefix != "" && !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(name))
-		if ext != ".db" && ext != ".sqlite" && ext != ".sqlite3" && ext != ".json" {
+		if !matchesBackupFilename(name, prefix, "") {
 			continue
 		}
 		info, err := entry.Info()
@@ -336,7 +376,7 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ext) {
+		if !matchesBackupFilename(name, prefix, ext) {
 			continue
 		}
 		info, err := e.Info()
@@ -358,6 +398,7 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 		}
 		return cmp.Compare(b.name, a.name)
 	})
+
 	for _, old := range matched[keep:] {
 		_ = os.Remove(old.path)
 	}

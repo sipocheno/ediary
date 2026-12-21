@@ -21,6 +21,8 @@ func parseHHMMMinutes(hhmm string) (int, bool) {
 	return t.Hour()*60 + t.Minute(), true
 }
 
+// inReminderWindow reports whether now falls within [targetHHMM, targetHHMM + 5m),
+// handling midnight wrap-around (e.g. target 23:58 checked at 00:01).
 func inReminderWindow(now time.Time, targetHHMM string) bool {
 	targetMin, ok := parseHHMMMinutes(targetHHMM)
 	if !ok {
@@ -28,7 +30,22 @@ func inReminderWindow(now time.Time, targetHHMM string) bool {
 	}
 	local := now.In(time.Local)
 	nowMin := local.Hour()*60 + local.Minute()
-	return nowMin >= targetMin && nowMin < targetMin+reminderWindowMinutes
+	delta := (nowMin - targetMin + 1440) % 1440
+	return delta >= 0 && delta < reminderWindowMinutes
+}
+
+// reminderWindowDateKey returns the logical calendar date for a triggered reminder window.
+// When a late-night window (e.g. 23:58) triggers just after midnight (00:01), it is keyed to
+// the previous calendar day so the next day's 23:58 reminder still fires.
+func reminderWindowDateKey(now time.Time, targetHHMM string) string {
+	local := now.In(time.Local)
+	if targetMin, ok := parseHHMMMinutes(targetHHMM); ok {
+		nowMin := local.Hour()*60 + local.Minute()
+		if nowMin < targetMin && (nowMin-targetMin+1440)%1440 < reminderWindowMinutes {
+			return local.AddDate(0, 0, -1).Format("2006-01-02")
+		}
+	}
+	return local.Format("2006-01-02")
 }
 
 func (b *Bot) runScheduler(ctx context.Context) {
@@ -51,7 +68,8 @@ func (b *Bot) runScheduler(ctx context.Context) {
 }
 
 // checkReminders evaluates morning/evening daily digests and optional before-lesson alerts.
-// State keys are persisted in SQLite bot_state to guarantee idempotency across ticks and restarts.
+// State keys are persisted in SQLite bot_state only after delivery succeeds (or when digest is empty),
+// guaranteeing idempotency across ticks and restarts without losing alerts on transient network errors.
 func (b *Bot) checkReminders(ctx context.Context) {
 	if !b.remindersEnabled() {
 		return
@@ -79,30 +97,39 @@ func (b *Bot) checkReminders(ctx context.Context) {
 
 	// 1. Morning digest.
 	if remCfg.MorningTime != "" && inReminderWindow(now, remCfg.MorningTime) {
-		if last, err := b.store.GetBotState(stateKeyMorningDate); err == nil && last != todayKey {
-			if text := b.buildMorningDigest(d, now, tr); text != "" {
-				b.broadcast(ctx, users, text, openKB)
+		winKey := reminderWindowDateKey(now, remCfg.MorningTime)
+		if last, err := b.store.GetBotState(stateKeyMorningDate); err == nil && last != winKey {
+			text := b.buildMorningDigest(d, now, tr)
+			if text == "" {
+				_ = b.store.SetBotState(stateKeyMorningDate, winKey)
+			} else if b.broadcast(ctx, users, text, openKB) {
+				_ = b.store.SetBotState(stateKeyMorningDate, winKey)
 			}
-			_ = b.store.SetBotState(stateKeyMorningDate, todayKey)
 		}
 	}
 
 	// 2. Evening digest.
 	if remCfg.EveningTime != "" && inReminderWindow(now, remCfg.EveningTime) {
-		if last, err := b.store.GetBotState(stateKeyEveningDate); err == nil && last != todayKey {
-			if text := b.buildEveningDigest(d, now, tr); text != "" {
-				b.broadcast(ctx, users, text, openKB)
+		winKey := reminderWindowDateKey(now, remCfg.EveningTime)
+		if last, err := b.store.GetBotState(stateKeyEveningDate); err == nil && last != winKey {
+			text := b.buildEveningDigest(d, now, tr)
+			if text == "" {
+				_ = b.store.SetBotState(stateKeyEveningDate, winKey)
+			} else if b.broadcast(ctx, users, text, openKB) {
+				_ = b.store.SetBotState(stateKeyEveningDate, winKey)
 			}
-			_ = b.store.SetBotState(stateKeyEveningDate, todayKey)
 		}
 	}
 
-	// 3. Before-lesson alert.
+	// 3. Before-lesson alert (supports upcoming, break, and back-to-back lessons with 0-min break).
 	if remCfg.BeforeLessonMin > 0 {
 		live := d.LiveLessonStatus(now)
-		if (live.State == domain.LiveLessonBreak || live.State == domain.LiveLessonUpcoming) &&
-			live.NextLesson != nil &&
-			live.MinutesLeft > 0 && live.MinutesLeft <= remCfg.BeforeLessonMin {
+		startsIn := live.NextStartsIn
+		if startsIn <= 0 && (live.State == domain.LiveLessonBreak || live.State == domain.LiveLessonUpcoming) {
+			startsIn = live.MinutesLeft
+		}
+		if live.NextLesson != nil && startsIn > 0 && startsIn <= remCfg.BeforeLessonMin &&
+			(live.State == domain.LiveLessonBreak || live.State == domain.LiveLessonUpcoming || live.State == domain.LiveLessonInClass) {
 			alertKey := fmt.Sprintf("%s:%d", todayKey, live.NextLesson.ID)
 			if last, err := b.store.GetBotState(stateKeyLessonAlert); err == nil && last != alertKey {
 				roomSuffix := ""
@@ -112,42 +139,47 @@ func (b *Bot) checkReminders(ctx context.Context) {
 				lessonTitle := tr.FormatLessonShort(live.NextLessonNumber, live.NextLesson.Subject)
 				text := fmt.Sprintf(
 					tr.Bot.LessonAlertFmt,
-					live.MinutesLeft,
+					startsIn,
 					esc(lessonTitle),
 					esc(live.NextLesson.StartTime),
 					esc(roomSuffix),
 				)
-				b.broadcast(ctx, users, text, openKB)
-				_ = b.store.SetBotState(stateKeyLessonAlert, alertKey)
+				if b.broadcast(ctx, users, text, openKB) {
+					_ = b.store.SetBotState(stateKeyLessonAlert, alertKey)
+				}
 			}
 		}
 	}
 }
 
-func (b *Bot) broadcast(ctx context.Context, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) {
+func (b *Bot) broadcast(ctx context.Context, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) bool {
+	delivered := false
 	for _, u := range users {
 		if u.ChatID == 0 {
 			continue
 		}
-		if _, err := b.client.SendMessage(ctx, u.ChatID, text, kb); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(b.stderr, "Reminder send error (chat %d): %v\n", u.ChatID, err)
+		if _, err := b.client.SendMessage(ctx, u.ChatID, text, kb); err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(b.stderr, "Reminder send error (chat %d): %v\n", u.ChatID, err)
+			}
+		} else {
+			delivered = true
 		}
 	}
+	return delivered
 }
 
 func (b *Bot) buildMorningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog) string {
-	var sb strings.Builder
-	todayStr := now.Format("2006-01-02")
-	fmt.Fprintf(&sb, tr.Bot.MorningTitleFmt+"\n\n", esc(d.Owner), esc(todayStr))
+	var body strings.Builder
+	hasContent := false
 
 	dayIdx := int(now.Weekday()) - 1
 	parity := domain.CurrentWeekParity(now)
 	if dayIdx >= 0 && dayIdx < domain.WeekdayCount {
 		lessons := d.LessonsForDay(dayIdx, parity)
-		sb.WriteString(tr.Bot.TodaySchedHeader + "\n")
-		if len(lessons) == 0 {
-			sb.WriteString("<i>" + esc(strings.TrimSpace(tr.Dash.NoLessons)) + "</i>\n")
-		} else {
+		if len(lessons) > 0 {
+			hasContent = true
+			body.WriteString(tr.Bot.TodaySchedHeader + "\n")
 			for i, l := range lessons {
 				timeRange := l.StartTime
 				if endStr := d.LessonEndTime(l.StartTime); endStr != "" {
@@ -157,10 +189,14 @@ func (b *Bot) buildMorningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 				if l.Room != "" {
 					room = fmt.Sprintf(" (%s %s)", tr.Dash.RoomShort, l.Room)
 				}
-				fmt.Fprintf(&sb, "%d. <code>%s</code> <b>%s</b>%s\n", i+1, esc(timeRange), esc(l.Subject), esc(room))
+				numPrefix := fmt.Sprintf("%d.", i+1)
+				if bellNum := d.LessonBellNumber(l.StartTime); bellNum > 0 {
+					numPrefix = fmt.Sprintf("%d.", bellNum)
+				}
+				fmt.Fprintf(&body, "%s <code>%s</code> <b>%s</b>%s\n", numPrefix, esc(timeRange), esc(l.Subject), esc(room))
 			}
+			body.WriteByte('\n')
 		}
-		sb.WriteByte('\n')
 	}
 
 	var dueToday, overdue []domain.Homework
@@ -177,18 +213,20 @@ func (b *Bot) buildMorningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 		}
 	}
 	if len(overdue) > 0 {
-		sb.WriteString(tr.Bot.OverdueHWHeader + "\n")
+		hasContent = true
+		body.WriteString(tr.Bot.OverdueHWHeader + "\n")
 		for _, h := range overdue {
-			fmt.Fprintf(&sb, "• <b>%s</b> (%s) — %s\n", esc(h.Subject), esc(h.DueDate), esc(h.Task))
+			fmt.Fprintf(&body, "• <b>%s</b> (%s) — %s\n", esc(h.Subject), esc(h.DueDate), esc(h.Task))
 		}
-		sb.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 	if len(dueToday) > 0 {
-		fmt.Fprintf(&sb, "📝 <b>%s</b>\n", esc(tr.Bot.BtnToday))
+		hasContent = true
+		fmt.Fprintf(&body, "📝 <b>%s</b>\n", esc(tr.Bot.BtnToday))
 		for _, h := range dueToday {
-			fmt.Fprintf(&sb, "• <b>%s</b> — %s\n", esc(h.Subject), esc(h.Task))
+			fmt.Fprintf(&body, "• <b>%s</b> — %s\n", esc(h.Subject), esc(h.Task))
 		}
-		sb.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 
 	var soonExams []domain.Exam
@@ -198,20 +236,24 @@ func (b *Bot) buildMorningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 		}
 	}
 	if len(soonExams) > 0 {
-		sb.WriteString(tr.Bot.UpcomingExamsHeader + "\n")
+		hasContent = true
+		body.WriteString(tr.Bot.UpcomingExamsHeader + "\n")
 		for _, ex := range soonExams {
 			days, ok := domain.DaysUntilDue(ex.Date, now)
-			fmt.Fprintf(&sb, "• <b>%s</b> — %s (%s)\n", esc(ex.Subject), esc(ex.Title), esc(tr.FormatCountdown(ex.Date, days, ok)))
+			fmt.Fprintf(&body, "• <b>%s</b> — %s (%s)\n", esc(ex.Subject), esc(ex.Title), esc(tr.FormatCountdown(ex.Date, days, ok)))
 		}
 	}
 
-	return strings.TrimSpace(sb.String())
+	if !hasContent {
+		return ""
+	}
+	todayStr := now.Format("2006-01-02")
+	return strings.TrimSpace(fmt.Sprintf(tr.Bot.MorningTitleFmt+"\n\n", esc(d.Owner), esc(todayStr)) + body.String())
 }
 
 func (b *Bot) buildEveningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog) string {
-	var sb strings.Builder
-	todayStr := now.Format("2006-01-02")
-	fmt.Fprintf(&sb, tr.Bot.EveningTitleFmt+"\n\n", esc(d.Owner), esc(todayStr))
+	var body strings.Builder
+	hasContent := false
 
 	var dueTomorrow, overdue []domain.Homework
 	for _, h := range d.FilterHomeworks("", true) {
@@ -227,18 +269,20 @@ func (b *Bot) buildEveningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 		}
 	}
 	if len(overdue) > 0 {
-		sb.WriteString(tr.Bot.OverdueHWHeader + "\n")
+		hasContent = true
+		body.WriteString(tr.Bot.OverdueHWHeader + "\n")
 		for _, h := range overdue {
-			fmt.Fprintf(&sb, "• <b>%s</b> (%s) — %s\n", esc(h.Subject), esc(h.DueDate), esc(h.Task))
+			fmt.Fprintf(&body, "• <b>%s</b> (%s) — %s\n", esc(h.Subject), esc(h.DueDate), esc(h.Task))
 		}
-		sb.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 	if len(dueTomorrow) > 0 {
-		sb.WriteString(tr.Bot.TomorrowHWHeader + "\n")
+		hasContent = true
+		body.WriteString(tr.Bot.TomorrowHWHeader + "\n")
 		for _, h := range dueTomorrow {
-			fmt.Fprintf(&sb, "• <b>%s</b> — %s\n", esc(h.Subject), esc(h.Task))
+			fmt.Fprintf(&body, "• <b>%s</b> — %s\n", esc(h.Subject), esc(h.Task))
 		}
-		sb.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 
 	var tomorrowExams []domain.Exam
@@ -248,11 +292,12 @@ func (b *Bot) buildEveningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 		}
 	}
 	if len(tomorrowExams) > 0 {
-		sb.WriteString(tr.Bot.UpcomingExamsHeader + "\n")
+		hasContent = true
+		body.WriteString(tr.Bot.TomorrowExamsHeader + "\n")
 		for _, ex := range tomorrowExams {
-			fmt.Fprintf(&sb, "• <b>%s</b> — %s (%s)\n", esc(ex.Subject), esc(ex.Title), esc(ex.Kind))
+			fmt.Fprintf(&body, "• <b>%s</b> — %s (%s)\n", esc(ex.Subject), esc(ex.Title), esc(ex.Kind))
 		}
-		sb.WriteByte('\n')
+		body.WriteByte('\n')
 	}
 
 	tomorrow := now.AddDate(0, 0, 1)
@@ -260,12 +305,21 @@ func (b *Bot) buildEveningDigest(d *domain.Diary, now time.Time, tr i18n.Catalog
 	if tmrwDay >= 0 && tmrwDay < domain.WeekdayCount {
 		lessons := d.LessonsForDay(tmrwDay, domain.CurrentWeekParity(tomorrow))
 		if len(lessons) > 0 {
-			fmt.Fprintf(&sb, tr.Bot.TomorrowSchedHeader+"\n", esc(tr.Nav.Weekdays[tmrwDay]))
+			hasContent = true
+			fmt.Fprintf(&body, tr.Bot.TomorrowSchedHeader+"\n", esc(tr.Nav.Weekdays[tmrwDay]))
 			for i, l := range lessons {
-				fmt.Fprintf(&sb, "%d. <code>%s</code> <b>%s</b>\n", i+1, esc(l.StartTime), esc(l.Subject))
+				numPrefix := fmt.Sprintf("%d.", i+1)
+				if bellNum := d.LessonBellNumber(l.StartTime); bellNum > 0 {
+					numPrefix = fmt.Sprintf("%d.", bellNum)
+				}
+				fmt.Fprintf(&body, "%s <code>%s</code> <b>%s</b>\n", numPrefix, esc(l.StartTime), esc(l.Subject))
 			}
 		}
 	}
 
-	return strings.TrimSpace(sb.String())
+	if !hasContent {
+		return ""
+	}
+	todayStr := now.Format("2006-01-02")
+	return strings.TrimSpace(fmt.Sprintf(tr.Bot.EveningTitleFmt+"\n\n", esc(d.Owner), esc(todayStr)) + body.String())
 }

@@ -180,6 +180,7 @@ func TestCLIAddHWAddExamSummaryJSONImportICSAndConfigGoals(t *testing.T) {
 func TestCLIBotFlagsValidationUnpairAndServiceGeneration(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "bot.db")
+	pctDBPath := filepath.Join(dir, "my%20bot.db")
 	jsonPath := filepath.Join(dir, "diary.json")
 	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
 
@@ -197,18 +198,24 @@ func TestCLIBotFlagsValidationUnpairAndServiceGeneration(t *testing.T) {
 		t.Fatalf("expected -bot without token to fail, code=%d stderr=%q", code, errBuf.String())
 	}
 
-	// 3. -bot-service launchd and systemd.
+	// 3. -bot-service launchd and systemd include EDIARY_TG_TOKEN hints, and systemd escapes '%' -> '%%'.
 	out.Reset()
 	errBuf.Reset()
 	if code := app.run([]string{"-file", dbPath, "-bot-service", "launchd"}); code != 0 ||
-		!strings.Contains(out.String(), "com.ediary.bot") || !strings.Contains(out.String(), "launchctl bootstrap") {
+		!strings.Contains(out.String(), "com.ediary.bot") ||
+		!strings.Contains(out.String(), "launchctl bootstrap") ||
+		!strings.Contains(out.String(), config.EnvTelegramToken) ||
+		!strings.Contains(out.String(), "chmod 600") {
 		t.Fatalf("launchd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	if code := app.run([]string{"-file", dbPath, "-bot-service", "systemd"}); code != 0 ||
-		!strings.Contains(out.String(), "[Service]") || !strings.Contains(out.String(), "Restart=on-failure") {
+	if code := app.run([]string{"-file", pctDBPath, "-bot-service", "systemd"}); code != 0 ||
+		!strings.Contains(out.String(), "[Service]") ||
+		!strings.Contains(out.String(), "Restart=on-failure") ||
+		!strings.Contains(out.String(), config.EnvTelegramToken) ||
+		!strings.Contains(out.String(), "my%%20bot.db") {
 		t.Fatalf("systemd service generation failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 

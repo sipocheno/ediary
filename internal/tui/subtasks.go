@@ -65,7 +65,11 @@ func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx in
 			{id: "title", label: m.tr.Homework.LblSubtaskTitle, input: ti},
 		},
 		onCancel: func(m *Model) {
-			m.openSubtasksOverlay(hwID, returnIdx)
+			if _, ok := m.diary.GetHomeworkByID(hwID); ok {
+				m.openSubtasksOverlay(hwID, returnIdx)
+			} else {
+				m.closeOverlay()
+			}
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			text := strings.TrimSpace(f.value("title"))
@@ -73,17 +77,33 @@ func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx in
 				m.setStatus(m.tr.Homework.ErrSubtaskEmpty, true)
 				return f.focusByID("title")
 			}
+			now := m.now()
 			if editSubID > 0 {
-				m.commitMutation(func() {
-					m.diary.UpdateSubtaskTitle(hwID, editSubID, text, m.now())
-				}, m.tr.Homework.StatusSubtaskUpdated)
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.UpdateSubtaskTitle(hwID, editSubID, text, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Homework.StatusSubtaskUpdated, nil
+				})
+				if _, ok := m.diary.GetHomeworkByID(hwID); !ok {
+					m.closeOverlay()
+					return nil
+				}
 				return m.openSubtasksOverlay(hwID, returnIdx)
 			}
-			m.commitMutation(func() {
-				_, _ = m.diary.AddSubtask(hwID, text, m.now())
-			}, m.tr.Homework.StatusSubtaskAdded)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if _, ok := d.AddSubtask(hwID, text, now); !ok {
+					return "", errRecordNotFound
+				}
+				return m.tr.Homework.StatusSubtaskAdded, nil
+			})
+			hw, ok := m.diary.GetHomeworkByID(hwID)
+			if !ok {
+				m.closeOverlay()
+				return nil
+			}
 			idx := 0
-			if hw, ok := m.diary.GetHomeworkByID(hwID); ok && len(hw.Subtasks) > 0 {
+			if len(hw.Subtasks) > 0 {
 				idx = len(hw.Subtasks) - 1
 			}
 			return m.openSubtasksOverlay(hwID, idx)
@@ -118,25 +138,43 @@ func (o *subtasksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "K", "shift+up":
 		if len(hw.Subtasks) > 1 && o.cursor > 0 {
 			subID := hw.Subtasks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.MoveSubtask(o.hwID, subID, -1, m.now())
-			}, m.tr.Homework.StatusSubtaskMoved)
-			o.cursor--
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.MoveSubtask(o.hwID, subID, -1, m.now()) {
+					return "", errNoOpMutation
+				}
+				return m.tr.Homework.StatusSubtaskMoved, nil
+			}) {
+				o.cursor--
+			} else if _, exists := m.diary.GetHomeworkByID(o.hwID); !exists {
+				m.closeOverlay()
+			}
 		}
 	case "J", "shift+down":
 		if len(hw.Subtasks) > 1 && o.cursor < len(hw.Subtasks)-1 {
 			subID := hw.Subtasks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.MoveSubtask(o.hwID, subID, 1, m.now())
-			}, m.tr.Homework.StatusSubtaskMoved)
-			o.cursor++
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.MoveSubtask(o.hwID, subID, 1, m.now()) {
+					return "", errNoOpMutation
+				}
+				return m.tr.Homework.StatusSubtaskMoved, nil
+			}) {
+				o.cursor++
+			} else if _, exists := m.diary.GetHomeworkByID(o.hwID); !exists {
+				m.closeOverlay()
+			}
 		}
 	case "space", " ", "enter":
 		if len(hw.Subtasks) > 0 {
 			subID := hw.Subtasks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.ToggleSubtask(o.hwID, subID, m.now())
-			}, m.tr.Homework.StatusSubtaskToggled)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.ToggleSubtask(o.hwID, subID, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Homework.StatusSubtaskToggled, nil
+			})
+			if _, exists := m.diary.GetHomeworkByID(o.hwID); !exists {
+				m.closeOverlay()
+			}
 		}
 	case "a":
 		return m.openSubtaskForm(o.hwID, nil, o.cursor)
@@ -148,11 +186,19 @@ func (o *subtasksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "d", "delete":
 		if len(hw.Subtasks) > 0 {
 			subID := hw.Subtasks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.DeleteSubtask(o.hwID, subID, m.now())
-			}, m.tr.Homework.StatusSubtaskDeleted)
-			if updated, ok := m.diary.GetHomeworkByID(o.hwID); ok && o.cursor >= len(updated.Subtasks) && o.cursor > 0 {
-				o.cursor--
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.DeleteSubtask(o.hwID, subID, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Homework.StatusSubtaskDeleted, nil
+			})
+			updated, exists := m.diary.GetHomeworkByID(o.hwID)
+			if !exists {
+				m.closeOverlay()
+				return nil
+			}
+			if o.cursor >= len(updated.Subtasks) && o.cursor > 0 {
+				o.cursor = len(updated.Subtasks) - 1
 			}
 		}
 	}
@@ -187,6 +233,7 @@ func (o *subtasksOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	}
 	hw, ok := m.diary.GetHomeworkByID(o.hwID)
 	if !ok {
+		m.closeOverlay()
 		return nil
 	}
 	start, end := visibleWindow(len(hw.Subtasks), o.cursor, o.maxRows(*m))
@@ -196,9 +243,15 @@ func (o *subtasksOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 		o.cursor = idx
 		if alreadySel || msg.Button == tea.MouseRight {
 			subID := hw.Subtasks[idx].ID
-			m.commitMutation(func() {
-				m.diary.ToggleSubtask(o.hwID, subID, m.now())
-			}, m.tr.Homework.StatusSubtaskToggled)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.ToggleSubtask(o.hwID, subID, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Homework.StatusSubtaskToggled, nil
+			})
+			if _, exists := m.diary.GetHomeworkByID(o.hwID); !exists {
+				m.closeOverlay()
+			}
 		}
 	}
 	return nil

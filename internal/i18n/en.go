@@ -419,6 +419,7 @@ var catalogEN = Catalog{
 		StatusExamsReady:   "Marked %d exam(s) as prepared (u to undo)",
 		StatusSelectedAll:  "Selected all %d visible item(s)",
 		StatusCleared:      "Selection cleared",
+		StatusNoChange:     "No selected items needed updating",
 	},
 
 	Calc: CalcStrings{
@@ -848,6 +849,7 @@ var catalogEN = Catalog{
 		OwnerEmpty:      "Owner name cannot be empty",
 		ThreshOrder:     "Thresholds must satisfy: min < T1 < T2 < T3 <= max",
 		NoSubjectPick:   "Select a grade or subject first",
+		RecordNotFound:  "Record no longer exists (deleted externally)",
 	},
 
 	Footers: FooterStrings{
@@ -934,6 +936,7 @@ var catalogEN = Catalog{
 		PairUsage:        "Send: /pair XXX-XXX",
 		UnpairPrompt:     "Unlink this Telegram account from ediary?",
 		UnpairDone:       "🔓 Account unlinked. Restart with -bot-pair to link again.",
+		UnpairStaticNote: "This account is authorized via telegram.allowed_user_ids in config.json. Remove your ID from config.json to revoke access.",
 		BtnConfirmUnpair: "Yes, unlink",
 
 		BtnHome:     "🏠 Menu",
@@ -943,6 +946,7 @@ var catalogEN = Catalog{
 		BtnPrev:     "◀ Prev",
 		BtnNext:     "Next ▶",
 		BtnAddGrade: "➕ Grade",
+		BtnGrades:   "📘 Grades",
 		BtnHWFmt:    "📝 HW (%d)",
 		BtnSchedule: "📅 Schedule",
 		BtnStats:    "📊 Stats",
@@ -952,6 +956,7 @@ var catalogEN = Catalog{
 		BtnSettings: "⚙️ Settings",
 
 		HomeTitleFmt:     "📚 <b>%s</b> • %s • %s",
+		HomeAvgFmt:       "Average: <b>%s</b> (%d)",
 		NoLiveLesson:     "No active lessons right now.",
 		NextExamFmt:      "🎓 Next exam: <b>%s</b> — %s (%s)",
 		FocusTodayFmt:    "⏱ Focus today: %s",
@@ -1073,6 +1078,7 @@ var catalogEN = Catalog{
 		ActionCanceled:  "Canceled.",
 		InvalidInputFmt: "❌ %s",
 		ErrNotFound:     "Item not found.",
+		ErrSaveFailed:   "❌ Failed to save changes to database. Please try again.",
 		SessionExpired:  "Session expired — returned to menu.",
 		Refreshed:       "Refreshed.",
 		UnknownCmd:      "Unknown command. Use /menu to open the diary.",
@@ -1084,6 +1090,7 @@ var catalogEN = Catalog{
 		TomorrowHWHeader:    "📝 <b>Homework due tomorrow</b>",
 		OverdueHWHeader:     "⚠️ <b>Overdue homework</b>",
 		UpcomingExamsHeader: "🎓 <b>Exams in next 3 days</b>",
+		TomorrowExamsHeader: "🎓 <b>Exams tomorrow</b>",
 		OpenMenuBtn:         "🏠 Open menu",
 	},
 }

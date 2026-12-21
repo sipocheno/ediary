@@ -235,10 +235,13 @@ func DeduplicateAgainstDiary(d *domain.Diary, year string, incomingGrades []doma
 }
 
 // PreviewImport parses filename (.json, .csv, or .ics) without mutating current and computes a detailed diff preview.
-func PreviewImport(current *domain.Diary, filename string, weightForCategory func(string) float64) (*ImportPreview, error) {
+func PreviewImport(current *domain.Diary, filename string, weightForCategory func(string) float64, now time.Time) (*ImportPreview, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return nil, fmt.Errorf("import file path is required")
+	}
+	if now.IsZero() {
+		now = time.Now()
 	}
 
 	existingSubj := make(map[string]struct{})
@@ -310,7 +313,7 @@ func PreviewImport(current *domain.Diary, filename string, weightForCategory fun
 	}
 
 	if ext == ".csv" {
-		res, err := ImportGradesCSVDetailed(filename, scale, periodMode, weightForCategory)
+		res, err := ImportGradesCSVDetailed(filename, scale, periodMode, weightForCategory, now)
 		if err != nil {
 			return nil, err
 		}
@@ -400,13 +403,17 @@ type csvColMap struct {
 // ImportGradesCSVDetailed parses numeric grades (validated against gradingScale) and remarks (!)
 // from ediary, Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets, or generic CSV/TSV files,
 // handling Excel "sep=;" directives, 2-digit year dates, and Windows-1251 (CP1251) encoding.
-func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightForCategory func(string) float64) (CSVImportResult, error) {
+// Rows missing an explicit date use now (defaulting to time.Now() if zero).
+func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightForCategory func(string) float64, now time.Time) (CSVImportResult, error) {
 	filename = ExpandUserPath(filename)
 	if filename == "" {
 		return CSVImportResult{}, fmt.Errorf("CSV file path is required")
 	}
 	if weightForCategory == nil {
 		weightForCategory = domain.DefaultWeightForCategory
+	}
+	if now.IsZero() {
+		now = time.Now()
 	}
 
 	rawBytes, err := os.ReadFile(filename)
@@ -444,7 +451,6 @@ func ImportGradesCSVDetailed(filename, gradingScale, periodMode string, weightFo
 	}
 
 	maxPeriod := domain.PeriodCount(periodMode)
-	now := time.Now()
 	grades := make([]domain.Grade, 0, len(records)-startRow)
 	remarks := make([]domain.Remark, 0)
 	skipped := 0
@@ -698,7 +704,7 @@ func parseFlexiblePeriod(raw string, maxPeriod int) (int, bool) {
 }
 
 func parseCSVWeight(s string) (float64, bool) {
-	cleaned := strings.TrimLeft(strings.TrimSpace(s), "×xX* ")
+	cleaned := strings.TrimLeft(strings.TrimSpace(s), "×xXхХ* ")
 	cleaned = strings.ReplaceAll(strings.TrimSpace(cleaned), ",", ".")
 	w, err := strconv.ParseFloat(cleaned, 64)
 	if err != nil || w < domain.MinWeight || w > domain.MaxWeight {

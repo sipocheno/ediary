@@ -90,10 +90,16 @@ func (o *remarksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "space", " ":
 		if len(remarks) > 0 {
 			id := remarks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.ToggleRemarkResolvedByID(id, m.now())
-			}, m.tr.Grades.StatusRemarkRes)
-			o.selectID(*m, id)
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.ToggleRemarkResolvedByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Grades.StatusRemarkRes, nil
+			}) {
+				o.selectID(*m, id)
+			} else {
+				o.selectID(*m, 0)
+			}
 		}
 
 	case "a":
@@ -108,9 +114,12 @@ func (o *remarksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "d", "delete":
 		if len(remarks) > 0 {
 			id := remarks[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.DeleteRemarkByID(id, m.now())
-			}, m.tr.Grades.StatusRemarkDeleted)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.DeleteRemarkByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Grades.StatusRemarkDeleted, nil
+			})
 			o.selectID(*m, 0)
 		}
 
@@ -155,8 +164,16 @@ func (o *remarksOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 		o.cursor = idx
 		if alreadySel || msg.Button == tea.MouseRight {
 			id := remarks[idx].ID
-			m.commitMutation(func() { m.diary.ToggleRemarkResolvedByID(id, m.now()) }, m.tr.Grades.StatusRemarkRes)
-			o.selectID(*m, id)
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.ToggleRemarkResolvedByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Grades.StatusRemarkRes, nil
+			}) {
+				o.selectID(*m, id)
+			} else {
+				o.selectID(*m, 0)
+			}
 		}
 	}
 	return nil
@@ -272,9 +289,9 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 				return nil
 			}
 			msgText := fmt.Sprintf(m.tr.Import.StatusICSFmt, len(p.ICSLessons), len(p.ICSBells), len(p.ICSExams), len(p.ICSHW))
-			m.commitMutation(func() {
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				for _, l := range p.ICSLessons {
-					m.diary.AddLesson(domain.LessonInput{
+					d.AddLesson(domain.LessonInput{
 						Day:        l.Day,
 						StartTime:  l.StartTime,
 						Subject:    l.Subject,
@@ -283,10 +300,10 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 					}, now)
 				}
 				for _, bs := range p.ICSBells {
-					m.diary.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
+					d.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
 				}
 				for _, ex := range p.ICSExams {
-					m.diary.AddExam(domain.ExamInput{
+					d.AddExam(domain.ExamInput{
 						Subject: ex.Subject,
 						Title:   ex.Title,
 						Kind:    ex.Kind,
@@ -296,7 +313,7 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 					}, now)
 				}
 				for _, h := range p.ICSHW {
-					hwID := m.diary.AddHomework(domain.HomeworkInput{
+					hwID := d.AddHomework(domain.HomeworkInput{
 						Subject:    h.Subject,
 						Task:       h.Task,
 						DueDate:    h.DueDate,
@@ -304,12 +321,13 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 						Recurrence: h.Recurrence,
 					}, now)
 					for _, st := range h.Subtasks {
-						if subID, ok := m.diary.AddSubtask(hwID, st.Title, now); ok && st.Done {
-							m.diary.ToggleSubtask(hwID, subID, now)
+						if subID, ok := d.AddSubtask(hwID, st.Title, now); ok && st.Done {
+							d.ToggleSubtask(hwID, subID, now)
 						}
 					}
 				}
-			}, msgText)
+				return msgText, nil
+			})
 			m.closeOverlay()
 			return nil
 		}
@@ -330,21 +348,22 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 			}
 			msgText := fmt.Sprintf(m.tr.Import.StatusCSVFmt, total, skippedDups, p.SkippedRows)
 
-			m.commitMutation(func() {
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				for _, g := range grades {
-					m.diary.AddGrade(domain.GradeInput{
+					d.AddGrade(domain.GradeInput{
 						Subject: g.Subject, Value: g.Value, Weight: g.Weight,
 						Period: g.Period, Category: g.Category, Comment: g.Comment,
 						Date: g.Date, Draft: g.Draft,
 					}, now)
 				}
 				for _, r := range remarks {
-					m.diary.AddRemark(domain.RemarkInput{
+					d.AddRemark(domain.RemarkInput{
 						Subject: r.Subject, Period: r.Period, Text: r.Text,
 						Resolved: r.Resolved, Date: r.Date,
 					}, now)
 				}
-			}, msgText)
+				return msgText, nil
+			})
 			m.closeOverlay()
 			return nil
 		}
@@ -548,22 +567,26 @@ func (o *snapshotsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		p := o.cursor + 1
 		pLabel := m.tr.PeriodLabel(p, pMode)
-		if len(m.diary.LiveSubjectStats(p, "", false, now)) == 0 {
+		var noData bool
+		if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if _, ok := d.FreezePeriod(p, now); !ok {
+				noData = true
+				return "", errNoOpMutation
+			}
+			return fmt.Sprintf(m.tr.Periods.StatusPeriodFrozen, pLabel), nil
+		}) && noData {
 			m.setStatus(fmt.Sprintf(m.tr.Periods.StatusPeriodNoData, pLabel), true)
-			return nil
 		}
-		m.commitMutation(func() {
-			_, _ = m.diary.FreezePeriod(p, now)
-		}, fmt.Sprintf(m.tr.Periods.StatusPeriodFrozen, pLabel))
 
 	case "d", "delete":
 		p := o.cursor + 1
-		if _, ok := m.diary.GetPeriodSnapshot(p); ok {
-			pLabel := m.tr.PeriodLabel(p, pMode)
-			m.commitMutation(func() {
-				m.diary.UnfreezePeriod(p, now)
-			}, fmt.Sprintf(m.tr.Periods.StatusPeriodUnfroz, pLabel))
-		}
+		pLabel := m.tr.PeriodLabel(p, pMode)
+		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if !d.UnfreezePeriod(p, now) {
+				return "", errNoOpMutation
+			}
+			return fmt.Sprintf(m.tr.Periods.StatusPeriodUnfroz, pLabel), nil
+		})
 	}
 	return nil
 }

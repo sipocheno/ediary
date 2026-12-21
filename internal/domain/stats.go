@@ -29,6 +29,7 @@ type LiveLessonInfo struct {
 	NextLessonNumber    int     `json:"next_lesson_number,omitempty"`
 	NextEndTime         string  `json:"next_end_time,omitempty"`
 	MinutesLeft         int     `json:"minutes_left"`
+	NextStartsIn        int     `json:"next_starts_in,omitempty"`
 }
 
 // ScheduleGap represents a free window between two consecutive lessons on the same day.
@@ -298,6 +299,7 @@ type AnnualSubjectRow struct {
 	Subject      string       `json:"subject"`
 	Periods      []PeriodCell `json:"periods"`
 	FilledCount  int          `json:"filled_count"`
+	HasAnnual    bool         `json:"has_annual,omitempty"`
 	AnnualAvg    float64      `json:"annual_avg"`
 	AnnualGrade  int          `json:"annual_grade"`
 	AnnualTier   int          `json:"annual_tier"`
@@ -451,14 +453,14 @@ func CreditWeightedGPA(stats []SubjectStat, yc YearConfig) CreditGPASummary {
 	}
 }
 
-// AnnualCreditGPA computes credit-weighted annual GPA across AnnualSubjectRows with Credits > 0.
+// AnnualCreditGPA computes credit-weighted annual GPA across AnnualSubjectRows with a valid annual grade and Credits > 0.
 func AnnualCreditGPA(rows []AnnualSubjectRow, yc YearConfig) CreditGPASummary {
 	var weightedSum, totalCredits float64
 	var sum100, cred100Total int64
 	covered, total := 0, 0
 
 	for _, r := range rows {
-		if r.FilledCount == 0 {
+		if !r.HasAnnual {
 			continue
 		}
 		total++
@@ -842,6 +844,7 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 					info.NextLesson = &nxt
 					info.NextLessonNumber = slots[j].num
 					info.NextEndTime = slots[j].endStr
+					info.NextStartsIn = slots[j].start - nowMin
 					break
 				}
 			}
@@ -859,6 +862,7 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 				NextLessonNumber: slots[0].num,
 				NextEndTime:      slots[0].endStr,
 				MinutesLeft:      diff,
+				NextStartsIn:     diff,
 			}
 		}
 		return LiveLessonInfo{State: LiveLessonNone}
@@ -867,12 +871,14 @@ func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
 	for i := 0; i < len(slots)-1; i++ {
 		if nowMin >= slots[i].end && nowMin < slots[i+1].start {
 			nxt := slots[i+1].lesson
+			diff := slots[i+1].start - nowMin
 			return LiveLessonInfo{
 				State:            LiveLessonBreak,
 				NextLesson:       &nxt,
 				NextLessonNumber: slots[i+1].num,
 				NextEndTime:      slots[i+1].endStr,
-				MinutesLeft:      slots[i+1].start - nowMin,
+				MinutesLeft:      diff,
+				NextStartsIn:     diff,
 			}
 		}
 	}
@@ -936,6 +942,7 @@ func (d *Diary) YearSummaries(includeDrafts bool) []YearSummary {
 }
 
 // CategoryStats breaks down active-year numeric grades by category.
+// Returns nil when viewing a specific frozen period so retroactive live edits never leak into archive stats.
 func (d *Diary) CategoryStats(period int, subject string, includeDrafts bool) []CategoryStat {
 	type acc struct {
 		count  int
@@ -943,6 +950,11 @@ func (d *Diary) CategoryStats(period int, subject string, includeDrafts bool) []
 		wTotal int
 	}
 	year := d.ActiveYear()
+	if period > 0 {
+		if _, frozen := d.GetPeriodSnapshotForYear(year, period); frozen {
+			return nil
+		}
+	}
 	filterSubj := strings.TrimSpace(subject)
 	grouped := make(map[string]*acc)
 	grandWeight := 0
@@ -1291,6 +1303,7 @@ func (d *Diary) FreezePeriodForYear(year string, period int, now time.Time) (Per
 		FrozenAt:     now,
 		OverallAvg:   avg,
 		Subjects:     subjects,
+		Buckets:      d.liveGradeBucketsForYear(year, period, false, yc),
 	}
 
 	replaced := false
@@ -1742,10 +1755,7 @@ func (d *Diary) LiveOverallAverage(period int, includeDrafts bool) float64 {
 	return float64(sum100) / float64(weight100)
 }
 
-// GradeBuckets returns scale-aware distribution buckets (highest tier/mark first) for the active year & period.
-func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
-	year := d.ActiveYear()
-	yc := d.EffectiveYearConfig(period)
+func (d *Diary) liveGradeBucketsForYear(year string, period int, includeDrafts bool, yc YearConfig) []GradeBucket {
 	spec := yc.ScaleSpec()
 
 	switch spec.ID {
@@ -1811,20 +1821,94 @@ func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
 			}
 			tiers[ScaleTierForValue(g.Value, yc)]++
 		}
-		t := yc.Thresholds
-		fmtBound := func(v float64) string {
-			if spec.ID == Scale100 {
-				return fmt.Sprintf("%.0f%%", v)
-			}
-			return fmt.Sprintf("%.1f", v)
+		return tierBucketsFromCounts(tiers, yc)
+	}
+}
+
+func tierBucketsFromCounts(tiers [4]int, yc YearConfig) []GradeBucket {
+	spec := yc.ScaleSpec()
+	t := yc.Thresholds
+	fmtBound := func(v float64) string {
+		if spec.ID == Scale100 {
+			return fmt.Sprintf("%.0f%%", v)
 		}
-		return []GradeBucket{
-			{Label: ">=" + fmtBound(t[2]), Tier: 3, Count: tiers[3]},
-			{Label: ">=" + fmtBound(t[1]), Tier: 2, Count: tiers[2]},
-			{Label: ">=" + fmtBound(t[0]), Tier: 1, Count: tiers[1]},
-			{Label: "<" + fmtBound(t[0]), Tier: 0, Count: tiers[0]},
+		return fmt.Sprintf("%.1f", v)
+	}
+	return []GradeBucket{
+		{Label: ">=" + fmtBound(t[2]), Tier: 3, Count: tiers[3]},
+		{Label: ">=" + fmtBound(t[1]), Tier: 2, Count: tiers[2]},
+		{Label: ">=" + fmtBound(t[0]), Tier: 1, Count: tiers[1]},
+		{Label: "<" + fmtBound(t[0]), Tier: 0, Count: tiers[0]},
+	}
+}
+
+func fallbackSnapshotBuckets(snap PeriodSnapshot, snapYC YearConfig) []GradeBucket {
+	spec := snapYC.ScaleSpec()
+	switch spec.ID {
+	case Scale5:
+		var counts [6]int
+		for _, sub := range snap.Subjects {
+			clamped := max(1, min(5, sub.PeriodGrade))
+			counts[clamped] += max(0, sub.Count)
+		}
+		minVal := 2
+		if counts[1] > 0 {
+			minVal = 1
+		}
+		buckets := make([]GradeBucket, 0, 5)
+		for v := 5; v >= minVal; v-- {
+			buckets = append(buckets, GradeBucket{
+				Label: FormatGradeValue(v, Scale5),
+				Tier:  ScaleTierForValue(v, snapYC),
+				Count: counts[v],
+			})
+		}
+		return buckets
+	case ScaleGPA4:
+		var counts [5]int
+		for _, sub := range snap.Subjects {
+			clamped := max(0, min(4, sub.PeriodGrade))
+			counts[clamped] += max(0, sub.Count)
+		}
+		buckets := make([]GradeBucket, 0, 5)
+		for v := 4; v >= 0; v-- {
+			if v == 0 && counts[0] == 0 {
+				continue
+			}
+			buckets = append(buckets, GradeBucket{
+				Label: FormatGradeValue(v, ScaleGPA4),
+				Tier:  ScaleTierForValue(v, snapYC),
+				Count: counts[v],
+			})
+		}
+		return buckets
+	default:
+		var tiers [4]int
+		for _, sub := range snap.Subjects {
+			tier := ScaleTierForValue(sub.PeriodGrade, snapYC)
+			if sub.TotalWeight > 0 {
+				tier = ScaleTierFromWeighted(sub.WeightedSum, sub.TotalWeight, snapYC)
+			}
+			tiers[tier] += max(0, sub.Count)
+		}
+		return tierBucketsFromCounts(tiers, snapYC)
+	}
+}
+
+// GradeBuckets returns scale-aware distribution buckets (highest tier/mark first) for the active year & period.
+// When viewing a frozen period, archived snapshot buckets are returned so retroactive edits never skew the distribution.
+func (d *Diary) GradeBuckets(period int, includeDrafts bool) []GradeBucket {
+	year := d.ActiveYear()
+	yc := d.EffectiveYearConfig(period)
+	if period > 0 {
+		if snap, ok := d.GetPeriodSnapshotForYear(year, period); ok {
+			if len(snap.Buckets) > 0 {
+				return slices.Clone(snap.Buckets)
+			}
+			return fallbackSnapshotBuckets(snap, yc)
 		}
 	}
+	return d.liveGradeBucketsForYear(year, period, includeDrafts, yc)
 }
 
 // SubjectStats builds per-subject statistics for the active academic year.
@@ -2236,10 +2320,12 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 			row.YearWeighted = float64(ySum) / float64(yTotal)
 		}
 		if pWeightTotal > 0 {
+			row.HasAnnual = true
 			row.AnnualAvg = float64(pWeightedSum) / float64(pWeightTotal)
 			row.AnnualGrade = PeriodGrade(pWeightedSum, pWeightTotal, yc)
 			row.AnnualTier = ScaleTierFromWeighted(pWeightedSum, pWeightTotal, yc)
 		} else if yTotal > 0 {
+			row.HasAnnual = true
 			row.AnnualAvg = row.YearWeighted
 			row.AnnualGrade = PeriodGrade(ySum, yTotal, yc)
 			row.AnnualTier = ScaleTierFromWeighted(ySum, yTotal, yc)
@@ -2344,6 +2430,7 @@ func mondayOfWeek(t time.Time) time.Time {
 }
 
 // WeeklyAverages groups active-year numeric grades into Monday–Sunday buckets.
+// Returns nil when viewing a frozen period so retroactively edited live grades do not conflict with the snapshot.
 func (d *Diary) WeeklyAverages(period int, subject string, maxWeeks int, includeDrafts bool) []WeeklyPoint {
 	type bucket struct {
 		monday time.Time
@@ -2353,6 +2440,11 @@ func (d *Diary) WeeklyAverages(period int, subject string, maxWeeks int, include
 	}
 
 	year := d.ActiveYear()
+	if period > 0 {
+		if _, frozen := d.GetPeriodSnapshotForYear(year, period); frozen {
+			return nil
+		}
+	}
 	buckets := make(map[string]*bucket)
 	for _, g := range d.Grades {
 		if g.AcademicYear != year || (g.Draft && !includeDrafts) {

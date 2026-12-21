@@ -283,7 +283,11 @@ func (m Model) renderDashboard() string {
 						timeStr = fmt.Sprintf("%s–%s", l.StartTime, endStr)
 					}
 				}
-				line := fmt.Sprintf("%s%d. %s %-14s %s %s", marker, i+1, timeStr, truncate(l.Subject, 13), m.tr.Dash.RoomShort, room)
+				lessonNum := i + 1
+				if bellNum := m.diary.LessonBellNumber(l.StartTime); bellNum > 0 {
+					lessonNum = bellNum
+				}
+				line := fmt.Sprintf("%s%d. %s %-14s %s %s", marker, lessonNum, timeStr, truncate(l.Subject, 13), m.tr.Dash.RoomShort, room)
 				left.WriteString(st.Render(truncate(line, leftW)))
 				left.WriteByte('\n')
 			}
@@ -1217,7 +1221,7 @@ func (m Model) renderStatsMatrix() string {
 
 	annualSum, annualCnt := 0, 0
 	for _, r := range rows {
-		if r.FilledCount > 0 {
+		if r.HasAnnual {
 			annualSum += r.AnnualGrade
 			annualCnt++
 		}
@@ -1289,19 +1293,28 @@ func (m Model) renderStatsMatrix() string {
 			cols = append(cols, m.theme.Cell(pW, sel, &st).Render(truncate(valText, max(4, pW-1))))
 		}
 
-		annStyle := m.theme.TierStyle(r.AnnualTier)
-		annVal := fmt.Sprintf("«%s»", domain.FormatGradeValue(r.AnnualGrade, scale))
-		if compact && scale == domain.Scale100 && annW <= 6 {
-			annVal = domain.FormatGradeValue(r.AnnualGrade, scale)
+		if r.HasAnnual {
+			annStyle := m.theme.TierStyle(r.AnnualTier)
+			annVal := fmt.Sprintf("«%s»", domain.FormatGradeValue(r.AnnualGrade, scale))
+			if compact && scale == domain.Scale100 && annW <= 6 {
+				annVal = domain.FormatGradeValue(r.AnnualGrade, scale)
+			}
+			cols = append(cols,
+				m.theme.Cell(yrW, sel, nil).Render(truncate(domain.FormatAverage(r.YearWeighted, scale), yrW-1)),
+				m.theme.Cell(annW, sel, &annStyle).Render(truncate(annVal, annW)),
+			)
+		} else {
+			mu := m.theme.Muted
+			cols = append(cols,
+				m.theme.Cell(yrW, sel, &mu).Render("—"),
+				m.theme.Cell(annW, sel, &mu).Render("—"),
+			)
 		}
-		cols = append(cols,
-			m.theme.Cell(yrW, sel, nil).Render(truncate(domain.FormatAverage(r.YearWeighted, scale), yrW-1)),
-			m.theme.Cell(annW, sel, &annStyle).Render(truncate(annVal, annW)),
-		)
+
 		if goalW > 0 {
 			goalText := "—"
 			goalAccent := m.theme.Muted
-			if r.PersonalGoal >= spec.MinGoal {
+			if r.HasAnnual && r.PersonalGoal >= spec.MinGoal {
 				gLbl := domain.FormatGradeValue(r.PersonalGoal, scale)
 				if r.AnnualGrade >= r.PersonalGoal {
 					goalText = fmt.Sprintf("★«%s»", gLbl)
@@ -1395,6 +1408,11 @@ func (m Model) renderSchedule() string {
 			if room == "" {
 				room = "—"
 			}
+			lessonNum := i + 1
+			if bellNum := m.diary.LessonBellNumber(l.StartTime); bellNum > 0 {
+				lessonNum = bellNum
+			}
+			numLabel := fmt.Sprintf("%d.", lessonNum)
 			if compact {
 				subjText := l.Subject
 				if l.WeekParity != domain.WeekAll {
@@ -1402,7 +1420,7 @@ func (m Model) renderSchedule() string {
 				}
 				row := lipgloss.JoinHorizontal(lipgloss.Top,
 					m.theme.Cell(2, sel, nil).Render(prefix),
-					m.theme.Cell(numW, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
+					m.theme.Cell(numW, sel, nil).Render(numLabel),
 					m.theme.Cell(timeW, sel, nil).Render(l.StartTime),
 					m.theme.Cell(subjW, sel, nil).Render(truncate(subjText, max(4, subjW-2))),
 					m.theme.Cell(roomW, sel, nil).Render(truncate(room, max(3, roomW-2))),
@@ -1424,7 +1442,7 @@ func (m Model) renderSchedule() string {
 			}
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
-				m.theme.Cell(numW, sel, nil).Render(fmt.Sprintf("%d.", i+1)),
+				m.theme.Cell(numW, sel, nil).Render(numLabel),
 				m.theme.Cell(timeW, sel, nil).Render(timeRange),
 				m.theme.Cell(weekW, sel, &weekStyle).Render(weekText),
 				m.theme.Cell(subjW, sel, nil).Render(truncate(l.Subject, subjW-2)),

@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v4.4.0 SQLite/JSON schema (user_version = 10).
-	CurrentSchemaVersion = 10
+	// CurrentSchemaVersion identifies the clean v4.4.1 SQLite/JSON schema (user_version = 11).
+	CurrentSchemaVersion = 11
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -600,7 +600,7 @@ type Settings struct {
 	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
 }
 
-// DefaultSettings returns default v4.4.0 global settings.
+// DefaultSettings returns default v4.4.1 global settings.
 func DefaultSettings(now time.Time) Settings {
 	year := DefaultAcademicYear(now)
 	return Settings{
@@ -923,8 +923,8 @@ type PeriodSnapshotSubject struct {
 	PeriodGrade int     `json:"period_grade"`
 }
 
-// PeriodSnapshot archives a closed academic period together with its grading scale and thresholds
-// so retroactive edits or later scale changes never alter historical results.
+// PeriodSnapshot archives a closed academic period together with its grading scale, thresholds,
+// and grade distribution buckets so retroactive edits or later scale changes never alter historical results.
 type PeriodSnapshot struct {
 	AcademicYear string                  `json:"academic_year"`
 	Period       int                     `json:"period"`
@@ -933,6 +933,7 @@ type PeriodSnapshot struct {
 	FrozenAt     time.Time               `json:"frozen_at"`
 	OverallAvg   float64                 `json:"overall_avg"`
 	Subjects     []PeriodSnapshotSubject `json:"subjects"`
+	Buckets      []GradeBucket           `json:"buckets,omitempty"`
 }
 
 // YearConfig reconstructs the exact grading scale and thresholds captured when the period was frozen.
@@ -1021,7 +1022,7 @@ func NewEmptyDiary(owner string, cfg Settings, yc YearConfig, now time.Time) *Di
 	return d
 }
 
-// NewDemoDiary creates a starter v4.4.0 dataset localized to lang ("en" default or "ru").
+// NewDemoDiary creates a starter v4.4.1 dataset localized to lang ("en" default or "ru").
 func NewDemoDiary(lang string, now time.Time) *Diary {
 	now = resolveNow(now)
 	cfg := DefaultSettings(now)
@@ -1079,7 +1080,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.4.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Информатика", Task: "Проверить релиз ediary v4.4.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1164,7 +1165,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.4.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
+				{ID: 2, Subject: "Computer Science", Task: "Ship ediary v4.4.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, Created: now},
 				{ID: 3, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -1243,6 +1244,7 @@ func (d *Diary) Clone() *Diary {
 		cp.PeriodSnapshots = make([]PeriodSnapshot, len(d.PeriodSnapshots))
 		for i, snap := range d.PeriodSnapshots {
 			snap.Subjects = slices.Clone(snap.Subjects)
+			snap.Buckets = slices.Clone(snap.Buckets)
 			cp.PeriodSnapshots[i] = snap
 		}
 	}
@@ -1347,7 +1349,7 @@ func (d *Diary) nextSessionID() int {
 	return id
 }
 
-// Normalize enforces non-destructive v4.4.0 data invariants: valid configs, unique positive IDs,
+// Normalize enforces non-destructive v4.4.1 data invariants: valid configs, unique positive IDs,
 // and consistent year registration — without clamping existing grade values or periods.
 func (d *Diary) Normalize(now time.Time) {
 	now = resolveNow(now)
@@ -2405,7 +2407,7 @@ func (d *Diary) UnfreezePeriod(period int, now time.Time) bool {
 }
 
 // RenameSubject renames a subject across active-year records (grades, remarks, attendance, notes, snapshots).
-// Shared operational lists (homework, exams, schedule, study sessions) are only updated when editing the primary year.
+// Shared operational lists (homework, exams, schedule, study sessions, active timer) are only updated when editing the primary year.
 func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 	now = resolveNow(now)
 	oldName = strings.TrimSpace(oldName)
@@ -2498,6 +2500,10 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 				d.StudySessions[i].Subject = newName
 				updated++
 			}
+		}
+		if d.ActiveTimer != nil && d.ActiveTimer.Subject == oldName {
+			d.ActiveTimer.Subject = newName
+			updated++
 		}
 	}
 
@@ -3416,6 +3422,10 @@ func (d *Diary) GetLessonByID(id int) (Lesson, bool) {
 }
 
 func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
+	day := in.Day
+	if day < 0 || day >= WeekdayCount {
+		day = 0
+	}
 	startTime := strings.TrimSpace(in.StartTime)
 	if mins, ok := parseClockMinutes(startTime); ok {
 		startTime = formatClockMinutes(mins)
@@ -3423,7 +3433,7 @@ func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
 	id := d.nextLessonID()
 	d.Schedule = append(d.Schedule, Lesson{
 		ID:         id,
-		Day:        in.Day,
+		Day:        day,
 		StartTime:  startTime,
 		Subject:    strings.TrimSpace(in.Subject),
 		Room:       strings.TrimSpace(in.Room),
@@ -3440,6 +3450,9 @@ func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 	}
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
+			if in.Day >= 0 && in.Day < WeekdayCount {
+				d.Schedule[i].Day = in.Day
+			}
 			d.Schedule[i].StartTime = startTime
 			d.Schedule[i].Subject = strings.TrimSpace(in.Subject)
 			d.Schedule[i].Room = strings.TrimSpace(in.Room)

@@ -11,6 +11,7 @@ import (
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
+	"ediary/internal/i18n"
 )
 
 type focusTarget struct {
@@ -76,6 +77,11 @@ func (f focusState) formatClock() string {
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
 }
 
+// hasActiveTimer reports whether a Pomodoro timer is currently running, paused mid-block, or in break phase.
+func (f focusState) hasActiveTimer() bool {
+	return f.running || f.remaining < f.total || f.onBreak
+}
+
 func (f *focusState) resetPhase() {
 	f.running = false
 	f.deadline = time.Time{}
@@ -104,16 +110,12 @@ func renderGoalBar(done, goal, width int) (bar string, pct int) {
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled), pct
 }
 
-// persistFocusTimer stores the running or paused Pomodoro timer inside diary.ActiveTimer
-// so accidental terminal exits never lose an in-progress focus block.
-func (m *Model) persistFocusTimer() {
-	if m.diary == nil || m.store == nil {
-		return
-	}
+// buildTimerState constructs a serializable TimerState snapshot from m.focus (or nil if idle at full duration).
+func (m Model) buildTimerState() *domain.TimerState {
 	switch {
 	case m.focus.running && !m.focus.deadline.IsZero():
 		rem := max(0, int(m.focus.deadline.Sub(m.now()).Round(time.Second).Seconds()))
-		m.diary.ActiveTimer = &domain.TimerState{
+		return &domain.TimerState{
 			Running:      true,
 			OnBreak:      m.focus.onBreak,
 			PresetIdx:    m.focus.presetIdx,
@@ -127,7 +129,7 @@ func (m *Model) persistFocusTimer() {
 	case m.focus.remaining < m.focus.total || m.focus.onBreak:
 		rem := max(0, int(m.focus.remaining.Round(time.Second).Seconds()))
 		if rem > 0 {
-			m.diary.ActiveTimer = &domain.TimerState{
+			return &domain.TimerState{
 				Running:      false,
 				OnBreak:      m.focus.onBreak,
 				PresetIdx:    m.focus.presetIdx,
@@ -137,16 +139,93 @@ func (m *Model) persistFocusTimer() {
 				TargetID:     m.focus.targetID,
 				TargetTitle:  m.focus.targetTitle,
 			}
-		} else {
-			m.diary.ActiveTimer = nil
 		}
+		return nil
 	default:
-		if m.diary.ActiveTimer == nil {
-			return
-		}
-		m.diary.ActiveTimer = nil
+		return nil
 	}
-	_ = m.saveDiary()
+}
+
+// persistFocusTimer atomically stores the running or paused Pomodoro timer inside SQLite/JSON
+// via Store.Update so it never overwrites concurrent external edits.
+// When silent is false, any persistence failure is surfaced in the TUI status bar.
+func (m *Model) persistFocusTimer(silent bool) bool {
+	if m.diary == nil {
+		return true
+	}
+	ts := m.buildTimerState()
+	if ts == nil && m.diary.ActiveTimer == nil {
+		return true
+	}
+	m.diary.ActiveTimer = ts
+	if m.store == nil {
+		return true
+	}
+
+	prevLocal := m.diary
+	sessionYear := prevLocal.Settings.ActiveYear
+	sessionLang := prevLocal.Settings.Language
+	now := m.now()
+
+	var (
+		externalChanged bool
+		diskYear        string
+		diskLang        string
+	)
+	updated, err := m.store.Update(func(d *domain.Diary) error {
+		diskYear = d.Settings.ActiveYear
+		diskLang = d.Settings.Language
+		if m.overrideActiveYear && sessionYear != "" {
+			d.Settings.ActiveYear = d.EnsureAcademicYear(sessionYear, now)
+		}
+		if m.overrideLanguage && sessionLang != "" {
+			d.Settings.Language = i18n.NormalizeLang(sessionLang)
+		}
+		if !domain.DiffDiaries(prevLocal, d).IsEmpty() {
+			externalChanged = true
+		}
+		d.ActiveTimer = ts
+		if m.overrideActiveYear && diskYear != "" {
+			d.Settings.ActiveYear = diskYear
+		}
+		if m.overrideLanguage && diskLang != "" {
+			d.Settings.Language = diskLang
+		}
+		return nil
+	})
+	if err != nil {
+		if !silent {
+			m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
+		}
+		return false
+	}
+
+	if m.overrideActiveYear && sessionYear != "" {
+		m.savedActiveYear = diskYear
+		updated.Settings.ActiveYear = updated.EnsureAcademicYear(sessionYear, now)
+	}
+	if m.overrideLanguage && sessionLang != "" {
+		m.savedLanguage = diskLang
+		updated.Settings.Language = i18n.NormalizeLang(sessionLang)
+	}
+	if rev, revErr := m.store.DiaryRevision(); revErr == nil {
+		m.lastDiaryRev = rev
+	}
+	if externalChanged {
+		if m.isSyncDeferred() {
+			m.pendingExternalSync = true
+		} else {
+			m.diary = updated
+			m.history.Clear()
+			m.clearSelections()
+			m.syncPreferences()
+			m.validateActiveOverlayAfterSync()
+			m.clampCursors()
+		}
+	} else {
+		m.diary = updated
+	}
+	return true
 }
 
 // restorePersistedTimer resumes an active or paused Pomodoro timer persisted before the last exit,
@@ -164,7 +243,6 @@ func (m *Model) restorePersistedTimer() {
 	m.focus.targetKind = ts.TargetKind
 	m.focus.targetID = ts.TargetID
 	m.focus.targetTitle = ts.TargetTitle
-	m.syncFocusTarget()
 
 	p := m.focus.currentPreset()
 	phaseDur := time.Duration(p.Work) * time.Minute
@@ -177,6 +255,7 @@ func (m *Model) restorePersistedTimer() {
 	if ts.Running && !ts.Deadline.IsZero() {
 		rem := ts.Deadline.Sub(now)
 		if rem > 0 {
+			m.syncFocusTarget()
 			m.focus.running = true
 			m.focus.deadline = ts.Deadline
 			m.focus.remaining = min(phaseDur, rem)
@@ -186,31 +265,65 @@ func (m *Model) restorePersistedTimer() {
 			}
 			return
 		}
-		// Deadline elapsed while ediary was closed.
+		// Deadline elapsed while ediary was closed: preserve the linked task that was actually studied.
+		loggedKind, loggedID, loggedTitle := ts.TargetKind, ts.TargetID, ts.TargetTitle
+		loggedSubj := ts.Subject
 		m.diary.ActiveTimer = nil
 		if !ts.OnBreak {
-			m.diary.AddStudySession(domain.StudySessionInput{
-				Subject:     m.focus.subject,
-				Minutes:     p.Work,
-				Notes:       "Pomodoro",
-				TargetKind:  m.focus.targetKind,
-				TargetID:    m.focus.targetID,
-				TargetTitle: m.focus.targetTitle,
-				CompletedAt: ts.Deadline,
-			}, now)
 			m.focus.onBreak = true
 			m.focus.resetPhase()
+			m.syncFocusTarget()
+			nextTimer := m.buildTimerState()
+			if m.store != nil {
+				if updated, err := m.store.Update(func(d *domain.Diary) error {
+					d.ActiveTimer = nextTimer
+					d.AddStudySession(domain.StudySessionInput{
+						Subject:     loggedSubj,
+						Minutes:     p.Work,
+						Notes:       "Pomodoro",
+						TargetKind:  loggedKind,
+						TargetID:    loggedID,
+						TargetTitle: loggedTitle,
+						CompletedAt: ts.Deadline,
+					}, now)
+					return nil
+				}); err == nil {
+					m.diary = updated
+				} else {
+					m.diary.AddStudySession(domain.StudySessionInput{
+						Subject:     loggedSubj,
+						Minutes:     p.Work,
+						Notes:       "Pomodoro",
+						TargetKind:  loggedKind,
+						TargetID:    loggedID,
+						TargetTitle: loggedTitle,
+						CompletedAt: ts.Deadline,
+					}, now)
+					m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
+					return
+				}
+			} else {
+				m.diary.AddStudySession(domain.StudySessionInput{
+					Subject:     loggedSubj,
+					Minutes:     p.Work,
+					Notes:       "Pomodoro",
+					TargetKind:  loggedKind,
+					TargetID:    loggedID,
+					TargetTitle: loggedTitle,
+					CompletedAt: ts.Deadline,
+				}, now)
+			}
 			if m.cache != nil {
 				m.cache.Invalidate()
 			}
-			_ = m.saveDiary()
 			if !m.isError {
-				m.setStatus(fmt.Sprintf(m.tr.Focus.StatusFinishedOffline, p.Work, m.currentFocusSubject()), false)
+				m.setStatus(fmt.Sprintf(m.tr.Focus.StatusFinishedOffline, p.Work, m.tr.FormatStudySubject(loggedSubj)), false)
 			}
 		} else {
 			m.focus.onBreak = false
 			m.focus.resetPhase()
-			_ = m.saveDiary()
+			m.syncFocusTarget()
+			m.persistFocusTimer(false)
 			if !m.isError {
 				m.setStatus(m.tr.Focus.StatusBrkDone, false)
 			}
@@ -218,6 +331,7 @@ func (m *Model) restorePersistedTimer() {
 		return
 	}
 
+	m.syncFocusTarget()
 	if ts.RemainingSec > 0 {
 		m.focus.running = false
 		m.focus.deadline = time.Time{}
@@ -390,8 +504,9 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 		m.focus.running = false
 		m.focus.deadline = time.Time{}
 		m.focus.tickID++
-		m.persistFocusTimer()
-		m.setStatus(m.tr.Focus.StatusPause, false)
+		if m.persistFocusTimer(false) {
+			m.setStatus(m.tr.Focus.StatusPause, false)
+		}
 		return nil
 	}
 	if m.focus.remaining <= 0 {
@@ -400,12 +515,13 @@ func (m *Model) toggleFocusTimer() tea.Cmd {
 	m.focus.running = true
 	m.focus.deadline = now.Add(m.focus.remaining)
 	m.focus.tickID++
-	m.persistFocusTimer()
 	phase := m.tr.Focus.PhaseWork
 	if m.focus.onBreak {
 		phase = m.tr.Focus.PhaseBreak
 	}
-	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusStart, phase), false)
+	if m.persistFocusTimer(false) {
+		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusStart, phase), false)
+	}
 	return scheduleFocusTick(m.focus.tickID)
 }
 
@@ -445,14 +561,20 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	p := m.focus.currentPreset()
 
 	if !m.focus.onBreak {
-		m.syncFocusTarget()
+		// Preserve the target that was worked on during this block before syncFocusTarget detaches completed items.
 		storedSubj := m.focus.subject
 		displaySubj := m.currentFocusSubject()
 		mins := p.Work
 		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
-		m.diary.ActiveTimer = nil
-		m.commitMutation(func() {
-			m.diary.AddStudySession(domain.StudySessionInput{
+
+		m.focus.onBreak = true
+		m.focus.total = time.Duration(p.Break) * time.Minute
+		m.focus.remaining = m.focus.total
+		nextTimer := m.buildTimerState()
+
+		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			d.ActiveTimer = nextTimer
+			d.AddStudySession(domain.StudySessionInput{
 				Subject:     storedSubj,
 				Minutes:     mins,
 				Notes:       "Pomodoro",
@@ -461,11 +583,9 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 				TargetTitle: tTitle,
 				CompletedAt: now,
 			}, now)
-		}, fmt.Sprintf(m.tr.Focus.StatusDone, mins, displaySubj))
-		m.focus.onBreak = true
-		m.focus.total = time.Duration(p.Break) * time.Minute
-		m.focus.remaining = m.focus.total
-		m.persistFocusTimer()
+			return fmt.Sprintf(m.tr.Focus.StatusDone, mins, displaySubj), nil
+		})
+		m.syncFocusTarget()
 
 		label := displaySubj
 		if tTitle != "" {
@@ -480,8 +600,9 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 	m.focus.onBreak = false
 	m.focus.total = time.Duration(p.Work) * time.Minute
 	m.focus.remaining = m.focus.total
-	m.persistFocusTimer()
-	m.setStatus(m.tr.Focus.StatusBrkDone, false)
+	if m.persistFocusTimer(false) {
+		m.setStatus(m.tr.Focus.StatusBrkDone, false)
+	}
 	return m.notifyCmd(m.tr.Focus.NotifyBreakT, m.tr.Focus.NotifyBreakB)
 }
 
@@ -492,20 +613,22 @@ func (m *Model) cycleFocusPreset() {
 	m.focus.presetIdx = (m.focus.presetIdx + 1) % len(m.focus.presets)
 	m.focus.onBreak = false
 	m.focus.resetPhase()
-	m.persistFocusTimer()
 	p := m.focus.currentPreset()
-	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.Work, p.Break), false)
+	if m.persistFocusTimer(false) {
+		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusPreset, p.Work, p.Break), false)
+	}
 }
 
 func (m *Model) skipFocusPhase() {
 	m.focus.onBreak = !m.focus.onBreak
 	m.focus.resetPhase()
-	m.persistFocusTimer()
 	phase := m.tr.Focus.PhaseWork
 	if m.focus.onBreak {
 		phase = m.tr.Focus.PhaseBreak
 	}
-	m.setStatus(fmt.Sprintf(m.tr.Focus.StatusSkip, phase), false)
+	if m.persistFocusTimer(false) {
+		m.setStatus(fmt.Sprintf(m.tr.Focus.StatusSkip, phase), false)
+	}
 }
 
 func (m *Model) toggleFocusHeatmapScope() {

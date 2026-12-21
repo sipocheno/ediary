@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "4.4.0"
+const Version = "4.4.1"
 
 // Base layout coordinates (derived dynamically when header/tabs wrap on narrow screens).
 const (
@@ -26,6 +27,13 @@ const (
 	compactWidth  = 80
 
 	externalSyncInterval = 2 * time.Second
+)
+
+var (
+	// errNoOpMutation signals commitUpdate to roll back without writing or pushing to Undo history.
+	errNoOpMutation = errors.New("no-op mutation")
+	// errRecordNotFound signals that an edited entity was deleted externally before form submission.
+	errRecordNotFound = errors.New("record not found")
 )
 
 type activeTab int
@@ -148,7 +156,7 @@ func scheduleClockTick() tea.Cmd {
 	})
 }
 
-// syncTickMsg polls SQLite PRAGMA data_version every 2 seconds to detect external writes (Telegram bot / CLI).
+// syncTickMsg polls config.diary_revision every 2 seconds to detect external writes (Telegram bot / CLI).
 type syncTickMsg time.Time
 
 func scheduleSyncTick() tea.Cmd {
@@ -252,7 +260,7 @@ type Model struct {
 	copyFn       func(text string) error
 	nowFn        func() time.Time
 
-	lastDataVersion     int64
+	lastDiaryRev        int64
 	pendingExternalSync bool
 
 	savedActiveYear    string
@@ -330,14 +338,14 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		if m.cfgStatus.Warning != "" {
 			m.statusMsg = m.cfgStatus.Warning
 			m.isError = true
-		} else {
+		} else if store != nil {
 			m.statusMsg = fmt.Sprintf(m.tr.Status.Loaded, Version, store.Path(), store.Kind())
 		}
 	}
 	m.restorePersistedTimer()
 	if store != nil {
-		if dv, err := store.DataVersion(); err == nil {
-			m.lastDataVersion = dv
+		if rev, err := store.DiaryRevision(); err == nil {
+			m.lastDiaryRev = rev
 		}
 	}
 
@@ -374,9 +382,21 @@ func (m Model) isEditingForm() bool {
 	return ok
 }
 
+func (m Model) isSyncDeferred() bool {
+	if m.activeOverlay == nil {
+		return false
+	}
+	switch m.activeOverlay.(type) {
+	case *formOverlay, *importPreviewOverlay:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Model) openOverlay(ov overlay) {
 	m.activeOverlay = ov
-	if m.pendingExternalSync && !m.isEditingForm() {
+	if m.pendingExternalSync && !m.isSyncDeferred() {
 		m.syncFromExternalStore(true)
 	}
 }
@@ -388,25 +408,43 @@ func (m *Model) closeOverlay() {
 	}
 }
 
+// validateActiveOverlayAfterSync closes or reconciles overlays whose backing records
+// were removed or shifted by an external Telegram/CLI write.
+func (m *Model) validateActiveOverlayAfterSync() {
+	if m.activeOverlay == nil {
+		return
+	}
+	switch ov := m.activeOverlay.(type) {
+	case *subtasksOverlay:
+		if _, ok := m.diary.GetHomeworkByID(ov.hwID); !ok {
+			m.activeOverlay = nil
+		}
+	case *calcOverlay:
+		stats := ov.subjectStats(*m, m.now())
+		if len(stats) == 0 {
+			m.activeOverlay = nil
+			return
+		}
+		ov.reconcileSubject(stats)
+	}
+}
+
 // syncFromExternalStore reloads the latest diary snapshot written by an external process (Telegram bot or CLI),
-// preserving an active in-memory Pomodoro timer and any CLI session overrides.
+// preserving any running or paused local Pomodoro timer and CLI session overrides,
+// clearing Undo/Redo history so `u` can never clobber external writes, and validating active overlays.
 func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
 	if m.store == nil {
 		return false
 	}
-	reloaded, newDV, err := m.store.Reload()
+	reloaded, newRev, err := m.store.Reload()
 	if err != nil {
 		return false
 	}
 
 	sessionYear := m.diary.Settings.ActiveYear
 	sessionLang := m.diary.Settings.Language
-	localTimer := m.diary.ActiveTimer
-	if m.focus.running {
-		if localTimer != nil {
-			cp := *localTimer
-			reloaded.ActiveTimer = &cp
-		}
+	if m.focus.hasActiveTimer() {
+		reloaded.ActiveTimer = m.buildTimerState()
 	}
 
 	if m.overrideActiveYear && sessionYear != "" {
@@ -420,10 +458,12 @@ func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
 	}
 
 	m.diary = reloaded
-	m.lastDataVersion = newDV
+	m.lastDiaryRev = newRev
 	m.pendingExternalSync = false
+	m.history.Clear()
 	m.clearSelections()
 	m.syncPreferences()
+	m.validateActiveOverlayAfterSync()
 	m.clampCursors()
 	if notifyStatus {
 		m.setStatus(m.tr.Status.SyncedExternal, false)
@@ -431,35 +471,21 @@ func (m *Model) syncFromExternalStore(notifyStatus bool) bool {
 	return true
 }
 
-// handleSyncTick performs a zero-allocation PRAGMA data_version check and reloads if another process wrote to SQLite.
+// handleSyncTick checks config.diary_revision (via PRAGMA data_version pre-check) and reloads
+// only when another process actually modified diary data (ignoring bot_state/bot_users writes).
 func (m *Model) handleSyncTick() {
 	if m.store == nil {
 		return
 	}
-	dv, err := m.store.DataVersion()
-	if err != nil || dv == m.lastDataVersion {
+	rev, err := m.store.DiaryRevision()
+	if err != nil || rev == m.lastDiaryRev {
 		return
 	}
-	if m.isEditingForm() {
+	if m.isSyncDeferred() {
 		m.pendingExternalSync = true
 		return
 	}
 	m.syncFromExternalStore(true)
-}
-
-// refreshBeforeMutation pulls any external DB changes before applying a local TUI mutation
-// so concurrent Telegram/CLI additions are never clobbered by a stale in-memory snapshot.
-func (m *Model) refreshBeforeMutation() {
-	if m.store == nil {
-		return
-	}
-	dv, err := m.store.DataVersion()
-	if err != nil {
-		return
-	}
-	if dv != m.lastDataVersion || m.pendingExternalSync {
-		m.syncFromExternalStore(false)
-	}
 }
 
 // Init queries the terminal background color, starts the 30-second clock ticker and 2-second sync ticker,
@@ -801,6 +827,9 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 			}
 			r := rows[m.statCursor]
 			activeScale := m.diary.ActiveYearConfig().GradingScale
+			if !r.HasAnnual {
+				return m.yankText(r.Subject, fmt.Sprintf("%s: —", r.Subject))
+			}
 			return m.yankText(r.Subject, fmt.Sprintf("%s: Year %s («%s»)", r.Subject, domain.FormatAverage(r.YearWeighted, activeScale), domain.FormatGradeValue(r.AnnualGrade, activeScale)))
 		}
 		stats := m.visibleSubjectStats(now)
@@ -828,7 +857,11 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 			if endStr := m.diary.LessonEndTime(l.StartTime); endStr != "" {
 				timeStr = fmt.Sprintf("%s–%s", l.StartTime, endStr)
 			}
-			fmt.Fprintf(&b, "%d. %s %s%s\n", i+1, timeStr, l.Subject, room)
+			num := i + 1
+			if bellNum := m.diary.LessonBellNumber(l.StartTime); bellNum > 0 {
+				num = bellNum
+			}
+			fmt.Fprintf(&b, "%d. %s %s%s\n", num, timeStr, l.Subject, room)
 		}
 		return m.yankText(m.tr.Nav.Weekdays[m.dayCursor], b.String())
 
@@ -856,6 +889,7 @@ func (m *Model) notifyQuickFilter(label string, active bool) {
 
 func (m *Model) clearAllFilters() {
 	m.filters.clearAll()
+	m.clearSelections()
 	m.clampCursors()
 }
 
@@ -1009,8 +1043,8 @@ func (m Model) visibleAnnualMatrix() []domain.AnnualSubjectRow {
 	spec := m.diary.ActiveYearConfig().ScaleSpec()
 	out := make([]domain.AnnualSubjectRow, 0, len(rows))
 	for _, r := range rows {
-		belowGoal := r.PersonalGoal >= spec.MinGoal && r.AnnualGrade < r.PersonalGoal
-		if r.AnnualTier <= 1 || belowGoal {
+		belowGoal := r.HasAnnual && r.PersonalGoal >= spec.MinGoal && r.AnnualGrade < r.PersonalGoal
+		if (r.HasAnnual && r.AnnualTier <= 1) || belowGoal {
 			out = append(out, r)
 		}
 	}
@@ -1126,6 +1160,9 @@ func (m *Model) selectSessionByID(id int) {
 }
 
 func (m *Model) saveDiary() error {
+	if m.store == nil {
+		return nil
+	}
 	var err error
 	if !m.overrideActiveYear && !m.overrideLanguage {
 		err = m.store.Save(m.diary)
@@ -1142,24 +1179,147 @@ func (m *Model) saveDiary() error {
 			m.diary.UpdatedAt = toSave.UpdatedAt
 		}
 	}
-	if err == nil && m.store != nil {
-		if dv, dvErr := m.store.DataVersion(); dvErr == nil {
-			m.lastDataVersion = dv
+	if err == nil {
+		if rev, revErr := m.store.DiaryRevision(); revErr == nil {
+			m.lastDiaryRev = rev
 		}
 		m.pendingExternalSync = false
 	}
 	return err
 }
 
-func (m *Model) commitMutation(mutate func(), okMsg string) {
-	m.refreshBeforeMutation()
-	m.history.PushLabeled(m.diary, okMsg, m.now())
-	mutate()
-	if m.cache != nil {
-		m.cache.Invalidate()
+// commitUpdate executes fn atomically inside Store.Update (BEGIN IMMEDIATE for SQLite),
+// preserving session -year/-lang overrides and active/paused Pomodoro state,
+// clearing stale Undo history if an external process committed beforehand, and recording Undo history when recordHistory is true.
+func (m *Model) commitUpdate(recordHistory bool, fn func(*domain.Diary) (string, error)) bool {
+	now := m.now()
+	prevLocal := m.diary
+	sessionYear := ""
+	sessionLang := ""
+	if prevLocal != nil {
+		sessionYear = prevLocal.Settings.ActiveYear
+		sessionLang = prevLocal.Settings.Language
 	}
+
+	if m.store == nil {
+		preSnap := m.diary.Clone()
+		msg, err := fn(m.diary)
+		if err != nil {
+			if errors.Is(err, errRecordNotFound) {
+				m.setStatus(m.tr.Errors.RecordNotFound, true)
+			} else if !errors.Is(err, errNoOpMutation) {
+				m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
+			}
+			return false
+		}
+		if recordHistory {
+			m.history.PushLabeled(preSnap, msg, now)
+		}
+		m.syncPreferences()
+		m.clampCursors()
+		if msg != "" {
+			m.setStatus(msg, false)
+		}
+		return true
+	}
+
+	var (
+		preSnap         *domain.Diary
+		externalChanged bool
+		statusMsg       string
+		diskYear        string
+		diskLang        string
+	)
+
+	updated, err := m.store.Update(func(d *domain.Diary) error {
+		diskYear = d.Settings.ActiveYear
+		diskLang = d.Settings.Language
+		if m.overrideActiveYear && sessionYear != "" {
+			norm := d.EnsureAcademicYear(sessionYear, now)
+			d.Settings.ActiveYear = norm
+		}
+		if m.overrideLanguage && sessionLang != "" {
+			d.Settings.Language = i18n.NormalizeLang(sessionLang)
+		}
+		if m.focus.hasActiveTimer() {
+			d.ActiveTimer = m.buildTimerState()
+		}
+
+		preSnap = d.Clone()
+		if prevLocal != nil && !domain.DiffDiaries(prevLocal, preSnap).IsEmpty() {
+			externalChanged = true
+		}
+
+		msg, fnErr := fn(d)
+		if fnErr != nil {
+			return fnErr
+		}
+		statusMsg = msg
+
+		if m.overrideActiveYear && diskYear != "" {
+			d.Settings.ActiveYear = diskYear
+		}
+		if m.overrideLanguage && diskLang != "" {
+			d.Settings.Language = diskLang
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errRecordNotFound) {
+			if externalChanged || m.pendingExternalSync {
+				m.syncFromExternalStore(false)
+			}
+			m.setStatus(m.tr.Errors.RecordNotFound, true)
+			return false
+		}
+		if errors.Is(err, errNoOpMutation) {
+			if externalChanged || m.pendingExternalSync {
+				m.syncFromExternalStore(false)
+			}
+			return false
+		}
+		m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
+		return false
+	}
+
+	if m.overrideActiveYear && sessionYear != "" {
+		m.savedActiveYear = diskYear
+		norm := updated.EnsureAcademicYear(sessionYear, now)
+		updated.Settings.ActiveYear = norm
+	}
+	if m.overrideLanguage && sessionLang != "" {
+		m.savedLanguage = diskLang
+		updated.Settings.Language = i18n.NormalizeLang(sessionLang)
+	}
+
+	if externalChanged {
+		m.history.Clear()
+	}
+	if recordHistory && preSnap != nil {
+		m.history.PushLabeled(preSnap, statusMsg, now)
+	}
+
+	m.diary = updated
+	if rev, revErr := m.store.DiaryRevision(); revErr == nil {
+		m.lastDiaryRev = rev
+	}
+	m.pendingExternalSync = false
+	m.syncPreferences()
 	m.clampCursors()
-	m.saveAndNotify(okMsg)
+	if statusMsg != "" {
+		m.setStatus(statusMsg, false)
+	}
+	return true
+}
+
+func (m *Model) commitMutation(mutate func(), okMsg string) bool {
+	return m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		orig := m.diary
+		m.diary = d
+		defer func() { m.diary = orig }()
+		mutate()
+		return okMsg, nil
+	})
 }
 
 func (m *Model) saveAndNotify(okMsg string) {
@@ -1171,7 +1331,6 @@ func (m *Model) saveAndNotify(okMsg string) {
 }
 
 func (m *Model) cycleTheme() {
-	m.refreshBeforeMutation()
 	names := m.themeReg.Names()
 	idx := 0
 	for i, name := range names {
@@ -1181,29 +1340,29 @@ func (m *Model) cycleTheme() {
 		}
 	}
 	next := names[(idx+1)%len(names)]
-	m.diary.Settings.Theme = next
-	m.syncPreferences()
-	m.saveAndNotify(fmt.Sprintf(m.tr.Status.ThemeSet, next))
+	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+		d.Settings.Theme = next
+		return fmt.Sprintf(m.tr.Status.ThemeSet, next), nil
+	})
 }
 
 func (m *Model) toggleLanguage() {
-	m.refreshBeforeMutation()
 	next := i18n.NextLang(m.diary.Settings.Language)
 	m.overrideLanguage = false
-	m.diary.Settings.Language = next
-	m.syncPreferences()
-	m.saveAndNotify(fmt.Sprintf(m.tr.Status.LangSet, m.tr.LangName))
+	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+		d.Settings.Language = next
+		return fmt.Sprintf(i18n.Get(next).Status.LangSet, i18n.Get(next).LangName), nil
+	})
 }
 
 func (m *Model) toggleNotifications() {
-	m.refreshBeforeMutation()
-	next := !m.diary.Settings.Notifications
-	m.diary.Settings.Notifications = next
-	if next {
-		m.saveAndNotify(m.tr.Focus.StatusNotifOn)
-	} else {
-		m.saveAndNotify(m.tr.Focus.StatusNotifOf)
-	}
+	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+		d.Settings.Notifications = !d.Settings.Notifications
+		if d.Settings.Notifications {
+			return m.tr.Focus.StatusNotifOn, nil
+		}
+		return m.tr.Focus.StatusNotifOf, nil
+	})
 }
 
 func (m *Model) toggleDraftPreview() {
@@ -1226,29 +1385,68 @@ func (m *Model) createBackup() {
 }
 
 func (m *Model) toggleHomeworkComplete(id int) {
-	m.refreshBeforeMutation()
 	now := m.now()
-	snap := m.diary.Clone()
-	ok, spawned, spawnedID := m.diary.ToggleHomeworkByID(id, now)
+	var spawned bool
+	var spawnedID int
+	ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		toggled, sp, spID := d.ToggleHomeworkByID(id, now)
+		if !toggled {
+			return "", errRecordNotFound
+		}
+		spawned = sp
+		spawnedID = spID
+		if spawned {
+			if nextHW, found := d.GetHomeworkByID(spawnedID); found {
+				return fmt.Sprintf(m.tr.Homework.StatusSpawnedFmt, nextHW.DueDate), nil
+			}
+		}
+		return m.tr.Homework.StatusToggled, nil
+	})
 	if !ok {
 		return
 	}
-	msg := m.tr.Homework.StatusToggled
-	if spawned {
-		if nextHW, found := m.diary.GetHomeworkByID(spawnedID); found {
-			msg = fmt.Sprintf(m.tr.Homework.StatusSpawnedFmt, nextHW.DueDate)
-		}
-	}
-	m.history.PushLabeled(snap, msg, now)
-	if m.cache != nil {
-		m.cache.Invalidate()
-	}
-	m.clampCursors()
-	m.saveAndNotify(msg)
 	if spawned {
 		m.selectHWByID(spawnedID)
 	} else if !m.hideDoneHW {
 		m.selectHWByID(id)
+	}
+}
+
+func (m *Model) applyUndoOrRedo(isRedo bool) {
+	if m.store != nil {
+		if rev, err := m.store.DiaryRevision(); err == nil && rev != m.lastDiaryRev {
+			m.syncFromExternalStore(true)
+			return
+		}
+	}
+	now := m.now()
+	var target *domain.Diary
+	var ok bool
+	if isRedo {
+		target, ok = m.history.Redo(m.diary, now)
+		if !ok {
+			m.setStatus(m.tr.Status.RedoEmpty, true)
+			return
+		}
+	} else {
+		target, ok = m.history.Undo(m.diary, now)
+		if !ok {
+			m.setStatus(m.tr.Status.UndoEmpty, true)
+			return
+		}
+	}
+
+	if m.focus.hasActiveTimer() {
+		target.ActiveTimer = m.buildTimerState()
+	}
+	m.diary = target
+	m.clearSelections()
+	m.syncPreferences()
+	m.clampCursors()
+	if isRedo {
+		m.saveAndNotify(m.tr.Status.RedoOK)
+	} else {
+		m.saveAndNotify(m.tr.Status.UndoOK)
 	}
 }
 
@@ -1617,7 +1815,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
-			m.persistFocusTimer()
+			m.persistFocusTimer(true)
 			return m, tea.Quit
 		}
 		if m.activeOverlay != nil {
@@ -1682,6 +1880,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case headerQuickFilter:
 					m.filters.clearQuick()
+					m.clearSelections()
 					m.clampCursors()
 					m.setStatus(m.tr.Stats.StatusAllFiltersClr, false)
 					return m, nil
@@ -1690,6 +1889,7 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case headerFilter:
 					m.filters.searchQuery = ""
+					m.clearSelections()
 					m.clampCursors()
 					m.setStatus(m.tr.Status.FilterCleared, false)
 					return m, nil
@@ -1773,8 +1973,14 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				}
 				if msg.Button == tea.MouseRight {
 					id := e.Grade.ID
-					m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id, now) }, m.tr.Grades.StatusDraftToggled)
-					m.selectEntryByID(false, id)
+					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.ToggleGradeDraftByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Grades.StatusDraftToggled, nil
+					}) {
+						m.selectEntryByID(false, id)
+					}
 				}
 			}
 
@@ -1786,8 +1992,14 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				id := hws[idx].ID
 				statusW, _, _, _ := m.homeworkColWidths()
 				if msg.Button == tea.MouseRight {
-					m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id, now) }, m.tr.Homework.StatusPrioToggled)
-					m.selectHWByID(id)
+					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.ToggleHomeworkPriorityByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Homework.StatusPrioToggled, nil
+					}) {
+						m.selectHWByID(id)
+					}
 				} else if msg.X >= layoutLeftPad+2 && msg.X < layoutLeftPad+2+statusW {
 					m.toggleHomeworkComplete(id)
 				}
@@ -1801,8 +2013,14 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				_, readyW, _, _, _, _, _ := m.examsColWidths()
 				if msg.Button == tea.MouseRight || (msg.X >= layoutLeftPad+2 && msg.X < layoutLeftPad+2+readyW) {
 					id := exams[idx].ID
-					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id, now) }, m.tr.Status.ExamToggled)
-					m.selectExamByID(id)
+					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.ToggleExamPreparedByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Status.ExamToggled, nil
+					}) {
+						m.selectExamByID(id)
+					}
 				}
 			}
 
@@ -1877,7 +2095,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "q":
-		m.persistFocusTimer()
+		m.persistFocusTimer(true)
 		return m, tea.Quit
 
 	case "?":
@@ -2039,14 +2257,17 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.filters.onlyDraftGrades {
 				m.filters.onlyRemarks = false
 			}
+			m.clearSelections()
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterDrafts, m.filters.onlyDraftGrades)
 		case tabHomework:
 			m.filters.onlyOverdueHW = !m.filters.onlyOverdueHW
+			m.clearSelections()
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterOverdueHW, m.filters.onlyOverdueHW)
 		case tabExams:
 			m.filters.onlyExams7d = !m.filters.onlyExams7d
+			m.clearSelections()
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterExams7d, m.filters.onlyExams7d)
 		case tabStats:
@@ -2062,10 +2283,12 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.filters.onlyRemarks {
 				m.filters.onlyDraftGrades = false
 			}
+			m.clearSelections()
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Grades.QFilterRemarks, m.filters.onlyRemarks)
 		case tabHomework:
 			m.filters.onlyPriorityHW = !m.filters.onlyPriorityHW
+			m.clearSelections()
 			m.clampCursors()
 			m.notifyQuickFilter(m.tr.Stats.QFilterPrioHW, m.filters.onlyPriorityHW)
 		}
@@ -2120,14 +2343,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.tab == tabGrades {
 			if len(m.selGrades) > 0 {
 				gradeIDs, _ := m.selectedGradeIDs()
-				if len(gradeIDs) > 0 {
-					var changed int
-					m.commitMutation(func() {
-						changed = m.diary.ToggleDraftBulk(gradeIDs, now)
-					}, fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, len(gradeIDs)))
-					if changed > 0 {
-						m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, changed), false)
+				if len(gradeIDs) == 0 {
+					m.clearSelections()
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
+					return m, nil
+				}
+				changed := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					changed = d.ToggleDraftBulk(gradeIDs, now)
+					if changed == 0 {
+						return "", errNoOpMutation
 					}
+					return fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, changed), nil
+				})
+				if changed == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2135,8 +2365,14 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && !entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Grade.ID
-				m.commitMutation(func() { m.diary.ToggleGradeDraftByID(id, now) }, m.tr.Grades.StatusDraftToggled)
-				m.selectEntryByID(false, id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.ToggleGradeDraftByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Grades.StatusDraftToggled, nil
+				}) {
+					m.selectEntryByID(false, id)
+				}
 			}
 		}
 
@@ -2251,8 +2487,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "x":
 		if m.tab == tabFocus {
 			m.focus.resetPhase()
-			m.persistFocusTimer()
-			m.setStatus(m.tr.Focus.StatusReset, false)
+			if m.persistFocusTimer(false) {
+				m.setStatus(m.tr.Focus.StatusReset, false)
+			}
 		}
 
 	case "g":
@@ -2289,16 +2526,19 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				subj := entries[m.gradeCursor].Subject()
 				if strings.EqualFold(m.filters.searchQuery, subj) {
 					m.filters.searchQuery = ""
+					m.clearSelections()
 					m.clampCursors()
 					m.setStatus(m.tr.Status.FilterCleared, false)
 				} else {
 					m.filters.searchQuery = subj
+					m.clearSelections()
 					m.clampCursors()
 					m.setStatus(fmt.Sprintf(m.tr.Grades.StatusSubjFilterOn, subj), false)
 				}
 			}
 		case tabHomework:
 			m.hideDoneHW = !m.hideDoneHW
+			m.clearSelections()
 			m.clampCursors()
 			if m.hideDoneHW {
 				m.setStatus(m.tr.Homework.StatusHidden, false)
@@ -2307,6 +2547,7 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case tabExams:
 			m.hidePastExams = !m.hidePastExams
+			m.clearSelections()
 			m.clampCursors()
 			if m.hidePastExams {
 				m.setStatus(m.tr.Status.ExamsUpOnly, false)
@@ -2319,20 +2560,18 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "X":
 		if m.tab == tabHomework {
-			m.refreshBeforeMutation()
-			snap := m.diary.Clone()
-			removed := m.diary.ClearDoneHomeworks(now)
+			removed := 0
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				removed = d.ClearDoneHomeworks(now)
+				if removed == 0 {
+					return "", errNoOpMutation
+				}
+				return fmt.Sprintf(m.tr.Homework.StatusCleared, removed), nil
+			})
 			if removed == 0 {
 				m.setStatus(m.tr.Homework.StatusNoneClear, true)
 			} else {
-				msg := fmt.Sprintf(m.tr.Homework.StatusCleared, removed)
-				m.history.PushLabeled(snap, msg, now)
-				if m.cache != nil {
-					m.cache.Invalidate()
-				}
 				m.clearSelections()
-				m.clampCursors()
-				m.saveAndNotify(msg)
 			}
 		}
 
@@ -2368,26 +2607,10 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case "u":
-		if prev, ok := m.history.Undo(m.diary, now); ok {
-			m.diary = prev
-			m.clearSelections()
-			m.syncPreferences()
-			m.clampCursors()
-			m.saveAndNotify(m.tr.Status.UndoOK)
-		} else {
-			m.setStatus(m.tr.Status.UndoEmpty, true)
-		}
+		m.applyUndoOrRedo(false)
 
 	case "ctrl+r":
-		if next, ok := m.history.Redo(m.diary, now); ok {
-			m.diary = next
-			m.clearSelections()
-			m.syncPreferences()
-			m.clampCursors()
-			m.saveAndNotify(m.tr.Status.RedoOK)
-		} else {
-			m.setStatus(m.tr.Status.RedoEmpty, true)
-		}
+		m.applyUndoOrRedo(true)
 
 	case "up", "k":
 		m.moveCursor(-1)
@@ -2472,8 +2695,14 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			hws := m.visibleHomeworks(now)
 			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				id := hws[m.hwCursor].ID
-				m.commitMutation(func() { m.diary.ToggleHomeworkPriorityByID(id, now) }, m.tr.Homework.StatusPrioToggled)
-				m.selectHWByID(id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.ToggleHomeworkPriorityByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Homework.StatusPrioToggled, nil
+				}) {
+					m.selectHWByID(id)
+				}
 			}
 		case tabFocus:
 			m.cycleFocusPreset()
@@ -2481,11 +2710,15 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			lessons := m.visibleLessons()
 			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
 				id := lessons[m.lessonCursor].ID
-				nextP := (domain.NormalizeWeekParity(lessons[m.lessonCursor].WeekParity) + 1) % 3
-				m.commitMutation(func() {
-					_, _ = m.diary.CycleLessonParityByID(id, now)
-				}, fmt.Sprintf(m.tr.Schedule.StatusParityCycled, m.tr.Schedule.WeekParityLabels[nextP]))
-				m.selectLessonByID(id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					nextP, ok := d.CycleLessonParityByID(id, now)
+					if !ok {
+						return "", errRecordNotFound
+					}
+					return fmt.Sprintf(m.tr.Schedule.StatusParityCycled, m.tr.Schedule.WeekParityLabels[nextP]), nil
+				}) {
+					m.selectLessonByID(id)
+				}
 			}
 		}
 
@@ -2497,25 +2730,40 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				case dashItemQueueHW:
 					m.toggleHomeworkComplete(item.id)
 				case dashItemQueueExam:
-					m.commitMutation(func() { m.diary.ToggleExamPreparedByID(item.id, now) }, m.tr.Status.ExamToggled)
+					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.ToggleExamPreparedByID(item.id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Status.ExamToggled, nil
+					})
 				}
 			}
 		case tabGrades:
 			entries := m.visibleGrades()
 			if m.gradeCursor >= 0 && m.gradeCursor < len(entries) && entries[m.gradeCursor].IsRemark {
 				id := entries[m.gradeCursor].Remark.ID
-				m.commitMutation(func() { m.diary.ToggleRemarkResolvedByID(id, now) }, m.tr.Grades.StatusRemarkRes)
-				m.selectEntryByID(true, id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.ToggleRemarkResolvedByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Grades.StatusRemarkRes, nil
+				}) {
+					m.selectEntryByID(true, id)
+				}
 			}
 		case tabHomework:
 			if len(m.selHW) > 0 {
 				ids := m.selectedHWIDs()
-				var done int
-				m.commitMutation(func() {
-					done = m.diary.CompleteHomeworksBulk(ids, now)
-				}, fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, len(ids)))
-				if done > 0 {
-					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, done), false)
+				done := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					done = d.CompleteHomeworksBulk(ids, now)
+					if done == 0 {
+						return "", errNoOpMutation
+					}
+					return fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, done), nil
+				})
+				if done == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2527,12 +2775,16 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tabExams:
 			if len(m.selExams) > 0 {
 				ids := m.selectedExamIDs()
-				var changed int
-				m.commitMutation(func() {
-					changed = m.diary.SetExamsPreparedBulk(ids, true, now)
-				}, fmt.Sprintf(m.tr.Bulk.StatusExamsReady, len(ids)))
-				if changed > 0 {
-					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusExamsReady, changed), false)
+				changed := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					changed = d.SetExamsPreparedBulk(ids, true, now)
+					if changed == 0 {
+						return "", errNoOpMutation
+					}
+					return fmt.Sprintf(m.tr.Bulk.StatusExamsReady, changed), nil
+				})
+				if changed == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2540,8 +2792,14 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			exams := m.visibleExams(now)
 			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
-				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id, now) }, m.tr.Status.ExamToggled)
-				m.selectExamByID(id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.ToggleExamPreparedByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Status.ExamToggled, nil
+				}) {
+					m.selectExamByID(id)
+				}
 			}
 		case tabFocus:
 			cmd := m.toggleFocusTimer()
@@ -2596,8 +2854,14 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			exams := m.visibleExams(now)
 			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
-				m.commitMutation(func() { m.diary.ToggleExamPreparedByID(id, now) }, m.tr.Status.ExamToggled)
-				m.selectExamByID(id)
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.ToggleExamPreparedByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Status.ExamToggled, nil
+				}) {
+					m.selectExamByID(id)
+				}
 			}
 		case tabStats:
 			cmd := m.openCalculatorForSubject(m.currentSelectedSubject(), false)
@@ -2623,13 +2887,16 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tabGrades:
 			if len(m.selGrades) > 0 {
 				gradeIDs, remarkIDs := m.selectedGradeIDs()
-				total := len(gradeIDs) + len(remarkIDs)
-				var removed int
-				m.commitMutation(func() {
-					removed = m.diary.DeleteGradesBulk(gradeIDs, remarkIDs, now)
-				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, total))
-				if removed > 0 {
-					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				removed := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					removed = d.DeleteGradesBulk(gradeIDs, remarkIDs, now)
+					if removed == 0 {
+						return "", errNoOpMutation
+					}
+					return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
+				})
+				if removed == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2639,21 +2906,35 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				e := entries[m.gradeCursor]
 				if e.IsRemark {
 					id := e.Remark.ID
-					m.commitMutation(func() { m.diary.DeleteRemarkByID(id, now) }, m.tr.Grades.StatusRemarkDeleted)
+					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.DeleteRemarkByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Grades.StatusRemarkDeleted, nil
+					})
 				} else {
 					id := e.Grade.ID
-					m.commitMutation(func() { m.diary.DeleteGradeByID(id, now) }, m.tr.Grades.StatusDeleted)
+					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+						if !d.DeleteGradeByID(id, now) {
+							return "", errRecordNotFound
+						}
+						return m.tr.Grades.StatusDeleted, nil
+					})
 				}
 			}
 		case tabHomework:
 			if len(m.selHW) > 0 {
 				ids := m.selectedHWIDs()
-				var removed int
-				m.commitMutation(func() {
-					removed = m.diary.DeleteHomeworksBulk(ids, now)
-				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, len(ids)))
-				if removed > 0 {
-					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				removed := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					removed = d.DeleteHomeworksBulk(ids, now)
+					if removed == 0 {
+						return "", errNoOpMutation
+					}
+					return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
+				})
+				if removed == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2661,17 +2942,26 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			hws := m.visibleHomeworks(now)
 			if m.hwCursor >= 0 && m.hwCursor < len(hws) {
 				id := hws[m.hwCursor].ID
-				m.commitMutation(func() { m.diary.DeleteHomeworkByID(id, now) }, m.tr.Homework.StatusDeleted)
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.DeleteHomeworkByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Homework.StatusDeleted, nil
+				})
 			}
 		case tabExams:
 			if len(m.selExams) > 0 {
 				ids := m.selectedExamIDs()
-				var removed int
-				m.commitMutation(func() {
-					removed = m.diary.DeleteExamsBulk(ids, now)
-				}, fmt.Sprintf(m.tr.Bulk.StatusDeleted, len(ids)))
-				if removed > 0 {
-					m.setStatus(fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), false)
+				removed := 0
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					removed = d.DeleteExamsBulk(ids, now)
+					if removed == 0 {
+						return "", errNoOpMutation
+					}
+					return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
+				})
+				if removed == 0 {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
 				}
 				m.clearSelections()
 				return m, nil
@@ -2679,19 +2969,34 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			exams := m.visibleExams(now)
 			if m.examCursor >= 0 && m.examCursor < len(exams) {
 				id := exams[m.examCursor].ID
-				m.commitMutation(func() { m.diary.DeleteExamByID(id, now) }, m.tr.Status.ExamDeleted)
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.DeleteExamByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Status.ExamDeleted, nil
+				})
 			}
 		case tabFocus:
 			sessions := m.diary.RecentStudySessions(m.filters.searchQuery)
 			if m.focus.sessionCursor >= 0 && m.focus.sessionCursor < len(sessions) {
 				id := sessions[m.focus.sessionCursor].ID
-				m.commitMutation(func() { m.diary.DeleteStudySessionByID(id, now) }, m.tr.Focus.StatusDeleted)
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.DeleteStudySessionByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Focus.StatusDeleted, nil
+				})
 			}
 		case tabSchedule:
 			lessons := m.visibleLessons()
 			if m.lessonCursor >= 0 && m.lessonCursor < len(lessons) {
 				id := lessons[m.lessonCursor].ID
-				m.commitMutation(func() { m.diary.DeleteLessonByID(id, now) }, m.tr.Schedule.StatusDeleted)
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.DeleteLessonByID(id, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Schedule.StatusDeleted, nil
+				})
 			}
 		}
 

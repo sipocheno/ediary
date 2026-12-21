@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"ediary/internal/domain"
@@ -12,10 +13,13 @@ import (
 
 // JSONStore persists diary data in a human-readable, atomically written JSON file.
 type JSONStore struct {
+	mu          sync.Mutex
 	path        string
 	defaultLang string
 	readOnly    bool
 }
+
+var _ Store = (*JSONStore)(nil)
 
 func NewJSONStore(path, defaultLang string) *JSONStore {
 	return &JSONStore{path: ExpandUserPath(path), defaultLang: defaultLang}
@@ -29,8 +33,7 @@ func (s *JSONStore) Path() string { return s.path }
 func (s *JSONStore) Kind() string { return "JSON" }
 func (s *JSONStore) Close() error { return nil }
 
-// DataVersion derives a lightweight change token from file mtime and size.
-func (s *JSONStore) DataVersion() (int64, error) {
+func (s *JSONStore) diaryRevisionLocked() (int64, error) {
 	info, err := os.Stat(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -41,13 +44,22 @@ func (s *JSONStore) DataVersion() (int64, error) {
 	return info.ModTime().UnixNano() ^ (info.Size() << 20), nil
 }
 
-// Reload re-reads the JSON file from disk and returns the current diary and version token.
+// DiaryRevision derives a lightweight change token from file mtime and size.
+func (s *JSONStore) DiaryRevision() (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.diaryRevisionLocked()
+}
+
+// Reload re-reads the JSON file from disk and returns the current diary and revision token.
 func (s *JSONStore) Reload() (*domain.Diary, int64, error) {
-	ver, err := s.DataVersion()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.loadLocked()
 	if err != nil {
 		return nil, 0, err
 	}
-	d, err := s.Load()
+	ver, err := s.diaryRevisionLocked()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -55,6 +67,12 @@ func (s *JSONStore) Reload() (*domain.Diary, int64, error) {
 }
 
 func (s *JSONStore) Load() (*domain.Diary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadLocked()
+}
+
+func (s *JSONStore) loadLocked() (*domain.Diary, error) {
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -62,7 +80,7 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 				return nil, fmt.Errorf("%w: %s", ErrNotFound, s.path)
 			}
 			d := domain.NewDemoDiary(s.defaultLang, time.Now())
-			if saveErr := s.Save(d); saveErr != nil {
+			if saveErr := s.saveLocked(d); saveErr != nil {
 				return nil, saveErr
 			}
 			return d, nil
@@ -73,6 +91,12 @@ func (s *JSONStore) Load() (*domain.Diary, error) {
 }
 
 func (s *JSONStore) Save(d *domain.Diary) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(d)
+}
+
+func (s *JSONStore) saveLocked(d *domain.Diary) error {
 	if s.readOnly {
 		return fmt.Errorf("cannot save to read-only JSON store")
 	}
@@ -85,7 +109,29 @@ func (s *JSONStore) Save(d *domain.Diary) error {
 	return writeFileAtomic(s.path, data, privateFilePerm)
 }
 
+// Update performs an atomic in-process read-modify-write against the JSON file.
+func (s *JSONStore) Update(fn func(*domain.Diary) error) (*domain.Diary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readOnly {
+		return nil, fmt.Errorf("cannot update read-only JSON store")
+	}
+	d, err := s.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	if err := fn(d); err != nil {
+		return nil, err
+	}
+	if err := s.saveLocked(d); err != nil {
+		return nil, err
+	}
+	return d.Clone(), nil
+}
+
 func (s *JSONStore) Backup() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.readOnly {
 		return "", fmt.Errorf("cannot back up a read-only JSON store")
 	}

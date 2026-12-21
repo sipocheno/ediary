@@ -27,17 +27,21 @@ var sqliteBusyRetries = [...]time.Duration{
 	150 * time.Millisecond,
 }
 
-// SQLiteStore persists diary data and Telegram bot metadata in a clean v4.4.0 SQLite database
-// (PRAGMA user_version = 10) using WAL mode, BEGIN IMMEDIATE write transactions with busy retries,
-// PRAGMA data_version change tracking, and generic incremental per-table Save diffs.
+// SQLiteStore persists diary data and Telegram bot metadata in a clean v4.4.1 SQLite database
+// (PRAGMA user_version = 11) using WAL mode, BEGIN DEFERRED consistent reads,
+// BEGIN IMMEDIATE atomic Update/Save transactions with busy retries,
+// explicit config.diary_revision tracking (isolated from bot_state/bot_users),
+// and generic incremental per-table diffs.
 type SQLiteStore struct {
-	mu              sync.Mutex
-	db              *sql.DB
-	path            string
-	defaultLang     string
-	readOnly        bool
-	lastSaved       *domain.Diary
-	lastDataVersion int64
+	mu           sync.Mutex
+	db           *sql.DB
+	path         string
+	defaultLang  string
+	readOnly     bool
+	lastSaved    *domain.Diary
+	lastSQLiteDV int64
+	lastDiaryRev int64
+	hasDiaryRev  bool
 }
 
 // Compile-time interface assertions.
@@ -46,21 +50,25 @@ var (
 	_ BotStore = (*SQLiteStore)(nil)
 )
 
-// immTx wraps a dedicated *sql.Conn holding an active BEGIN IMMEDIATE transaction.
-type immTx struct {
+// connTx wraps a dedicated *sql.Conn holding an active BEGIN DEFERRED or BEGIN IMMEDIATE transaction.
+type connTx struct {
 	ctx  context.Context
 	conn *sql.Conn
 }
 
-func (t *immTx) Exec(query string, args ...any) (sql.Result, error) {
+func (t *connTx) Exec(query string, args ...any) (sql.Result, error) {
 	return t.conn.ExecContext(t.ctx, query, args...)
 }
 
-func (t *immTx) Prepare(query string) (*sql.Stmt, error) {
+func (t *connTx) Prepare(query string) (*sql.Stmt, error) {
 	return t.conn.PrepareContext(t.ctx, query)
 }
 
-func (t *immTx) QueryRow(query string, args ...any) *sql.Row {
+func (t *connTx) Query(query string, args ...any) (*sql.Rows, error) {
+	return t.conn.QueryContext(t.ctx, query, args...)
+}
+
+func (t *connTx) QueryRow(query string, args ...any) *sql.Row {
 	return t.conn.QueryRowContext(t.ctx, query, args...)
 }
 
@@ -155,9 +163,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if dv, err := s.dataVersionLocked(); err == nil {
-		s.lastDataVersion = dv
-	}
+	_, _ = s.diaryRevisionLocked()
 	if path != ":memory:" && !existed {
 		_ = os.Chmod(path, privateFilePerm)
 	}
@@ -231,9 +237,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
-	if dv, err := s.dataVersionLocked(); err == nil {
-		s.lastDataVersion = dv
-	}
+	_, _ = s.diaryRevisionLocked()
 	return s, nil
 }
 
@@ -246,23 +250,54 @@ func (s *SQLiteStore) Close() error {
 	return s.db.Close()
 }
 
-func (s *SQLiteStore) dataVersionLocked() (int64, error) {
+func (s *SQLiteStore) sqliteDataVersionLocked() (int64, error) {
 	var dv int64
-	if err := s.db.QueryRow(`PRAGMA data_version;`).Scan(&dv); err != nil {
+	err := s.execWithBusyRetry(func() error {
+		return s.db.QueryRow(`PRAGMA data_version;`).Scan(&dv)
+	})
+	if err != nil {
 		return 0, classifySQLiteErr(err)
 	}
 	return dv, nil
 }
 
-// DataVersion queries PRAGMA data_version, which increments whenever another connection
-// commits a write transaction to this SQLite database.
-func (s *SQLiteStore) DataVersion() (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dataVersionLocked()
+func (s *SQLiteStore) diaryRevisionLocked() (int64, error) {
+	dv, err := s.sqliteDataVersionLocked()
+	if err != nil {
+		return 0, err
+	}
+	if s.hasDiaryRev && dv == s.lastSQLiteDV {
+		return s.lastDiaryRev, nil
+	}
+
+	var rev int64
+	err = s.execWithBusyRetry(func() error {
+		qErr := s.db.QueryRow(`SELECT diary_revision FROM config WHERE id = 1`).Scan(&rev)
+		if qErr == sql.ErrNoRows {
+			rev = 0
+			return nil
+		}
+		return qErr
+	})
+	if err != nil {
+		return 0, classifySQLiteErr(err)
+	}
+	s.lastSQLiteDV = dv
+	s.lastDiaryRev = rev
+	s.hasDiaryRev = true
+	return rev, nil
 }
 
-// Reload forces a fresh read of the diary from SQLite and updates internal sync state.
+// DiaryRevision returns the monotonic diary revision stored in config.diary_revision.
+// It uses PRAGMA data_version as a fast pre-check so writes to bot_state/bot_users
+// from another connection never advance DiaryRevision().
+func (s *SQLiteStore) DiaryRevision() (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.diaryRevisionLocked()
+}
+
+// Reload forces a fresh consistent read of the diary from SQLite and returns the current diary_revision.
 func (s *SQLiteStore) Reload() (*domain.Diary, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,12 +305,15 @@ func (s *SQLiteStore) Reload() (*domain.Diary, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	return d, s.lastDataVersion, nil
+	return d, s.lastDiaryRev, nil
 }
 
 func (s *SQLiteStore) quickCheck() error {
 	var result string
-	if err := s.db.QueryRow(`PRAGMA quick_check(1);`).Scan(&result); err != nil {
+	err := s.execWithBusyRetry(func() error {
+		return s.db.QueryRow(`PRAGMA quick_check(1);`).Scan(&result)
+	})
+	if err != nil {
 		return classifySQLiteErr(err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
@@ -286,7 +324,10 @@ func (s *SQLiteStore) quickCheck() error {
 
 func (s *SQLiteStore) schemaVersion() (int, error) {
 	var ver int
-	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&ver); err != nil {
+	err := s.execWithBusyRetry(func() error {
+		return s.db.QueryRow(`PRAGMA user_version;`).Scan(&ver)
+	})
+	if err != nil {
 		return 0, classifySQLiteErr(err)
 	}
 	return ver, nil
@@ -306,7 +347,7 @@ func (s *SQLiteStore) execWithBusyRetry(execFn func() error) error {
 	return err
 }
 
-func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *immTx) error) error {
+func (s *SQLiteStore) withConnTxLocked(beginSQL string, fn func(tx *connTx) error) error {
 	ctx := context.Background()
 	return s.execWithBusyRetry(func() error {
 		conn, err := s.db.Conn(ctx)
@@ -315,7 +356,7 @@ func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *immTx) error) error {
 		}
 		defer func() { _ = conn.Close() }()
 
-		if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+		if _, err := conn.ExecContext(ctx, beginSQL); err != nil {
 			return err
 		}
 		committed := false
@@ -325,7 +366,7 @@ func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *immTx) error) error {
 			}
 		}()
 
-		tx := &immTx{ctx: ctx, conn: conn}
+		tx := &connTx{ctx: ctx, conn: conn}
 		if err := fn(tx); err != nil {
 			return err
 		}
@@ -337,13 +378,21 @@ func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *immTx) error) error {
 	})
 }
 
+func (s *SQLiteStore) withReadTxLocked(fn func(tx *connTx) error) error {
+	return s.withConnTxLocked(`BEGIN DEFERRED;`, fn)
+}
+
+func (s *SQLiteStore) withImmediateTxLocked(fn func(tx *connTx) error) error {
+	return s.withConnTxLocked(`BEGIN IMMEDIATE;`, fn)
+}
+
 func (s *SQLiteStore) initSchema() error {
 	ver, err := s.schemaVersion()
 	if err != nil {
 		return err
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
-		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.4.0 backup)",
+		return fmt.Errorf("%w: found schema v%d, expected v%d (start with a fresh DB or restore a v4.4.1 backup)",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
 
@@ -357,7 +406,8 @@ func (s *SQLiteStore) initSchema() error {
 			owner             TEXT NOT NULL,
 			settings_json     TEXT NOT NULL,
 			active_timer_json TEXT NOT NULL DEFAULT '',
-			updated_at        TEXT NOT NULL
+			updated_at        TEXT NOT NULL,
+			diary_revision    INTEGER NOT NULL DEFAULT 1
 		);`,
 		`CREATE TABLE IF NOT EXISTS academic_years (
 			year           TEXT PRIMARY KEY,
@@ -464,6 +514,7 @@ func (s *SQLiteStore) initSchema() error {
 			frozen_at     TEXT NOT NULL,
 			overall_avg   REAL NOT NULL DEFAULT 0,
 			subjects      TEXT NOT NULL DEFAULT '[]',
+			buckets       TEXT NOT NULL DEFAULT '[]',
 			PRIMARY KEY (academic_year, period)
 		);`,
 		`CREATE TABLE IF NOT EXISTS bot_users (
@@ -540,18 +591,308 @@ func (s *SQLiteStore) Load() (*domain.Diary, error) {
 	return s.loadLocked()
 }
 
-func (s *SQLiteStore) loadLocked() (*domain.Diary, error) {
-	now := time.Now()
-	dv, err := s.dataVersionLocked()
-	if err != nil {
-		return nil, err
-	}
-
+func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm *domain.Diary, rev int64, found bool, err error) {
 	var owner, settingsJSON, timerJSON, updatedStr string
-	err = s.db.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at FROM config WHERE id = 1`).Scan(
-		&owner, &settingsJSON, &timerJSON, &updatedStr,
+	err = tx.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at, diary_revision FROM config WHERE id = 1`).Scan(
+		&owner, &settingsJSON, &timerJSON, &updatedStr, &rev,
 	)
 	if err == sql.ErrNoRows {
+		return nil, nil, 0, false, nil
+	}
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	d := &domain.Diary{
+		SchemaVersion: domain.CurrentSchemaVersion,
+		Owner:         owner,
+		Settings:      domain.DefaultSettings(now),
+	}
+	if err := json.Unmarshal([]byte(settingsJSON), &d.Settings); err != nil {
+		return nil, nil, 0, false, fmt.Errorf("%w: decode settings: %v", ErrDatabaseCorrupted, err)
+	}
+	if strings.TrimSpace(timerJSON) != "" {
+		var ts domain.TimerState
+		if err := json.Unmarshal([]byte(timerJSON), &ts); err != nil {
+			return nil, nil, 0, false, fmt.Errorf("%w: decode active timer: %v", ErrDatabaseCorrupted, err)
+		}
+		d.ActiveTimer = &ts
+	}
+	if t, err := parseStoredTime(updatedStr); err == nil {
+		d.UpdatedAt = t
+	}
+
+	yRows, err := tx.Query(`SELECT year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3, period_weights FROM academic_years ORDER BY year ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer yRows.Close()
+	for yRows.Next() {
+		var yc domain.YearConfig
+		var pwJSON string
+		if err := yRows.Scan(&yc.Year, &yc.GradingScale, &yc.PeriodMode, &yc.Thresholds[0], &yc.Thresholds[1], &yc.Thresholds[2], &pwJSON); err != nil {
+			return nil, nil, 0, false, err
+		}
+		yc.PeriodWeights = [4]float64{1, 1, 1, 1}
+		if strings.TrimSpace(pwJSON) != "" {
+			if err := json.Unmarshal([]byte(pwJSON), &yc.PeriodWeights); err != nil {
+				return nil, nil, 0, false, fmt.Errorf("%w: decode academic year %q period weights: %v", ErrDatabaseCorrupted, yc.Year, err)
+			}
+		}
+		d.Years = append(d.Years, yc)
+	}
+	if err := yRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	gRows, err := tx.Query(`SELECT id, academic_year, subject, value, weight, period, category, comment, draft, date FROM grades ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer gRows.Close()
+	for gRows.Next() {
+		var g domain.Grade
+		var draft int
+		var dateStr string
+		if err := gRows.Scan(&g.ID, &g.AcademicYear, &g.Subject, &g.Value, &g.Weight, &g.Period, &g.Category, &g.Comment, &draft, &dateStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		g.Draft = draft != 0
+		if t, err := parseStoredTime(dateStr); err == nil {
+			g.Date = t
+		}
+		d.Grades = append(d.Grades, g)
+	}
+	if err := gRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	rRows, err := tx.Query(`SELECT id, academic_year, subject, period, text, resolved, date FROM remarks ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer rRows.Close()
+	for rRows.Next() {
+		var r domain.Remark
+		var resolved int
+		var dateStr string
+		if err := rRows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		r.Resolved = resolved != 0
+		if t, err := parseStoredTime(dateStr); err == nil {
+			r.Date = t
+		}
+		d.Remarks = append(d.Remarks, r)
+	}
+	if err := rRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	aRows, err := tx.Query(`SELECT id, academic_year, subject, period, kind, lessons, reason, date FROM attendance ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var a domain.Attendance
+		var dateStr string
+		if err := aRows.Scan(&a.ID, &a.AcademicYear, &a.Subject, &a.Period, &a.Kind, &a.Lessons, &a.Reason, &dateStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		if t, err := parseStoredTime(dateStr); err == nil {
+			a.Date = t
+		}
+		d.Attendance = append(d.Attendance, a)
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	hRows, err := tx.Query(`SELECT id, subject, task, due_date, priority, done, recurrence, subtasks, created FROM homeworks ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer hRows.Close()
+	for hRows.Next() {
+		var h domain.Homework
+		var prio, done int
+		var subJSON, createdStr string
+		if err := hRows.Scan(&h.ID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &subJSON, &createdStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		h.Priority = prio != 0
+		h.Done = done != 0
+		if subJSON != "" && subJSON != "[]" {
+			if err := json.Unmarshal([]byte(subJSON), &h.Subtasks); err != nil {
+				return nil, nil, 0, false, fmt.Errorf("%w: decode homework #%d subtasks: %v", ErrDatabaseCorrupted, h.ID, err)
+			}
+		}
+		if t, err := parseStoredTime(createdStr); err == nil {
+			h.Created = t
+		}
+		d.Homeworks = append(d.Homeworks, h)
+	}
+	if err := hRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	lRows, err := tx.Query(`SELECT id, day, start_time, subject, room, week_parity FROM schedule ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer lRows.Close()
+	for lRows.Next() {
+		var l domain.Lesson
+		if err := lRows.Scan(&l.ID, &l.Day, &l.StartTime, &l.Subject, &l.Room, &l.WeekParity); err != nil {
+			return nil, nil, 0, false, err
+		}
+		d.Schedule = append(d.Schedule, l)
+	}
+	if err := lRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	bRows, err := tx.Query(`SELECT lesson_number, start_time, end_time FROM bell_schedule ORDER BY lesson_number ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer bRows.Close()
+	for bRows.Next() {
+		var bs domain.BellSlot
+		if err := bRows.Scan(&bs.LessonNumber, &bs.StartTime, &bs.EndTime); err != nil {
+			return nil, nil, 0, false, err
+		}
+		d.BellSchedule = append(d.BellSchedule, bs)
+	}
+	if err := bRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	eRows, err := tx.Query(`SELECT id, subject, title, kind, date, room, notes, prepared, created FROM exams ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer eRows.Close()
+	for eRows.Next() {
+		var ex domain.Exam
+		var prep int
+		var createdStr string
+		if err := eRows.Scan(&ex.ID, &ex.Subject, &ex.Title, &ex.Kind, &ex.Date, &ex.Room, &ex.Notes, &prep, &createdStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		ex.Prepared = prep != 0
+		if t, err := parseStoredTime(createdStr); err == nil {
+			ex.Created = t
+		}
+		d.Exams = append(d.Exams, ex)
+	}
+	if err := eRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	nRows, err := tx.Query(`SELECT academic_year, subject, teacher, notes, target_grade, credits, updated_at FROM subject_notes ORDER BY academic_year ASC, subject ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer nRows.Close()
+	for nRows.Next() {
+		var n domain.SubjectNote
+		var updStr string
+		if err := nRows.Scan(&n.AcademicYear, &n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &n.Credits, &updStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		if t, err := parseStoredTime(updStr); err == nil {
+			n.UpdatedAt = t
+		}
+		d.Notes = append(d.Notes, n)
+	}
+	if err := nRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	sRows, err := tx.Query(`SELECT id, subject, minutes, notes, target_kind, target_id, target_title, completed_at FROM study_sessions ORDER BY id ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var sess domain.StudySession
+		var compStr string
+		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &sess.TargetKind, &sess.TargetID, &sess.TargetTitle, &compStr); err != nil {
+			return nil, nil, 0, false, err
+		}
+		if t, err := parseStoredTime(compStr); err == nil {
+			sess.CompletedAt = t
+		}
+		d.StudySessions = append(d.StudySessions, sess)
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	pRows, err := tx.Query(`SELECT academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects, buckets FROM period_snapshots ORDER BY academic_year ASC, period ASC`)
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	defer pRows.Close()
+	for pRows.Next() {
+		var snap domain.PeriodSnapshot
+		var frozenStr, subjectsJSON, bucketsJSON string
+		if err := pRows.Scan(
+			&snap.AcademicYear, &snap.Period, &snap.GradingScale,
+			&snap.Thresholds[0], &snap.Thresholds[1], &snap.Thresholds[2],
+			&frozenStr, &snap.OverallAvg, &subjectsJSON, &bucketsJSON,
+		); err != nil {
+			return nil, nil, 0, false, err
+		}
+		if t, err := parseStoredTime(frozenStr); err == nil {
+			snap.FrozenAt = t
+		}
+		if subjectsJSON != "" {
+			if err := json.Unmarshal([]byte(subjectsJSON), &snap.Subjects); err != nil {
+				return nil, nil, 0, false, fmt.Errorf("%w: decode period snapshot %s P%d subjects: %v", ErrDatabaseCorrupted, snap.AcademicYear, snap.Period, err)
+			}
+		}
+		if bucketsJSON != "" && bucketsJSON != "[]" {
+			if err := json.Unmarshal([]byte(bucketsJSON), &snap.Buckets); err != nil {
+				return nil, nil, 0, false, fmt.Errorf("%w: decode period snapshot %s P%d buckets: %v", ErrDatabaseCorrupted, snap.AcademicYear, snap.Period, err)
+			}
+		}
+		d.PeriodSnapshots = append(d.PeriodSnapshots, snap)
+	}
+	if err := pRows.Err(); err != nil {
+		return nil, nil, 0, false, err
+	}
+
+	beforeNorm := d.Clone()
+	d.Normalize(now)
+	return d, beforeNorm, rev, true, nil
+}
+
+func (s *SQLiteStore) loadLocked() (*domain.Diary, error) {
+	now := time.Now()
+	var (
+		loaded     *domain.Diary
+		beforeNorm *domain.Diary
+		rev        int64
+		dv         int64
+		found      bool
+	)
+
+	err := s.withReadTxLocked(func(tx *connTx) error {
+		var txErr error
+		loaded, beforeNorm, rev, found, txErr = loadDiaryTx(tx, now)
+		if txErr != nil {
+			return txErr
+		}
+		return tx.QueryRow(`PRAGMA data_version;`).Scan(&dv)
+	})
+	if err != nil {
+		return nil, classifySQLiteErr(err)
+	}
+
+	if !found {
 		if s.readOnly {
 			return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, s.path)
 		}
@@ -561,275 +902,16 @@ func (s *SQLiteStore) loadLocked() (*domain.Diary, error) {
 		}
 		return d, nil
 	}
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
 
-	d := &domain.Diary{
-		SchemaVersion: domain.CurrentSchemaVersion,
-		Owner:         owner,
-		Settings:      domain.DefaultSettings(now),
-	}
-	if err := json.Unmarshal([]byte(settingsJSON), &d.Settings); err != nil {
-		return nil, fmt.Errorf("%w: decode settings: %v", ErrDatabaseCorrupted, err)
-	}
-	if strings.TrimSpace(timerJSON) != "" {
-		var ts domain.TimerState
-		if err := json.Unmarshal([]byte(timerJSON), &ts); err == nil {
-			d.ActiveTimer = &ts
-		}
-	}
-	if t, err := parseStoredTime(updatedStr); err == nil {
-		d.UpdatedAt = t
-	}
-
-	yRows, err := s.db.Query(`SELECT year, grading_scale, period_mode, threshold_1, threshold_2, threshold_3, period_weights FROM academic_years ORDER BY year ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer yRows.Close()
-	for yRows.Next() {
-		var yc domain.YearConfig
-		var pwJSON string
-		if err := yRows.Scan(&yc.Year, &yc.GradingScale, &yc.PeriodMode, &yc.Thresholds[0], &yc.Thresholds[1], &yc.Thresholds[2], &pwJSON); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		yc.PeriodWeights = [4]float64{1, 1, 1, 1}
-		if strings.TrimSpace(pwJSON) != "" {
-			if err := json.Unmarshal([]byte(pwJSON), &yc.PeriodWeights); err != nil {
-				return nil, fmt.Errorf("%w: decode academic year %q period weights: %v", ErrDatabaseCorrupted, yc.Year, err)
-			}
-		}
-		d.Years = append(d.Years, yc)
-	}
-	if err := yRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	gRows, err := s.db.Query(`SELECT id, academic_year, subject, value, weight, period, category, comment, draft, date FROM grades ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer gRows.Close()
-	for gRows.Next() {
-		var g domain.Grade
-		var draft int
-		var dateStr string
-		if err := gRows.Scan(&g.ID, &g.AcademicYear, &g.Subject, &g.Value, &g.Weight, &g.Period, &g.Category, &g.Comment, &draft, &dateStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		g.Draft = draft != 0
-		if t, err := parseStoredTime(dateStr); err == nil {
-			g.Date = t
-		}
-		d.Grades = append(d.Grades, g)
-	}
-	if err := gRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	rRows, err := s.db.Query(`SELECT id, academic_year, subject, period, text, resolved, date FROM remarks ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer rRows.Close()
-	for rRows.Next() {
-		var r domain.Remark
-		var resolved int
-		var dateStr string
-		if err := rRows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		r.Resolved = resolved != 0
-		if t, err := parseStoredTime(dateStr); err == nil {
-			r.Date = t
-		}
-		d.Remarks = append(d.Remarks, r)
-	}
-	if err := rRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	aRows, err := s.db.Query(`SELECT id, academic_year, subject, period, kind, lessons, reason, date FROM attendance ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer aRows.Close()
-	for aRows.Next() {
-		var a domain.Attendance
-		var dateStr string
-		if err := aRows.Scan(&a.ID, &a.AcademicYear, &a.Subject, &a.Period, &a.Kind, &a.Lessons, &a.Reason, &dateStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		if t, err := parseStoredTime(dateStr); err == nil {
-			a.Date = t
-		}
-		d.Attendance = append(d.Attendance, a)
-	}
-	if err := aRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	hRows, err := s.db.Query(`SELECT id, subject, task, due_date, priority, done, recurrence, subtasks, created FROM homeworks ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer hRows.Close()
-	for hRows.Next() {
-		var h domain.Homework
-		var prio, done int
-		var subJSON, createdStr string
-		if err := hRows.Scan(&h.ID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &subJSON, &createdStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		h.Priority = prio != 0
-		h.Done = done != 0
-		if subJSON != "" && subJSON != "[]" {
-			if err := json.Unmarshal([]byte(subJSON), &h.Subtasks); err != nil {
-				return nil, fmt.Errorf("%w: decode homework #%d subtasks: %v", ErrDatabaseCorrupted, h.ID, err)
-			}
-		}
-		if t, err := parseStoredTime(createdStr); err == nil {
-			h.Created = t
-		}
-		d.Homeworks = append(d.Homeworks, h)
-	}
-	if err := hRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	lRows, err := s.db.Query(`SELECT id, day, start_time, subject, room, week_parity FROM schedule ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer lRows.Close()
-	for lRows.Next() {
-		var l domain.Lesson
-		if err := lRows.Scan(&l.ID, &l.Day, &l.StartTime, &l.Subject, &l.Room, &l.WeekParity); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		d.Schedule = append(d.Schedule, l)
-	}
-	if err := lRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	bRows, err := s.db.Query(`SELECT lesson_number, start_time, end_time FROM bell_schedule ORDER BY lesson_number ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer bRows.Close()
-	for bRows.Next() {
-		var bs domain.BellSlot
-		if err := bRows.Scan(&bs.LessonNumber, &bs.StartTime, &bs.EndTime); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		d.BellSchedule = append(d.BellSchedule, bs)
-	}
-	if err := bRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	eRows, err := s.db.Query(`SELECT id, subject, title, kind, date, room, notes, prepared, created FROM exams ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer eRows.Close()
-	for eRows.Next() {
-		var ex domain.Exam
-		var prep int
-		var createdStr string
-		if err := eRows.Scan(&ex.ID, &ex.Subject, &ex.Title, &ex.Kind, &ex.Date, &ex.Room, &ex.Notes, &prep, &createdStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		ex.Prepared = prep != 0
-		if t, err := parseStoredTime(createdStr); err == nil {
-			ex.Created = t
-		}
-		d.Exams = append(d.Exams, ex)
-	}
-	if err := eRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	nRows, err := s.db.Query(`SELECT academic_year, subject, teacher, notes, target_grade, credits, updated_at FROM subject_notes ORDER BY academic_year ASC, subject ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer nRows.Close()
-	for nRows.Next() {
-		var n domain.SubjectNote
-		var updStr string
-		if err := nRows.Scan(&n.AcademicYear, &n.Subject, &n.Teacher, &n.Notes, &n.TargetGrade, &n.Credits, &updStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		if t, err := parseStoredTime(updStr); err == nil {
-			n.UpdatedAt = t
-		}
-		d.Notes = append(d.Notes, n)
-	}
-	if err := nRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	sRows, err := s.db.Query(`SELECT id, subject, minutes, notes, target_kind, target_id, target_title, completed_at FROM study_sessions ORDER BY id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer sRows.Close()
-	for sRows.Next() {
-		var sess domain.StudySession
-		var compStr string
-		if err := sRows.Scan(&sess.ID, &sess.Subject, &sess.Minutes, &sess.Notes, &sess.TargetKind, &sess.TargetID, &sess.TargetTitle, &compStr); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		if t, err := parseStoredTime(compStr); err == nil {
-			sess.CompletedAt = t
-		}
-		d.StudySessions = append(d.StudySessions, sess)
-	}
-	if err := sRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	pRows, err := s.db.Query(`SELECT academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects FROM period_snapshots ORDER BY academic_year ASC, period ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer pRows.Close()
-	for pRows.Next() {
-		var snap domain.PeriodSnapshot
-		var frozenStr, subjectsJSON string
-		if err := pRows.Scan(
-			&snap.AcademicYear, &snap.Period, &snap.GradingScale,
-			&snap.Thresholds[0], &snap.Thresholds[1], &snap.Thresholds[2],
-			&frozenStr, &snap.OverallAvg, &subjectsJSON,
-		); err != nil {
-			return nil, classifySQLiteErr(err)
-		}
-		if t, err := parseStoredTime(frozenStr); err == nil {
-			snap.FrozenAt = t
-		}
-		if subjectsJSON != "" {
-			if err := json.Unmarshal([]byte(subjectsJSON), &snap.Subjects); err != nil {
-				return nil, fmt.Errorf("%w: decode period snapshot %s P%d subjects: %v", ErrDatabaseCorrupted, snap.AcademicYear, snap.Period, err)
-			}
-		}
-		d.PeriodSnapshots = append(d.PeriodSnapshots, snap)
-	}
-	if err := pRows.Err(); err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-
-	beforeNorm := d.Clone()
-	d.Normalize(now)
-	s.lastDataVersion = dv
-	if domain.DiffDiaries(beforeNorm, d).IsEmpty() {
-		s.lastSaved = d.Clone()
+	s.lastSQLiteDV = dv
+	s.lastDiaryRev = rev
+	s.hasDiaryRev = true
+	if domain.DiffDiaries(beforeNorm, loaded).IsEmpty() {
+		s.lastSaved = loaded.Clone()
 	} else {
 		s.lastSaved = nil
 	}
-	return d, nil
+	return loaded, nil
 }
 
 func (s *SQLiteStore) Save(d *domain.Diary) error {
@@ -845,17 +927,23 @@ func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
 
+	var committedRev int64
 	var committedDV int64
-	err := s.withImmediateTxLocked(func(tx *immTx) error {
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
 		var curDV int64
 		if err := tx.QueryRow(`PRAGMA data_version;`).Scan(&curDV); err != nil {
 			return err
 		}
 
-		// If another connection wrote to the DB since our last Load/Save, invalidate
-		// the in-memory diff cache so we never miss external rows or deletions.
+		var dbRev int64
+		if err := tx.QueryRow(`SELECT diary_revision FROM config WHERE id = 1`).Scan(&dbRev); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+
+		// If another connection wrote a new diary_revision since our last Load/Save,
+		// perform a clean full-table sync so we never leave stale external rows behind.
 		prev := s.lastSaved
-		if prev == nil || curDV != s.lastDataVersion {
+		if prev == nil || !s.hasDiaryRev || dbRev != s.lastDiaryRev {
 			for _, table := range []string{
 				"academic_years", "grades", "remarks", "attendance", "homeworks",
 				"schedule", "bell_schedule", "exams", "subject_notes", "study_sessions", "period_snapshots",
@@ -867,12 +955,17 @@ func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 			prev = &domain.Diary{}
 		}
 
-		if err := saveConfigTx(tx, d); err != nil {
+		newRev := dbRev + 1
+		if newRev < 1 {
+			newRev = 1
+		}
+		if err := saveConfigTx(tx, d, newRev); err != nil {
 			return err
 		}
 		if err := syncAllTablesTx(tx, prev, d); err != nil {
 			return err
 		}
+		committedRev = newRev
 		committedDV = curDV
 		return nil
 	})
@@ -880,35 +973,123 @@ func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 		return classifySQLiteErr(err)
 	}
 	s.lastSaved = d.Clone()
-	s.lastDataVersion = committedDV
+	s.lastDiaryRev = committedRev
+	s.lastSQLiteDV = committedDV
+	s.hasDiaryRev = true
 	return nil
 }
 
-// ── BotStore implementation (isolated from domain.Diary) ─────────────────────
+// Update executes a read-modify-write cycle inside a single BEGIN IMMEDIATE SQLite transaction,
+// preventing TOCTOU lost updates when TUI, Telegram bot, and CLI write concurrently.
+func (s *SQLiteStore) Update(fn func(*domain.Diary) error) (*domain.Diary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.readOnly {
+		return nil, fmt.Errorf("cannot update read-only SQLite store")
+	}
+
+	var (
+		result       *domain.Diary
+		committedRev int64
+		committedDV  int64
+	)
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
+		now := time.Now()
+		var curDV int64
+		if err := tx.QueryRow(`PRAGMA data_version;`).Scan(&curDV); err != nil {
+			return err
+		}
+
+		var dbRev int64
+		revErr := tx.QueryRow(`SELECT diary_revision FROM config WHERE id = 1`).Scan(&dbRev)
+		if revErr != nil && revErr != sql.ErrNoRows {
+			return revErr
+		}
+
+		var base *domain.Diary
+		var prev *domain.Diary
+		if revErr == nil && s.lastSaved != nil && s.hasDiaryRev && dbRev == s.lastDiaryRev && dbRev > 0 {
+			base = s.lastSaved.Clone()
+			prev = s.lastSaved
+		} else {
+			loaded, beforeNorm, loadedRev, found, loadErr := loadDiaryTx(tx, now)
+			if loadErr != nil {
+				return loadErr
+			}
+			if !found {
+				base = domain.NewDemoDiary(s.defaultLang, now)
+				prev = &domain.Diary{}
+				dbRev = 0
+			} else {
+				base = loaded
+				prev = beforeNorm
+				dbRev = loadedRev
+			}
+		}
+
+		if err := fn(base); err != nil {
+			return err
+		}
+
+		base.SchemaVersion = domain.CurrentSchemaVersion
+		base.UpdatedAt = time.Now()
+		newRev := dbRev + 1
+		if newRev < 1 {
+			newRev = 1
+		}
+
+		if err := saveConfigTx(tx, base, newRev); err != nil {
+			return err
+		}
+		if err := syncAllTablesTx(tx, prev, base); err != nil {
+			return err
+		}
+		result = base
+		committedRev = newRev
+		committedDV = curDV
+		return nil
+	})
+	if err != nil {
+		return nil, classifySQLiteErr(err)
+	}
+
+	s.lastSaved = result.Clone()
+	s.lastDiaryRev = committedRev
+	s.lastSQLiteDV = committedDV
+	s.hasDiaryRev = true
+	return result.Clone(), nil
+}
+
+// ── BotStore implementation (isolated from domain.Diary and diary_revision) ──
 
 func (s *SQLiteStore) ListBotUsers() ([]BotUser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT user_id, chat_id, username, first_name, paired_at FROM bot_users ORDER BY paired_at ASC, user_id ASC`)
-	if err != nil {
-		return nil, classifySQLiteErr(err)
-	}
-	defer rows.Close()
-
 	var users []BotUser
-	for rows.Next() {
-		var u BotUser
-		var pairedStr string
-		if err := rows.Scan(&u.UserID, &u.ChatID, &u.Username, &u.FirstName, &pairedStr); err != nil {
-			return nil, classifySQLiteErr(err)
+	err := s.withReadTxLocked(func(tx *connTx) error {
+		rows, qErr := tx.Query(`SELECT user_id, chat_id, username, first_name, paired_at FROM bot_users ORDER BY paired_at ASC, user_id ASC`)
+		if qErr != nil {
+			return qErr
 		}
-		if t, err := parseStoredTime(pairedStr); err == nil {
-			u.PairedAt = t
+		defer rows.Close()
+
+		users = nil
+		for rows.Next() {
+			var u BotUser
+			var pairedStr string
+			if err := rows.Scan(&u.UserID, &u.ChatID, &u.Username, &u.FirstName, &pairedStr); err != nil {
+				return err
+			}
+			if t, err := parseStoredTime(pairedStr); err == nil {
+				u.PairedAt = t
+			}
+			users = append(users, u)
 		}
-		users = append(users, u)
-	}
-	if err := rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, classifySQLiteErr(err)
 	}
 	return users, nil
@@ -929,7 +1110,7 @@ func (s *SQLiteStore) UpsertBotUser(u BotUser) error {
 		pairedAt = time.Now()
 	}
 
-	err := s.withImmediateTxLocked(func(tx *immTx) error {
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
 		_, execErr := tx.Exec(`
 			INSERT INTO bot_users(user_id, chat_id, username, first_name, paired_at)
 			VALUES(?, ?, ?, ?, ?)
@@ -951,7 +1132,7 @@ func (s *SQLiteStore) DeleteBotUser(userID int64) error {
 	if s.readOnly {
 		return fmt.Errorf("cannot delete bot_users from read-only SQLite store")
 	}
-	err := s.withImmediateTxLocked(func(tx *immTx) error {
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
 		_, execErr := tx.Exec(`DELETE FROM bot_users WHERE user_id = ?`, userID)
 		return execErr
 	})
@@ -965,7 +1146,7 @@ func (s *SQLiteStore) ClearBotUsers() error {
 	if s.readOnly {
 		return fmt.Errorf("cannot clear bot_users from read-only SQLite store")
 	}
-	err := s.withImmediateTxLocked(func(tx *immTx) error {
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
 		_, execErr := tx.Exec(`DELETE FROM bot_users`)
 		return execErr
 	})
@@ -977,10 +1158,14 @@ func (s *SQLiteStore) GetBotState(key string) (string, error) {
 	defer s.mu.Unlock()
 
 	var val string
-	err := s.db.QueryRow(`SELECT value FROM bot_state WHERE key = ?`, strings.TrimSpace(key)).Scan(&val)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
+	err := s.execWithBusyRetry(func() error {
+		qErr := s.db.QueryRow(`SELECT value FROM bot_state WHERE key = ?`, strings.TrimSpace(key)).Scan(&val)
+		if qErr == sql.ErrNoRows {
+			val = ""
+			return nil
+		}
+		return qErr
+	})
 	if err != nil {
 		return "", classifySQLiteErr(err)
 	}
@@ -998,7 +1183,7 @@ func (s *SQLiteStore) SetBotState(key, value string) error {
 	if key == "" {
 		return fmt.Errorf("bot state key cannot be empty")
 	}
-	err := s.withImmediateTxLocked(func(tx *immTx) error {
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
 		_, execErr := tx.Exec(`
 			INSERT INTO bot_state(key, value)
 			VALUES(?, ?)
@@ -1011,7 +1196,7 @@ func (s *SQLiteStore) SetBotState(key, value string) error {
 
 // ── Generic per-table sync helpers ───────────────────────────────────────────
 
-func saveConfigTx(tx *immTx, d *domain.Diary) error {
+func saveConfigTx(tx *connTx, d *domain.Diary, revision int64) error {
 	rawSettings, err := json.Marshal(d.Settings)
 	if err != nil {
 		return err
@@ -1025,14 +1210,15 @@ func saveConfigTx(tx *immTx, d *domain.Diary) error {
 		timerJSON = string(rawTimer)
 	}
 	_, err = tx.Exec(`
-		INSERT INTO config(id, owner, settings_json, active_timer_json, updated_at)
-		VALUES(1, ?, ?, ?, ?)
+		INSERT INTO config(id, owner, settings_json, active_timer_json, updated_at, diary_revision)
+		VALUES(1, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			owner             = excluded.owner,
 			settings_json     = excluded.settings_json,
 			active_timer_json = excluded.active_timer_json,
-			updated_at        = excluded.updated_at
-	`, d.Owner, string(rawSettings), timerJSON, d.UpdatedAt.Format(time.RFC3339Nano))
+			updated_at        = excluded.updated_at,
+			diary_revision    = excluded.diary_revision
+	`, d.Owner, string(rawSettings), timerJSON, d.UpdatedAt.Format(time.RFC3339Nano), revision)
 	return err
 }
 
@@ -1045,7 +1231,7 @@ type tableSyncSpec[T any, K comparable] struct {
 	upsertArgs func(T) ([]any, error)
 }
 
-func syncTableTx[T any, K comparable](tx *immTx, prev, cur []T, spec tableSyncSpec[T, K]) error {
+func syncTableTx[T any, K comparable](tx *connTx, prev, cur []T, spec tableSyncSpec[T, K]) error {
 	if len(prev) == len(cur) {
 		same := true
 		for i := range cur {
@@ -1129,7 +1315,7 @@ type snapCompositeKey struct {
 	period int
 }
 
-func syncAllTablesTx(tx *immTx, prev, cur *domain.Diary) error {
+func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Years, cur.Years, tableSyncSpec[domain.YearConfig, string]{
 		key:        func(y domain.YearConfig) string { return y.Year },
 		equal:      func(a, b domain.YearConfig) bool { return a == b },
@@ -1402,12 +1588,12 @@ func syncAllTablesTx(tx *immTx, prev, cur *domain.Diary) error {
 			return a.AcademicYear == b.AcademicYear && a.Period == b.Period &&
 				a.GradingScale == b.GradingScale && a.Thresholds == b.Thresholds &&
 				a.OverallAvg == b.OverallAvg && a.FrozenAt.Equal(b.FrozenAt) &&
-				slices.Equal(a.Subjects, b.Subjects)
+				slices.Equal(a.Subjects, b.Subjects) && slices.Equal(a.Buckets, b.Buckets)
 		},
 		deleteSQL:  `DELETE FROM period_snapshots WHERE academic_year = ? AND period = ?`,
 		deleteArgs: func(k snapCompositeKey) []any { return []any{k.year, k.period} },
-		upsertSQL: `INSERT INTO period_snapshots(academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO period_snapshots(academic_year, period, grading_scale, threshold_1, threshold_2, threshold_3, frozen_at, overall_avg, subjects, buckets)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(academic_year, period) DO UPDATE SET
 				grading_scale = excluded.grading_scale,
 				threshold_1   = excluded.threshold_1,
@@ -1415,16 +1601,25 @@ func syncAllTablesTx(tx *immTx, prev, cur *domain.Diary) error {
 				threshold_3   = excluded.threshold_3,
 				frozen_at     = excluded.frozen_at,
 				overall_avg   = excluded.overall_avg,
-				subjects      = excluded.subjects`,
+				subjects      = excluded.subjects,
+				buckets       = excluded.buckets`,
 		upsertArgs: func(snap domain.PeriodSnapshot) ([]any, error) {
 			rawSubj, err := json.Marshal(snap.Subjects)
 			if err != nil {
 				return nil, err
 			}
+			bucketsJSON := "[]"
+			if len(snap.Buckets) > 0 {
+				rawBuckets, err := json.Marshal(snap.Buckets)
+				if err != nil {
+					return nil, err
+				}
+				bucketsJSON = string(rawBuckets)
+			}
 			return []any{
 				snap.AcademicYear, snap.Period, snap.GradingScale,
 				snap.Thresholds[0], snap.Thresholds[1], snap.Thresholds[2],
-				snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj),
+				snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj), bucketsJSON,
 			}, nil
 		},
 	})

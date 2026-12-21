@@ -176,15 +176,19 @@ func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 				Date:    attDate,
 			}
 			var targetID int
-			if editID > 0 {
-				targetID = editID
-				m.commitMutation(func() {
-					m.diary.UpdateAttendanceByID(targetID, in, now)
-				}, m.tr.Attendance.StatusUpdated)
-			} else {
-				m.commitMutation(func() {
-					targetID = m.diary.AddAttendance(in, now)
-				}, fmt.Sprintf(m.tr.Attendance.StatusAdded, m.tr.FormatAttendanceKind(kindVal), lessonsVal, subject))
+			ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if editID > 0 {
+					targetID = editID
+					if !d.UpdateAttendanceByID(targetID, in, now) {
+						return "", errRecordNotFound
+					}
+					return m.tr.Attendance.StatusUpdated, nil
+				}
+				targetID = d.AddAttendance(in, now)
+				return fmt.Sprintf(m.tr.Attendance.StatusAdded, m.tr.FormatAttendanceKind(kindVal), lessonsVal, subject), nil
+			})
+			if !ok {
+				return m.openAttendanceOverlay(0)
 			}
 			return m.openAttendanceOverlay(targetID)
 		},
@@ -218,10 +222,16 @@ func (o *attendanceOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "space", " ":
 		if len(items) > 0 {
 			id := items[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.CycleAttendanceKindByID(id, m.now())
-			}, m.tr.Attendance.StatusCycled)
-			o.selectID(*m, id)
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.CycleAttendanceKindByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Attendance.StatusCycled, nil
+			}) {
+				o.selectID(*m, id)
+			} else {
+				o.selectID(*m, 0)
+			}
 		}
 
 	case "a":
@@ -236,9 +246,12 @@ func (o *attendanceOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "d", "delete":
 		if len(items) > 0 {
 			id := items[o.cursor].ID
-			m.commitMutation(func() {
-				m.diary.DeleteAttendanceByID(id, m.now())
-			}, m.tr.Attendance.StatusDeleted)
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.DeleteAttendanceByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Attendance.StatusDeleted, nil
+			})
 			o.selectID(*m, 0)
 		}
 
@@ -284,8 +297,16 @@ func (o *attendanceOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd
 		o.cursor = idx
 		if alreadySel || msg.Button == tea.MouseRight {
 			id := items[idx].ID
-			m.commitMutation(func() { m.diary.CycleAttendanceKindByID(id, m.now()) }, m.tr.Attendance.StatusCycled)
-			o.selectID(*m, id)
+			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if !d.CycleAttendanceKindByID(id, m.now()) {
+					return "", errRecordNotFound
+				}
+				return m.tr.Attendance.StatusCycled, nil
+			}) {
+				o.selectID(*m, id)
+			} else {
+				o.selectID(*m, 0)
+			}
 		}
 	}
 	return nil

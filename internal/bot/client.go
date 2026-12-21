@@ -20,22 +20,24 @@ const (
 	// MaxCallbackDataBytes is Telegram's strict byte limit for inline button callback_data.
 	MaxCallbackDataBytes = 64
 
-	defaultRetryInitial = time.Second
-	defaultRetryMax     = 30 * time.Second
+	defaultRetryInitial  = time.Second
+	defaultRetryMax      = 30 * time.Second
+	defaultMaxRetryAfter = 5 * time.Minute
 )
 
 // Client is a zero-dependency HTTP client for the Telegram Bot API.
 type Client struct {
-	baseURL      string
-	token        string
-	httpClient   *http.Client
-	pollClient   *http.Client
-	retryInitial time.Duration
-	retryMax     time.Duration
-	maxRetries   int
+	baseURL       string
+	token         string
+	httpClient    *http.Client
+	pollClient    *http.Client
+	retryInitial  time.Duration
+	retryMax      time.Duration
+	maxRetryAfter time.Duration
+	maxRetries    int
 }
 
-// NewClient constructs a Telegram Bot API client using net/http with optional proxy support.
+// NewClient constructs a Telegram Bot API client using net/http with optional HTTP/HTTPS proxy support.
 func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -52,8 +54,12 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 	proxyFn := http.ProxyFromEnvironment
 	if p := strings.TrimSpace(proxyURL); p != "" {
 		parsedProxy, err := url.Parse(p)
-		if err != nil || parsedProxy.Host == "" {
+		if err != nil {
 			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
+		}
+		scheme := strings.ToLower(parsedProxy.Scheme)
+		if parsedProxy.Host == "" || (scheme != "http" && scheme != "https") {
+			return nil, fmt.Errorf("invalid proxy_url %q: only http:// and https:// proxies with a host are supported", proxyURL)
 		}
 		proxyFn = http.ProxyURL(parsedProxy)
 	}
@@ -74,14 +80,35 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 			Transport: pollTransport,
 			Timeout:   time.Duration(pollTimeoutSec+15) * time.Second,
 		},
-		retryInitial: defaultRetryInitial,
-		retryMax:     defaultRetryMax,
-		maxRetries:   3,
+		retryInitial:  defaultRetryInitial,
+		retryMax:      defaultRetryMax,
+		maxRetryAfter: defaultMaxRetryAfter,
+		maxRetries:    3,
 	}, nil
 }
 
 func (c *Client) endpoint(method string) string {
 	return fmt.Sprintf("%s/bot%s/%s", c.baseURL, c.token, method)
+}
+
+// sanitizeErr strips the bot token from any transport/URL error before it can reach logs or stderr.
+func (c *Client) sanitizeErr(err error) error {
+	if err == nil || c.token == "" {
+		return err
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		sanitized := *urlErr
+		sanitized.URL = strings.ReplaceAll(sanitized.URL, c.token, "[REDACTED]")
+		if sanitized.Err != nil && strings.Contains(sanitized.Err.Error(), c.token) {
+			sanitized.Err = errors.New(strings.ReplaceAll(sanitized.Err.Error(), c.token, "[REDACTED]"))
+		}
+		return &sanitized
+	}
+	if strings.Contains(err.Error(), c.token) {
+		return errors.New(strings.ReplaceAll(err.Error(), c.token, "[REDACTED]"))
+	}
+	return err
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -112,19 +139,19 @@ func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, pay
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bodyReader)
 	if err != nil {
-		return err
+		return c.sanitizeErr(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return c.sanitizeErr(err)
 	}
 	defer resp.Body.Close()
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return err
+		return c.sanitizeErr(err)
 	}
 
 	var env apiResponse
@@ -132,7 +159,7 @@ func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, pay
 		if resp.StatusCode >= 400 {
 			return &APIError{
 				StatusCode:  resp.StatusCode,
-				Description: strings.TrimSpace(string(rawBody)),
+				Description: strings.ReplaceAll(strings.TrimSpace(string(rawBody)), c.token, "[REDACTED]"),
 			}
 		}
 		return fmt.Errorf("decode telegram %s response: %w", method, err)
@@ -142,7 +169,7 @@ func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, pay
 		apiErr := &APIError{
 			StatusCode:  resp.StatusCode,
 			ErrorCode:   env.ErrorCode,
-			Description: env.Description,
+			Description: strings.ReplaceAll(env.Description, c.token, "[REDACTED]"),
 		}
 		if env.Parameters != nil {
 			apiErr.RetryAfter = env.Parameters.RetryAfter
@@ -156,6 +183,18 @@ func (c *Client) doOnce(ctx context.Context, hc *http.Client, method string, pay
 		}
 	}
 	return nil
+}
+
+func (c *Client) retryAfterWait(retryAfterSec int) time.Duration {
+	wait := time.Duration(retryAfterSec) * time.Second
+	capWait := c.maxRetryAfter
+	if capWait <= 0 {
+		capWait = defaultMaxRetryAfter
+	}
+	if wait > capWait {
+		wait = capWait
+	}
+	return wait
 }
 
 func (c *Client) call(ctx context.Context, method string, payload any, out any) error {
@@ -186,10 +225,7 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 			}
 			wait := delay
 			if apiErr.RetryAfter > 0 {
-				wait = time.Duration(apiErr.RetryAfter) * time.Second
-				if c.retryMax > 0 && wait > c.retryMax {
-					wait = c.retryMax
-				}
+				wait = c.retryAfterWait(apiErr.RetryAfter)
 			}
 			if sleepErr := sleepWithContext(ctx, wait); sleepErr != nil {
 				return sleepErr
@@ -343,6 +379,10 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(r[:maxRunes-1]) + "…"
 }
 
+func closingTagRunes(name string) int {
+	return utf8.RuneCountInString(name) + 3 // "</" + name + ">"
+}
+
 // TruncateTelegramHTML clips an HTML message to at most maxRunes runes without leaving
 // half-written HTML tags, broken HTML entities, or unclosed formatting tags.
 func TruncateTelegramHTML(s string, maxRunes int) string {
@@ -353,13 +393,19 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 		return s
 	}
 
-	const ellipsis = "\n…"
-	const reserveClose = 32
-	budget := max(1, maxRunes-utf8.RuneCountInString(ellipsis)-reserveClose)
+	ellipsis := "\n…"
+	if maxRunes < utf8.RuneCountInString(ellipsis) {
+		ellipsis = "…"
+	}
+	ellipsisRunes := utf8.RuneCountInString(ellipsis)
+	if maxRunes <= ellipsisRunes {
+		return truncateRunes(ellipsis, maxRunes)
+	}
 
 	var out strings.Builder
 	var openTags []string
 	runesWritten := 0
+	closeStackRunes := 0
 
 	for i := 0; i < len(s); {
 		if s[i] == '<' {
@@ -369,24 +415,46 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 			}
 			tag := s[i : i+closeIdx+1]
 			tagRunes := utf8.RuneCountInString(tag)
-			if runesWritten+tagRunes > budget {
-				break
-			}
-			out.WriteString(tag)
-			runesWritten += tagRunes
-
 			inner := strings.TrimSpace(tag[1 : len(tag)-1])
+
 			if strings.HasPrefix(inner, "/") {
 				name := strings.ToLower(strings.TrimSpace(inner[1:]))
+				matchIdx := -1
 				for j := len(openTags) - 1; j >= 0; j-- {
 					if openTags[j] == name {
-						openTags = append(openTags[:j], openTags[j+1:]...)
+						matchIdx = j
 						break
 					}
 				}
+				nextCloseRunes := closeStackRunes
+				if matchIdx >= 0 {
+					nextCloseRunes -= closingTagRunes(openTags[matchIdx])
+				}
+				if runesWritten+tagRunes+nextCloseRunes+ellipsisRunes > maxRunes {
+					break
+				}
+				out.WriteString(tag)
+				runesWritten += tagRunes
+				if matchIdx >= 0 {
+					openTags = append(openTags[:matchIdx], openTags[matchIdx+1:]...)
+					closeStackRunes = nextCloseRunes
+				}
 			} else if inner != "" && !strings.HasSuffix(inner, "/") {
 				name := strings.ToLower(strings.Fields(inner)[0])
+				addedClose := closingTagRunes(name)
+				if runesWritten+tagRunes+closeStackRunes+addedClose+ellipsisRunes > maxRunes {
+					break
+				}
+				out.WriteString(tag)
+				runesWritten += tagRunes
 				openTags = append(openTags, name)
+				closeStackRunes += addedClose
+			} else {
+				if runesWritten+tagRunes+closeStackRunes+ellipsisRunes > maxRunes {
+					break
+				}
+				out.WriteString(tag)
+				runesWritten += tagRunes
 			}
 			i += closeIdx + 1
 			continue
@@ -397,7 +465,7 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 			if semiIdx > 0 && semiIdx <= 10 {
 				ent := s[i : i+semiIdx+1]
 				entRunes := utf8.RuneCountInString(ent)
-				if runesWritten+entRunes > budget {
+				if runesWritten+entRunes+closeStackRunes+ellipsisRunes > maxRunes {
 					break
 				}
 				out.WriteString(ent)
@@ -408,7 +476,7 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 		}
 
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if runesWritten+1 > budget {
+		if runesWritten+1+closeStackRunes+ellipsisRunes > maxRunes {
 			break
 		}
 		out.WriteRune(r)

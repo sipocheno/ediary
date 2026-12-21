@@ -50,6 +50,22 @@ func unfoldICSLines(raw []byte) []string {
 	return out
 }
 
+// splitICSPropLine splits a content line on the first ':' outside double-quoted parameter values.
+func splitICSPropLine(line string) (head, val string, ok bool) {
+	inQuotes := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			inQuotes = !inQuotes
+		case ':':
+			if !inQuotes && i > 0 {
+				return line[:i], line[i+1:], true
+			}
+		}
+	}
+	return "", "", false
+}
+
 func unescapeICSText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -200,19 +216,27 @@ func parseICSHWDescriptionSubtasks(desc string) []domain.Subtask {
 	nextID := 1
 	for _, line := range strings.Split(desc, "\n") {
 		l := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(l, "[x] "), strings.HasPrefix(l, "[X] "), strings.HasPrefix(l, "[✓] "):
-			title := strings.TrimSpace(l[4:])
-			if title != "" {
-				subs = append(subs, domain.Subtask{ID: nextID, Title: title, Done: true})
-				nextID++
+		var title string
+		done := false
+		matched := false
+		for _, pref := range []string{"[x] ", "[X] ", "[✓] "} {
+			if rest, ok := strings.CutPrefix(l, pref); ok {
+				title = strings.TrimSpace(rest)
+				done = true
+				matched = true
+				break
 			}
-		case strings.HasPrefix(l, "[ ] "):
-			title := strings.TrimSpace(l[4:])
-			if title != "" {
-				subs = append(subs, domain.Subtask{ID: nextID, Title: title, Done: false})
-				nextID++
+		}
+		if !matched {
+			if rest, ok := strings.CutPrefix(l, "[ ] "); ok {
+				title = strings.TrimSpace(rest)
+				done = false
+				matched = true
 			}
+		}
+		if matched && title != "" {
+			subs = append(subs, domain.Subtask{ID: nextID, Title: title, Done: done})
+			nextID++
 		}
 	}
 	return subs
@@ -292,12 +316,10 @@ func ImportICS(filename string) (ICSImportResult, error) {
 			continue
 		}
 
-		colonIdx := strings.IndexByte(line, ':')
-		if colonIdx <= 0 {
+		propHead, propVal, okLine := splitICSPropLine(line)
+		if !okLine {
 			continue
 		}
-		propHead := line[:colonIdx]
-		propVal := line[colonIdx+1:]
 
 		propName := strings.ToUpper(strings.TrimSpace(propHead))
 		propParams := ""

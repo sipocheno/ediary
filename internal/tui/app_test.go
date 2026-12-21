@@ -26,6 +26,15 @@ func (f failingBackupStore) Backup() (string, error) {
 	return "", f.backupErr
 }
 
+type failingUpdateStore struct {
+	storage.Store
+	updateErr error
+}
+
+func (f failingUpdateStore) Update(func(*domain.Diary) error) (*domain.Diary, error) {
+	return nil, f.updateErr
+}
+
 func newTestModel(t *testing.T, extraOpts ...ModelOption) Model {
 	t.Helper()
 	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
@@ -89,7 +98,7 @@ func pressKey(m Model, key string) Model {
 	return updated
 }
 
-func TestExternalSyncTickReloadsDiaryAndDefersDuringForm(t *testing.T) {
+func TestExternalSyncIgnoresBotStateClearsUndoPreservesPausedTimerAndClosesDeletedSubtasks(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "sync.db")
 	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
@@ -102,14 +111,17 @@ func TestExternalSyncTickReloadsDiaryAndDefersDuringForm(t *testing.T) {
 
 	dInit := domain.NewEmptyDiary("Alex", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
 	dInit.AddGrade(domain.GradeInput{Subject: "Mathematics", Value: 5, Weight: 1, Period: 2, Comment: "Initial", Date: fixedNow}, fixedNow)
+	hwID := dInit.AddHomework(domain.HomeworkInput{Subject: "Mathematics", Task: "Sheet 1", DueDate: "2026-12-22"}, fixedNow)
+	dInit.AddSubtask(hwID, "Step 1", fixedNow)
 	if err := tuiStore.Save(dInit); err != nil {
 		t.Fatalf("Save initial diary: %v", err)
 	}
 
+	curNow := fixedNow
 	m := NewModel(dInit, tuiStore,
 		WithThemeRegistry(NewEmptyThemeRegistry()),
 		WithAppConfig(config.Default()),
-		WithNowFunc(func() time.Time { return fixedNow }),
+		WithNowFunc(func() time.Time { return curNow }),
 		WithNotifyFunc(nil),
 	)
 
@@ -119,67 +131,214 @@ func TestExternalSyncTickReloadsDiaryAndDefersDuringForm(t *testing.T) {
 	}
 	defer botStore.Close()
 
-	// 1. External write from botStore while TUI is idle -> picked up on syncTickMsg.
-	dBot, err := botStore.Load()
-	if err != nil {
-		t.Fatalf("botStore Load: %v", err)
-	}
-	dBot.AddGrade(domain.GradeInput{Subject: "Physics", Value: 4, Weight: 2, Period: 2, Comment: "From Telegram", Date: fixedNow}, fixedNow)
-	if err := botStore.Save(dBot); err != nil {
-		t.Fatalf("botStore Save #1: %v", err)
+	// Create a local Undo entry so we can verify bot_state doesn't clear it, while real external sync does.
+	m = pressKey(m, ":")
+	m.activeOverlay.(*paletteOverlay).input.SetValue("add Physics 5 Local grade")
+	m = pressKey(m, "enter")
+	if m.history.UndoLen() != 1 {
+		t.Fatalf("expected 1 Undo entry after local quick-add, got %d", m.history.UndoLen())
 	}
 
-	updated, _ := m.Update(syncTickMsg(fixedNow.Add(2 * time.Second)))
+	// 1. Bot writes to bot_state (e.g. update_offset) -> TUI must NOT falsely reload or clear Undo!
+	if err := botStore.SetBotState("update_offset", "555"); err != nil {
+		t.Fatalf("botStore SetBotState: %v", err)
+	}
+	statusBefore := m.statusMsg
+	updated, _ := m.Update(syncTickMsg(curNow.Add(2 * time.Second)))
 	m = updated.(Model)
-	if len(m.diary.Grades) != 2 || m.statusMsg != m.tr.Status.SyncedExternal {
-		t.Fatalf("expected external sync to load 2 grades and set status, got count=%d status=%q", len(m.diary.Grades), m.statusMsg)
+	if m.statusMsg != statusBefore || m.history.UndoLen() != 1 {
+		t.Fatalf("bot_state write falsely triggered TUI sync: status=%q undo=%d", m.statusMsg, m.history.UndoLen())
 	}
 
-	// 2. Open a formOverlay (editing grade input) -> external write must be deferred until form closes.
+	// 2. Start Pomodoro, advance 2 minutes, then pause it.
+	m = pressKey(m, "6")
+	m = pressKey(m, "space")
+	curNow = curNow.Add(2 * time.Minute)
+	m = pressKey(m, "space")
+	if m.focus.running || m.diary.ActiveTimer == nil || m.diary.ActiveTimer.Running {
+		t.Fatalf("expected paused Pomodoro persisted in ActiveTimer")
+	}
+	pausedClock := m.focus.formatClock()
+
+	// 3. Open subtasksOverlay for hwID, then delete hwID and add a grade from botStore.
+	m = pressKey(m, "3")
+	m = pressKey(m, "s")
+	if _, ok := m.activeOverlay.(*subtasksOverlay); !ok {
+		t.Fatalf("expected subtasksOverlay open")
+	}
+
+	if _, err := botStore.Update(func(d *domain.Diary) error {
+		d.DeleteHomeworkByID(hwID, curNow)
+		d.AddGrade(domain.GradeInput{Subject: "Biology", Value: 4, Weight: 2, Period: 2, Comment: "From Telegram", Date: curNow}, curNow)
+		return nil
+	}); err != nil {
+		t.Fatalf("botStore Update: %v", err)
+	}
+
+	// 4. syncTickMsg pulls external changes, clears Undo, preserves paused Pomodoro, and closes deleted subtasksOverlay!
+	updated, _ = m.Update(syncTickMsg(curNow.Add(2 * time.Second)))
+	m = updated.(Model)
+	if m.activeOverlay != nil {
+		t.Fatalf("expected subtasksOverlay to auto-close when parent HW was deleted externally, got %T", m.activeOverlay)
+	}
+	if m.history.UndoLen() != 0 {
+		t.Fatalf("expected Undo stack to clear on external sync so 'u' cannot clobber external writes, got %d", m.history.UndoLen())
+	}
+	if m.diary.ActiveTimer == nil || m.diary.ActiveTimer.Running || m.focus.formatClock() != pausedClock {
+		t.Fatalf("expected paused Pomodoro timer (%s) preserved across external sync, got timer=%+v clock=%s",
+			pausedClock, m.diary.ActiveTimer, m.focus.formatClock())
+	}
+
+	// Pressing 'u' now must be a no-op and keep Biology grade intact!
+	m = pressKey(m, "u")
+	if len(m.diary.Grades) != 3 {
+		t.Fatalf("Undo after external sync must not remove external Biology grade: grades=%d", len(m.diary.Grades))
+	}
+
+	// 5. Open a formOverlay (editing grade input) -> external write must be deferred until form closes.
 	m = pressKey(m, "2")
 	m = pressKey(m, "a")
 	if !m.isEditingForm() {
 		t.Fatalf("expected active formOverlay")
 	}
-
-	dBot2, _, err := botStore.Reload()
-	if err != nil {
-		t.Fatalf("botStore Reload: %v", err)
-	}
-	dBot2.AddHomework(domain.HomeworkInput{Subject: "Chemistry", Task: "From Bot HW", DueDate: "2026-12-22"}, fixedNow)
-	if err := botStore.Save(dBot2); err != nil {
-		t.Fatalf("botStore Save #2: %v", err)
+	if _, err := botStore.Update(func(d *domain.Diary) error {
+		d.AddHomework(domain.HomeworkInput{Subject: "Chemistry", Task: "From Bot HW", DueDate: "2026-12-22"}, curNow)
+		return nil
+	}); err != nil {
+		t.Fatalf("botStore Update #2: %v", err)
 	}
 
-	updated, _ = m.Update(syncTickMsg(fixedNow.Add(4 * time.Second)))
+	updated, _ = m.Update(syncTickMsg(curNow.Add(4 * time.Second)))
 	m = updated.(Model)
 	if !m.pendingExternalSync || len(m.diary.Homeworks) != 0 {
 		t.Fatalf("expected sync to defer while formOverlay is open: pending=%v hws=%d", m.pendingExternalSync, len(m.diary.Homeworks))
 	}
 
-	// Closing the form via Esc triggers deferred sync automatically.
 	m = pressKey(m, "esc")
 	if m.pendingExternalSync || len(m.diary.Homeworks) != 1 || m.diary.Homeworks[0].Task != "From Bot HW" {
 		t.Fatalf("expected deferred external sync on form close: pending=%v hws=%+v", m.pendingExternalSync, m.diary.Homeworks)
 	}
 
-	// 3. External write right before a local TUI mutation (before next syncTickMsg) must NOT be clobbered.
-	dBot3, _, _ := botStore.Reload()
-	dBot3.AddRemark(domain.RemarkInput{Subject: "History", Period: 2, Text: "Bot remark", Date: fixedNow}, fixedNow)
-	if err := botStore.Save(dBot3); err != nil {
-		t.Fatalf("botStore Save #3: %v", err)
+	// 6. External write right before a local TUI mutation (before next syncTickMsg) must NOT be clobbered.
+	if _, err := botStore.Update(func(d *domain.Diary) error {
+		d.AddRemark(domain.RemarkInput{Subject: "History", Period: 2, Text: "Bot remark", Date: curNow}, curNow)
+		return nil
+	}); err != nil {
+		t.Fatalf("botStore Update #3: %v", err)
 	}
 
 	m = pressKey(m, ":")
-	m.activeOverlay.(*paletteOverlay).input.SetValue("add Biology 5 TUI grade")
+	m.activeOverlay.(*paletteOverlay).input.SetValue("add Art 5 TUI grade")
 	m = pressKey(m, "enter")
 
 	finalCheck, _, err := botStore.Reload()
 	if err != nil {
 		t.Fatalf("botStore final Reload: %v", err)
 	}
-	if len(finalCheck.Grades) != 3 || len(finalCheck.Remarks) != 1 || finalCheck.Remarks[0].Text != "Bot remark" {
+	if len(finalCheck.Grades) != 4 || len(finalCheck.Remarks) != 1 || finalCheck.Remarks[0].Text != "Bot remark" {
 		t.Fatalf("local TUI mutation clobbered external remark: grades=%d remarks=%+v", len(finalCheck.Grades), finalCheck.Remarks)
+	}
+}
+
+func TestEditExternallyDeletedRecordShowsErrorAndCalcKeepsSubjectOnSync(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "edit_deleted.db")
+	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
+
+	tuiStore, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite tuiStore: %v", err)
+	}
+	defer tuiStore.Close()
+
+	dInit := domain.NewEmptyDiary("Alex", domain.DefaultSettings(fixedNow), domain.DefaultYearConfig("2026/2027"), fixedNow)
+	gID := dInit.AddGrade(domain.GradeInput{Subject: "Physics", Value: 4, Weight: 1, Period: 2, Date: fixedNow}, fixedNow)
+	dInit.AddGrade(domain.GradeInput{Subject: "Mathematics", Value: 5, Weight: 1, Period: 2, Date: fixedNow}, fixedNow)
+	if err := tuiStore.Save(dInit); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	botStore, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("OpenSQLite botStore: %v", err)
+	}
+	defer botStore.Close()
+
+	m := NewModel(dInit, tuiStore,
+		WithThemeRegistry(NewEmptyThemeRegistry()),
+		WithAppConfig(config.Default()),
+		WithNowFunc(func() time.Time { return fixedNow }),
+		WithNotifyFunc(nil),
+	)
+
+	// Open edit form for Physics grade, then delete it externally via botStore, then submit form.
+	m = pressKey(m, "2")
+	m.selectEntryByID(false, gID)
+	m = pressKey(m, "r")
+	form, ok := m.activeOverlay.(*formOverlay)
+	if !ok {
+		t.Fatalf("expected edit grade formOverlay")
+	}
+	form.setValue("value", "5")
+
+	if _, err := botStore.Update(func(d *domain.Diary) error {
+		d.DeleteGradeByID(gID, fixedNow)
+		return nil
+	}); err != nil {
+		t.Fatalf("external delete grade: %v", err)
+	}
+
+	m = pressKey(m, "ctrl+s")
+	if !m.isError || m.statusMsg != m.tr.Errors.RecordNotFound {
+		t.Fatalf("expected RecordNotFound error when editing externally deleted grade, got err=%v status=%q", m.isError, m.statusMsg)
+	}
+
+	// Open Calculator on Mathematics, add an alphabetically earlier subject "Algebra" externally,
+	// sync -> calcOverlay must stay pinned to Mathematics (not drift to Algebra).
+	m = pressKey(m, "5")
+	m = pressKey(m, "c")
+	calcOv := m.activeOverlay.(*calcOverlay)
+	if calcOv.subject != "Mathematics" {
+		t.Fatalf("expected calculator on Mathematics, got %q", calcOv.subject)
+	}
+	m = pressKey(m, "4") // add simulated grade
+
+	if _, err := botStore.Update(func(d *domain.Diary) error {
+		d.AddGrade(domain.GradeInput{Subject: "Algebra", Value: 3, Weight: 1, Period: 2, Date: fixedNow}, fixedNow)
+		return nil
+	}); err != nil {
+		t.Fatalf("external add Algebra: %v", err)
+	}
+	updated, _ := m.Update(syncTickMsg(fixedNow.Add(2 * time.Second)))
+	m = updated.(Model)
+	calcOv = m.activeOverlay.(*calcOverlay)
+	if calcOv.subject != "Mathematics" || len(calcOv.simGrades) != 1 {
+		t.Fatalf("calculator drifted off Mathematics after external insert: subject=%q sim=%d", calcOv.subject, len(calcOv.simGrades))
+	}
+}
+
+func TestPersistFocusTimerErrorSurfacesAndScheduleUsesBellNumbers(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
+	m := newTestModel(t, WithNowFunc(func() time.Time { return fixedNow }))
+
+	// 1. Schedule table displays real BellSchedule lesson number (3. for 10:25) even if it's the 1st lesson of the day.
+	m.diary.Schedule = []domain.Lesson{
+		{ID: 1, Day: 0, StartTime: "10:25", Subject: "Physics", Room: "212"},
+	}
+	m.dayCursor = 0
+	m.cache.Invalidate()
+	m = pressKey(m, "7")
+	schedView := stripANSI(m.View().Content)
+	if !strings.Contains(schedView, "▸ 3.") {
+		t.Fatalf("expected bell lesson number '3.' for 10:25 lesson in schedule table:\n%s", schedView)
+	}
+
+	// 2. Failing persistFocusTimer surfaces SaveErr in status bar instead of silently ignoring it.
+	m = pressKey(m, "6")
+	m.store = failingUpdateStore{Store: m.store, updateErr: errors.New("readonly disk")}
+	m = pressKey(m, "space")
+	if !m.isError || !strings.Contains(m.statusMsg, "readonly disk") {
+		t.Fatalf("expected persistFocusTimer error in status bar, got err=%v msg=%q", m.isError, m.statusMsg)
 	}
 }
 
@@ -239,14 +398,20 @@ func TestInteractiveDashboardAndGlobalGPAPlanner(t *testing.T) {
 	}
 }
 
-func TestMultiSelectBulkActionsAndGradesSubjectFilter(t *testing.T) {
+func TestMultiSelectBulkActionsAndFilterClearsSelection(t *testing.T) {
 	m := newTestModel(t)
 
 	m = pressKey(m, "2")
-	firstSubj := m.visibleGrades()[0].Subject()
+	m.gradeCursor = 0
+	m = pressKey(m, "v")
+	if len(m.selGrades) != 1 {
+		t.Fatalf("expected 1 selected grade, got %d", len(m.selGrades))
+	}
+	// Toggling subject filter 'f' must clear selection so hidden rows cannot be bulk-deleted.
+	firstSubj := m.visibleGrades()[m.gradeCursor].Subject()
 	m = pressKey(m, "f")
-	if m.filters.searchQuery != firstSubj {
-		t.Fatalf("expected 'f' in Grades to filter by %q, got %q", firstSubj, m.filters.searchQuery)
+	if m.filters.searchQuery != firstSubj || len(m.selGrades) != 0 {
+		t.Fatalf("expected 'f' in Grades to filter by %q and clear selection, got q=%q sel=%d", firstSubj, m.filters.searchQuery, len(m.selGrades))
 	}
 	m = pressKey(m, "f")
 	if m.filters.searchQuery != "" {
@@ -458,6 +623,7 @@ func TestHelpClickInsideDoesNotCloseAndFormCompletionCyclingAndICSImport(t *test
 	}
 	m.diary.Schedule = nil
 	m.diary.BellSchedule = nil
+	_ = m.store.Save(m.diary)
 	m.cache.Invalidate()
 
 	m = pressKey(m, "i")

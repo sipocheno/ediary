@@ -25,6 +25,8 @@ import (
 	"ediary/internal/tui"
 )
 
+var errCLINoOp = errors.New("cli no-op")
+
 type cliApp struct {
 	stdout    io.Writer
 	stderr    io.Writer
@@ -226,10 +228,11 @@ func (a *cliApp) run(args []string) int {
 
 		if strings.TrimSpace(*exportPath) != "" {
 			out, err := storage.Export(diary, storage.ExportOptions{
-				Period:        *period,
-				Filename:      *exportPath,
-				IncludeDrafts: *includeDrafts,
-				Now:           now,
+				Period:                  *period,
+				Filename:                *exportPath,
+				IncludeDrafts:           *includeDrafts,
+				AttendanceWarnThreshold: a.cfg.AttendanceWarnThreshold,
+				Now:                     now,
 			}, tr)
 			if err != nil {
 				fmt.Fprintf(a.stderr, "Export failed: %v\n", err)
@@ -268,213 +271,241 @@ func (a *cliApp) run(args []string) int {
 		}
 		defer st.Close()
 
-		diary, err := st.Load()
-		if err != nil {
-			fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
-			return 1
-		}
-		if !existedBefore {
-			a.applyConfigDefaultsToNewDiary(diary)
-		}
+		var (
+			diary      *domain.Diary
+			targetYear string
+			tr         i18n.Catalog
+			outLines   []string
+		)
 
-		effectiveLang := diary.Settings.Language
-		if strings.TrimSpace(*langFlag) != "" {
-			effectiveLang = i18n.NormalizeLang(*langFlag)
-		}
-		tr := i18n.Get(effectiveLang)
+		if hasMutate || !existedBefore {
+			updated, updateErr := st.Update(func(d *domain.Diary) error {
+				outLines = nil
+				if !existedBefore {
+					a.applyConfigDefaultsToNewDiary(d)
+				}
 
-		targetYear := diary.ActiveYear()
-		if strings.TrimSpace(*yearFlag) != "" {
-			targetYear = diary.EnsureAcademicYear(*yearFlag, now)
-		}
-		yc := diary.YearConfigFor(targetYear)
+				effectiveLang := d.Settings.Language
+				if strings.TrimSpace(*langFlag) != "" {
+					effectiveLang = i18n.NormalizeLang(*langFlag)
+				}
+				tr = i18n.Get(effectiveLang)
 
-		if *period != 0 && (*period < 1 || *period > yc.PeriodCount()) {
-			fmt.Fprintf(a.stderr, "Invalid -period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
-			return 1
-		}
-		if *freezePeriod != 0 && (*freezePeriod < 1 || *freezePeriod > yc.PeriodCount()) {
-			fmt.Fprintf(a.stderr, "Invalid -freeze-period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
-			return 1
-		}
+				targetYear = d.ActiveYear()
+				if strings.TrimSpace(*yearFlag) != "" {
+					targetYear = d.EnsureAcademicYear(*yearFlag, now)
+				}
+				yc := d.YearConfigFor(targetYear)
 
-		mutated := !existedBefore
-		qcOpts := quickcmd.Options{
-			GradingScale:      yc.GradingScale,
-			Subjects:          diary.UniqueSubjects(),
-			DefaultExamKind:   tr.Nav.DefaultKind,
-			WeightForCategory: a.cfg.DefaultWeightForCategory,
-			Now:               now,
-			Catalog:           tr,
-		}
-		applyOpts := quickcmd.ApplyOptions{
-			AcademicYear: targetYear,
-			Period:       *period,
-			Now:          now,
-			Catalog:      tr,
-		}
+				if *period != 0 && (*period < 1 || *period > yc.PeriodCount()) {
+					return fmt.Errorf("invalid -period: must be between 1 and %d for %s mode", yc.PeriodCount(), yc.PeriodMode)
+				}
+				if *freezePeriod != 0 && (*freezePeriod < 1 || *freezePeriod > yc.PeriodCount()) {
+					return fmt.Errorf("invalid -freeze-period: must be between 1 and %d for %s mode", yc.PeriodCount(), yc.PeriodMode)
+				}
 
-		if strings.TrimSpace(*importCSV) != "" {
-			res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode, a.cfg.DefaultWeightForCategory)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "CSV import failed: %v\n", err)
-				return 1
-			}
-			grades := res.Grades
-			remarks := res.Remarks
-			skippedDups := 0
-			if *skipDuplicates {
-				grades, remarks, skippedDups = storage.DeduplicateAgainstDiary(diary, targetYear, grades, remarks)
-			}
-			for _, g := range grades {
-				diary.AddGrade(domain.GradeInput{
+				mutated := !existedBefore
+				qcOpts := quickcmd.Options{
+					GradingScale:      yc.GradingScale,
+					Subjects:          d.UniqueSubjects(),
+					DefaultExamKind:   tr.Nav.DefaultKind,
+					WeightForCategory: a.cfg.DefaultWeightForCategory,
+					Now:               now,
+					Catalog:           tr,
+				}
+				applyOpts := quickcmd.ApplyOptions{
 					AcademicYear: targetYear,
-					Subject:      g.Subject,
-					Value:        g.Value,
-					Weight:       g.Weight,
-					Period:       g.Period,
-					Category:     g.Category,
-					Comment:      g.Comment,
-					Draft:        g.Draft,
-					Date:         g.Date,
-				}, now)
-			}
-			for _, r := range remarks {
-				diary.AddRemark(domain.RemarkInput{
-					AcademicYear: targetYear,
-					Subject:      r.Subject,
-					Period:       r.Period,
-					Text:         r.Text,
-					Resolved:     r.Resolved,
-					Date:         r.Date,
-				}, now)
-			}
-			total := len(grades) + len(remarks)
-			if total > 0 {
-				mutated = true
-			}
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Import.StatusCSVFmt, total, skippedDups, res.SkippedRows))
-		}
+					Period:       *period,
+					Now:          now,
+					Catalog:      tr,
+				}
 
-		if strings.TrimSpace(*importICS) != "" {
-			rawICS, err := storage.ImportICS(*importICS)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "ICS import failed: %v\n", err)
-				return 1
-			}
-			uniq, _, _ := storage.DeduplicateICSAgainstDiary(diary, rawICS)
-			for _, l := range uniq.Lessons {
-				diary.AddLesson(domain.LessonInput{
-					Day:        l.Day,
-					StartTime:  l.StartTime,
-					Subject:    l.Subject,
-					Room:       l.Room,
-					WeekParity: l.WeekParity,
-				}, now)
-			}
-			for _, bs := range uniq.Bells {
-				diary.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
-			}
-			for _, ex := range uniq.Exams {
-				diary.AddExam(domain.ExamInput{
-					Subject: ex.Subject,
-					Title:   ex.Title,
-					Kind:    ex.Kind,
-					Date:    ex.Date,
-					Room:    ex.Room,
-					Notes:   ex.Notes,
-				}, now)
-			}
-			for _, h := range uniq.Homeworks {
-				hwID := diary.AddHomework(domain.HomeworkInput{
-					Subject:    h.Subject,
-					Task:       h.Task,
-					DueDate:    h.DueDate,
-					Priority:   h.Priority,
-					Recurrence: h.Recurrence,
-				}, now)
-				for _, sub := range h.Subtasks {
-					if subID, ok := diary.AddSubtask(hwID, sub.Title, now); ok && sub.Done {
-						diary.ToggleSubtask(hwID, subID, now)
+				if strings.TrimSpace(*importCSV) != "" {
+					res, err := storage.ImportGradesCSVDetailed(*importCSV, yc.GradingScale, yc.PeriodMode, a.cfg.DefaultWeightForCategory, now)
+					if err != nil {
+						return fmt.Errorf("CSV import failed: %w", err)
+					}
+					grades := res.Grades
+					remarks := res.Remarks
+					skippedDups := 0
+					if *skipDuplicates {
+						grades, remarks, skippedDups = storage.DeduplicateAgainstDiary(d, targetYear, grades, remarks)
+					}
+					for _, g := range grades {
+						d.AddGrade(domain.GradeInput{
+							AcademicYear: targetYear,
+							Subject:      g.Subject,
+							Value:        g.Value,
+							Weight:       g.Weight,
+							Period:       g.Period,
+							Category:     g.Category,
+							Comment:      g.Comment,
+							Draft:        g.Draft,
+							Date:         g.Date,
+						}, now)
+					}
+					for _, r := range remarks {
+						d.AddRemark(domain.RemarkInput{
+							AcademicYear: targetYear,
+							Subject:      r.Subject,
+							Period:       r.Period,
+							Text:         r.Text,
+							Resolved:     r.Resolved,
+							Date:         r.Date,
+						}, now)
+					}
+					total := len(grades) + len(remarks)
+					if total > 0 {
+						mutated = true
+					}
+					outLines = append(outLines, fmt.Sprintf(tr.Import.StatusCSVFmt, total, skippedDups, res.SkippedRows))
+				}
+
+				if strings.TrimSpace(*importICS) != "" {
+					rawICS, err := storage.ImportICS(*importICS)
+					if err != nil {
+						return fmt.Errorf("ICS import failed: %w", err)
+					}
+					uniq, _, _ := storage.DeduplicateICSAgainstDiary(d, rawICS)
+					for _, l := range uniq.Lessons {
+						d.AddLesson(domain.LessonInput{
+							Day:        l.Day,
+							StartTime:  l.StartTime,
+							Subject:    l.Subject,
+							Room:       l.Room,
+							WeekParity: l.WeekParity,
+						}, now)
+					}
+					for _, bs := range uniq.Bells {
+						d.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
+					}
+					for _, ex := range uniq.Exams {
+						d.AddExam(domain.ExamInput{
+							Subject: ex.Subject,
+							Title:   ex.Title,
+							Kind:    ex.Kind,
+							Date:    ex.Date,
+							Room:    ex.Room,
+							Notes:   ex.Notes,
+						}, now)
+					}
+					for _, h := range uniq.Homeworks {
+						hwID := d.AddHomework(domain.HomeworkInput{
+							Subject:    h.Subject,
+							Task:       h.Task,
+							DueDate:    h.DueDate,
+							Priority:   h.Priority,
+							Recurrence: h.Recurrence,
+						}, now)
+						for _, sub := range h.Subtasks {
+							if subID, ok := d.AddSubtask(hwID, sub.Title, now); ok && sub.Done {
+								d.ToggleSubtask(hwID, subID, now)
+							}
+						}
+					}
+					if len(uniq.Lessons)+len(uniq.Bells)+len(uniq.Exams)+len(uniq.Homeworks) > 0 {
+						mutated = true
+						outLines = append(outLines, fmt.Sprintf(tr.Import.StatusICSFmt, len(uniq.Lessons), len(uniq.Bells), len(uniq.Exams), len(uniq.Homeworks)))
+					} else {
+						outLines = append(outLines, tr.Import.StatusICSNone)
 					}
 				}
-			}
-			if len(uniq.Lessons)+len(uniq.Bells)+len(uniq.Exams)+len(uniq.Homeworks) > 0 {
-				mutated = true
-				fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Import.StatusICSFmt, len(uniq.Lessons), len(uniq.Bells), len(uniq.Exams), len(uniq.Homeworks)))
-			} else {
-				fmt.Fprintf(a.stdout, "%s\n", tr.Import.StatusICSNone)
-			}
-		}
 
-		if strings.TrimSpace(*quickGrade) != "" {
-			cmd, err := quickcmd.ParseCLIGrade(*quickGrade, qcOpts)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Invalid -quick-grade: %v\n", err)
+				if strings.TrimSpace(*quickGrade) != "" {
+					cmd, err := quickcmd.ParseCLIGrade(*quickGrade, qcOpts)
+					if err != nil {
+						return fmt.Errorf("invalid -quick-grade: %w", err)
+					}
+					res := quickcmd.Apply(d, cmd, applyOpts)
+					outLines = append(outLines, res.StatusMessage)
+					mutated = true
+				}
+
+				if strings.TrimSpace(*addHW) != "" {
+					cmd, err := quickcmd.ParseCLIHW(*addHW, qcOpts)
+					if err != nil {
+						return fmt.Errorf("invalid -add-hw: %w", err)
+					}
+					res := quickcmd.Apply(d, cmd, applyOpts)
+					outLines = append(outLines, res.StatusMessage)
+					mutated = true
+				}
+
+				if strings.TrimSpace(*addExam) != "" {
+					cmd, err := quickcmd.ParseCLIExam(*addExam, qcOpts)
+					if err != nil {
+						return fmt.Errorf("invalid -add-exam: %w", err)
+					}
+					res := quickcmd.Apply(d, cmd, applyOpts)
+					outLines = append(outLines, res.StatusMessage)
+					mutated = true
+				}
+
+				if strings.TrimSpace(*logStudy) != "" {
+					cmd, err := quickcmd.ParseCLIStudy(*logStudy, qcOpts)
+					if err != nil {
+						return fmt.Errorf("invalid -log-study: %w", err)
+					}
+					res := quickcmd.Apply(d, cmd, applyOpts)
+					outLines = append(outLines, res.StatusMessage)
+					mutated = true
+				}
+
+				if strings.TrimSpace(*logAttendance) != "" {
+					cmd, err := quickcmd.ParseCLIAttendance(*logAttendance, qcOpts)
+					if err != nil {
+						return fmt.Errorf("invalid -log-attendance: %w", err)
+					}
+					res := quickcmd.Apply(d, cmd, applyOpts)
+					outLines = append(outLines, res.StatusMessage)
+					mutated = true
+				}
+
+				if *freezePeriod != 0 {
+					pLabel := tr.PeriodLabel(*freezePeriod, yc.PeriodMode)
+					if _, ok := d.FreezePeriodForYear(targetYear, *freezePeriod, now); !ok {
+						return fmt.Errorf("%s", fmt.Sprintf(tr.Periods.StatusPeriodNoData, pLabel))
+					}
+
+					mutated = true
+					outLines = append(outLines, fmt.Sprintf(tr.Periods.StatusPeriodFrozen, pLabel))
+				}
+
+				if !mutated {
+					diary = d.Clone()
+					return errCLINoOp
+				}
+				return nil
+			})
+			if updateErr != nil && !errors.Is(updateErr, errCLINoOp) {
+				fmt.Fprintf(a.stderr, "%v\n", updateErr)
 				return 1
 			}
-			res := quickcmd.Apply(diary, cmd, applyOpts)
-			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
-			mutated = true
-		}
-
-		if strings.TrimSpace(*addHW) != "" {
-			cmd, err := quickcmd.ParseCLIHW(*addHW, qcOpts)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Invalid -add-hw: %v\n", err)
+			if updateErr == nil {
+				diary = updated
+			}
+			for _, line := range outLines {
+				fmt.Fprintf(a.stdout, "%s\n", line)
+			}
+		} else {
+			loaded, loadErr := st.Load()
+			if loadErr != nil {
+				fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", loadErr)
 				return 1
 			}
-			res := quickcmd.Apply(diary, cmd, applyOpts)
-			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
-			mutated = true
-		}
-
-		if strings.TrimSpace(*addExam) != "" {
-			cmd, err := quickcmd.ParseCLIExam(*addExam, qcOpts)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Invalid -add-exam: %v\n", err)
-				return 1
+			diary = loaded
+			effectiveLang := diary.Settings.Language
+			if strings.TrimSpace(*langFlag) != "" {
+				effectiveLang = i18n.NormalizeLang(*langFlag)
 			}
-			res := quickcmd.Apply(diary, cmd, applyOpts)
-			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
-			mutated = true
-		}
-
-		if strings.TrimSpace(*logStudy) != "" {
-			cmd, err := quickcmd.ParseCLIStudy(*logStudy, qcOpts)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Invalid -log-study: %v\n", err)
-				return 1
+			tr = i18n.Get(effectiveLang)
+			targetYear = diary.ActiveYear()
+			if strings.TrimSpace(*yearFlag) != "" {
+				targetYear = diary.EnsureAcademicYear(*yearFlag, now)
 			}
-			res := quickcmd.Apply(diary, cmd, applyOpts)
-			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
-			mutated = true
-		}
-
-		if strings.TrimSpace(*logAttendance) != "" {
-			cmd, err := quickcmd.ParseCLIAttendance(*logAttendance, qcOpts)
-			if err != nil {
-				fmt.Fprintf(a.stderr, "Invalid -log-attendance: %v\n", err)
-				return 1
-			}
-			res := quickcmd.Apply(diary, cmd, applyOpts)
-			fmt.Fprintf(a.stdout, "%s\n", res.StatusMessage)
-			mutated = true
-		}
-
-		if *freezePeriod != 0 {
-			pLabel := tr.PeriodLabel(*freezePeriod, yc.PeriodMode)
-			if _, ok := diary.FreezePeriodForYear(targetYear, *freezePeriod, now); !ok {
-				fmt.Fprintf(a.stderr, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodNoData, pLabel))
-				return 1
-			}
-			mutated = true
-			fmt.Fprintf(a.stdout, "%s\n", fmt.Sprintf(tr.Periods.StatusPeriodFrozen, pLabel))
-		}
-
-		if mutated {
-			if err := st.Save(diary); err != nil {
-				fmt.Fprintf(a.stderr, "Failed to save changes: %v\n", err)
+			yc := diary.YearConfigFor(targetYear)
+			if *period != 0 && (*period < 1 || *period > yc.PeriodCount()) {
+				fmt.Fprintf(a.stderr, "Invalid -period: must be between 1 and %d for %s mode\n", yc.PeriodCount(), yc.PeriodMode)
 				return 1
 			}
 		}
@@ -494,10 +525,11 @@ func (a *cliApp) run(args []string) int {
 			}
 			if strings.TrimSpace(*exportPath) != "" {
 				out, err := storage.Export(diary, storage.ExportOptions{
-					Period:        *period,
-					Filename:      *exportPath,
-					IncludeDrafts: *includeDrafts,
-					Now:           now,
+					Period:                  *period,
+					Filename:                *exportPath,
+					IncludeDrafts:           *includeDrafts,
+					AttendanceWarnThreshold: a.cfg.AttendanceWarnThreshold,
+					Now:                     now,
 				}, tr)
 				if err != nil {
 					fmt.Fprintf(a.stderr, "Export failed: %v\n", err)
@@ -648,15 +680,17 @@ func (a *cliApp) runBotDaemon(dataPath, initialLang string, forcePair bool) int 
 	}
 	defer st.Close()
 
-	diary, err := st.Load()
-	if err != nil {
-		fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
-		return 1
-	}
 	if !existedBefore {
-		a.applyConfigDefaultsToNewDiary(diary)
-		if err := st.Save(diary); err != nil {
+		if _, err := st.Update(func(d *domain.Diary) error {
+			a.applyConfigDefaultsToNewDiary(d)
+			return nil
+		}); err != nil {
 			fmt.Fprintf(a.stderr, "Failed to initialize diary: %v\n", err)
+			return 1
+		}
+	} else {
+		if _, err := st.Load(); err != nil {
+			fmt.Fprintf(a.stderr, "Failed to load diary: %v\n", err)
 			return 1
 		}
 	}
@@ -824,6 +858,10 @@ func runRecoveryFlow(path string, openErr error, initialLang string, reg *tui.Th
 
 // ── Autostart Service & Shell Completion Generators ──────────────────────────
 
+func escapeSystemdPercent(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
 func generateBotService(kind, dataPath string) (string, error) {
 	if storage.IsJSONPath(dataPath) {
 		return "", fmt.Errorf("telegram bot service requires a SQLite database (.db/.sqlite), not JSON (%s)", dataPath)
@@ -853,6 +891,10 @@ func generateBotService(kind, dataPath string) (string, error) {
   Save to: ~/Library/LaunchAgents/com.ediary.bot.plist
   Load:    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ediary.bot.plist
   Unload:  launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.ediary.bot.plist
+
+  Bot token source:
+    1) Recommended: ~/.config/ediary/config.json ("telegram.token") with chmod 600
+    2) Or uncomment EnvironmentVariables below to pass %s directly
 -->
 <plist version="1.0">
 <dict>
@@ -865,6 +907,13 @@ func generateBotService(kind, dataPath string) (string, error) {
         <string>%s</string>
         <string>-bot</string>
     </array>
+    <!--
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>%s</key>
+        <string>YOUR_BOT_TOKEN</string>
+    </dict>
+    -->
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -875,12 +924,16 @@ func generateBotService(kind, dataPath string) (string, error) {
     <string>%s</string>
 </dict>
 </plist>
-`, html.EscapeString(binPath), html.EscapeString(dbPath), html.EscapeString(logPath), html.EscapeString(logPath)), nil
+`, config.EnvTelegramToken, html.EscapeString(binPath), html.EscapeString(dbPath), config.EnvTelegramToken, html.EscapeString(logPath), html.EscapeString(logPath)), nil
 
 	case "systemd":
 		return fmt.Sprintf(`# Save to: ~/.config/systemd/user/ediary-bot.service
 # Enable:  systemctl --user daemon-reload && systemctl --user enable --now ediary-bot.service
 # Logs:    journalctl --user -u ediary-bot.service -f
+#
+# Bot token source:
+#   1) Recommended: ~/.config/ediary/config.json ("telegram.token") with chmod 600
+#   2) Or uncomment Environment= below (or use EnvironmentFile=) to pass %s
 [Unit]
 Description=ediary local Telegram bot
 After=network-online.target
@@ -888,13 +941,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Environment="%s=YOUR_BOT_TOKEN"
 ExecStart=%q -file %q -bot
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, binPath, dbPath), nil
+`, config.EnvTelegramToken, config.EnvTelegramToken, escapeSystemdPercent(binPath), escapeSystemdPercent(dbPath)), nil
 
 	default:
 		return "", fmt.Errorf("unsupported service target %q (available: launchd, systemd)", kind)
