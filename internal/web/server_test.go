@@ -297,8 +297,12 @@ func TestBugfixRegressionsWeb(t *testing.T) {
 		t.Fatalf("expected goal_progress in summary, got %d %s", resp.StatusCode, string(raw))
 	}
 	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/focus", tok, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"goal_progress"`) {
-		t.Fatalf("expected goal_progress in focus, got %d %s", resp.StatusCode, string(raw))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"goal_progress"`) || !strings.Contains(string(raw), `"insights"`) {
+		t.Fatalf("expected goal_progress and insights in focus, got %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/schedule?parity=1", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"all_days"`) {
+		t.Fatalf("expected all_days in schedule response, got %d %s", resp.StatusCode, string(raw))
 	}
 
 	// 6. Clear done homeworks + History + Undo endpoints.

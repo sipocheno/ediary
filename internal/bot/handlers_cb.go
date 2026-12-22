@@ -1297,6 +1297,19 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				service.StartTimer(d, b.cfg.PomodoroPresets, pIdx, "", "", 0, "", now)
 				return nil
 			})
+		case "s":
+			if len(parts) >= 3 {
+				if subjID, err := strconv.Atoi(parts[2]); err == nil && subjID > 0 {
+					updated, mutErr = b.mutateDiary("Pomodoro start subject", func(d *domain.Diary) error {
+						sm, ok := d.GetSubjectByID(subjID)
+						if !ok || sm.AcademicYear != d.ActiveYear() {
+							return nil
+						}
+						service.StartTimer(d, b.cfg.PomodoroPresets, 0, sm.Name, "", 0, "", now)
+						return nil
+					})
+				}
+			}
 		case "pause":
 			updated, mutErr = b.mutateDiary("Pomodoro pause", func(d *domain.Diary) error {
 				service.PauseTimer(d, now)

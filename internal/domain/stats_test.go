@@ -547,4 +547,15 @@ func TestComputeSubjectForecastsAndAcademicHealth(t *testing.T) {
 	if h.Forecasts[1].Subject != "Physics" || h.Forecasts[1].Trend != "up" {
 		t.Fatalf("expected Physics trending up, got %+v", h.Forecasts[1])
 	}
+
+	// Study insights: peak hour, best weekday, top subject, and under-studied at-risk alert.
+	d.AddStudySession(StudySessionInput{Subject: "Physics", Minutes: 90, CompletedAt: time.Date(2026, 12, 22, 18, 15, 0, 0, time.UTC)}, now)
+	d.AddStudySession(StudySessionInput{Subject: "Physics", Minutes: 30, CompletedAt: time.Date(2026, 12, 22, 18, 45, 0, 0, time.UTC)}, now)
+	ins := d.ComputeStudyInsights(now, 1, false)
+	if !ins.HasData || !ins.HasPeakHour || ins.PeakHour != 18 || ins.TopSubject != "Physics" || ins.TopSubjectSharePct != 100 {
+		t.Fatalf("unexpected study insights: %+v", ins)
+	}
+	if !slices.Contains(ins.UnderStudiedAtRisk, "Math") {
+		t.Fatalf("expected Math flagged as under-studied at-risk, got %+v", ins.UnderStudiedAtRisk)
+	}
 }

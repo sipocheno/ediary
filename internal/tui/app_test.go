@@ -248,3 +248,17 @@ func TestExamPrepStatePreservedMockToSM2ReviewTabAndScheduleGridSort(t *testing.
 	}
 	_ = m.View()
 }
+
+func TestOnboardingDefaultsToDemoAndRespectsLang(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	ob := NewOnboardingModelWithNow("diary.db", "en", NewEmptyThemeRegistry(), config.Default(), func() time.Time { return now })
+	// Toggle language to RU with 'L', then press Enter on default option (Demo data).
+	tm, _ := ob.Update(keyChar('L'))
+	ob = tm.(OnboardingModel)
+	tm, _ = ob.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	ob = tm.(OnboardingModel)
+	d, ok := ob.Result()
+	if !ok || d == nil || d.Settings.Language != "ru" || len(d.Grades) == 0 || len(d.Homeworks) == 0 {
+		t.Fatalf("expected localized RU demo diary from onboarding, ok=%v d=%+v", ok, d)
+	}
+}

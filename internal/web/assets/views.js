@@ -225,6 +225,27 @@
             )
             .join("")}
         </div>
+        ${
+          health.tips && health.tips.length > 0
+            ? (() => {
+                const tipMeta = {
+                  overdue_hw: [ru ? "Закройте просроченные ДЗ" : "Clear overdue homework", "homework"],
+                  at_risk_subjects: [ru ? "Подтяните предметы в риске" : "Boost at-risk subjects", "stats"],
+                  declining_trend: [ru ? "Обратите внимание на спад" : "Watch declining trends", "stats"],
+                  review_backlog: [ru ? "Разберите очередь повторений" : "Clear SM-2 review backlog", "review"],
+                  focus_daily_gap: [ru ? "Доберите дневную цель фокуса" : "Hit today's focus goal", "focus"],
+                  attendance_warn: [ru ? "Проверьте пропуски" : "Check attendance warnings", "attendance"],
+                };
+                return `<div class="chip-bar" style="margin-top:12px">${health.tips
+                  .map((k) => {
+                    const m = tipMeta[k];
+                    if (!m) return "";
+                    return `<button type="button" class="chip" data-nav="${m[1]}">💡 ${esc(m[0])}</button>`;
+                  })
+                  .join("")}</div>`;
+              })()
+            : ""
+        }
       </section>`;
       const fc = (health.forecasts || []).slice(0, 6);
       if (fc.length > 0) {
@@ -374,7 +395,7 @@
                     <td>P${g.period}${isLocked ? " 🔒" : ""}</td>
                     <td><button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(g.subject)}"${roDisabled(state)}>${esc(g.subject)}</button></td>
                     <td class="num">
-                      <span class="badge ${g.draft ? "badge-warn" : "badge-accent"}">${esc(formatGrade(g.value_100, scale))}</span>
+                      <button type="button" class="badge ${g.draft ? "badge-warn" : "badge-accent"}" style="border:0;cursor:${isLocked || state.isArchive ? "default" : "pointer"}" data-action="toggle-grade-draft" data-id="${g.id}" title="${esc(getLang() === "ru" ? "Переключить черновик" : "Toggle draft")}"${isLocked || state.isArchive ? " disabled" : ""}>${esc(formatGrade(g.value_100, scale))}${g.draft ? " ~" : ""}</button>
                       ${isDropped ? `<span class="badge">drop</span>` : ""}
                     </td>
                     <td class="num">×${g.weight}</td>
@@ -1287,6 +1308,51 @@
       </div>
       ${renderHeatmapSVG(data.heatmap)}
     </section>`;
+
+    if (data.insights && data.insights.has_data) {
+      const ins = data.insights;
+      const ru = getLang() === "ru";
+      const daysShort = t("days_short");
+      const bestDayLbl =
+        ins.has_best_weekday && ins.best_weekday < 6
+          ? daysShort[ins.best_weekday]
+          : ins.has_best_weekday
+            ? ru
+              ? "Вс"
+              : "Sun"
+            : "—";
+      const peakLbl = ins.has_peak_hour
+        ? `${String(ins.peak_hour).padStart(2, "0")}:00`
+        : "—";
+      html += `<section class="card">
+        <div class="card-head"><h2 class="card-title">💡 ${esc(ru ? "Инсайты учёбы" : "Study Insights")}</h2></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px">
+          <div class="kpi-card" style="padding:10px 12px"><div class="kpi-label">${esc(ru ? "Пиковый час" : "Peak Hour")}</div><div class="kpi-val" style="font-size:18px">${esc(peakLbl)}</div></div>
+          <div class="kpi-card" style="padding:10px 12px"><div class="kpi-label">${esc(ru ? "Лучший день" : "Best Day")}</div><div class="kpi-val" style="font-size:18px">${esc(bestDayLbl)}</div></div>
+          <div class="kpi-card" style="padding:10px 12px"><div class="kpi-label">${esc(ru ? "Средняя сессия" : "Avg Session")}</div><div class="kpi-val" style="font-size:18px">${esc(formatDuration(ins.avg_session_min || 0))}</div></div>
+          ${
+            ins.top_subject
+              ? `<div class="kpi-card" style="padding:10px 12px"><div class="kpi-label">${esc(ru ? "Топ предмет" : "Top Subject")}</div><div class="kpi-val" style="font-size:16px">${esc(ins.top_subject)} <span class="muted" style="font-size:12px">${ins.top_subject_share_pct}%</span></div></div>`
+              : ""
+          }
+        </div>
+        ${
+          ins.under_studied_at_risk && ins.under_studied_at_risk.length > 0
+            ? `<div style="margin-top:12px">
+                <div class="muted" style="font-size:12px;margin-bottom:6px">${esc(ru ? "Нужно больше фокуса (риск / спад и < 1ч):" : "Needs focus (at risk / declining & < 1h):")}</div>
+                <div class="chip-bar">
+                  ${ins.under_studied_at_risk
+                    .map(
+                      (sName) =>
+                        `<button type="button" class="chip" data-action="focus-target" data-kind="" data-id="0" data-subject="${esc(sName)}" data-title=""${roDisabled(state)}>▶ ${esc(sName)}</button>`,
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+      </section>`;
+    }
 
     html += `<section class="card">
       <div class="card-head"><h2 class="card-title">${esc(t("sec_sessions"))}</h2></div>

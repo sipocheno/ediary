@@ -214,12 +214,16 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 				if editID == 0 {
 					hookCmd = m.fireEventHook("grade_added", subject, domain.FormatGradeValue(parsedVal100, scale))
 				}
+				if returnToCard {
+					return tea.Batch(hookCmd, m.openSubjectCardOverlay(subject))
+				}
+				m.closeOverlay()
+				return hookCmd
 			}
-			if returnToCard {
-				return tea.Batch(hookCmd, m.openSubjectCardOverlay(subject))
+			if frozenLbl != "" {
+				return nil
 			}
-			m.closeOverlay()
-			return hookCmd
+			return nil
 		},
 	}
 
@@ -520,7 +524,7 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 				dropVal = v
 			}
 
-			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				d.UpsertSubjectMeta(domain.SubjectMetaInput{
 					Name:            subject,
 					Teacher:         f.value("teacher"),
@@ -532,7 +536,9 @@ func (m *Model) openSubjectNoteFormFor(subject string, returnToCard bool) tea.Cm
 					Notes:           f.value("notes"),
 				}, now)
 				return fmt.Sprintf(m.tr.Status.NoteSaved, subject), nil
-			})
+			}) {
+				return nil
+			}
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}

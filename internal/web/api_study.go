@@ -25,6 +25,7 @@ func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"analytics":     d.StudyAnalytics(now),
 		"goal_progress": d.ComputeFocusGoalProgress(now, dailyGoal, weeklyGoal),
+		"insights":      d.ComputeStudyInsights(now, 0, false),
 		"active_timer":  d.ActiveTimer,
 		"sessions":      d.RecentStudySessions(r.URL.Query().Get("q")),
 		"heatmap":       d.StudyHeatmap(now, 12, strings.TrimSpace(r.URL.Query().Get("subject"))),

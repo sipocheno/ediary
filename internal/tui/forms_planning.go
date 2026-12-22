@@ -148,9 +148,10 @@ func (m *Model) openHWFormFor(existing *domain.Homework, prefillSubj string, ret
 				targetID = d.AddHomework(in, now)
 				return fmt.Sprintf(m.tr.Homework.StatusAdded, subject), nil
 			})
-			if ok {
-				m.selectHWByID(targetID)
+			if !ok {
+				return nil
 			}
+			m.selectHWByID(targetID)
 			if returnToCard {
 				return m.openSubjectCardOverlay(subject)
 			}
@@ -327,9 +328,10 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 				targetID = d.AddLesson(in, now)
 				return fmt.Sprintf(m.tr.Schedule.StatusAdded, subject, m.tr.Nav.Weekdays[day]), nil
 			})
-			if ok {
-				m.selectLessonByID(targetID)
+			if !ok {
+				return nil
 			}
+			m.selectLessonByID(targetID)
 			m.closeOverlay()
 			return nil
 		},

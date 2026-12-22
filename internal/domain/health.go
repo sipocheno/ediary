@@ -287,3 +287,99 @@ func (d *Diary) ComputeAcademicHealth(period int, includeDrafts bool, dailyGoalM
 		Tips:            tips,
 	}
 }
+
+// StudyInsights highlights study habit patterns and under-studied at-risk subjects.
+type StudyInsights struct {
+	HasData            bool     `json:"has_data"`
+	TotalMinutes       int      `json:"total_minutes"`
+	TotalSessions      int      `json:"total_sessions"`
+	AvgSessionMin      int      `json:"avg_session_min"`
+	PeakHour           int      `json:"peak_hour"`
+	HasPeakHour        bool     `json:"has_peak_hour"`
+	BestWeekday        int      `json:"best_weekday"` // 0=Mon..6=Sun
+	HasBestWeekday     bool     `json:"has_best_weekday"`
+	TopSubject         string   `json:"top_subject,omitempty"`
+	TopSubjectMinutes  int      `json:"top_subject_minutes,omitempty"`
+	TopSubjectSharePct int      `json:"top_subject_share_pct,omitempty"`
+	UnderStudiedAtRisk []string `json:"under_studied_at_risk,omitempty"`
+}
+
+// ComputeStudyInsights analyzes study session timing, concentration, and risk balance.
+func (d *Diary) ComputeStudyInsights(now time.Time, period int, includeDrafts bool) StudyInsights {
+	if d == nil {
+		return StudyInsights{}
+	}
+	now = resolveNow(now)
+	loc := resolveLocation(now)
+	year := d.ActiveYear()
+
+	var hourMins [24]int
+	var wdMins [7]int
+	bySubj := make(map[string]int)
+	totalMin := 0
+	totalCnt := 0
+
+	for _, s := range d.StudySessions {
+		if s.AcademicYear != year || s.Minutes <= 0 {
+			continue
+		}
+		t := s.CompletedAt.In(loc)
+		totalMin += s.Minutes
+		totalCnt++
+		hourMins[t.Hour()] += s.Minutes
+		wd := (int(t.Weekday()) + 6) % 7 // Mon=0..Sun=6
+		wdMins[wd] += s.Minutes
+		if subj := strings.TrimSpace(s.Subject); subj != "" {
+			bySubj[subj] += s.Minutes
+		}
+	}
+
+	out := StudyInsights{
+		HasData:       totalCnt > 0,
+		TotalMinutes:  totalMin,
+		TotalSessions: totalCnt,
+	}
+	if totalCnt > 0 {
+		out.AvgSessionMin = totalMin / totalCnt
+	}
+
+	peakH, peakHMin := 0, 0
+	for h, m := range hourMins {
+		if m > peakHMin {
+			peakH, peakHMin = h, m
+		}
+	}
+	if peakHMin > 0 {
+		out.PeakHour = peakH
+		out.HasPeakHour = true
+	}
+
+	bestWD, bestWDMin := 0, 0
+	for wd, m := range wdMins {
+		if m > bestWDMin {
+			bestWD, bestWDMin = wd, m
+		}
+	}
+	if bestWDMin > 0 {
+		out.BestWeekday = bestWD
+		out.HasBestWeekday = true
+	}
+
+	for subj, m := range bySubj {
+		if m > out.TopSubjectMinutes || (m == out.TopSubjectMinutes && subj < out.TopSubject) {
+			out.TopSubject = subj
+			out.TopSubjectMinutes = m
+		}
+	}
+	if totalMin > 0 && out.TopSubjectMinutes > 0 {
+		out.TopSubjectSharePct = min(100, (out.TopSubjectMinutes*100)/totalMin)
+	}
+
+	// Flag at-risk or declining subjects with low recorded study time (< 60 min this year).
+	for _, fc := range d.ComputeSubjectForecasts(period, includeDrafts, now) {
+		if (fc.Risk == "at_risk" || fc.Trend == "down") && bySubj[fc.Subject] < 60 {
+			out.UnderStudiedAtRisk = append(out.UnderStudiedAtRisk, fc.Subject)
+		}
+	}
+	return out
+}

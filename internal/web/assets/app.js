@@ -1025,8 +1025,12 @@
   }
 
   function openOverrideModal() {
-    const days = (state.viewData && state.viewData.days) || [];
+    const days =
+      (state.viewData && (state.viewData.all_days || state.viewData.days)) ||
+      [];
     const dayShort = t("days_short");
+    const parityTag = (p) =>
+      p === 1 ? " [odd]" : p === 2 ? " [even]" : "";
     const allLessons = [];
     days.forEach((dl, dIdx) =>
       (dl || []).forEach((l) =>
@@ -1040,7 +1044,7 @@
         <div class="form-field"><label>${esc(t("lbl_date"))}</label><input name="date" type="date" value="${esc(localTodayISO())}" required /></div>
         <div class="form-field"><label>${esc(t("lbl_override_lesson"))}</label><select name="lesson_id">
           <option value="0">—</option>
-          ${allLessons.map((l) => `<option value="${l.id}">${esc(l.dayLabel)} ${esc(l.start_time)} — ${esc(l.subject)}</option>`).join("")}
+          ${allLessons.map((l) => `<option value="${l.id}">${esc(l.dayLabel)} ${esc(l.start_time)} — ${esc(l.subject)}${esc(parityTag(l.week_parity))}</option>`).join("")}
         </select></div>
         <label class="ctrl-check"><input type="checkbox" name="canceled" /><span>${esc(t("lbl_canceled"))}</span></label>
         <div class="form-row">
@@ -1460,6 +1464,13 @@
           const l = allL.find((x) => x.id === id);
           if (l) openLessonModal(l);
           return;
+        }
+        case "toggle-grade-draft": {
+          await api(`/api/v1/grades/bulk${queryParams()}`, {
+            method: "POST",
+            body: { action: "toggle_draft", grade_ids: [id] },
+          });
+          break;
         }
         case "bulk-clear":
           state.selGrades.clear();

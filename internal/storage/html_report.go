@@ -607,6 +607,45 @@ ul.alerts li{margin-bottom:6px}
 		b.WriteString("</tbody></table></section>\n")
 	}
 
+	// Academic Health Score & Grade Forecast
+	health := d.ComputeAcademicHealth(period, includeDrafts, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin, 3, now)
+	if len(health.Forecasts) > 0 || study.TotalCount > 0 {
+		b.WriteString("<section>")
+		hColor := "#059669"
+		if health.Score < 50 {
+			hColor = "#dc2626"
+		} else if health.Score < 70 {
+			hColor = "#d97706"
+		} else if health.Score < 85 {
+			hColor = "#0284c7"
+		}
+		fmt.Fprintf(&b, "<h2>Academic Health &amp; Forecast <span class=\"badge\" style=\"background:%s;color:#fff;margin-left:6px\">%d/100 (%s)</span></h2>\n",
+			hColor, health.Score, html.EscapeString(health.Grade))
+		fmt.Fprintf(&b, `<div class="meta" style="margin-bottom:10px">GPA %d/35 • HW %d/25 • Focus %d/20 • Attendance %d/10 • Review %d/10</div>`+"\n",
+			health.GPAScore, health.HWScore, health.FocusScore, health.AttendanceScore, health.ReviewScore)
+		if len(health.Forecasts) > 0 {
+			fmt.Fprintf(&b, "<table><thead><tr><th>%s</th><th class=\"num\">Current</th><th class=\"num\">Projected</th><th class=\"num\">Trend</th><th>Status</th></tr></thead><tbody>\n",
+				html.EscapeString(tr.Cols.Subject))
+			for _, fc := range health.Forecasts {
+				arrow := "→"
+				if fc.Trend == "up" {
+					arrow = "↑"
+				} else if fc.Trend == "down" {
+					arrow = "↓"
+				}
+				fmt.Fprintf(&b, "<tr><td>%s</td><td class=\"num\">%s</td><td class=\"num\"><strong>%s</strong></td><td class=\"num\">%s</td><td>%s</td></tr>\n",
+					html.EscapeString(fc.Subject),
+					html.EscapeString(domain.FormatAverage(fc.CurrentAvg, health.GradingScale)),
+					html.EscapeString(domain.FormatAverage(fc.ProjectedAvg, health.GradingScale)),
+					arrow,
+					html.EscapeString(strings.ReplaceAll(fc.Risk, "_", " ")),
+				)
+			}
+			b.WriteString("</tbody></table>")
+		}
+		b.WriteString("</section>\n")
+	}
+
 	// Focus Time Summary & Linked Study Sessions (Bug #7B fix).
 	if study.TotalCount > 0 {
 		b.WriteString("<section>")

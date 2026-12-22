@@ -1,6 +1,6 @@
 BINARY := ediary
 PKG := ./cmd/ediary
-VERSION := 5.3.0
+VERSION := 5.4.0
 CGO_ENABLED := 0
 
 .PHONY: build run test test-race check-js check-fmt check bench vet fmt clean

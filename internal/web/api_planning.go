@@ -1094,8 +1094,10 @@ func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	byDay := make([][]domain.Lesson, domain.WeekdayCount)
+	allByDay := make([][]domain.Lesson, domain.WeekdayCount)
 	for day := range domain.WeekdayCount {
 		byDay[day] = d.LessonsForDay(day, parity)
+		allByDay[day] = d.LessonsForDay(day, domain.WeekAll)
 	}
 	now := s.now()
 	todayIdx := int(now.Weekday()) - 1
@@ -1104,6 +1106,7 @@ func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"days":        byDay,
+		"all_days":    allByDay,
 		"today":       d.EffectiveLessonsForDate(now),
 		"today_idx":   todayIdx,
 		"live_lesson": d.LiveLessonStatus(now),

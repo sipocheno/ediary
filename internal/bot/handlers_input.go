@@ -201,25 +201,31 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 
 	case inputHWDue:
 		dueStr, ok := quickcmd.ParseRelativeDate(text, now)
-		if d, err := b.readDiary(); err == nil {
-			tr := i18n.Get(d.Settings.Language)
-			if !ok {
-				outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.DateFormat))
-				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
-				break
-			}
-			sess.hw.dueDate = dueStr
-			sess.awaiting = inputHWTask
-			outText = esc(tr.Bot.AskHWTask)
-			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		tr := i18n.Get(d.Settings.Language)
+		if !ok {
+			outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.DateFormat))
+			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
+			break
+		}
+		sess.hw.dueDate = dueStr
+		sess.awaiting = inputHWTask
+		outText = esc(tr.Bot.AskHWTask)
+		outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
 
 	case inputHWTask:
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
+		}
 		sess.hw.task = text
 		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			outText, outKB = b.renderHWOptsStep(d, sess)
-		}
+		outText, outKB = b.renderHWOptsStep(d, sess)
 
 	case inputSubtaskTitle:
 		hwID := sess.hw.subtaskHWID
@@ -254,18 +260,21 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 
 	case inputExamDate:
 		dateStr, ok := quickcmd.ParseRelativeDate(text, now)
-		if d, err := b.readDiary(); err == nil {
-			tr := i18n.Get(d.Settings.Language)
-			if !ok {
-				outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.DateFormat))
-				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
-				break
-			}
-			sess.exam.date = dateStr
-			sess.awaiting = inputExamTitle
-			outText = esc(tr.Bot.AskExamTitle)
-			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		tr := i18n.Get(d.Settings.Language)
+		if !ok {
+			outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.DateFormat))
+			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
+			break
+		}
+		sess.exam.date = dateStr
+		sess.awaiting = inputExamTitle
+		outText = esc(tr.Bot.AskExamTitle)
+		outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
 
 	case inputExamTitle:
 		sess.clearInput()

@@ -647,10 +647,30 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 		fmt.Fprintf(&sb, "%s <b>%s</b>: %s → %s\n", mark, esc(st.Subject), esc(domain.FormatAverage(st.Average, scale)), esc(domain.FormatGradeValue(st.PersonalGoal100, scale)))
 	}
 
-	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
-		{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")},
-	}}
-	return sb.String(), kb
+	ins := d.ComputeStudyInsights(now, period, sess.includeDrafts)
+	var rows [][]InlineKeyboardButton
+	if ins.HasData && ins.HasPeakHour {
+		sb.WriteByte('\n')
+		if lang == i18n.LangRU {
+			fmt.Fprintf(&sb, "💡 Пик фокуса: <code>%02d:00</code> • ср. %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
+		} else {
+			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
+		}
+	}
+	if len(ins.UnderStudiedAtRisk) > 0 {
+		if sm, ok := d.GetSubject(ins.UnderStudiedAtRisk[0]); ok && sm.ID > 0 {
+			cb := fmt.Sprintf("fo:s:%d", sm.ID)
+			if ValidateCallbackData(cb) {
+				lbl := fmt.Sprintf("▶ Focus %s", truncateRunes(sm.Name, 18))
+				if lang == i18n.LangRU {
+					lbl = fmt.Sprintf("▶ Фокус: %s", truncateRunes(sm.Name, 18))
+				}
+				rows = append(rows, []InlineKeyboardButton{btn(lbl, cb)})
+			}
+		}
+	}
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")})
+	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
 func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
@@ -707,10 +727,30 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 			)
 		}
 	}
-	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
-		{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")},
-	}}
-	return sb.String(), kb
+	ins := d.ComputeStudyInsights(now, period, sess.includeDrafts)
+	var rows [][]InlineKeyboardButton
+	if ins.HasData && ins.HasPeakHour {
+		sb.WriteByte('\n')
+		if lang == i18n.LangRU {
+			fmt.Fprintf(&sb, "💡 Пик фокуса: <code>%02d:00</code> • ср. %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
+		} else {
+			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
+		}
+	}
+	if len(ins.UnderStudiedAtRisk) > 0 {
+		if sm, ok := d.GetSubject(ins.UnderStudiedAtRisk[0]); ok && sm.ID > 0 {
+			cb := fmt.Sprintf("fo:s:%d", sm.ID)
+			if ValidateCallbackData(cb) {
+				lbl := fmt.Sprintf("▶ Focus %s", truncateRunes(sm.Name, 18))
+				if lang == i18n.LangRU {
+					lbl = fmt.Sprintf("▶ Фокус: %s", truncateRunes(sm.Name, 18))
+				}
+				rows = append(rows, []InlineKeyboardButton{btn(lbl, cb)})
+			}
+		}
+	}
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")})
+	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
 func (b *Bot) handleUndoCommand(ctx context.Context, chatID int64, sess *chatSession) {

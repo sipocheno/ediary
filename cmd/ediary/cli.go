@@ -685,12 +685,109 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 		defaultLang = i18n.NormalizeLang(opts.lang)
 	}
 
+	themeReg := tui.NewThemeRegistry()
+	var (
+		seedDiary   *domain.Diary
+		quarantined string
+	)
+
+	// First-run onboarding wizard when the database file does not exist yet.
+	if !storage.FileExists(dbPath) {
+		ob := tui.NewOnboardingModelWithNow(dbPath, defaultLang, themeReg, appCfg, nowFn)
+		p := tea.NewProgram(ob)
+		finalModel, err := p.Run()
+		if err != nil {
+			fmt.Fprintf(stderr, "Setup error: %v\n", err)
+			return 1
+		}
+		obDone, ok := finalModel.(tui.OnboardingModel)
+		if !ok {
+			fmt.Fprintf(stderr, "Setup error: unexpected model state\n")
+			return 1
+		}
+		res, completed := obDone.Result()
+		if !completed || res == nil {
+			return 0
+		}
+		seedDiary = res
+	}
+
 	store, err := storage.Open(dbPath, defaultLang)
+	if err != nil && (errors.Is(err, storage.ErrDatabaseCorrupted) || errors.Is(err, storage.ErrUnsupportedSchema)) {
+		rec := tui.NewRecoveryModel(dbPath, err, defaultLang, themeReg)
+		p := tea.NewProgram(rec)
+		finalModel, rErr := p.Run()
+		if rErr != nil {
+			fmt.Fprintf(stderr, "Recovery error: %v\n", rErr)
+			return 1
+		}
+		recDone, ok := finalModel.(tui.RecoveryModel)
+		if !ok {
+			return 1
+		}
+		action, restored, note := recDone.Result()
+		switch action {
+		case tui.RecoveryRestored:
+			qPath, qErr := storage.QuarantineCorrupted(dbPath)
+			if qErr != nil {
+				fmt.Fprintf(stderr, "Quarantine error: %v\n", qErr)
+				return 1
+			}
+			quarantined = qPath
+			seedDiary = restored
+			if note != "" {
+				fmt.Fprintln(stderr, note)
+			}
+			store, err = storage.Open(dbPath, defaultLang)
+		case tui.RecoveryStartFresh:
+			qPath, qErr := storage.QuarantineCorrupted(dbPath)
+			if qErr != nil {
+				fmt.Fprintf(stderr, "Quarantine error: %v\n", qErr)
+				return 1
+			}
+			quarantined = qPath
+			ob := tui.NewOnboardingModelWithNow(dbPath, defaultLang, themeReg, appCfg, nowFn)
+			p2 := tea.NewProgram(ob)
+			fm2, obErr := p2.Run()
+			if obErr != nil {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+				fmt.Fprintf(stderr, "Setup error: %v\n", obErr)
+				return 1
+			}
+			obDone, ok2 := fm2.(tui.OnboardingModel)
+			res, completed := obDone.Result()
+			if !ok2 || !completed || res == nil {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+				return 0
+			}
+			seedDiary = res
+			store, err = storage.Open(dbPath, defaultLang)
+		default:
+			return 0
+		}
+	}
 	if err != nil {
+		if quarantined != "" {
+			_ = storage.RestoreQuarantined(dbPath, quarantined)
+		}
 		fmt.Fprintf(stderr, "Error opening storage %s: %v\n", dbPath, err)
 		return 1
 	}
 	defer store.Close()
+
+	if seedDiary != nil {
+		if _, err := store.UpdateWithMeta(domain.OriginTUI, "Initial setup", func(d *domain.Diary) error {
+			*d = *seedDiary.Clone()
+			return nil
+		}); err != nil {
+			if quarantined != "" {
+				_ = store.Close()
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+			}
+			fmt.Fprintf(stderr, "Error saving initial diary: %v\n", err)
+			return 1
+		}
+	}
 
 	d, err := store.Load()
 	if err != nil {
@@ -708,7 +805,7 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 	}
 
 	modelOpts := []tui.ModelOption{
-		tui.WithThemeRegistry(tui.NewThemeRegistry()),
+		tui.WithThemeRegistry(themeReg),
 		tui.WithAppConfig(appCfg),
 		tui.WithConfigStatus(cfgStatus),
 		tui.WithNowFunc(nowFn),

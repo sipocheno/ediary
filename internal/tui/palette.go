@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/i18n"
 	"ediary/internal/quickcmd"
 	"ediary/internal/service"
 )
@@ -316,6 +317,12 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		id, title, hint string
 	}{
 		{"weekly_review", m.tr.Palette.ActWeeklyReview, "W"},
+		{"health_forecast", func() string {
+			if m.diary.Settings.Language == i18n.LangRU {
+				return "Индекс успеваемости и прогноз"
+			}
+			return "Academic Health & Forecast"
+		}(), "Health"},
 		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "Ctrl+G"},
 		{"config_editor", m.tr.Palette.ActConfigEditor, "8 + C"},
 		{"tg_settings", m.tr.Palette.ActTGSettings, "8 + T"},
@@ -508,6 +515,8 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		switch it.actionID {
 		case "weekly_review":
 			return m.openWeeklyReviewOverlay()
+		case "health_forecast":
+			return m.openHealthOverlay()
 		case "config_editor":
 			return m.openConfigEditorOverlay()
 		case "tg_settings":

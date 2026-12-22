@@ -82,6 +82,7 @@ func TestGoldenViewportFitsAcrossAllTabsAndOverlays(t *testing.T) {
 				{"gpa_planner", func(m *Model) { m.openGPAPlannerOverlay() }},
 				{"calendar", func(m *Model) { m.openCalendarOverlay() }},
 				{"palette", func(m *Model) { m.openPaletteOverlay() }},
+				{"health", func(m *Model) { m.openHealthOverlay() }},
 				{"overrides", func(m *Model) { m.openOverridesOverlay() }},
 			}
 			for _, ov := range overlays {
