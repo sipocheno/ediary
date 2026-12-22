@@ -4,6 +4,7 @@
   const {
     t,
     esc,
+    getLang,
     formatDuration,
     formatSignedDuration,
     formatGrade,
