@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -315,6 +316,22 @@ func (c *Config) Normalize() {
 	}
 	if len(c.CategoryWeights) == 0 {
 		c.CategoryWeights = def.CategoryWeights
+	} else {
+		clean := make(map[string]float64, len(c.CategoryWeights))
+		for k, v := range c.CategoryWeights {
+			cat := domain.NormalizeGradeCategory(k)
+			if cat == domain.GradeCatNone || math.IsNaN(v) || math.IsInf(v, 0) {
+				continue
+			}
+			if v >= domain.MinWeight && v <= domain.MaxWeight {
+				clean[cat] = domain.NormalizeWeight(v)
+			}
+		}
+		if len(clean) == 0 {
+			c.CategoryWeights = def.CategoryWeights
+		} else {
+			c.CategoryWeights = clean
+		}
 	}
 	if c.FocusGoalDailyMin < 0 || c.FocusGoalDailyMin > 1440 {
 		c.FocusGoalDailyMin = def.FocusGoalDailyMin
@@ -647,6 +664,10 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			Addr  *string `json:"addr"`
 			Token *string `json:"token"`
 		} `json:"web"`
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return def, nil, fmt.Errorf("config must be a JSON object")
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return def, nil, err

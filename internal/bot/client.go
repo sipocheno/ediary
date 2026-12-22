@@ -13,8 +13,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
+
+func redactProxyURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Redacted()
+	}
+	if schemeIdx := strings.Index(raw, "://"); schemeIdx >= 0 {
+		rest := raw[schemeIdx+3:]
+		if atIdx := strings.IndexByte(rest, '@'); atIdx >= 0 {
+			slashIdx := strings.IndexByte(rest, '/')
+			if slashIdx < 0 || atIdx < slashIdx {
+				return raw[:schemeIdx+3] + "[REDACTED]@" + rest[atIdx+1:]
+			}
+		}
+	}
+	return raw
+}
 
 const (
 	// MaxMessageRunes is Telegram's UTF-16/character safety limit for text messages.
@@ -57,13 +74,18 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 	baseTransport.Proxy = http.ProxyFromEnvironment
 
 	if p := strings.TrimSpace(proxyURL); p != "" {
+		safeProxy := redactProxyURL(p)
 		parsedProxy, err := url.Parse(p)
 		if err != nil {
-			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				return nil, fmt.Errorf("invalid proxy_url %q: %s", safeProxy, urlErr.Err)
+			}
+			return nil, fmt.Errorf("invalid proxy_url %q", safeProxy)
 		}
 		scheme := strings.ToLower(parsedProxy.Scheme)
 		if parsedProxy.Hostname() == "" {
-			return nil, fmt.Errorf("invalid proxy_url %q: host is required", proxyURL)
+			return nil, fmt.Errorf("invalid proxy_url %q: host is required", safeProxy)
 		}
 		switch scheme {
 		case "http", "https":
@@ -71,12 +93,12 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 		case "socks5", "socks5h":
 			dialFn, err := newSOCKS5Dialer(parsedProxy)
 			if err != nil {
-				return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
+				return nil, fmt.Errorf("invalid proxy_url %q: %w", safeProxy, err)
 			}
 			baseTransport.Proxy = nil
 			baseTransport.DialContext = dialFn
 		default:
-			return nil, fmt.Errorf("invalid proxy_url %q: supported schemes are http://, https://, socks5://, socks5h://", proxyURL)
+			return nil, fmt.Errorf("invalid proxy_url %q: supported schemes are http://, https://, socks5://, socks5h://", safeProxy)
 		}
 	}
 
@@ -258,7 +280,9 @@ func (c *Client) retryLoop(ctx context.Context, attemptFn func() error) error {
 			continue
 		}
 
-		if attempt == c.maxRetries {
+		var jsonSyntax *json.SyntaxError
+		var jsonType *json.UnmarshalTypeError
+		if errors.As(err, &jsonSyntax) || errors.As(err, &jsonType) || attempt == c.maxRetries {
 			return err
 		}
 		if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
@@ -412,7 +436,7 @@ func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackID, toastText 
 		ShowAlert       bool   `json:"show_alert,omitempty"`
 	}{
 		CallbackQueryID: callbackID,
-		Text:            truncateRunes(toastText, 190),
+		Text:            truncateUTF16(toastText, 190),
 		ShowAlert:       showAlert,
 	}
 	return c.call(ctx, "answerCallbackQuery", req, nil)
@@ -447,27 +471,60 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(r[:maxRunes-1]) + "…"
 }
 
-func closingTagRunes(name string) int {
-	return utf8.RuneCountInString(name) + 3
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += max(1, utf16.RuneLen(r))
+	}
+	return n
 }
 
-// TruncateTelegramHTML clips an HTML message to at most maxRunes runes without leaving
+func truncateUTF16(s string, maxUnits int) string {
+	if maxUnits <= 0 {
+		return ""
+	}
+	if utf16Len(s) <= maxUnits {
+		return s
+	}
+	if maxUnits == 1 {
+		return "…"
+	}
+	budget := maxUnits - 1 // reserve 1 UTF-16 unit for '…'
+	units := 0
+	var out strings.Builder
+	for _, r := range s {
+		rl := max(1, utf16.RuneLen(r))
+		if units+rl > budget {
+			break
+		}
+		out.WriteRune(r)
+		units += rl
+	}
+	out.WriteRune('…')
+	return out.String()
+}
+
+func closingTagRunes(name string) int {
+	return utf16Len(name) + 3
+}
+
+// TruncateTelegramHTML clips an HTML message to at most maxRunes UTF-16 code units without leaving
 // half-written HTML tags, broken HTML entities, or unclosed formatting tags.
 func TruncateTelegramHTML(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
 	}
-	if utf8.RuneCountInString(s) <= maxRunes {
+	if utf16Len(s) <= maxRunes {
 		return s
 	}
 
 	ellipsis := "\n…"
-	if maxRunes < utf8.RuneCountInString(ellipsis) {
+	if maxRunes < utf16Len(ellipsis) {
 		ellipsis = "…"
 	}
-	ellipsisRunes := utf8.RuneCountInString(ellipsis)
+	ellipsisRunes := utf16Len(ellipsis)
 	if maxRunes <= ellipsisRunes {
-		return truncateRunes(ellipsis, maxRunes)
+		return truncateUTF16(ellipsis, maxRunes)
 	}
 
 	var out strings.Builder
@@ -482,7 +539,7 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 				break
 			}
 			tag := s[i : i+closeIdx+1]
-			tagRunes := utf8.RuneCountInString(tag)
+			tagRunes := utf16Len(tag)
 			inner := strings.TrimSpace(tag[1 : len(tag)-1])
 
 			if strings.HasPrefix(inner, "/") {
@@ -532,7 +589,7 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 			semiIdx := strings.IndexByte(s[i:], ';')
 			if semiIdx > 0 && semiIdx <= 10 {
 				ent := s[i : i+semiIdx+1]
-				entRunes := utf8.RuneCountInString(ent)
+				entRunes := utf16Len(ent)
 				if runesWritten+entRunes+closeStackRunes+ellipsisRunes > maxRunes {
 					break
 				}
@@ -544,11 +601,12 @@ func TruncateTelegramHTML(s string, maxRunes int) string {
 		}
 
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if runesWritten+1+closeStackRunes+ellipsisRunes > maxRunes {
+		rl := max(1, utf16.RuneLen(r))
+		if runesWritten+rl+closeStackRunes+ellipsisRunes > maxRunes {
 			break
 		}
 		out.WriteRune(r)
-		runesWritten++
+		runesWritten += rl
 		i += size
 	}
 

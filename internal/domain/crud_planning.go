@@ -60,6 +60,9 @@ func (d *Diary) LessonEndTimeForYear(year, startTime string) string {
 	if dur < 15 || dur > 180 {
 		dur = DefaultLessonDurationMin
 	}
+	if startM+dur >= 24*60 {
+		return formatClockMinutes(24*60 - 1)
+	}
 	return formatClockMinutes(startM + dur)
 }
 
@@ -154,9 +157,11 @@ func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
 		day = 0
 	}
 	startTime := strings.TrimSpace(in.StartTime)
-	if mins, ok := parseClockMinutes(startTime); ok {
-		startTime = formatClockMinutes(mins)
+	mins, ok := parseClockMinutes(startTime)
+	if !ok {
+		return 0
 	}
+	startTime = formatClockMinutes(mins)
 	subj := d.EnsureSubject(year, in.Subject, now)
 	id := d.nextLessonID()
 	d.Schedule = append(d.Schedule, Lesson{
@@ -176,9 +181,11 @@ func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
 func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 	now = resolveNow(now)
 	startTime := strings.TrimSpace(in.StartTime)
-	if mins, ok := parseClockMinutes(startTime); ok {
-		startTime = formatClockMinutes(mins)
+	mins, ok := parseClockMinutes(startTime)
+	if !ok {
+		return false
 	}
+	startTime = formatClockMinutes(mins)
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
 			subj := d.EnsureSubject(d.Schedule[i].AcademicYear, in.Subject, now)
@@ -727,6 +734,18 @@ func (d *Diary) DeleteHomeworkByID(id int, now time.Time) bool {
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
 			d.Homeworks = slices.Delete(d.Homeworks, i, i+1)
+			for j := range d.StudySessions {
+				if d.StudySessions[j].TargetKind == TargetKindHW && d.StudySessions[j].TargetID == id {
+					d.StudySessions[j].TargetKind = ""
+					d.StudySessions[j].TargetID = 0
+					d.StudySessions[j].TargetTitle = ""
+				}
+			}
+			if d.ActiveTimer != nil && d.ActiveTimer.TargetKind == TargetKindHW && d.ActiveTimer.TargetID == id {
+				d.ActiveTimer.TargetKind = ""
+				d.ActiveTimer.TargetID = 0
+				d.ActiveTimer.TargetTitle = ""
+			}
 			d.touch(now)
 			return true
 		}
@@ -948,6 +967,28 @@ func (d *Diary) DeleteExamByID(id int, now time.Time) bool {
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
 			d.Exams = slices.Delete(d.Exams, i, i+1)
+			for j := range d.ExamPrepTracks {
+				if d.ExamPrepTracks[j].ExamID == id {
+					d.ExamPrepTracks[j].ExamID = 0
+				}
+			}
+			for j := range d.ReviewCards {
+				if d.ReviewCards[j].SourceExamID == id {
+					d.ReviewCards[j].SourceExamID = 0
+				}
+			}
+			for j := range d.StudySessions {
+				if d.StudySessions[j].TargetKind == TargetKindExam && d.StudySessions[j].TargetID == id {
+					d.StudySessions[j].TargetKind = ""
+					d.StudySessions[j].TargetID = 0
+					d.StudySessions[j].TargetTitle = ""
+				}
+			}
+			if d.ActiveTimer != nil && d.ActiveTimer.TargetKind == TargetKindExam && d.ActiveTimer.TargetID == id {
+				d.ActiveTimer.TargetKind = ""
+				d.ActiveTimer.TargetID = 0
+				d.ActiveTimer.TargetTitle = ""
+			}
 			d.touch(now)
 			return true
 		}
@@ -1494,6 +1535,9 @@ type StudyTargetKey struct {
 }
 
 func (d *Diary) AddStudySession(in StudySessionInput, now time.Time) int {
+	if in.Minutes < 1 || in.Minutes > 600 {
+		return 0
+	}
 	now = resolveNow(now)
 	year := d.ActiveYear()
 	if strings.TrimSpace(in.AcademicYear) != "" {
@@ -1581,8 +1625,12 @@ func (d *Diary) StudyMinutesByTarget() map[StudyTargetKey]int {
 	return out
 }
 
-func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
+func (d *Diary) StudySessionsOnDate(dateStr, subject string, now ...time.Time) []StudySession {
 	year := d.ActiveYear()
+	var loc *time.Location
+	if len(now) > 0 && !now[0].IsZero() {
+		loc = resolveLocation(now[0])
+	}
 	filterSubj := strings.TrimSpace(subject)
 	res := make([]StudySession, 0)
 	for _, s := range d.StudySessions {
@@ -1592,7 +1640,11 @@ func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
 		if filterSubj != "" && !strings.EqualFold(s.Subject, filterSubj) {
 			continue
 		}
-		if s.CompletedAt.Format("2006-01-02") == dateStr {
+		ct := s.CompletedAt
+		if loc != nil {
+			ct = ct.In(loc)
+		}
+		if ct.Format("2006-01-02") == dateStr {
 			res = append(res, s)
 		}
 	}

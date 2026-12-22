@@ -489,7 +489,7 @@ func makeBackupPath(storagePath string) (dir, target, prefix, ext string, err er
 func makeBackupPathWithExt(storagePath, ext string) (dir, target, prefix, outExt string, err error) {
 	storagePath = ExpandUserPath(storagePath)
 	dir = filepath.Join(filepath.Dir(storagePath), BackupDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", "", "", err
 	}
 	prefix = backupPrefixFor(storagePath)

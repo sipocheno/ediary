@@ -53,8 +53,8 @@
       </div>
       <div class="kpi-card" style="--kpi-accent:var(--info)">
         <div class="kpi-label">${esc(t("kpi_focus"))}</div>
-        <div class="kpi-val">${esc(formatDuration(sum.study_today_min))}</div>
-        <div class="kpi-sub">${esc(t("kpi_streak", { w: formatDuration(sum.study_week_min), d: sum.study_streak_days }))}</div>
+        <div class="kpi-val">${esc(formatDuration(sum.focus_today_min || 0))}</div>
+        <div class="kpi-sub">${esc(t("kpi_streak", { w: formatDuration(sum.focus_week_min || 0), d: sum.streak_days || 0 }))}</div>
       </div>
       <div class="kpi-card" style="--kpi-accent:${sum.due_reviews > 0 ? "var(--warn)" : "var(--ok)"}">
         <div class="kpi-label">${esc(t("kpi_review"))}</div>
@@ -180,16 +180,17 @@
       </section>
       <section class="card">
         <div class="card-head"><h2 class="card-title">${esc(t("sec_distribution"))}</h2></div>
-        ${renderDistributionBars(sum.buckets)}
+        ${renderDistributionBars(data.buckets || sum.buckets)}
       </section>
     </div>`;
 
     // Subjects to Watch
-    if (sum.risk_subjects && sum.risk_subjects.length > 0) {
+    const riskSubjects = data.risk_subjects || sum.risk_subjects || [];
+    if (riskSubjects.length > 0) {
       html += `<section class="card">
         <div class="card-head"><h2 class="card-title">${esc(t("sec_risk"))}</h2></div>
         <div class="chip-bar">
-          ${sum.risk_subjects
+          ${riskSubjects
             .map(
               (rs) => `
             <button type="button" class="chip" data-action="open-whatif" data-subject="${esc(rs.subject)}">
@@ -261,7 +262,7 @@
                     return `<tr class="${isDropped ? "row-muted" : ""}">
                     <td><code>${esc(dateStr)}</code></td>
                     <td>P${g.period}${isLocked ? " 🔒" : ""}</td>
-                    <td><button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(g.subject)}">${esc(g.subject)}</button></td>
+                    <td><button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(g.subject)}"${roDisabled(state)}>${esc(g.subject)}</button></td>
                     <td class="num">
                       <span class="badge ${g.draft ? "badge-warn" : "badge-accent"}">${esc(formatGrade(g.value_100, scale))}</span>
                       ${isDropped ? `<span class="badge">drop</span>` : ""}
@@ -357,7 +358,7 @@
                   ${h.recurrence ? `<span class="badge">↻ ${esc(h.recurrence)}</span>` : ""}
                   ${h.est_minutes ? `<span>~${esc(formatDuration(h.est_minutes))}</span>` : ""}
                   ${(h.tags || []).map((tg) => `<span class="badge badge-accent">#${esc(tg)}</span>`).join("")}
-                  ${h.link ? `<a href="${esc(h.link)}" target="_blank" rel="noopener noreferrer">🔗 link</a>` : ""}
+                  ${h.link && /^https?:\/\//i.test(h.link) ? `<a href="${esc(h.link)}" target="_blank" rel="noopener noreferrer">🔗 link</a>` : ""}
                 </div>
                 ${
                   h.subtasks && h.subtasks.length > 0
@@ -601,7 +602,7 @@
                     .map(
                       (s) => `<tr>
                     <td>
-                      <button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(s.subject)}">${esc(s.subject)}</button>
+                      <button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(s.subject)}"${roDisabled(state)}>${esc(s.subject)}</button>
                       ${s.syllabus_mode === "categories" ? `<span class="badge badge-accent">Rubric</span>` : ""}
                       ${s.dropped_count > 0 ? `<span class="badge">-${s.dropped_count}</span>` : ""}
                       ${s.uncategorized_count > 0 ? `<span class="badge badge-warn">! ${s.uncategorized_count}</span>` : ""}
@@ -856,16 +857,19 @@
               <thead><tr><th>${esc(t("col_subject"))}</th><th class="num">${esc(data.compare_a || "A")}</th><th class="num">${esc(data.compare_b || "B")}</th><th class="num">${esc(t("col_delta"))}</th></tr></thead>
               <tbody>
                 ${cmpRows
-                  .map(
-                    (r) => `<tr>
+                  .map((r) => {
+                    const scaleA = data.scale_a || scale;
+                    const scaleB = data.scale_b || scale;
+                    const sameScale = scaleA === scaleB;
+                    return `<tr>
                   <td><strong>${esc(r.subject)}</strong></td>
-                  <td class="num">${r.has_a ? esc(formatAvg(r.avg_a, scale)) : "—"}</td>
-                  <td class="num">${r.has_b ? esc(formatAvg(r.avg_b, scale)) : "—"}</td>
-                  <td class="num ${r.has_a && r.has_b ? (r.delta > 0.005 ? "ok" : r.delta < -0.005 ? "err" : "muted") : "muted"}">
-                    ${r.has_a && r.has_b ? `${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(2)}` : "—"}
+                  <td class="num">${r.has_a ? esc(formatAvg(r.avg_a, scaleA)) : "—"}</td>
+                  <td class="num">${r.has_b ? esc(formatAvg(r.avg_b, scaleB)) : "—"}</td>
+                  <td class="num ${sameScale && r.has_a && r.has_b ? (r.delta > 0.005 ? "ok" : r.delta < -0.005 ? "err" : "muted") : "muted"}">
+                    ${sameScale && r.has_a && r.has_b ? `${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(2)}` : "—"}
                   </td>
-                </tr>`,
-                  )
+                </tr>`;
+                  })
                   .join("")}
               </tbody>
             </table>`
@@ -1077,11 +1081,11 @@
       <section class="card">
         <div class="pomo-hero">
           <div class="toolbar-group" style="justify-content:center;margin-bottom:8px">
-            <select id="pomo-subject" class="ctrl-select"${isRunning ? " disabled" : ""}>
+            <select id="pomo-subject" class="ctrl-select"${isRunning || isPaused ? " disabled" : ""}>
               <option value="">${esc(t("pomo_general"))}</option>
               ${subjects.map((s) => `<option value="${esc(s.name)}"${s.name === selectedSubj ? " selected" : ""}>${esc(s.name)}</option>`).join("")}
             </select>
-            <select id="pomo-preset" class="ctrl-select"${isRunning ? " disabled" : ""}>
+            <select id="pomo-preset" class="ctrl-select"${isRunning || isPaused ? " disabled" : ""}>
               ${presets.map((p, i) => `<option value="${i}"${i === pIdx ? " selected" : ""}>${p.work}/${p.break}m</option>`).join("")}
             </select>
           </div>

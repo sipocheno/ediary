@@ -435,3 +435,56 @@ func BenchmarkSmartQueueAndHeatmap(b *testing.B) {
 		_ = d.StudyHeatmap(now, 12, "")
 	}
 }
+
+func TestBugfixRegressionsDomain(t *testing.T) {
+	loc := time.FixedZone("UTC+3", 3*3600)
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, loc)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+
+	// 1. WeeklyReview uses DropLowest for prior baseline so 0 new grades yields delta 0.
+	d.UpsertSubjectMeta(SubjectMetaInput{Name: "Math", DropLowest: 1, Color: "#ff0000"}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 200, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -14)}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -10)}, now)
+	wr := d.WeeklyReview(now, 1, false)
+	if !wr.HasPriorOverall || math.Abs(wr.OverallAvgBefore-5.0) > 1e-6 || math.Abs(wr.OverallDelta) > 1e-6 {
+		t.Fatalf("expected prior avg 5.00 and delta 0.00 with DropLowest=1, got before=%.2f delta=%.2f", wr.OverallAvgBefore, wr.OverallDelta)
+	}
+
+	// 2. StudySessionsOnDate honors caller timezone.
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: time.Date(2026, 12, 22, 22, 30, 0, 0, time.UTC)}, now)
+	if got := d.StudySessionsOnDate("2026-12-23", "Math", now); len(got) != 1 {
+		t.Fatalf("expected 1 session on 2026-12-23 in UTC+3, got %d", len(got))
+	}
+
+	// 3. RenameSubject merge preserves old Color.
+	d.UpsertSubjectMeta(SubjectMetaInput{Name: "Mathematics"}, now)
+	d.RenameSubject("Math", "Mathematics", now)
+	if m, ok := d.GetSubject("Mathematics"); !ok || m.Color != "#ff0000" {
+		t.Fatalf("expected merged color #ff0000, got ok=%v color=%q", ok, m.Color)
+	}
+
+	// 4. AddAcademicYear inherits copyFromYear config instead of viewed archive year.
+	d.UpdateActiveYearConfig(func(yc *YearConfig) { yc.GradingScale = Scale100 }, now)
+	d.UpsertSubjectMeta(SubjectMetaInput{Name: "Physics", TargetGrade100: 8500}, now)
+	d.AddAcademicYear("2025/2026", "", false, false, false, now)
+	for i := range d.Years {
+		if d.Years[i].Year == "2025/2026" {
+			d.Years[i].GradingScale = Scale5
+		}
+	}
+	d.SetViewYear("2025/2026")
+	d.AddAcademicYear("2027/2028", "2026/2027", true, false, false, now)
+	if yc := d.YearConfigFor("2027/2028"); yc.GradingScale != Scale100 {
+		t.Fatalf("expected new year to inherit Scale100 from copyFromYear, got %s", yc.GradingScale)
+	}
+
+	// 5. History.Undo/Redo advance MutationSeq past current.
+	h := NewHistory(10)
+	h.PushLabeled(d, "snap", now)
+	d.AddRemark(RemarkInput{Subject: "Physics", Period: 1, Text: "note", Date: now}, now)
+	curSeq := d.MutationSeq()
+	restored, ok := h.Undo(d, now)
+	if !ok || restored.MutationSeq() <= curSeq {
+		t.Fatalf("expected Undo to bump MutationSeq past %d, got ok=%v seq=%d", curSeq, ok, restored.MutationSeq())
+	}
+}

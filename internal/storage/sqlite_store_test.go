@@ -424,3 +424,55 @@ func TestSQLiteUnsupportedSchemaVersionError(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedSchema for user_version=12, got %v", err)
 	}
 }
+
+func TestBugfixRegressionsCSVAndICS(t *testing.T) {
+	cleaned, delim, found := extractExcelSepDirective([]byte("sep=\t\nSubject\tGrade\nMath\t5\n"))
+	if !found || delim != '\t' || !strings.HasPrefix(string(cleaned), "Subject\tGrade") {
+		t.Fatalf("expected sep=\\t directive parsed, found=%v delim=%q cleaned=%q", found, delim, string(cleaned))
+	}
+	if _, ok := parseCSVWeight("NaN"); ok {
+		t.Fatalf("expected NaN weight to be rejected")
+	}
+	if _, ok := parseCSVWeight("Inf"); ok {
+		t.Fatalf("expected Inf weight to be rejected")
+	}
+
+	ics := strings.Join([]string{
+		"BEGIN:VCALENDAR",
+		"BEGIN:VTIMEZONE",
+		"TZID:Custom/Zone",
+		"BEGIN:DAYLIGHT",
+		"TZOFFSETTO:+0400",
+		"END:DAYLIGHT",
+		"BEGIN:STANDARD",
+		"TZOFFSETTO:+0300",
+		"END:STANDARD",
+		"END:VTIMEZONE",
+		"BEGIN:VEVENT",
+		"SUMMARY:Cancelled Exam",
+		"STATUS:CANCELLED",
+		"DTSTART;VALUE=DATE:20261225",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"SUMMARY:Math",
+		"DTSTART;TZID=Custom/Zone:20261221T100000",
+		"DTEND;TZID=Custom/Zone:20261221T110000",
+		"RRULE:FREQ=WEEKLY;BYDAY=MO,MO",
+		"END:VEVENT",
+		"END:VCALENDAR",
+	}, "\r\n")
+	icsPath := filepath.Join(t.TempDir(), "reg.ics")
+	if err := os.WriteFile(icsPath, []byte(ics), 0o600); err != nil {
+		t.Fatalf("write ics: %v", err)
+	}
+	res, err := ImportICS(icsPath)
+	if err != nil {
+		t.Fatalf("ImportICS: %v", err)
+	}
+	if len(res.Exams) != 0 || len(res.Homeworks) != 0 {
+		t.Fatalf("expected cancelled event skipped, got exams=%d hw=%d", len(res.Exams), len(res.Homeworks))
+	}
+	if len(res.Lessons) != 1 {
+		t.Fatalf("expected deduplicated BYDAY to yield 1 lesson, got %d", len(res.Lessons))
+	}
+}

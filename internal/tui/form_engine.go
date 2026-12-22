@@ -444,7 +444,11 @@ func parseYesNo(s string) bool {
 
 func parseDecimal(s string) (float64, error) {
 	s = strings.ReplaceAll(strings.TrimSpace(s), ",", ".")
-	return strconv.ParseFloat(s, 64)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, strconv.ErrSyntax
+	}
+	return v, nil
 }
 
 func formatPeriodWeights(yc domain.YearConfig) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,7 +129,7 @@ func extractExcelSepDirective(raw []byte) (cleaned []byte, delim rune, found boo
 		firstLine = trimmed[:nlIdx]
 		rest = trimmed[nlIdx+1:]
 	}
-	lineStr := strings.TrimSpace(strings.TrimSuffix(string(firstLine), "\r"))
+	lineStr := strings.TrimRight(strings.TrimLeft(strings.TrimSuffix(string(firstLine), "\r"), " \t"), " ")
 	if len(lineStr) >= 5 && strings.EqualFold(lineStr[:4], "sep=") {
 		sepPart := strings.Trim(lineStr[4:], `"`)
 		if r, size := utf8.DecodeRuneInString(sepPart); size == len(sepPart) && (r == ',' || r == ';' || r == '\t' || r == '|') {
@@ -909,7 +910,7 @@ func parseCSVWeight(s string) (float64, bool) {
 	cleaned := strings.TrimLeft(strings.TrimSpace(s), "×xXхХ* ")
 	cleaned = strings.ReplaceAll(strings.TrimSpace(cleaned), ",", ".")
 	w, err := strconv.ParseFloat(cleaned, 64)
-	if err != nil || w < domain.MinWeight || w > domain.MaxWeight {
+	if err != nil || math.IsNaN(w) || math.IsInf(w, 0) || w < domain.MinWeight || w > domain.MaxWeight {
 		return 0, false
 	}
 	return domain.NormalizeWeight(w), true

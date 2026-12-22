@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -194,9 +195,12 @@ func (s *Server) handleGPAPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	targetAvg := 0.0
 	if tStr := strings.TrimSpace(r.URL.Query().Get("target")); tStr != "" {
-		if v, errV := strconv.ParseFloat(tStr, 64); errV == nil && v > 0 {
-			targetAvg = v
+		v, errV := strconv.ParseFloat(tStr, 64)
+		if errV != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid target average")
+			return
 		}
+		targetAvg = v
 	}
 	useCredits := r.URL.Query().Get("credits") == "1" || strings.EqualFold(r.URL.Query().Get("credits"), "true")
 
@@ -348,6 +352,10 @@ func (s *Server) handlePutAttendance(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if a, ok := d.GetAttendanceByID(id); !ok || a.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found in active year", id)
+		}
 		if !d.UpdateAttendanceByID(id, domain.AttendanceInput{
 			Subject: req.Subject,
 			Kind:    kind,
@@ -387,6 +395,10 @@ func (s *Server) handleCycleAttendance(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if a, ok := d.GetAttendanceByID(id); !ok || a.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found in active year", id)
+		}
 		if !d.CycleAttendanceKindByID(id, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("attendance #%d not found", id)
@@ -417,6 +429,10 @@ func (s *Server) handleDeleteAttendance(w http.ResponseWriter, r *http.Request) 
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if a, ok := d.GetAttendanceByID(id); !ok || a.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found in active year", id)
 		}
 		if !d.DeleteAttendanceByID(id, s.now()) {
 			statusErr = http.StatusNotFound

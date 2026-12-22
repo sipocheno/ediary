@@ -153,8 +153,14 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 		wTot  int64
 	}
 	weekBySubj := make(map[string]*subjWeekAcc)
-	priorBySubj := make(map[string]*subjWeekAcc)
-	var weekSum, weekW, priorSum, priorW int64
+	priorItemsBySubj := make(map[string][]gradeItem)
+	subjMetaByName := make(map[string]Subject)
+	for _, s := range d.Subjects {
+		if s.AcademicYear == year {
+			subjMetaByName[s.Name] = s
+		}
+	}
+	var weekSum, weekW int64
 
 	for _, g := range d.Grades {
 		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
@@ -181,17 +187,17 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 			a.wSum += int64(g.Value100) * w100
 			a.wTot += w100
 		} else {
-			priorSum += int64(g.Value100) * w100
-			priorW += w100
-			a, ok := priorBySubj[g.Subject]
-			if !ok {
-				a = &subjWeekAcc{}
-				priorBySubj[g.Subject] = a
-			}
-			a.count++
-			a.wSum += int64(g.Value100) * w100
-			a.wTot += w100
+			priorItemsBySubj[g.Subject] = append(priorItemsBySubj[g.Subject], gradeItem{grade: g, w100: w100})
 		}
+	}
+
+	var priorSum, priorW int64
+	priorBySubj := make(map[string]subjectTotals, len(priorItemsBySubj))
+	for subj, items := range priorItemsBySubj {
+		tot := computeSubjectWeightedTotals(items, subjMetaByName[subj])
+		priorBySubj[subj] = tot
+		priorSum += tot.wSum
+		priorW += tot.wTotal
 	}
 
 	slices.SortStableFunc(rep.RecentGrades, func(a, b Grade) int {
@@ -239,8 +245,8 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 			OverallAvg: overallAvg,
 			Tier:       tier,
 		}
-		if pa, ok := priorBySubj[subj]; ok && pa.wTot > 0 {
-			pAvg := float64(pa.wSum) / (float64(pa.wTot) * 100.0)
+		if pa, ok := priorBySubj[subj]; ok && pa.wTotal > 0 {
+			pAvg := float64(pa.wSum) / (float64(pa.wTotal) * 100.0)
 			item.HasPrior = true
 			item.Delta = overallAvg - pAvg
 		}
@@ -355,6 +361,7 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 	}
 
 	bestScore := 0
+	bestHasStat := false
 	var bestPrio *WeeklyReviewPriority
 	for subj := range candSet {
 		score := 0
@@ -394,7 +401,9 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 		}
 		better := bestPrio == nil || score > bestScore
 		if !better && score == bestScore {
-			if hasStat && st.Average < bestPrio.Average-1e-9 {
+			if hasStat != bestHasStat {
+				better = hasStat
+			} else if hasStat && st.Average < bestPrio.Average-1e-9 {
 				better = true
 			} else if (!hasStat || math.Abs(st.Average-bestPrio.Average) <= 1e-9) && subj < bestPrio.Subject {
 				better = true
@@ -402,6 +411,7 @@ func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) Week
 		}
 		if better {
 			bestScore = score
+			bestHasStat = hasStat
 			bestPrio = &WeeklyReviewPriority{
 				Subject:    subj,
 				Average:    st.Average,

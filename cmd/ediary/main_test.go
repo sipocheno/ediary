@@ -109,3 +109,42 @@ func TestCLIQuickAddFrozenGuardImportAndEncryptedBackupRestore(t *testing.T) {
 		t.Fatalf("-restore failed: code=%d err=%q", code, errBuf.String())
 	}
 }
+
+func TestCLIRestoreCorruptedSQLiteAndCombinedJSON(t *testing.T) {
+	dbPath := seedTestDB(t)
+
+	// Combined -summary -week -format json must produce a single valid JSON object.
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-db", dbPath, "-summary", "-week", "-format", "json"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("-summary -week -format json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var combined map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &combined); err != nil || len(combined["summary"]) == 0 || len(combined["week"]) == 0 {
+		t.Fatalf("expected valid combined JSON object, got %q err=%v", out.String(), err)
+	}
+
+	// Create backup, corrupt the DB file on disk, and verify -restore recovers it.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"-db", dbPath, "-backup"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("-backup failed: code=%d err=%q", code, errBuf.String())
+	}
+	bPath := strings.TrimSpace(strings.SplitN(strings.TrimSpace(out.String()), ": ", 2)[1])
+
+	if err := os.WriteFile(dbPath, []byte("not a valid sqlite database"), 0o600); err != nil {
+		t.Fatalf("corrupt db: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"-db", dbPath, "-restore", bPath}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("-restore on corrupted db failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	reopened, err := storage.OpenSQLite(dbPath, "en")
+	if err != nil {
+		t.Fatalf("expected recovered db to open cleanly: %v", err)
+	}
+	_ = reopened.Close()
+}

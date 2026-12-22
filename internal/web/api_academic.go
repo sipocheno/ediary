@@ -23,6 +23,7 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	tr := i18n.Get(d.Settings.Language)
 	sum := storage.BuildConsoleSummaryJSON(d, period, now, includeDrafts, s.cfg.AttendanceWarnThreshold, tr)
+	dash := d.DashboardWithWarnThreshold(period, now, includeDrafts, s.cfg.AttendanceWarnThreshold)
 	yc := d.EffectiveYearConfig(period)
 
 	pCount := yc.PeriodCount()
@@ -35,6 +36,8 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":          sum,
+		"buckets":          dash.Buckets,
+		"risk_subjects":    dash.RiskSubjects,
 		"thresholds":       yc.Thresholds,
 		"period_count":     pCount,
 		"frozen_periods":   frozen,
@@ -70,6 +73,8 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		cmpRows []domain.PeriodDeltaRow
 		cmpLblA string
 		cmpLblB string
+		scaleA  = yc.GradingScale
+		scaleB  = yc.GradingScale
 	)
 	if cmpMode == "years" {
 		yA := strings.TrimSpace(r.URL.Query().Get("year_a"))
@@ -80,6 +85,8 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		}
 		if yA != "" && yB != "" {
 			cmpLblA, cmpLblB = yA, yB
+			scaleA = d.YearConfigFor(yA).GradingScale
+			scaleB = d.YearConfigFor(yB).GradingScale
 			cmpRows = d.CompareYears(yA, yB, includeDrafts, now)
 		}
 	} else {
@@ -112,6 +119,8 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		"compare_mode":   cmpMode,
 		"compare_a":      cmpLblA,
 		"compare_b":      cmpLblB,
+		"scale_a":        scaleA,
+		"scale_b":        scaleB,
 		"categories":     d.CategoryStats(period, subj, includeDrafts),
 		"attendance":     d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
 		"scale":          yc.GradingScale,
@@ -305,6 +314,10 @@ func (s *Server) handlePutGrade(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if g, ok := d.GetGradeByID(id); !ok || g.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("grade #%d not found in active year", id)
+		}
 		in, code, pErr := s.parseGradeInput(d, req, now)
 		if pErr != nil {
 			statusErr = code
@@ -344,6 +357,10 @@ func (s *Server) handleDeleteGrade(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if g, ok := d.GetGradeByID(id); !ok || g.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("grade #%d not found in active year", id)
+		}
 		if delErr := service.DeleteGrade(d, id, s.now()); delErr != nil {
 			statusErr = serviceErrHTTPStatus(delErr)
 			return delErr
@@ -380,6 +397,10 @@ func (s *Server) handleGradeToReviewCard(w http.ResponseWriter, r *http.Request)
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if g, ok := d.GetGradeByID(id); !ok || g.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("grade #%d not found in active year", id)
 		}
 		c, cErr := service.CreateReviewCardFromGrade(d, id, req.Prompt, req.Answer, s.now())
 		if cErr != nil {
@@ -468,6 +489,10 @@ func (s *Server) handleToggleRemark(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if rm, ok := d.GetRemarkByID(id); !ok || rm.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("remark #%d not found in active year", id)
+		}
 		if !d.ToggleRemarkResolvedByID(id, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("remark #%d not found", id)
@@ -498,6 +523,10 @@ func (s *Server) handleDeleteRemark(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if rm, ok := d.GetRemarkByID(id); !ok || rm.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("remark #%d not found in active year", id)
 		}
 		if !d.DeleteRemarkByID(id, s.now()) {
 			statusErr = http.StatusNotFound
@@ -535,6 +564,10 @@ func (s *Server) handleRemarkToReviewCard(w http.ResponseWriter, r *http.Request
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if rm, ok := d.GetRemarkByID(id); !ok || rm.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("remark #%d not found in active year", id)
 		}
 		c, cErr := service.CreateReviewCardFromRemark(d, id, req.Prompt, req.Answer, s.now())
 		if cErr != nil {

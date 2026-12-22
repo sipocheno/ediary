@@ -173,6 +173,9 @@ func (d *Diary) RenameSubject(oldName, newName string, now time.Time) int {
 		if dst.Teacher == "" {
 			dst.Teacher = oldSubj.Teacher
 		}
+		if dst.Color == "" {
+			dst.Color = oldSubj.Color
+		}
 		if dst.TargetGrade100 == 0 {
 			dst.TargetGrade100 = oldSubj.TargetGrade100
 		}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,6 +212,17 @@ func MoveGradesToPeriod(d *domain.Diary, gradeIDs, remarkIDs []int, targetPeriod
 	if err := checkGradesNotFrozen(d, gradeIDs); err != nil {
 		return 0, err
 	}
+	for _, id := range gradeIDs {
+		if g, ok := d.GetGradeByID(id); ok {
+			gYC := d.YearConfigFor(g.AcademicYear)
+			if targetPeriod < 1 || targetPeriod > gYC.PeriodCount() {
+				return 0, fmt.Errorf("%w: period must be between 1 and %d for %s", ErrInvalidInput, gYC.PeriodCount(), g.AcademicYear)
+			}
+			if d.IsPeriodFrozenForYear(g.AcademicYear, targetPeriod) {
+				return 0, fmt.Errorf("%w: %s P%d", ErrFrozenPeriod, g.AcademicYear, targetPeriod)
+			}
+		}
+	}
 	return d.MoveGradesToPeriod(gradeIDs, remarkIDs, targetPeriod, resolveNow(now)), nil
 }
 
@@ -241,13 +253,16 @@ func StartTimer(
 	targetTitle string,
 	now time.Time,
 ) *domain.TimerState {
+	if d == nil {
+		return nil
+	}
 	now = resolveNow(now)
 	subjName := strings.TrimSpace(subject)
 	tKind := strings.TrimSpace(targetKind)
 
 	if d.ActiveTimer != nil && !d.ActiveTimer.Running && d.ActiveTimer.RemainingSec > 0 && tKind == "" && targetID == 0 {
 		presetMatches := presetIdx < 0 || presetIdx == d.ActiveTimer.PresetIdx
-		subjMatches := (presetIdx < 0 && subjName == "") || strings.EqualFold(subjName, d.ActiveTimer.Subject)
+		subjMatches := subjName == "" || strings.EqualFold(subjName, d.ActiveTimer.Subject)
 		if presetMatches && subjMatches {
 			resumed, _ := ResumeTimer(d, now)
 			return resumed
@@ -534,12 +549,13 @@ func CalcWhatIf(d *domain.Diary, req CalcWhatIfRequest, now time.Time) (CalcWhat
 	w := domain.NormalizeWeight(req.GradeWeight)
 	w100 := domain.WeightHundredths(w)
 
-	for i := range req.Simulated {
-		if req.Simulated[i].Value100 < spec.Min100 || req.Simulated[i].Value100 > spec.Max100 {
+	simulated := slices.Clone(req.Simulated)
+	for i := range simulated {
+		if simulated[i].Value100 < spec.Min100 || simulated[i].Value100 > spec.Max100 {
 			return CalcWhatIfResponse{}, fmt.Errorf("%w (%s)", ErrScaleMismatch, domain.FormatScaleRange(yc.GradingScale))
 		}
-		if req.Simulated[i].Weight <= 0 {
-			req.Simulated[i].Weight = w
+		if simulated[i].Weight <= 0 {
+			simulated[i].Weight = w
 		}
 	}
 
@@ -567,7 +583,7 @@ func CalcWhatIf(d *domain.Diary, req CalcWhatIfRequest, now time.Time) (CalcWhat
 		}
 	}
 
-	sim := domain.SimulateSubject(base, req.Simulated, yc)
+	sim := domain.SimulateSubject(base, simulated, yc)
 	tierSpecs := yc.TierSpecs()
 	tiers := make([]CalcTierResult, 0, len(tierSpecs))
 	for _, sp := range tierSpecs {
@@ -674,10 +690,20 @@ func ApplyImport(d *domain.Diary, prev *storage.ImportPreview, now time.Time) (I
 			res.SkippedDuplicates = prev.DuplicateCount
 		}
 		year := d.ActiveYear()
+		yc := d.YearConfigFor(year)
+		spec := yc.ScaleSpec()
 		for _, g := range prev.EffectiveGrades() {
 			targetP := g.Period
 			if targetP <= 0 {
 				targetP = d.PeriodForDate(year, g.Date)
+			}
+			if targetP < 1 || targetP > yc.PeriodCount() {
+				res.SkippedInvalidRows++
+				continue
+			}
+			if g.Value100 < spec.Min100 || g.Value100 > spec.Max100 {
+				res.SkippedInvalidRows++
+				continue
 			}
 			if d.IsPeriodFrozenForYear(year, targetP) {
 				res.SkippedFrozenGrades++

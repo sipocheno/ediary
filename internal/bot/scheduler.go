@@ -92,35 +92,47 @@ func (b *Bot) checkReminders(ctx context.Context) {
 		InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
 	}
 
-	_, todayHoliday := d.IsHoliday(d.OperationalYear(), now)
-	_, tomorrowHoliday := d.IsHoliday(d.OperationalYear(), now.AddDate(0, 0, 1))
-
-	// 1. Morning digest (silenced if today is a holiday).
-	if !todayHoliday && remCfg.MorningTime != "" && inReminderWindow(now, remCfg.MorningTime) {
+	// 1. Morning digest (silenced if anchor day is a holiday).
+	if remCfg.MorningTime != "" && inReminderWindow(now, remCfg.MorningTime) {
 		winKey := reminderWindowDateKey(now, remCfg.MorningTime)
-		if last, err := b.store.GetBotState(stateKeyMorningDate); err == nil && last != winKey {
-			text := b.buildMorningDigest(d, now, tr)
-			if text == "" {
-				_ = b.store.SetBotState(stateKeyMorningDate, winKey)
-			} else if b.broadcast(ctx, users, text, openKB) {
-				_ = b.store.SetBotState(stateKeyMorningDate, winKey)
+		anchor := now
+		if winKey != todayKey {
+			anchor = now.AddDate(0, 0, -1)
+		}
+		_, anchorHoliday := d.IsHoliday(d.OperationalYear(), anchor)
+		if !anchorHoliday {
+			if last, err := b.store.GetBotState(stateKeyMorningDate); err == nil && last != winKey {
+				text := b.buildMorningDigest(d, anchor, tr)
+				if text == "" {
+					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
+				} else if b.broadcastAll(ctx, users, text, openKB) {
+					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
+				}
 			}
 		}
 	}
 
-	// 2. Evening digest previews tomorrow, so silence only when tomorrow is a holiday.
-	if !tomorrowHoliday && remCfg.EveningTime != "" && inReminderWindow(now, remCfg.EveningTime) {
+	// 2. Evening digest previews anchor+1, so silence only when anchor+1 is a holiday.
+	if remCfg.EveningTime != "" && inReminderWindow(now, remCfg.EveningTime) {
 		winKey := reminderWindowDateKey(now, remCfg.EveningTime)
-		if last, err := b.store.GetBotState(stateKeyEveningDate); err == nil && last != winKey {
-			text := b.buildEveningDigest(d, now, tr)
-			if text == "" {
-				_ = b.store.SetBotState(stateKeyEveningDate, winKey)
-			} else if b.broadcast(ctx, users, text, openKB) {
-				_ = b.store.SetBotState(stateKeyEveningDate, winKey)
+		anchor := now
+		if winKey != todayKey {
+			anchor = now.AddDate(0, 0, -1)
+		}
+		_, anchorTomorrowHoliday := d.IsHoliday(d.OperationalYear(), anchor.AddDate(0, 0, 1))
+		if !anchorTomorrowHoliday {
+			if last, err := b.store.GetBotState(stateKeyEveningDate); err == nil && last != winKey {
+				text := b.buildEveningDigest(d, anchor, tr)
+				if text == "" {
+					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
+				} else if b.broadcastAll(ctx, users, text, openKB) {
+					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
+				}
 			}
 		}
 	}
 
+	_, todayHoliday := d.IsHoliday(d.OperationalYear(), now)
 	// 3. Before-lesson alert (silenced if today is a holiday).
 	if !todayHoliday && remCfg.BeforeLessonMin > 0 {
 		live := d.LiveLessonStatus(now)
@@ -144,7 +156,7 @@ func (b *Bot) checkReminders(ctx context.Context) {
 					esc(live.NextLesson.StartTime),
 					esc(roomSuffix),
 				)
-				if b.broadcast(ctx, users, text, openKB) {
+				if b.broadcastAll(ctx, users, text, openKB) {
 					_ = b.store.SetBotState(stateKeyLessonAlert, alertKey)
 				}
 			}
@@ -184,6 +196,25 @@ func (b *Bot) checkPomodoroCompletion(ctx context.Context, users []storage.BotUs
 		}
 		b.broadcast(ctx, users, alertText, kb)
 	}
+}
+
+func (b *Bot) broadcastAll(ctx context.Context, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) bool {
+	attempted := 0
+	delivered := 0
+	for _, u := range users {
+		if u.ChatID == 0 {
+			continue
+		}
+		attempted++
+		if _, err := b.client.SendMessage(ctx, u.ChatID, text, kb); err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(b.stderr, "Reminder send error (chat %d): %v\n", u.ChatID, err)
+			}
+		} else {
+			delivered++
+		}
+	}
+	return attempted > 0 && delivered == attempted
 }
 
 func (b *Bot) broadcast(ctx context.Context, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) bool {

@@ -219,3 +219,16 @@ func TestParseCLIColonFormatsAndApply(t *testing.T) {
 		t.Fatalf("Apply failed: g=%+v h=%+v", resG, resH)
 	}
 }
+
+func TestParseRespectsCallerTimezone(t *testing.T) {
+	tokyo := time.FixedZone("JST", 9*3600)
+	// 2026-12-22 20:00 UTC == 2026-12-23 05:00 JST
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC).In(tokyo)
+	if got, ok := ParseRelativeDate("today", now); !ok || got != "2026-12-23" {
+		t.Fatalf("expected today=2026-12-23 in JST, got %q ok=%v", got, ok)
+	}
+	cmd, errMsg, ok := Parse("hw Math solve problems", Options{GradingScale: domain.Scale5, Now: now, Subjects: []string{"Math"}})
+	if !ok || cmd.DueDate != "2026-12-24" {
+		t.Fatalf("expected default hw DueDate=2026-12-24 in JST, got %q ok=%v err=%q", cmd.DueDate, ok, errMsg)
+	}
+}

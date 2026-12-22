@@ -94,7 +94,7 @@ func newSOCKS5Dialer(proxyURL *url.URL) (func(ctx context.Context, network, addr
 		// 1. Method negotiation (RFC 1928 §3).
 		methods := []byte{socks5AuthNone}
 		if hasAuth {
-			methods = append(methods, socks5AuthUserPass)
+			methods = []byte{socks5AuthUserPass}
 		}
 		greeting := make([]byte, 2+len(methods))
 		greeting[0] = socks5Version
@@ -131,6 +131,9 @@ func newSOCKS5Dialer(proxyURL *url.URL) (func(ctx context.Context, network, addr
 			var authResp [2]byte
 			if _, err := io.ReadFull(conn, authResp[:]); err != nil {
 				return nil, fmt.Errorf("socks5 read auth reply: %w", err)
+			}
+			if authResp[0] != socks5UserPassVer {
+				return nil, fmt.Errorf("socks5 unexpected auth reply version %d", authResp[0])
 			}
 			if authResp[1] != 0x00 {
 				return nil, fmt.Errorf("socks5 authentication rejected (status=0x%02x)", authResp[1])

@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,14 @@ func (s *Server) handlePostHomework(w http.ResponseWriter, r *http.Request) {
 	} else if _, err := time.Parse("2006-01-02", due); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "due_date must be YYYY-MM-DD")
 		return
+	}
+
+	if link := strings.TrimSpace(req.Link); link != "" {
+		u, uErr := url.Parse(link)
+		if uErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			writeJSONError(w, http.StatusBadRequest, "link must be an http:// or https:// URL")
+			return
+		}
 	}
 
 	var created domain.Homework
@@ -111,6 +120,14 @@ func (s *Server) handlePutHomework(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if link := strings.TrimSpace(req.Link); link != "" {
+		u, uErr := url.Parse(link)
+		if uErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			writeJSONError(w, http.StatusBadRequest, "link must be an http:// or https:// URL")
+			return
+		}
+	}
+
 	var updated domain.Homework
 	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit homework #%d", id), func(d *domain.Diary) error {
@@ -118,6 +135,10 @@ func (s *Server) handlePutHomework(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if hw, ok := d.GetHomeworkByID(id); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", id)
 		}
 		if !d.UpdateHomeworkByID(id, domain.HomeworkInput{
 			Subject:    req.Subject,
@@ -160,6 +181,10 @@ func (s *Server) handleToggleHomework(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if hw, ok := d.GetHomeworkByID(id); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", id)
+		}
 		ok, _, _ := d.ToggleHomeworkByID(id, s.now())
 		if !ok {
 			statusErr = http.StatusNotFound
@@ -191,6 +216,10 @@ func (s *Server) handleDeleteHomework(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if hw, ok := d.GetHomeworkByID(id); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", id)
 		}
 		if !d.DeleteHomeworkByID(id, s.now()) {
 			statusErr = http.StatusNotFound
@@ -230,6 +259,10 @@ func (s *Server) handlePostSubtask(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if hw, ok := d.GetHomeworkByID(hwID); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", hwID)
+		}
 		if _, ok := d.AddSubtask(hwID, req.Title, s.now()); !ok {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", hwID)
@@ -263,6 +296,10 @@ func (s *Server) handleToggleSubtask(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if hw, ok := d.GetHomeworkByID(hwID); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", hwID)
+		}
 		if !d.ToggleSubtask(hwID, subID, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("subtask not found")
@@ -295,6 +332,10 @@ func (s *Server) handleDeleteSubtask(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if hw, ok := d.GetHomeworkByID(hwID); !ok || hw.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("homework #%d not found in active year", hwID)
 		}
 		if !d.DeleteSubtask(hwID, subID, s.now()) {
 			statusErr = http.StatusNotFound
@@ -410,6 +451,10 @@ func (s *Server) handlePutExam(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if ex, ok := d.GetExamByID(id); !ok || ex.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("exam #%d not found in active year", id)
+		}
 		if !d.UpdateExamByID(id, domain.ExamInput{
 			Subject: req.Subject,
 			Title:   req.Title,
@@ -449,6 +494,10 @@ func (s *Server) handleToggleExam(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if ex, ok := d.GetExamByID(id); !ok || ex.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("exam #%d not found in active year", id)
+		}
 		if !d.ToggleExamPreparedByID(id, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("exam #%d not found", id)
@@ -479,6 +528,10 @@ func (s *Server) handleDeleteExam(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if ex, ok := d.GetExamByID(id); !ok || ex.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("exam #%d not found in active year", id)
 		}
 		if !d.DeleteExamByID(id, s.now()) {
 			statusErr = http.StatusNotFound
@@ -581,6 +634,10 @@ func (s *Server) handlePutPrepTrack(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if !d.UpdateExamPrepTrackByID(id, domain.ExamPrepTrackInput{
 			Subject:     req.Subject,
 			Title:       req.Title,
@@ -619,6 +676,10 @@ func (s *Server) handleDeletePrepTrack(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if !d.DeleteExamPrepTrackByID(id, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("prep track #%d not found", id)
@@ -656,6 +717,10 @@ func (s *Server) handlePostPrepTopic(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
 		}
 		if _, ok := d.AddExamTopic(id, req.Title, s.now()); !ok {
 			statusErr = http.StatusNotFound
@@ -697,6 +762,10 @@ func (s *Server) handlePutPrepTopic(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if !d.UpdateExamTopicTitle(id, tid, req.Title, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("topic not found")
@@ -730,6 +799,10 @@ func (s *Server) handleCyclePrepTopic(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if _, ok := d.CycleExamTopicStatus(id, tid, s.now()); !ok {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("topic not found")
@@ -762,6 +835,10 @@ func (s *Server) handleDeletePrepTopic(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
 		}
 		if !d.DeleteExamTopic(id, tid, s.now()) {
 			statusErr = http.StatusNotFound
@@ -814,6 +891,10 @@ func (s *Server) handlePostPrepMock(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if _, ok := d.AddMockAttempt(id, domain.MockAttemptInput{
 			Date:        req.Date,
 			RawScore:    req.RawScore,
@@ -864,6 +945,10 @@ func (s *Server) handlePutPrepMock(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if !d.UpdateMockAttempt(id, mid, domain.MockAttemptInput{
 			Date:        req.Date,
 			RawScore:    req.RawScore,
@@ -903,6 +988,10 @@ func (s *Server) handleDeletePrepMock(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
+		}
 		if !d.DeleteMockAttempt(id, mid, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("mock attempt not found")
@@ -941,6 +1030,10 @@ func (s *Server) handleMockToReviewCard(w http.ResponseWriter, r *http.Request) 
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if tr, ok := d.GetExamPrepTrackByID(id); !ok || tr.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("prep track #%d not found in active year", id)
 		}
 		c, cErr := service.CreateReviewCardFromMock(d, id, mid, req.Prompt, req.Answer, s.now())
 		if cErr != nil {
@@ -1075,6 +1168,10 @@ func (s *Server) handlePutLesson(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if l, ok := d.GetLessonByID(id); !ok || l.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("lesson #%d not found in active year", id)
+		}
 		if !d.UpdateLessonByID(id, domain.LessonInput{
 			Day:        req.Day,
 			StartTime:  req.StartTime,
@@ -1111,6 +1208,10 @@ func (s *Server) handleDeleteLesson(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if l, ok := d.GetLessonByID(id); !ok || l.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("lesson #%d not found in active year", id)
 		}
 		if !d.DeleteLessonByID(id, s.now()) {
 			statusErr = http.StatusNotFound
@@ -1199,6 +1300,17 @@ func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		foundOv := false
+		for _, ov := range d.ScheduleOverrides {
+			if ov.ID == id && ov.AcademicYear == d.ActiveYear() {
+				foundOv = true
+				break
+			}
+		}
+		if !foundOv {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("override #%d not found in active year", id)
 		}
 		if !d.DeleteScheduleOverrideByID(id, s.now()) {
 			statusErr = http.StatusNotFound

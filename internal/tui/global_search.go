@@ -15,7 +15,10 @@ import (
 type globalSearchOverlay struct {
 	input       textinput.Model
 	cursor      int
+	cachedDiary *domain.Diary
 	cachedSeq   uint64
+	cachedYear  string
+	cachedDay   string
 	cachedQuery string
 	cachedHits  []domain.SearchHit
 }
@@ -42,11 +45,16 @@ func (o *globalSearchOverlay) maxRows(m Model) int {
 func (o *globalSearchOverlay) hits(m Model, now time.Time) []domain.SearchHit {
 	q := strings.TrimSpace(o.input.Value())
 	seq := m.diary.MutationSeq()
-	if q == o.cachedQuery && seq == o.cachedSeq {
+	year := m.diary.ActiveYear()
+	day := now.Format("2006-01-02")
+	if q == o.cachedQuery && o.cachedDiary == m.diary && seq == o.cachedSeq && year == o.cachedYear && day == o.cachedDay {
 		return o.cachedHits
 	}
 	o.cachedQuery = q
+	o.cachedDiary = m.diary
 	o.cachedSeq = seq
+	o.cachedYear = year
+	o.cachedDay = day
 	if q == "" {
 		o.cachedHits = nil
 		return nil

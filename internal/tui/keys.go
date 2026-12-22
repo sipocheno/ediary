@@ -390,8 +390,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				var frozenLbl string
+				var noOp bool
 				changed := 0
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 					n, err := service.ToggleDraftBulk(d, gradeIDs, now)
 					if errors.Is(err, service.ErrFrozenPeriod) {
 						frozenLbl = m.frozenPeriodLabelForGrades(d, gradeIDs)
@@ -402,16 +403,20 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					}
 					changed = n
 					if changed == 0 {
+						noOp = true
 						return "", errNoOpMutation
 					}
 					return fmt.Sprintf(m.tr.Bulk.StatusDraftToggled, changed), nil
 				})
 				if frozenLbl != "" {
 					m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
-				} else if changed == 0 {
+					m.clearSelections()
+				} else if !ok && noOp {
 					m.setStatus(m.tr.Bulk.StatusNoChange, false)
+					m.clearSelections()
+				} else if ok {
+					m.clearSelections()
 				}
-				m.clearSelections()
 				return m, nil
 			}
 			entries := m.visibleGrades()
@@ -848,17 +853,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if len(m.selHW) > 0 {
 				ids := m.selectedHWIDs()
 				done := 0
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				var noOp bool
+				ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 					done = d.CompleteHomeworksBulk(ids, now)
 					if done == 0 {
+						noOp = true
 						return "", errNoOpMutation
 					}
 					return fmt.Sprintf(m.tr.Bulk.StatusHWCompleted, done), nil
 				})
-				if done == 0 {
+				if !ok && noOp {
 					m.setStatus(m.tr.Bulk.StatusNoChange, false)
+					m.clearSelections()
+				} else if ok {
+					m.clearSelections()
 				}
-				m.clearSelections()
 				return m, nil
 			}
 			hws := m.visibleHomeworks(now)
@@ -869,17 +878,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if len(m.selExams) > 0 {
 				ids := m.selectedExamIDs()
 				changed := 0
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				var noOp bool
+				ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 					changed = d.SetExamsPreparedBulk(ids, true, now)
 					if changed == 0 {
+						noOp = true
 						return "", errNoOpMutation
 					}
 					return fmt.Sprintf(m.tr.Bulk.StatusExamsReady, changed), nil
 				})
-				if changed == 0 {
+				if !ok && noOp {
 					m.setStatus(m.tr.Bulk.StatusNoChange, false)
+					m.clearSelections()
+				} else if ok {
+					m.clearSelections()
 				}
-				m.clearSelections()
 				return m, nil
 			}
 			exams := m.visibleExams(now)
@@ -962,8 +975,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				cnt := len(gradeIDs) + len(remarkIDs)
 				runDel := func(m *Model) tea.Cmd {
 					var frozenLbl string
+					var noOp bool
 					removed := 0
-					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 						n, err := service.DeleteGradesBulk(d, gradeIDs, remarkIDs, m.now())
 						if errors.Is(err, service.ErrFrozenPeriod) {
 							frozenLbl = m.frozenPeriodLabelForGrades(d, gradeIDs)
@@ -974,16 +988,20 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 						}
 						removed = n
 						if removed == 0 {
+							noOp = true
 							return "", errNoOpMutation
 						}
 						return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
 					})
 					if frozenLbl != "" {
 						m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
-					} else if removed == 0 {
+						m.clearSelections()
+					} else if !ok && noOp {
 						m.setStatus(m.tr.Bulk.StatusNoChange, false)
+						m.clearSelections()
+					} else if ok {
+						m.clearSelections()
 					}
-					m.clearSelections()
 					return nil
 				}
 				if m.appCfg.ConfirmDestructive {
@@ -1026,17 +1044,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				ids := m.selectedHWIDs()
 				runDel := func(m *Model) tea.Cmd {
 					removed := 0
-					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					var noOp bool
+					ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 						removed = d.DeleteHomeworksBulk(ids, m.now())
 						if removed == 0 {
+							noOp = true
 							return "", errNoOpMutation
 						}
 						return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
 					})
-					if removed == 0 {
+					if !ok && noOp {
 						m.setStatus(m.tr.Bulk.StatusNoChange, false)
+						m.clearSelections()
+					} else if ok {
+						m.clearSelections()
 					}
-					m.clearSelections()
 					return nil
 				}
 				if m.appCfg.ConfirmDestructive {
@@ -1060,17 +1082,21 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				ids := m.selectedExamIDs()
 				runDel := func(m *Model) tea.Cmd {
 					removed := 0
-					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					var noOp bool
+					ok := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 						removed = d.DeleteExamsBulk(ids, m.now())
 						if removed == 0 {
+							noOp = true
 							return "", errNoOpMutation
 						}
 						return fmt.Sprintf(m.tr.Bulk.StatusDeleted, removed), nil
 					})
-					if removed == 0 {
+					if !ok && noOp {
 						m.setStatus(m.tr.Bulk.StatusNoChange, false)
+						m.clearSelections()
+					} else if ok {
+						m.clearSelections()
 					}
-					m.clearSelections()
 					return nil
 				}
 				if m.appCfg.ConfirmDestructive {

@@ -24,10 +24,23 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify modules & vet
+      - name: Verify modules, gofmt & vet
         run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
           go mod verify
           go vet ./...
+
+      - name: Check Web JS syntax
+        run: |
+          for f in internal/web/assets/*.js; do
+            echo "Checking $f..."
+            node --check "$f"
+          done
 
       - name: Run race-detector test suite
         run: go test -race -count=1 ./...

@@ -156,6 +156,16 @@
 
   function showAuthScreen() {
     closeSSE();
+    closeModal();
+    closeCmdPalette();
+    state.timer = null;
+    state.timerRemainingSec = null;
+    state.timerAutoFinishing = false;
+    state.summaryData = null;
+    state.viewData = null;
+    state.lastSSERev = null;
+    const root = $("view-root");
+    if (root) root.innerHTML = "";
     $("app-shell").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
     const inp = $("tok-input");
@@ -200,7 +210,19 @@
       }
     };
 
-    es.addEventListener("revision", () => {
+    es.addEventListener("revision", (ev) => {
+      let rev = null;
+      try {
+        rev = JSON.parse(ev.data).revision;
+      } catch (_) {}
+      if (rev != null && state.lastSSERev === rev) {
+        return;
+      }
+      const isInitial = state.lastSSERev == null;
+      state.lastSSERev = rev;
+      if (isInitial) {
+        return;
+      }
       refreshAll(true);
     });
 
@@ -240,7 +262,7 @@
     if (!state.year) state.year = sum.academic_year;
 
     $("sb-owner").textContent = sum.owner || "Student";
-    $("sb-period").textContent = `${sum.academic_year} • ${sum.period_label}`;
+    $("sb-period").textContent = `${sum.academic_year} • ${sum.period || ""}`;
 
     // Year selector
     const yearSel = $("year-select");
@@ -470,20 +492,27 @@
     }
   }
 
+  let refreshSeq = 0;
   async function refreshAll(silent = false) {
+    const seq = ++refreshSeq;
     try {
-      state.summaryData = await api(`/api/v1/summary${queryParams()}`);
+      const sumData = await api(`/api/v1/summary${queryParams()}`);
+      if (seq !== refreshSeq) return;
+      state.summaryData = sumData;
       updateSidebarAndTopbar();
       await loadCurrentViewData();
+      if (seq !== refreshSeq) return;
       if (state.view !== "focus") {
         // Keep Pomodoro timer badge fresh across tabs.
         const fData = await api(`/api/v1/focus${queryParams()}`).catch(
           () => null,
         );
+        if (seq !== refreshSeq) return;
         if (fData) syncTimerFromServer(fData.active_timer, fData.server_now);
       }
       renderView();
     } catch (err) {
+      if (seq !== refreshSeq) return;
       if (!silent && err.message !== "Unauthorized") {
         showToast(err.message, "err");
       }
@@ -559,7 +588,10 @@
           sendBrowserNotification("ediary Pomodoro", msg);
           showToast(msg, "ok");
           await refreshAll(true);
-        } catch (_) {
+        } catch (err) {
+          if (err && err.message === "Unauthorized") {
+            return;
+          }
           state.timerAutoFinishing = false;
         }
       }
@@ -1105,7 +1137,9 @@
     $("cmd-backdrop").classList.add("hidden");
   }
 
+  let cmdSeq = 0;
   async function updateCmdPalette(query) {
+    const seq = ++cmdSeq;
     const q = query.trim();
     const prevEl = $("cmd-preview");
     const resEl = $("cmd-results");
@@ -1122,6 +1156,7 @@
       }).catch(() => null),
       api(`/api/v1/search${queryParams({ q })}`).catch(() => ({ hits: [] })),
     ]);
+    if (seq !== cmdSeq) return;
 
     if (quickRes && quickRes.ok && quickRes.preview) {
       prevEl.className = "cmd-preview";
@@ -1587,6 +1622,12 @@
     $("year-select").addEventListener("change", (e) => {
       state.year = e.target.value;
       state.period = 0; // Reset period cleanly when switching years with different period counts.
+      state.calc.subject = "";
+      state.calc.simulated = [];
+      state.calc.category = "";
+      state.cmpA = "";
+      state.cmpB = "";
+      state.hwTag = "";
       refreshAll();
     });
 
@@ -1707,6 +1748,7 @@
       } else if (tEl.id === "calc-subject") {
         state.calc.subject = tEl.value;
         state.calc.simulated = [];
+        state.calc.category = "";
         await refreshCalc();
         renderView();
       } else if (tEl.id === "calc-weight") {
@@ -1821,13 +1863,13 @@
     const hash = window.location.hash || "";
     const match = hash.match(/token=([^&]+)/);
     if (match) {
-      const tok = decodeURIComponent(match[1]);
       history.replaceState(
         null,
         "",
         window.location.pathname + window.location.search,
       );
       try {
+        const tok = decodeURIComponent(match[1]);
         await loginWithToken(tok);
       } catch (_) {}
     }

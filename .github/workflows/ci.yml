@@ -42,6 +42,13 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+      - name: Check Web JS syntax
+        run: |
+          for f in internal/web/assets/*.js; do
+            echo "Checking $f..."
+            node --check "$f"
+          done
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -100,7 +107,9 @@ jobs:
           cache: true
 
       - name: Build all release targets (CGO_ENABLED=0)
+        shell: bash
         run: |
+          set -euo pipefail
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             GOOS=${target%/*}
             GOARCH=${target#*/}

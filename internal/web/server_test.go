@@ -249,3 +249,45 @@ func TestWebV52EndpointsValidationArchiveProtectionAndSSE(t *testing.T) {
 		t.Fatalf("expected broadcast SSE revision after mutation, got %q err=%v", lineNext, err)
 	}
 }
+
+func TestBugfixRegressionsWeb(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
+	srv, ts, st := newTestWebServer(t, now)
+	tok := srv.Token()
+
+	// Seed an archived year grade so we can verify ID-based endpoints cannot touch it.
+	var archivedGradeID int
+	_, _ = st.Update(func(d *domain.Diary) error {
+		d.AddAcademicYear("2025/2026", "", false, false, false, now)
+		archivedGradeID = d.AddGrade(domain.GradeInput{AcademicYear: "2025/2026", Subject: "History", Value100: 500, Period: 1, Date: now}, now)
+		return nil
+	})
+
+	// 1. /api/v1/summary includes buckets and risk_subjects.
+	resp, raw := doReq(t, http.MethodGet, ts.URL+"/api/v1/summary", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"buckets"`) || !strings.Contains(string(raw), `"risk_subjects"`) {
+		t.Fatalf("expected buckets and risk_subjects in summary, got %d %s", resp.StatusCode, string(raw))
+	}
+
+	// 2. Archived-year grade cannot be deleted via operational endpoint.
+	resp, _ = doReq(t, http.MethodDelete, fmt.Sprintf("%s/api/v1/grades/%d", ts.URL, archivedGradeID), tok, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 deleting archived-year grade, got %d", resp.StatusCode)
+	}
+
+	// 3. Homework rejects javascript: links.
+	resp, _ = doReq(t, http.MethodPost, ts.URL+"/api/v1/homeworks", tok, map[string]any{
+		"subject": "Math",
+		"task":    "Evil link",
+		"link":    "javascript:alert(1)",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for javascript: link, got %d", resp.StatusCode)
+	}
+
+	// 4. GPA plan rejects non-finite target=Inf instead of returning 200 with empty body.
+	resp, _ = doReq(t, http.MethodGet, ts.URL+"/api/v1/gpa-plan?target=Inf", tok, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for target=Inf, got %d", resp.StatusCode)
+	}
+}

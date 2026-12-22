@@ -333,9 +333,11 @@ func (o *backupsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case "b":
 		m.createBackup()
-		if list, err := storage.ListBackups(m.store.Path()); err == nil {
-			o.backups = list
-			o.cursor = 0
+		if m.store != nil {
+			if list, err := storage.ListBackups(m.store.Path()); err == nil {
+				o.backups = list
+				o.cursor = 0
+			}
 		}
 	case "E":
 		return m.openEncryptedBackupForm()

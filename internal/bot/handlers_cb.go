@@ -509,7 +509,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 
 		case "tc":
-			sess.lesson.editID = lessonID
+			sess.lesson = lessonWizardDraft{editID: lessonID}
 			sess.awaiting = inputLessonTime
 			if d, err := b.readDiary(); err == nil {
 				tr := i18n.Get(d.Settings.Language)
@@ -518,7 +518,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 
 		case "rm":
-			sess.lesson.editID = lessonID
+			sess.lesson = lessonWizardDraft{editID: lessonID}
 			sess.awaiting = inputLessonRoom
 			if d, err := b.readDiary(); err == nil {
 				tr := i18n.Get(d.Settings.Language)
@@ -541,7 +541,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 
 		case "sn":
-			sess.lesson.editID = lessonID
+			sess.lesson = lessonWizardDraft{editID: lessonID}
 			sess.awaiting = inputLessonSubj
 			if d, err := b.readDiary(); err == nil {
 				tr := i18n.Get(d.Settings.Language)
@@ -714,7 +714,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 
 		case "r":
 			if len(parts) >= 3 && parts[2] == "skip" {
-				if strings.TrimSpace(sess.lesson.subject) == "" || strings.TrimSpace(sess.lesson.startTime) == "" {
+				if sess.lesson.editID != 0 || strings.TrimSpace(sess.lesson.subject) == "" || strings.TrimSpace(sess.lesson.startTime) == "" {
 					if d, err := b.readDiary(); err == nil {
 						toast = i18n.Get(d.Settings.Language).Bot.SessionExpired
 						outText, outKB = b.renderSchedule(d, sess)
@@ -1228,8 +1228,13 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 		case "a":
 			if len(parts) >= 3 {
-				if val100, err := strconv.Atoi(parts[2]); err == nil {
-					sess.calc.simGrades = append(sess.calc.simGrades, domain.SimulatedGrade{Value100: val100, Weight: 1.0})
+				if val100, err := strconv.Atoi(parts[2]); err == nil && sess.calc.subjectID > 0 {
+					spec := d.EffectiveYearConfig(clampSessionPeriod(d, sess)).ScaleSpec()
+					if val100 >= spec.Min100 && val100 <= spec.Max100 {
+						sess.calc.simGrades = append(sess.calc.simGrades, domain.SimulatedGrade{Value100: val100, Weight: 1.0})
+					} else {
+						toast = i18n.Get(d.Settings.Language).Bot.SessionExpired
+					}
 					outText, outKB = b.renderCalc(d, sess)
 				}
 			}

@@ -148,7 +148,7 @@ func ResolveSubjectCasing(raw string, subjects []string) string {
 
 // ParseRelativeDate parses today/tomorrow/+Nd (EN/RU) or YYYY-MM-DD into a YYYY-MM-DD string.
 func ParseRelativeDate(tok string, now time.Time) (string, bool) {
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
 	low := strings.ToLower(strings.TrimSpace(tok))
 	switch low {
 	case "today", "сегодня":
@@ -170,7 +170,7 @@ func ParseRelativeDate(tok string, now time.Time) (string, bool) {
 
 // ParseRelativeDateWithDefault parses raw date syntax, defaulting to now + defaultDays when raw is blank.
 func ParseRelativeDateWithDefault(raw string, defaultDays int, now time.Time) (string, error) {
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
 	if strings.TrimSpace(raw) == "" {
 		return localNow.AddDate(0, 0, defaultDays).Format("2006-01-02"), nil
 	}
@@ -384,7 +384,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		if subj == "" {
 			return Command{}, tr.Palette.HintHW, false
 		}
-		dueDate := now.In(time.Local).AddDate(0, 0, 1).Format("2006-01-02")
+		dueDate := now.AddDate(0, 0, 1).Format("2006-01-02")
 		dueExplicit := false
 		priority := false
 		recurrence := domain.RecurrenceNone
@@ -471,7 +471,7 @@ func Parse(raw string, opts Options) (Command, string, bool) {
 		if subj == "" {
 			return Command{}, tr.Palette.HintExam, false
 		}
-		exDate := now.In(time.Local).AddDate(0, 0, 7).Format("2006-01-02")
+		exDate := now.AddDate(0, 0, 7).Format("2006-01-02")
 		dateExplicit := false
 		exKind := defaultKind
 		kindExplicit := false

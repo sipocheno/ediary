@@ -101,7 +101,7 @@ func (b *sseBroker) notify() {
 func (b *sseBroker) broadcastIfChanged(rev int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.hasRev && rev == b.lastRev {
+	if b.hasRev && rev <= b.lastRev {
 		return
 	}
 	b.lastRev = rev
@@ -155,7 +155,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch, initRev := s.broker.subscribe()
 	defer s.broker.unsubscribe(ch)
 
-	fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", initRev)
+	if _, err := fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", initRev); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	pingTicker := time.NewTicker(s.pingInterval)
@@ -167,13 +169,17 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-pingTicker.C:
-			_, _ = io.WriteString(w, ": ping\n\n")
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case rev, open := <-ch:
 			if !open {
 				return
 			}
-			fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", rev)
+			if _, err := fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", rev); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

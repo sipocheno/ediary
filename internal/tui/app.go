@@ -18,7 +18,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "5.2.0"
+const Version = "5.2.1"
 
 const (
 	layoutLeftPad = 2
@@ -847,6 +847,7 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 		return
 	}
 
+	savedHistory := m.history.Clone()
 	var target *domain.Diary
 	var ok bool
 	if isRedo {
@@ -867,12 +868,15 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 	if isRedo {
 		okMsg = m.tr.Status.RedoOK
 	}
-	m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
+	if !m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
 		cp := target.Clone()
 		cp.ActiveTimer = m.buildTimerState()
 		*d = *cp
 		return okMsg, nil
-	})
+	}) {
+		m.history = savedHistory
+		return
+	}
 	m.clearSelections()
 }
 

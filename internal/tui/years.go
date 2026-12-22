@@ -96,9 +96,9 @@ func (m *Model) openAddYearForm() tea.Cmd {
 			cBells := parseYesNo(f.value("copy_bells"))
 			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				_, _ = d.AddAcademicYear(normYear, d.OperationalYear(), cSubj, cBells, true, now)
-				m.periodFilter = 0
 				return fmt.Sprintf(m.tr.Periods.StatusYearAdded, normYear), nil
 			}) {
+				m.periodFilter = 0
 				m.viewYear = normYear
 				m.diary.SetViewYear(normYear)
 			}
@@ -194,15 +194,14 @@ func (m *Model) setOperationalAcademicYear(year string) {
 func (m *Model) cyclePeriodMode() {
 	next := domain.NextPeriodMode(m.diary.ActiveYearConfig().PeriodMode)
 	maxP := domain.PeriodCount(next)
-	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 		d.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
 			yc.PeriodMode = next
 		}, m.now())
-		if m.periodFilter > maxP {
-			m.periodFilter = 0
-		}
 		return fmt.Sprintf(m.tr.Periods.StatusPeriodModeSet, m.tr.PeriodModeLabel(next)), nil
-	})
+	}) && m.periodFilter > maxP {
+		m.periodFilter = 0
+	}
 }
 
 func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
@@ -246,14 +245,14 @@ func (o *yearsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 		target := summaries[o.cursor].Year
 		doDelete := func(m *Model) tea.Cmd {
-			m.clearSelections()
 			if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				if !d.DeleteAcademicYear(target, m.now()) {
 					return "", errRecordNotFound
 				}
-				m.periodFilter = 0
 				return fmt.Sprintf(m.tr.Periods.StatusYearDeleted, target), nil
 			}) {
+				m.clearSelections()
+				m.periodFilter = 0
 				if m.viewYear == target {
 					m.viewYear = m.diary.OperationalYear()
 					m.diary.SetViewYear(m.viewYear)

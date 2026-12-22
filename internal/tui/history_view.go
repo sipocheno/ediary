@@ -96,18 +96,22 @@ func (o *historyOverlay) restoreSelected(m *Model) {
 		return
 	}
 
+	savedHistory := m.history.Clone()
 	stepsBack := entries[o.cursor].StepsBack
 	restored, count, ok := m.history.RestoreUndoAt(stepsBack, m.diary, m.now())
 	if !ok {
 		m.setStatus(m.tr.Status.UndoEmpty, true)
 		return
 	}
-	m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
+	if !m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
 		cp := restored.Clone()
 		cp.ActiveTimer = m.buildTimerState()
 		*d = *cp
 		return fmt.Sprintf(m.tr.History.RestoredFmt, count), nil
-	})
+	}) {
+		m.history = savedHistory
+		return
+	}
 	m.clearSelections()
 	m.closeOverlay()
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -234,6 +235,34 @@ func TestInvalidProxyTimezoneAndWebAddrProduceWarnings(t *testing.T) {
 	for _, needle := range []string{"invalid timezone", "socks5://", "invalid web.addr"} {
 		if !strings.Contains(st.Warning, needle) {
 			t.Fatalf("expected warning containing %q, got %q", needle, st.Warning)
+		}
+	}
+}
+
+func TestConfigRejectsNullAndSanitizesCategoryWeights(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "null.json")
+	if err := os.WriteFile(p, []byte("null"), 0o600); err != nil {
+		t.Fatalf("write null.json: %v", err)
+	}
+	_, st := LoadFromWithStatus(p)
+	if st.Loaded || st.Warning == "" {
+		t.Fatalf("expected JSON null config to be rejected, got st=%+v", st)
+	}
+
+	cfg := Default()
+	cfg.CategoryWeights = map[string]float64{
+		"bad_cat": 5.0,
+		"hw":      math.NaN(),
+		"exam":    math.Inf(1),
+	}
+	cfg.Normalize()
+	if len(cfg.CategoryWeights) == 0 {
+		t.Fatalf("expected default category weights after normalizing invalid map")
+	}
+	for k, v := range cfg.CategoryWeights {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("non-finite weight left for %q: %v", k, v)
 		}
 	}
 }

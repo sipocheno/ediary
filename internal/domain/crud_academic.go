@@ -328,6 +328,11 @@ func (d *Diary) DeleteGradeByID(id int, now time.Time) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades = slices.Delete(d.Grades, i, i+1)
+			for j := range d.ReviewCards {
+				if d.ReviewCards[j].SourceGradeID == id {
+					d.ReviewCards[j].SourceGradeID = 0
+				}
+			}
 			d.touch(now)
 			return true
 		}
@@ -494,6 +499,13 @@ func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
 		})
 	}
 	removed := (origG - len(d.Grades)) + (origR - len(d.Remarks))
+	if len(gSet) > 0 && origG > len(d.Grades) {
+		for j := range d.ReviewCards {
+			if _, ok := gSet[d.ReviewCards[j].SourceGradeID]; ok {
+				d.ReviewCards[j].SourceGradeID = 0
+			}
+		}
+	}
 	if removed > 0 {
 		d.touch(now)
 	}

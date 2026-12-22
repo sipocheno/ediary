@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
@@ -329,14 +330,30 @@ func parseCardCommandArgs(raw string, subjects []string) (subject, prompt, answe
 	}
 
 	// Prefer longest case-insensitive prefix match against existing multi-word subjects.
-	lowLeft := strings.ToLower(left)
-	bestLen := 0
+	bestRuneLen := 0
 	for _, s := range subjects {
-		lowS := strings.ToLower(s)
-		if len(s) > bestLen && strings.HasPrefix(lowLeft, lowS) && len(left) > len(s) && (left[len(s)] == ' ' || left[len(s)] == '\t') {
+		sRunes := []rune(s)
+		if len(sRunes) <= bestRuneLen {
+			continue
+		}
+		idx := 0
+		matched := true
+		for _, sr := range sRunes {
+			if idx >= len(left) {
+				matched = false
+				break
+			}
+			lr, sz := utf8.DecodeRuneInString(left[idx:])
+			if !strings.EqualFold(string(lr), string(sr)) {
+				matched = false
+				break
+			}
+			idx += sz
+		}
+		if matched && idx < len(left) && (left[idx] == ' ' || left[idx] == '\t') {
 			subject = s
-			prompt = strings.TrimSpace(left[len(s):])
-			bestLen = len(s)
+			prompt = strings.TrimSpace(left[idx:])
+			bestRuneLen = len(sRunes)
 		}
 	}
 	if subject != "" && prompt != "" {
@@ -486,7 +503,10 @@ func parseMuteDuration(raw string) (time.Duration, bool) {
 		if err != nil || days <= 0 {
 			return 0, false
 		}
-		return min(maxMute, time.Duration(days)*24*time.Hour), true
+		if days >= 30 {
+			return maxMute, true
+		}
+		return time.Duration(days) * 24 * time.Hour, true
 	}
 	parsed, err := time.ParseDuration(arg)
 	if err != nil || parsed <= 0 {

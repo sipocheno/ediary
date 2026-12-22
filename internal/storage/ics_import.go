@@ -31,6 +31,7 @@ type rawICSEvent struct {
 	dtStartPar  string
 	dtEndVal    string
 	dtEndPar    string
+	status      string
 }
 
 // windowsTZToIANA maps common Windows / Microsoft Outlook TZID names to IANA time zones (Bug #8A fix).
@@ -379,7 +380,10 @@ func ImportICS(filename string) (ICSImportResult, error) {
 	inEvent := false
 	inAlarm := false
 	inVTimezone := false
+	inStandard := false
+	inDaylight := false
 	curTZID := ""
+	vtzHasStandard := make(map[string]bool)
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -387,11 +391,33 @@ func ImportICS(filename string) (ICSImportResult, error) {
 		switch upper {
 		case "BEGIN:VTIMEZONE":
 			inVTimezone = true
+			inStandard = false
+			inDaylight = false
 			curTZID = ""
 			continue
 		case "END:VTIMEZONE":
 			inVTimezone = false
+			inStandard = false
+			inDaylight = false
 			curTZID = ""
+			continue
+		case "BEGIN:STANDARD":
+			if inVTimezone {
+				inStandard = true
+				inDaylight = false
+			}
+			continue
+		case "END:STANDARD":
+			inStandard = false
+			continue
+		case "BEGIN:DAYLIGHT":
+			if inVTimezone {
+				inDaylight = true
+				inStandard = false
+			}
+			continue
+		case "END:DAYLIGHT":
+			inDaylight = false
 			continue
 		case "BEGIN:VEVENT":
 			inEvent = true
@@ -425,8 +451,14 @@ func ImportICS(filename string) (ICSImportResult, error) {
 				case "TZOFFSETTO":
 					if curTZID != "" {
 						if off, okOff := parseICSOffset(val); okOff {
-							if _, exists := vtzOffsets[strings.ToLower(curTZID)]; !exists {
-								vtzOffsets[strings.ToLower(curTZID)] = off
+							key := strings.ToLower(curTZID)
+							if inStandard {
+								vtzOffsets[key] = off
+								vtzHasStandard[key] = true
+							} else if inDaylight || !vtzHasStandard[key] {
+								if _, exists := vtzOffsets[key]; !exists {
+									vtzOffsets[key] = off
+								}
 							}
 						}
 					}
@@ -466,6 +498,8 @@ func ImportICS(filename string) (ICSImportResult, error) {
 		case "DTEND":
 			cur.dtEndVal = strings.TrimSpace(propVal)
 			cur.dtEndPar = propParams
+		case "STATUS":
+			cur.status = strings.TrimSpace(propVal)
 		}
 	}
 
@@ -477,6 +511,10 @@ func ImportICS(filename string) (ICSImportResult, error) {
 	bellMap := make(map[string]bellSpan)
 
 	for _, ev := range events {
+		if strings.EqualFold(ev.status, "CANCELLED") {
+			res.SkippedRows++
+			continue
+		}
 		if ev.summary == "" {
 			res.SkippedRows++
 			continue
@@ -493,8 +531,10 @@ func ImportICS(filename string) (ICSImportResult, error) {
 		if !allDay && rr["FREQ"] == "WEEKLY" {
 			days := make([]int, 0, 6)
 			if byDay := rr["BYDAY"]; byDay != "" {
+				seenDays := [domain.WeekdayCount]bool{}
 				for _, tok := range strings.Split(byDay, ",") {
-					if dIdx, ok := icsWeekdayIndex(tok); ok {
+					if dIdx, ok := icsWeekdayIndex(tok); ok && dIdx >= 0 && dIdx < domain.WeekdayCount && !seenDays[dIdx] {
+						seenDays[dIdx] = true
 						days = append(days, dIdx)
 					}
 				}

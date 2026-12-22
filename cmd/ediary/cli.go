@@ -250,6 +250,21 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 		fmt.Fprintf(stdout, "Exported to %s\n", outPath)
 	}
 
+	if opts.summary && opts.week && strings.EqualFold(strings.TrimSpace(opts.format), "json") {
+		wr := service.WeeklyReview(d, now, opts.period, opts.drafts)
+		sum := storage.BuildConsoleSummaryJSON(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr)
+		raw, err := json.MarshalIndent(struct {
+			Summary storage.ConsoleSummaryJSON `json:"summary"`
+			Week    domain.WeeklyReviewReport  `json:"week"`
+		}{Summary: sum, Week: wr}, "", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		_, _ = stdout.Write(append(raw, '\n'))
+		return 0
+	}
+
 	if opts.week {
 		wr := service.WeeklyReview(d, now, opts.period, opts.drafts)
 		switch strings.ToLower(strings.TrimSpace(opts.format)) {
@@ -273,7 +288,7 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 				fmt.Fprintf(stderr, "Error: %v\n", err)
 				return 1
 			}
-			_, _ = stdout.Write(append(raw, '\n'))
+			_, _ = stdout.Write(raw)
 		default:
 			_, _ = io.WriteString(stdout, storage.FormatConsoleSummary(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr))
 		}
@@ -287,13 +302,6 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 		defaultLang = i18n.NormalizeLang(opts.lang)
 	}
 
-	store, err := storage.Open(dbPath, defaultLang)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
-		return 1
-	}
-	defer store.Close()
-
 	now := nowFn()
 	pass := opts.passphrase
 	if pass == "" {
@@ -306,22 +314,75 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 			fmt.Fprintf(stderr, "Restore error: %v\n", err)
 			return 1
 		}
-		if storage.FileExists(dbPath) {
+		existed := storage.FileExists(dbPath)
+		var quarantined string
+		store, err := storage.Open(dbPath, defaultLang)
+		if err != nil && existed && errors.Is(err, storage.ErrDatabaseCorrupted) {
+			qPath, qErr := storage.QuarantineCorrupted(dbPath)
+			if qErr != nil {
+				fmt.Fprintf(stderr, "Restore quarantine error: %v\n", qErr)
+				return 1
+			}
+			quarantined = qPath
+			fmt.Fprintf(stderr, "Quarantined corrupted database to %s\n", quarantined)
+			store, err = storage.Open(dbPath, defaultLang)
+		}
+		if err != nil {
+			if quarantined != "" {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+			}
+			fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
+			return 1
+		}
+		if existed && quarantined == "" {
 			if _, bErr := store.Backup(); bErr != nil {
 				fmt.Fprintf(stderr, "Safety backup failed: %v\n", bErr)
+				_ = store.Close()
 				return 1
 			}
 		}
-		if _, err := store.UpdateWithMeta(domain.OriginCLI, "CLI: restore backup", func(d *domain.Diary) error {
+		_, saveErr := store.UpdateWithMeta(domain.OriginCLI, "CLI: restore backup", func(d *domain.Diary) error {
 			*d = *restored.Clone()
 			return nil
-		}); err != nil {
-			fmt.Fprintf(stderr, "Restore save error: %v\n", err)
+		})
+		if saveErr != nil && existed && quarantined == "" && errors.Is(saveErr, storage.ErrDatabaseCorrupted) {
+			_ = store.Close()
+			qPath, qErr := storage.QuarantineCorrupted(dbPath)
+			if qErr != nil {
+				fmt.Fprintf(stderr, "Restore quarantine error: %v\n", qErr)
+				return 1
+			}
+			quarantined = qPath
+			fmt.Fprintf(stderr, "Quarantined corrupted database to %s\n", quarantined)
+			store, err = storage.Open(dbPath, defaultLang)
+			if err != nil {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+				fmt.Fprintf(stderr, "Error reopening storage: %v\n", err)
+				return 1
+			}
+			_, saveErr = store.UpdateWithMeta(domain.OriginCLI, "CLI: restore backup", func(d *domain.Diary) error {
+				*d = *restored.Clone()
+				return nil
+			})
+		}
+		_ = store.Close()
+		if saveErr != nil {
+			if quarantined != "" {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+			}
+			fmt.Fprintf(stderr, "Restore save error: %v\n", saveErr)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Restored diary from %s\n", opts.restore)
 		return 0
 	}
+
+	store, err := storage.Open(dbPath, defaultLang)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
+		return 1
+	}
+	defer store.Close()
 
 	if opts.backup {
 		if opts.encrypt {
@@ -379,7 +440,9 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 		}
 		fmt.Fprintf(stdout, "Imported (%s): +%d grades, +%d remarks, +%d lessons, +%d exams, +%d HW (frozen skipped: %d, dup skipped: %d)\n",
 			res.Kind, res.AddedGrades, res.AddedRemarks, res.AddedLessons, res.AddedExams, res.AddedHW, res.SkippedFrozenGrades, res.SkippedDuplicates)
-		return 0
+		if opts.quickAdd == "" {
+			return 0
+		}
 	}
 
 	if opts.quickAdd != "" {

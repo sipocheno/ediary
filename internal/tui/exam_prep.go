@@ -272,13 +272,29 @@ func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain
 				m.setStatus(m.tr.ExamPrep.ErrScore, true)
 				return f.focusByID("scaled")
 			}
-			rawVal, _ := strconv.Atoi(strings.TrimSpace(f.value("raw")))
-			durVal, _ := strconv.Atoi(strings.TrimSpace(f.value("dur")))
+			rawVal := 0
+			if rawStr := strings.TrimSpace(f.value("raw")); rawStr != "" {
+				v, errR := strconv.Atoi(rawStr)
+				if errR != nil || v < 0 {
+					m.setStatus(m.tr.ExamPrep.ErrScore, true)
+					return f.focusByID("raw")
+				}
+				rawVal = v
+			}
+			durVal := 0
+			if durStr := strings.TrimSpace(f.value("dur")); durStr != "" {
+				v, errD := strconv.Atoi(durStr)
+				if errD != nil || v < 0 || v > 600 {
+					m.setStatus(m.tr.Errors.MinutesRange, true)
+					return f.focusByID("dur")
+				}
+				durVal = v
+			}
 			in := domain.MockAttemptInput{
 				Date:        dateStr,
-				RawScore:    max(0, rawVal),
+				RawScore:    rawVal,
 				ScaledScore: scaled,
-				DurationMin: max(0, min(600, durVal)),
+				DurationMin: durVal,
 				Notes:       strings.TrimSpace(f.value("notes")),
 			}
 			nextState := ret
@@ -468,13 +484,12 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			if o.focusMocks {
 				if len(tr.Mocks) > 0 {
 					mkID := tr.Mocks[len(tr.Mocks)-1-o.mockCursor].ID
-					m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 						if !d.DeleteMockAttempt(tr.ID, mkID, m.now()) {
 							return "", errRecordNotFound
 						}
 						return m.tr.ExamPrep.StatusMockDel, nil
-					})
-					if o.mockCursor > 0 && o.mockCursor >= len(tr.Mocks)-1 {
+					}) && o.mockCursor > 0 && o.mockCursor >= len(tr.Mocks)-1 {
 						o.mockCursor--
 					}
 				}
@@ -482,13 +497,12 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			}
 			if len(tr.Topics) > 0 && o.topicCursor < len(tr.Topics) {
 				topID := tr.Topics[o.topicCursor].ID
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 					if !d.DeleteExamTopic(tr.ID, topID, m.now()) {
 						return "", errRecordNotFound
 					}
 					return m.tr.ExamPrep.StatusTopicCyc, nil
-				})
-				if o.topicCursor > 0 && o.topicCursor >= len(tr.Topics)-1 {
+				}) && o.topicCursor > 0 && o.topicCursor >= len(tr.Topics)-1 {
 					o.topicCursor--
 				}
 			}

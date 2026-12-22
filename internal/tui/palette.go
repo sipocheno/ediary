@@ -46,7 +46,11 @@ type paletteItem struct {
 type paletteOverlay struct {
 	input          textinput.Model
 	cursor         int
+	cachedDiary    *domain.Diary
 	cachedSeq      uint64
+	cachedYear     string
+	cachedDay      string
+	cachedLang     string
 	cachedPeriod   int
 	cachedDrafts   bool
 	cachedBuilt    bool
@@ -275,11 +279,18 @@ func fuzzyMatchItem(tokens []string, it paletteItem) (int, bool) {
 
 func (o *paletteOverlay) ensureItemsCached(m Model, now time.Time) []paletteItem {
 	seq := m.diary.MutationSeq()
-	if o.cachedBuilt && o.cachedSeq == seq && o.cachedPeriod == m.periodFilter && o.cachedDrafts == m.includeDrafts {
+	year := m.diary.ActiveYear()
+	day := now.Format("2006-01-02")
+	lang := m.diary.Settings.Language
+	if o.cachedBuilt && o.cachedDiary == m.diary && o.cachedSeq == seq && o.cachedYear == year && o.cachedDay == day && o.cachedLang == lang && o.cachedPeriod == m.periodFilter && o.cachedDrafts == m.includeDrafts {
 		return o.allItems
 	}
 	o.allItems = o.buildItems(m, now)
+	o.cachedDiary = m.diary
 	o.cachedSeq = seq
+	o.cachedYear = year
+	o.cachedDay = day
+	o.cachedLang = lang
 	o.cachedPeriod = m.periodFilter
 	o.cachedDrafts = m.includeDrafts
 	o.cachedBuilt = true
@@ -598,6 +609,7 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		return nil
 
 	case palKindFilter:
+		m.clearSelections()
 		switch it.actionID {
 		case "flt_remarks":
 			m.switchTab(tabGrades)

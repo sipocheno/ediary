@@ -343,6 +343,7 @@ func (m *Model) restorePersistedTimer() {
 			m.syncFocusTarget()
 			nextTimer := m.buildTimerState()
 			if m.store != nil {
+				sessionLang := m.diary.Settings.Language
 				if updated, err := m.store.UpdateWithMeta(domain.OriginTUI, "Offline Pomodoro", func(d *domain.Diary) error {
 					d.ActiveTimer = nextTimer
 					d.AddStudySession(domain.StudySessionInput{
@@ -356,6 +357,10 @@ func (m *Model) restorePersistedTimer() {
 					}, now)
 					return nil
 				}); err == nil {
+					if m.overrideLanguage && sessionLang != "" {
+						m.savedLanguage = updated.Settings.Language
+						updated.Settings.Language = i18n.NormalizeLang(sessionLang)
+					}
 					if m.viewYear != "" && updated.HasAcademicYear(m.viewYear) {
 						updated.SetViewYear(m.viewYear)
 					}
@@ -995,7 +1000,7 @@ func (m *Model) handleFocusHeatmapClick(x, y int, now time.Time) bool {
 	}
 
 	m.focus.selectedDate = cell.Date
-	sessions := m.diary.StudySessionsOnDate(cell.Date, scopeSubj)
+	sessions := m.diary.StudySessionsOnDate(cell.Date, scopeSubj, now)
 	if len(sessions) == 0 || cell.Minutes == 0 {
 		m.setStatus(fmt.Sprintf(m.tr.Focus.HeatmapEmpty, cell.Date), false)
 		return true

@@ -141,11 +141,22 @@ func (d *Diary) AddAcademicYear(year, copyFromYear string, copySubjects, copyBel
 	now = resolveNow(now)
 	clean := NormalizeAcademicYear(year, now)
 	existed := d.HasAcademicYear(clean)
-	clean = d.EnsureAcademicYear(clean, now)
-
 	srcYear := strings.TrimSpace(copyFromYear)
 	if srcYear == "" {
 		srcYear = d.OperationalYear()
+	}
+	if !existed {
+		base := d.ActiveYearConfig()
+		if srcYear != "" && d.HasAcademicYear(srcYear) {
+			base = d.YearConfigFor(srcYear)
+		}
+		base.Year = clean
+		base.Normalize(now)
+		d.Years = append(d.Years, base)
+		slices.SortFunc(d.Years, func(a, b YearConfig) int {
+			return cmp.Compare(a.Year, b.Year)
+		})
+		d.touch(now)
 	}
 	if !existed && srcYear != clean {
 		if copySubjects {

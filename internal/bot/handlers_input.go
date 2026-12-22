@@ -190,11 +190,14 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		}
 
 	case inputHWSubj:
-		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			sess.hw = hwWizardDraft{subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())}
-			outText, outKB = b.renderHWDuePicker(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		sess.clearInput()
+		sess.hw = hwWizardDraft{subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())}
+		outText, outKB = b.renderHWDuePicker(d, sess)
 
 	case inputHWDue:
 		dueStr, ok := quickcmd.ParseRelativeDate(text, now)
@@ -236,15 +239,18 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		}
 
 	case inputExamSubj:
-		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			tr := i18n.Get(d.Settings.Language)
-			sess.exam = examWizardDraft{
-				subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects()),
-				kind:    tr.Nav.DefaultKind,
-			}
-			outText, outKB = b.renderExamDatePicker(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		sess.clearInput()
+		tr := i18n.Get(d.Settings.Language)
+		sess.exam = examWizardDraft{
+			subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects()),
+			kind:    tr.Nav.DefaultKind,
+		}
+		outText, outKB = b.renderExamDatePicker(d, sess)
 
 	case inputExamDate:
 		dateStr, ok := quickcmd.ParseRelativeDate(text, now)
@@ -287,13 +293,16 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		}
 
 	case inputRemSubj:
-		sess.awaiting = inputRemText
-		if d, err := b.readDiary(); err == nil {
-			sess.rem.subject = quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())
-			tr := i18n.Get(d.Settings.Language)
-			outText = fmt.Sprintf("❗ <b>%s</b>\n%s", esc(sess.rem.subject), esc(tr.Bot.AskRemarkText))
-			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ra")}}}
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		sess.awaiting = inputRemText
+		sess.rem.subject = quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())
+		tr := i18n.Get(d.Settings.Language)
+		outText = fmt.Sprintf("❗ <b>%s</b>\n%s", esc(sess.rem.subject), esc(tr.Bot.AskRemarkText))
+		outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ra")}}}
 
 	case inputRemText:
 		sess.clearInput()
@@ -326,11 +335,14 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		}
 
 	case inputAttSubj:
-		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			sess.att = attWizardDraft{subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())}
-			outText, outKB = b.renderAttKindPicker(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			return
 		}
+		sess.clearInput()
+		sess.att = attWizardDraft{subject: quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())}
+		outText, outKB = b.renderAttKindPicker(d, sess)
 
 	case inputAttReason:
 		reason := text

@@ -453,7 +453,7 @@ func (b *Bot) renderCalcSubjPicker(d *domain.Diary, page int) (string, *InlineKe
 func (b *Bot) renderCalc(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	subjMeta, ok := d.GetSubjectByID(sess.calc.subjectID)
-	if !ok {
+	if !ok || subjMeta.AcademicYear != d.ActiveYear() {
 		return b.renderCalcSubjPicker(d, 0)
 	}
 	period := clampSessionPeriod(d, sess)

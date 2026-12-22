@@ -324,6 +324,18 @@ func (h *History) Clear() {
 	h.redoStack = nil
 }
 
+// Clone returns a shallow copy of the undo/redo stacks (entry snapshots are immutable).
+func (h *History) Clone() *History {
+	if h == nil {
+		return NewHistory(50)
+	}
+	return &History{
+		undoStack: slices.Clone(h.undoStack),
+		redoStack: slices.Clone(h.redoStack),
+		maxSize:   h.maxSize,
+	}
+}
+
 func (h *History) PushLabeled(snapshot *Diary, label string, now time.Time) {
 	h.PushLabeledWithOrigin(snapshot, OriginTUI, label, now)
 }
@@ -361,6 +373,9 @@ func (h *History) Undo(current *Diary, now time.Time) (*Diary, bool) {
 	prev := h.undoStack[len(h.undoStack)-1]
 	h.undoStack = h.undoStack[:len(h.undoStack)-1]
 	if current != nil {
+		if prev.snapshot != nil && prev.snapshot.mutationSeq <= current.mutationSeq {
+			prev.snapshot.mutationSeq = current.mutationSeq + 1
+		}
 		h.redoStack = append(h.redoStack, historyEntry{
 			snapshot:  current.Clone(),
 			origin:    prev.origin,
@@ -378,6 +393,9 @@ func (h *History) Redo(current *Diary, now time.Time) (*Diary, bool) {
 	next := h.redoStack[len(h.redoStack)-1]
 	h.redoStack = h.redoStack[:len(h.redoStack)-1]
 	if current != nil {
+		if next.snapshot != nil && next.snapshot.mutationSeq <= current.mutationSeq {
+			next.snapshot.mutationSeq = current.mutationSeq + 1
+		}
 		h.undoStack = append(h.undoStack, historyEntry{
 			snapshot:  current.Clone(),
 			origin:    next.origin,

@@ -161,8 +161,15 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		return nil, err
 	}
 	_, _ = s.diaryRevisionLocked()
-	if path != ":memory:" && !existed {
-		_ = os.Chmod(path, privateFilePerm)
+	if path != ":memory:" {
+		if !existed {
+			_ = os.Chmod(path, privateFilePerm)
+		}
+		for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+			if err := os.Chmod(sidecar, privateFilePerm); err != nil && !os.IsNotExist(err) {
+				_ = err
+			}
+		}
 	}
 	return s, nil
 }

@@ -739,3 +739,24 @@ func TestBotV2CalcFocusReviewExportAndHolidaySchedule(t *testing.T) {
 		t.Fatalf("unreachable")
 	}
 }
+
+func TestBugfixRegressionsBot(t *testing.T) {
+	// 1. Proxy credentials redacted in NewClient errors.
+	_, err := NewClient("https://api.telegram.org", "tok123", "socks5://user:supersecret@:1080", 10)
+	if err == nil || strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("expected error with redacted proxy password, got: %v", err)
+	}
+
+	// 2. parseMuteDuration clamps huge day counts instead of overflowing int64 negative.
+	dur, ok := parseMuteDuration("200000d")
+	if !ok || dur != 30*24*time.Hour {
+		t.Fatalf("expected 200000d clamped to 30d, got dur=%v ok=%v", dur, ok)
+	}
+
+	// 3. TruncateTelegramHTML counts UTF-16 code units (astral emojis = 2 units each).
+	emojiMsg := strings.Repeat("📚", 6) // 6 runes, 12 UTF-16 units
+	clipped := TruncateTelegramHTML(emojiMsg, 10)
+	if utf16Len(clipped) > 10 {
+		t.Fatalf("expected UTF-16 length <= 10, got %d (%q)", utf16Len(clipped), clipped)
+	}
+}

@@ -395,9 +395,19 @@ func (m *Model) openScheduleOverrideFormEx(selected *domain.Lesson, returnToOver
 				}
 			}
 			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
-			if lessonID == 0 && (canceled || subject == "" || startStr == "") {
-				m.setStatus(m.tr.Errors.SubjectEmpty, true)
-				return f.focusByID("subject")
+			if lessonID == 0 {
+				if startStr == "" {
+					m.setStatus(m.tr.Errors.TimeFormat, true)
+					return f.focusByID("start")
+				}
+				if subject == "" {
+					m.setStatus(m.tr.Errors.SubjectEmpty, true)
+					return f.focusByID("subject")
+				}
+				if canceled {
+					m.setStatus(m.tr.Errors.TimeFormat, true)
+					return f.focusByID("canceled")
+				}
 			}
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				id := d.AddScheduleOverride(domain.ScheduleOverrideInput{

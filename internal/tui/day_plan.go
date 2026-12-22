@@ -39,7 +39,9 @@ func (o *dayPlanOverlay) launchBlock(m *Model, blk domain.StudyBlock) tea.Cmd {
 	m.focusOnTarget(blk.Item.Kind, blk.Item.ID, blk.Item.Subject, blk.Item.Title)
 	if !m.focus.running {
 		cmd := m.toggleFocusTimer()
-		m.setStatus(fmt.Sprintf(m.tr.DayPlan.StatusStart, truncate(blk.Item.Title, 32)), false)
+		if cmd != nil {
+			m.setStatus(fmt.Sprintf(m.tr.DayPlan.StatusStart, truncate(blk.Item.Title, 32)), false)
+		}
 		return cmd
 	}
 	return nil

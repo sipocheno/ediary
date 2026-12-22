@@ -87,6 +87,17 @@ func (s *Server) handleDeleteFocus(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		found := false
+		for _, ss := range d.StudySessions {
+			if ss.ID == id && ss.AcademicYear == d.ActiveYear() {
+				found = true
+				break
+			}
+		}
+		if !found {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("session #%d not found in active year", id)
+		}
 		if !d.DeleteStudySessionByID(id, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("session #%d not found", id)
@@ -290,6 +301,10 @@ func (s *Server) handlePutReview(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if c, ok := d.GetReviewCardByID(id); !ok || c.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("review card #%d not found in active year", id)
+		}
 		if !d.UpdateReviewCardByID(id, domain.ReviewCardInput{
 			Subject: req.Subject,
 			Prompt:  req.Prompt,
@@ -333,6 +348,10 @@ func (s *Server) handleRateReview(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
+		if c, ok := d.GetReviewCardByID(id); !ok || c.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("review card #%d not found in active year", id)
+		}
 		var found bool
 		updated, found = d.ReviewCardGradeSM2(id, req.Rating, s.now())
 		if !found {
@@ -364,6 +383,10 @@ func (s *Server) handleDeleteReview(w http.ResponseWriter, r *http.Request) {
 		if wErr := checkWritableYear(r, d); wErr != nil {
 			statusErr = http.StatusConflict
 			return wErr
+		}
+		if c, ok := d.GetReviewCardByID(id); !ok || c.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("review card #%d not found in active year", id)
 		}
 		if !d.DeleteReviewCardByID(id, s.now()) {
 			statusErr = http.StatusNotFound

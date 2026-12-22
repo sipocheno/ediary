@@ -19,6 +19,9 @@
     const vals = points
       .flatMap((p) => [p.cumulative_avg, p.week_avg])
       .filter((v) => v > 0);
+    if (vals.length === 0) {
+      return `<div class="empty-state">${esc(t("empty_grades"))}</div>`;
+    }
     let minV = Math.min(...vals);
     let maxV = Math.max(...vals);
     if (maxV - minV < 0.4) {
