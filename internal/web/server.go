@@ -46,8 +46,10 @@ type Server struct {
 	addr         string
 	token        string
 	nowFn        func() time.Time
+	tzLoc        *time.Location
 	pollInterval time.Duration
 	pingInterval time.Duration
+	broker       *sseBroker
 	mux          *http.ServeMux
 }
 
@@ -82,10 +84,22 @@ func New(opts Options) (*Server, error) {
 		}
 	}
 
-	nowFn := opts.NowFn
-	if nowFn == nil {
-		nowFn = time.Now
+	baseNow := opts.NowFn
+	if baseNow == nil {
+		baseNow = time.Now
 	}
+	var tzLoc *time.Location
+	if strings.TrimSpace(opts.Config.Timezone) != "" {
+		tzLoc = opts.Config.Location()
+	}
+	nowFn := func() time.Time {
+		t := baseNow()
+		if tzLoc != nil {
+			return t.In(tzLoc)
+		}
+		return t
+	}
+
 	pollInt := opts.PollInterval
 	if pollInt <= 0 {
 		pollInt = 1500 * time.Millisecond
@@ -101,8 +115,10 @@ func New(opts Options) (*Server, error) {
 		addr:         addr,
 		token:        token,
 		nowFn:        nowFn,
+		tzLoc:        tzLoc,
 		pollInterval: pollInt,
 		pingInterval: pingInt,
+		broker:       newSSEBroker(opts.Store, pollInt),
 		mux:          http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -118,6 +134,13 @@ func (s *Server) Token() string { return s.token }
 // Handler returns the root http.Handler (suitable for httptest.NewServer).
 func (s *Server) Handler() http.Handler {
 	return s.withSecurityHeaders(s.mux)
+}
+
+// Close releases background SSE broker resources.
+func (s *Server) Close() {
+	if s.broker != nil {
+		s.broker.closeAll()
+	}
 }
 
 // Run starts listening on s.addr and gracefully shuts down when ctx is canceled.
@@ -148,11 +171,13 @@ func (s *Server) Run(ctx context.Context, stdout io.Writer) error {
 
 	select {
 	case <-ctx.Done():
+		s.Close()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 		return nil
 	case err := <-errCh:
+		s.Close()
 		return err
 	}
 }
@@ -160,6 +185,9 @@ func (s *Server) Run(ctx context.Context, stdout io.Writer) error {
 func (s *Server) now() time.Time {
 	if s.nowFn != nil {
 		return s.nowFn()
+	}
+	if s.tzLoc != nil {
+		return time.Now().In(s.tzLoc)
 	}
 	return time.Now()
 }
@@ -196,6 +224,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/remarks/{id}", s.requireAuth(s.handleDeleteRemark))
 	s.mux.HandleFunc("POST /api/v1/remarks/{id}/review-card", s.requireAuth(s.handleRemarkToReviewCard))
 
+	s.mux.HandleFunc("PUT /api/v1/subjects/{id}", s.requireAuth(s.handlePutSubject))
+	s.mux.HandleFunc("POST /api/v1/periods/{period}/freeze", s.requireAuth(s.handleFreezePeriod))
+	s.mux.HandleFunc("DELETE /api/v1/periods/{period}/freeze", s.requireAuth(s.handleUnfreezePeriod))
+
 	// Planning API (HW, Subtasks, Exams, Exam Prep, Schedule & Overrides)
 	s.mux.HandleFunc("GET /api/v1/homeworks", s.requireAuth(s.handleGetHomeworks))
 	s.mux.HandleFunc("POST /api/v1/homeworks", s.requireAuth(s.handlePostHomework))
@@ -216,18 +248,22 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/prep-tracks/{id}", s.requireAuth(s.handlePutPrepTrack))
 	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}", s.requireAuth(s.handleDeletePrepTrack))
 	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/topics", s.requireAuth(s.handlePostPrepTopic))
+	s.mux.HandleFunc("PUT /api/v1/prep-tracks/{id}/topics/{tid}", s.requireAuth(s.handlePutPrepTopic))
 	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/topics/{tid}/cycle", s.requireAuth(s.handleCyclePrepTopic))
 	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}/topics/{tid}", s.requireAuth(s.handleDeletePrepTopic))
 	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/mocks", s.requireAuth(s.handlePostPrepMock))
+	s.mux.HandleFunc("PUT /api/v1/prep-tracks/{id}/mocks/{mid}", s.requireAuth(s.handlePutPrepMock))
 	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}/mocks/{mid}", s.requireAuth(s.handleDeletePrepMock))
+	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/mocks/{mid}/review-card", s.requireAuth(s.handleMockToReviewCard))
 
 	s.mux.HandleFunc("GET /api/v1/schedule", s.requireAuth(s.handleGetSchedule))
 	s.mux.HandleFunc("POST /api/v1/schedule", s.requireAuth(s.handlePostLesson))
+	s.mux.HandleFunc("PUT /api/v1/schedule/{id}", s.requireAuth(s.handlePutLesson))
 	s.mux.HandleFunc("DELETE /api/v1/schedule/{id}", s.requireAuth(s.handleDeleteLesson))
 	s.mux.HandleFunc("POST /api/v1/schedule/overrides", s.requireAuth(s.handlePostOverride))
 	s.mux.HandleFunc("DELETE /api/v1/schedule/overrides/{id}", s.requireAuth(s.handleDeleteOverride))
 
-	// Study, SM-2 Review, Export & SSE
+	// Study, SM-2 Review, Export & Tools
 	s.mux.HandleFunc("GET /api/v1/focus", s.requireAuth(s.handleGetFocus))
 	s.mux.HandleFunc("POST /api/v1/focus", s.requireAuth(s.handlePostFocus))
 	s.mux.HandleFunc("DELETE /api/v1/focus/{id}", s.requireAuth(s.handleDeleteFocus))
@@ -239,15 +275,29 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/review/{id}/rate", s.requireAuth(s.handleRateReview))
 	s.mux.HandleFunc("DELETE /api/v1/review/{id}", s.requireAuth(s.handleDeleteReview))
 
+	s.mux.HandleFunc("GET /api/v1/search", s.requireAuth(s.handleSearch))
+	s.mux.HandleFunc("POST /api/v1/quickcmd", s.requireAuth(s.handleQuickCmd))
+	s.mux.HandleFunc("POST /api/v1/calc", s.requireAuth(s.handleCalc))
+	s.mux.HandleFunc("GET /api/v1/gpa-plan", s.requireAuth(s.handleGPAPlan))
+	s.mux.HandleFunc("GET /api/v1/weekly-review", s.requireAuth(s.handleWeeklyReview))
+
+	s.mux.HandleFunc("GET /api/v1/attendance", s.requireAuth(s.handleGetAttendance))
+	s.mux.HandleFunc("POST /api/v1/attendance", s.requireAuth(s.handlePostAttendance))
+	s.mux.HandleFunc("PUT /api/v1/attendance/{id}", s.requireAuth(s.handlePutAttendance))
+	s.mux.HandleFunc("POST /api/v1/attendance/{id}/cycle", s.requireAuth(s.handleCycleAttendance))
+	s.mux.HandleFunc("DELETE /api/v1/attendance/{id}", s.requireAuth(s.handleDeleteAttendance))
+
+	s.mux.HandleFunc("PATCH /api/v1/settings", s.requireAuth(s.handlePatchSettings))
+
 	s.mux.HandleFunc("GET /api/v1/export", s.requireAuth(s.handleExport))
-	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleSSE))
+	s.mux.HandleFunc("GET /api/v1/events", s.requireAuthSSE(s.handleSSE))
 }
 
 func (s *Server) tokenMatches(cand string) bool {
 	return len(cand) == len(s.token) && subtle.ConstantTimeCompare([]byte(cand), []byte(s.token)) == 1
 }
 
-func (s *Server) extractToken(r *http.Request) string {
+func (s *Server) extractToken(r *http.Request, allowQuery bool) string {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return strings.TrimSpace(auth[7:])
@@ -255,8 +305,10 @@ func (s *Server) extractToken(r *http.Request) string {
 	if ck, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(ck.Value) != "" {
 		return strings.TrimSpace(ck.Value)
 	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-		return q
+	if allowQuery {
+		if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+			return q
+		}
 	}
 	return ""
 }
@@ -288,12 +340,22 @@ func (s *Server) checkCSRF(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return s.checkCSRF(func(w http.ResponseWriter, r *http.Request) {
-		if !s.tokenMatches(s.extractToken(r)) {
+		if !s.tokenMatches(s.extractToken(r, false)) {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token or session required")
 			return
 		}
 		next(w, r)
 	})
+}
+
+func (s *Server) requireAuthSSE(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.tokenMatches(s.extractToken(r, true)) {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token or session required")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +413,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	switch file {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js":
+	case "i18n.js", "charts.js", "views.js", "app.js":
 		ct = "application/javascript; charset=utf-8"
 	default:
 		http.NotFound(w, r)
@@ -367,13 +429,33 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+func requestedYear(r *http.Request) string {
+	if y := strings.TrimSpace(r.URL.Query().Get("year")); y != "" {
+		return y
+	}
+	return strings.TrimSpace(r.Header.Get("X-Ediary-Year"))
+}
+
+// checkWritableYear prevents accidental mutations while the user is browsing an archived academic year.
+func checkWritableYear(r *http.Request, d *domain.Diary) error {
+	y := requestedYear(r)
+	if y == "" {
+		return nil
+	}
+	norm := strings.ReplaceAll(y, "-", "/")
+	if norm != d.OperationalYear() {
+		return fmt.Errorf("cannot modify archived academic year %q (operational year is %q)", norm, d.OperationalYear())
+	}
+	return nil
+}
+
 func (s *Server) loadOperationalDiary(r *http.Request) (*domain.Diary, int, bool, error) {
 	d, _, err := s.store.Reload()
 	if err != nil {
 		return nil, 0, false, err
 	}
 	d.SetViewYear(d.OperationalYear())
-	if y := strings.TrimSpace(r.URL.Query().Get("year")); y != "" {
+	if y := requestedYear(r); y != "" {
 		if !d.SetViewYear(y) {
 			return nil, 0, false, fmt.Errorf("academic year %q not found", y)
 		}
@@ -381,10 +463,12 @@ func (s *Server) loadOperationalDiary(r *http.Request) (*domain.Diary, int, bool
 	period := 0
 	if pStr := strings.TrimSpace(r.URL.Query().Get("period")); pStr != "" {
 		p, errP := strconv.Atoi(pStr)
-		if errP != nil || p < 0 || p > d.ActiveYearConfig().PeriodCount() {
+		if errP != nil || p < 0 {
 			return nil, 0, false, fmt.Errorf("invalid period %q", pStr)
 		}
-		period = p
+		if p <= d.ActiveYearConfig().PeriodCount() {
+			period = p
+		}
 	}
 	includeDrafts := r.URL.Query().Get("drafts") == "1" || strings.EqualFold(r.URL.Query().Get("drafts"), "true")
 	return d, period, includeDrafts, nil
@@ -405,46 +489,4 @@ func decodeJSONBody(r *http.Request, dst any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	return dec.Decode(dst)
-}
-
-func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-
-	lastRev, _ := s.store.DiaryRevision()
-	fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", lastRev)
-	flusher.Flush()
-
-	pollTicker := time.NewTicker(s.pollInterval)
-	defer pollTicker.Stop()
-
-	pingTicker := time.NewTicker(s.pingInterval)
-	defer pingTicker.Stop()
-
-	ctx := r.Context()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-pingTicker.C:
-			_, _ = io.WriteString(w, ": ping\n\n")
-			flusher.Flush()
-		case <-pollTicker.C:
-			rev, err := s.store.DiaryRevision()
-			if err != nil {
-				continue
-			}
-			if rev != lastRev {
-				lastRev = rev
-				fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", rev)
-				flusher.Flush()
-			}
-		}
-	}
 }

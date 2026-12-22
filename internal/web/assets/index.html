@@ -3,7 +3,7 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <title>ediary v5.1.0 — Academic Diary</title>
+        <title>ediary v5.2.0 — Academic Diary</title>
         <link rel="stylesheet" href="/assets/styles.css" />
     </head>
     <body>
@@ -27,13 +27,14 @@
                         </svg>
                     </span>
                     <span class="brand-name">ediary</span>
-                    <span class="ver-pill">v5.1.0</span>
+                    <span class="ver-pill">v5.2.0</span>
                 </div>
-                <h2 class="auth-title">Connect to Local Diary</h2>
-                <p class="muted">
+                <h2 class="auth-title" data-i18n="auth_title">
+                    Connect to Local Diary
+                </h2>
+                <p class="muted" data-i18n="auth_hint">
                     Paste the Bearer token printed in your terminal when
-                    starting
-                    <code>ediary -web</code> or <code>ediary -daemon</code>.
+                    starting ediary -web or ediary -daemon.
                 </p>
                 <form id="auth-form" class="auth-form">
                     <input
@@ -43,7 +44,11 @@
                         placeholder="Paste API Bearer token..."
                         required
                     />
-                    <button type="submit" class="btn btn-primary">
+                    <button
+                        type="submit"
+                        class="btn btn-primary"
+                        data-i18n="auth_btn"
+                    >
                         Connect
                     </button>
                 </form>
@@ -58,8 +63,8 @@
                         <span class="brand-icon" aria-hidden="true">
                             <svg
                                 viewBox="0 0 24 24"
-                                width="20"
-                                height="20"
+                                width="19"
+                                height="19"
                                 fill="none"
                                 stroke="currentColor"
                                 stroke-width="2"
@@ -72,7 +77,7 @@
                             </svg>
                         </span>
                         <span class="brand-name">ediary</span>
-                        <span class="ver-pill">v5.1.0</span>
+                        <span class="ver-pill">v5.2.0</span>
                     </div>
                     <button
                         type="button"
@@ -85,8 +90,18 @@
                 </div>
 
                 <div class="sidebar-meta">
-                    <div id="sb-owner" class="sb-owner">Student</div>
-                    <div id="sb-year" class="sb-year">—</div>
+                    <div class="sb-user-row">
+                        <span class="sb-avatar" aria-hidden="true">🎓</span>
+                        <div class="sb-user-info">
+                            <div id="sb-owner" class="sb-owner">Student</div>
+                            <div id="sb-period" class="sb-sub">—</div>
+                        </div>
+                    </div>
+                    <select
+                        id="year-select"
+                        class="ctrl-select sb-year-select"
+                        aria-label="Academic year"
+                    ></select>
                 </div>
 
                 <nav id="main-nav" class="nav" aria-label="Main navigation">
@@ -97,24 +112,25 @@
                     >
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
                         >
-                            <rect x="3" y="3" width="7" height="9" rx="1" />
-                            <rect x="14" y="3" width="7" height="5" rx="1" />
-                            <rect x="14" y="12" width="7" height="9" rx="1" />
-                            <rect x="3" y="16" width="7" height="5" rx="1" />
+                            <rect x="3" y="3" width="7" height="9" rx="1.5" />
+                            <rect x="14" y="3" width="7" height="5" rx="1.5" />
+                            <rect x="14" y="12" width="7" height="9" rx="1.5" />
+                            <rect x="3" y="16" width="7" height="5" rx="1.5" />
                         </svg>
                         <span data-i18n="nav_overview">Overview</span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="grades">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -129,11 +145,12 @@
                             id="badge-remarks"
                         ></span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="homework">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -146,11 +163,12 @@
                         <span data-i18n="nav_hw">Homework</span>
                         <span class="nav-badge hidden" id="badge-hw"></span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="exams">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -160,11 +178,12 @@
                         </svg>
                         <span data-i18n="nav_exams">Exams &amp; Prep</span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="stats">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -173,13 +192,14 @@
                                 points="22 12 18 12 15 21 9 3 6 12 2 12"
                             />
                         </svg>
-                        <span data-i18n="nav_stats">Stats &amp; Matrix</span>
+                        <span data-i18n="nav_stats">Stats &amp; GPA</span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="schedule">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -191,11 +211,38 @@
                         </svg>
                         <span data-i18n="nav_schedule">Schedule</span>
                     </button>
+
+                    <button
+                        type="button"
+                        class="nav-item"
+                        data-view="attendance"
+                    >
+                        <svg
+                            viewBox="0 0 24 24"
+                            width="16"
+                            height="16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                        >
+                            <path
+                                d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+                            />
+                            <circle cx="9" cy="7" r="4" />
+                            <path d="M17 11l2 2 4-4" />
+                        </svg>
+                        <span data-i18n="nav_attendance">Attendance</span>
+                        <span
+                            class="nav-badge nav-badge-warn hidden"
+                            id="badge-att"
+                        ></span>
+                    </button>
+
                     <button type="button" class="nav-item" data-view="focus">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -211,11 +258,12 @@
                             id="badge-timer"
                         ></span>
                     </button>
+
                     <button type="button" class="nav-item" data-view="review">
                         <svg
                             viewBox="0 0 24 24"
-                            width="17"
-                            height="17"
+                            width="16"
+                            height="16"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="2"
@@ -259,17 +307,25 @@
                     <div class="foot-actions">
                         <button
                             type="button"
+                            id="lang-toggle"
+                            class="btn btn-ghost btn-sm"
+                            title="Switch EN/RU"
+                        >
+                            EN
+                        </button>
+                        <button
+                            type="button"
                             id="theme-toggle"
                             class="btn btn-ghost btn-sm"
-                            title="Toggle Dark/Light theme"
+                            title="Toggle theme"
                         >
-                            Theme
+                            Dark
                         </button>
                         <button
                             type="button"
                             id="btn-logout"
                             class="btn btn-ghost btn-sm"
-                            title="Lock session"
+                            data-i18n="btn_lock"
                         >
                             Lock
                         </button>
@@ -290,8 +346,8 @@
                         >
                             <svg
                                 viewBox="0 0 24 24"
-                                width="20"
-                                height="20"
+                                width="19"
+                                height="19"
                                 fill="none"
                                 stroke="currentColor"
                                 stroke-width="2"
@@ -304,7 +360,30 @@
                         <h1 id="page-title" class="page-title">Overview</h1>
                         <span id="live-pill" class="live-pill hidden"></span>
                     </div>
+
                     <div class="topbar-right">
+                        <button
+                            type="button"
+                            id="cmd-trigger"
+                            class="cmd-trigger"
+                            title="Search or Quick-Add (Ctrl+K)"
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                width="14"
+                                height="14"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                            >
+                                <circle cx="11" cy="11" r="8" />
+                                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                            <span data-i18n="search_trigger"
+                                >Search / Quick-add...</span
+                            >
+                            <kbd>⌘K</kbd>
+                        </button>
                         <select
                             id="period-select"
                             class="ctrl-select"
@@ -319,6 +398,18 @@
                         >
                     </div>
                 </header>
+
+                <div id="archive-banner" class="archive-banner hidden">
+                    <span id="archive-banner-text"></span>
+                    <button
+                        type="button"
+                        id="archive-back-btn"
+                        class="btn btn-xs btn-ghost"
+                        data-i18n="archive_back"
+                    >
+                        Return to active year
+                    </button>
+                </div>
 
                 <main id="view-root" class="view-root"></main>
             </div>
@@ -346,7 +437,48 @@
             </div>
         </div>
 
+        <div id="cmd-backdrop" class="modal-backdrop hidden">
+            <div
+                class="modal cmd-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Command palette"
+            >
+                <div class="cmd-input-wrap">
+                    <svg
+                        viewBox="0 0 24 24"
+                        width="17"
+                        height="17"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                    >
+                        <circle cx="11" cy="11" r="8" />
+                        <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                        id="cmd-input"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="Search diary or type: add Math 5, hw Physics +2d ..."
+                    />
+                    <button
+                        type="button"
+                        id="cmd-close"
+                        class="icon-btn"
+                        aria-label="Close"
+                    >
+                        ✕
+                    </button>
+                </div>
+                <div id="cmd-preview" class="cmd-preview hidden"></div>
+                <div id="cmd-results" class="cmd-results"></div>
+            </div>
+        </div>
+
         <datalist id="subj-list"></datalist>
+        <div id="chart-tooltip" class="chart-tooltip hidden"></div>
         <div
             id="toast"
             class="toast hidden"
@@ -354,6 +486,9 @@
             aria-live="polite"
         ></div>
 
+        <script src="/assets/i18n.js" defer></script>
+        <script src="/assets/charts.js" defer></script>
+        <script src="/assets/views.js" defer></script>
         <script src="/assets/app.js" defer></script>
     </body>
 </html>

@@ -401,7 +401,7 @@ func (d *Diary) DeleteScheduleOverrideByID(id int, now time.Time) bool {
 // EffectiveLessonsForDateInYear resolves the real schedule for a calendar date after checking Holidays
 // and applying single-date cancellations, substitutions, and extra lessons.
 func (d *Diary) EffectiveLessonsForDateInYear(year string, date time.Time) []EffectiveLesson {
-	local := resolveNow(date).In(time.Local)
+	local := resolveNow(date)
 	dateStr := local.Format("2006-01-02")
 	if _, isHol := d.IsHolidayDate(year, dateStr); isHol {
 		return nil
@@ -1219,7 +1219,7 @@ func (d *Diary) AddMockAttempt(trackID int, in MockAttemptInput, now time.Time) 
 			}
 			dateStr := strings.TrimSpace(in.Date)
 			if _, err := time.Parse("2006-01-02", dateStr); err != nil {
-				dateStr = now.In(time.Local).Format("2006-01-02")
+				dateStr = now.Format("2006-01-02")
 			}
 			scaled := max(0, min(d.ExamPrepTracks[i].MaxScore, in.ScaledScore))
 			d.ExamPrepTracks[i].Mocks = append(d.ExamPrepTracks[i].Mocks, MockAttempt{
@@ -1328,7 +1328,7 @@ func (d *Diary) GetReviewCardByID(id int) (ReviewCard, bool) {
 
 func (d *Diary) FilterReviewCards(query string, dueOnly bool, now time.Time) []ReviewCard {
 	now = resolveNow(now)
-	todayKey := now.In(time.Local).Format("2006-01-02")
+	todayKey := now.Format("2006-01-02")
 	year := d.ActiveYear()
 	q := strings.ToLower(strings.TrimSpace(query))
 
@@ -1374,19 +1374,21 @@ func (d *Diary) AddReviewCard(in ReviewCardInput, now time.Time) int {
 	subj := d.EnsureSubject(year, in.Subject, now)
 	id := d.nextReviewCardID()
 	d.ReviewCards = append(d.ReviewCards, ReviewCard{
-		ID:            id,
-		AcademicYear:  year,
-		SubjectID:     subj.ID,
-		Subject:       subj.Name,
-		Prompt:        prompt,
-		Answer:        strings.TrimSpace(in.Answer),
-		SourceGradeID: in.SourceGradeID,
-		SourceExamID:  in.SourceExamID,
-		IntervalDays:  0,
-		EaseFactor:    DefaultSM2Ease,
-		Repetitions:   0,
-		NextReview:    now.In(time.Local).Format("2006-01-02"),
-		CreatedAt:     now,
+		ID:                id,
+		AcademicYear:      year,
+		SubjectID:         subj.ID,
+		Subject:           subj.Name,
+		Prompt:            prompt,
+		Answer:            strings.TrimSpace(in.Answer),
+		SourceGradeID:     in.SourceGradeID,
+		SourceExamID:      in.SourceExamID,
+		SourcePrepTrackID: in.SourcePrepTrackID,
+		SourceMockID:      in.SourceMockID,
+		IntervalDays:      0,
+		EaseFactor:        DefaultSM2Ease,
+		Repetitions:       0,
+		NextReview:        now.Format("2006-01-02"),
+		CreatedAt:         now,
 	})
 	d.touch(now)
 	return id
@@ -1471,8 +1473,9 @@ func (d *Diary) ReviewCardGradeSM2(id int, rating int, now time.Time) (ReviewCar
 				c.EaseFactor = math.Min(3.50, math.Round((c.EaseFactor+0.15)*100)/100)
 			}
 
-			local := now.In(time.Local)
-			nextDay := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, c.IntervalDays)
+			local := now
+			loc := resolveLocation(local)
+			nextDay := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, c.IntervalDays)
 			c.NextReview = nextDay.Format("2006-01-02")
 			c.LastReview = now
 			d.touch(now)
@@ -1589,7 +1592,7 @@ func (d *Diary) StudySessionsOnDate(dateStr, subject string) []StudySession {
 		if filterSubj != "" && !strings.EqualFold(s.Subject, filterSubj) {
 			continue
 		}
-		if s.CompletedAt.In(time.Local).Format("2006-01-02") == dateStr {
+		if s.CompletedAt.Format("2006-01-02") == dateStr {
 			res = append(res, s)
 		}
 	}

@@ -89,6 +89,10 @@ func (o *globalSearchOverlay) hitBadge(m Model, kind domain.SearchHitKind) (stri
 		return m.tr.Palette.CatExam, m.theme.Urgent
 	case domain.HitSubject:
 		return m.tr.Palette.CatSubject, m.theme.FilterBadge
+	case domain.HitLesson:
+		return m.tr.Search.CatLesson, m.theme.PeriodBadge
+	case domain.HitHoliday:
+		return m.tr.Search.CatHoliday, m.theme.StatusOK
 	case domain.HitSession:
 		return "FOC", m.theme.StatusOK
 	case domain.HitPrepTrack:
@@ -129,6 +133,16 @@ func (o *globalSearchOverlay) jumpToHit(m *Model, hit domain.SearchHit) tea.Cmd 
 		m.selectExamByID(hit.ID)
 	case domain.HitSubject:
 		return m.openSubjectCardOverlay(hit.Subject)
+	case domain.HitLesson:
+		m.switchTab(tabSchedule)
+		m.scheduleGrid = false
+		m.scheduleWeek = domain.WeekAll
+		if hit.Day >= 0 && hit.Day < domain.WeekdayCount {
+			m.dayCursor = hit.Day
+		}
+		m.selectLessonByID(hit.ID)
+	case domain.HitHoliday:
+		return m.openHolidaysOverlay()
 	case domain.HitSession:
 		m.switchTab(tabFocus)
 		m.clearAllFilters()

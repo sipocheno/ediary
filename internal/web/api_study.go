@@ -48,8 +48,13 @@ func (s *Server) handlePostFocus(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	var createdID int
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: log focus %dm", req.Minutes), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		createdID = d.AddStudySession(domain.StudySessionInput{
 			Subject:     req.Subject,
 			Minutes:     req.Minutes,
@@ -59,9 +64,13 @@ func (s *Server) handlePostFocus(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, map[string]any{"id": createdID, "minutes": req.Minutes})
 }
 
@@ -71,29 +80,33 @@ func (s *Server) handleDeleteFocus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid session id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete focus #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteStudySessionByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteStudySessionByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("session #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
 func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Action      string `json:"action"` // start, pause, reset, finish
+		Action      string `json:"action"` // start, resume, pause, reset, finish
 		Subject     string `json:"subject"`
 		PresetIdx   *int   `json:"preset_idx"`
 		TargetKind  string `json:"target_kind"`
@@ -121,6 +134,24 @@ func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 		_, err := s.store.Update(func(d *domain.Diary) error {
 			d.SetViewYear(d.OperationalYear())
 			timerOut = service.StartTimer(d, s.cfg.PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
+			return nil
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	case "resume":
+		_, err := s.store.Update(func(d *domain.Diary) error {
+			d.SetViewYear(d.OperationalYear())
+			var ok bool
+			timerOut, ok = service.ResumeTimer(d, now)
+			if !ok {
+				pIdx := -1
+				if req.PresetIdx != nil {
+					pIdx = *req.PresetIdx
+				}
+				timerOut = service.StartTimer(d, s.cfg.PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
+			}
 			return nil
 		})
 		if err != nil {
@@ -158,10 +189,11 @@ func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		writeJSONError(w, http.StatusBadRequest, "action must be start, pause, reset, or finish")
+		writeJSONError(w, http.StatusBadRequest, "action must be start, resume, pause, reset, or finish")
 		return
 	}
 
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"active_timer":   timerOut,
 		"logged":         logged,
@@ -205,8 +237,13 @@ func (s *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.ReviewCard
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add review card "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddReviewCard(domain.ReviewCardInput{
 			Subject: req.Subject,
 			Prompt:  req.Prompt,
@@ -216,9 +253,13 @@ func (s *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -242,28 +283,32 @@ func (s *Server) handlePutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ReviewCard
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit review card #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.UpdateReviewCardByID(id, domain.ReviewCardInput{
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateReviewCardByID(id, domain.ReviewCardInput{
 			Subject: req.Subject,
 			Prompt:  req.Prompt,
 			Answer:  req.Answer,
-		}, s.now())
-		if !found {
+		}, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("review card #%d not found", id)
 		}
 		updated, _ = d.GetReviewCardByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -281,23 +326,29 @@ func (s *Server) handleRateReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ReviewCard
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: SM-2 review #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		var found bool
 		updated, found = d.ReviewCardGradeSM2(id, req.Rating, s.now())
 		if !found {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("review card #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -307,23 +358,27 @@ func (s *Server) handleDeleteReview(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid card id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete review card #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteReviewCardByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteReviewCardByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("review card #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 

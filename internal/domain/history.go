@@ -7,13 +7,23 @@ import (
 	"time"
 )
 
-// UndoRecord represents one persisted entry in SQLite undo_log (or in-memory History).
+// UndoRecord represents one persisted entry in SQLite undo_log (including full decompressed Snapshot).
 type UndoRecord struct {
 	ID        int64
 	Origin    string // OriginTUI, OriginTG, OriginCLI, OriginWeb
 	Label     string
 	CreatedAt time.Time
+	Diff      DiaryDiff
 	Snapshot  *Diary
+}
+
+// UndoMeta represents lightweight undo_log metadata read without decompressing state_blob.
+type UndoMeta struct {
+	ID        int64     `json:"id"`
+	Origin    string    `json:"origin"`
+	Label     string    `json:"label"`
+	CreatedAt time.Time `json:"created_at"`
+	Diff      DiaryDiff `json:"diff"`
 }
 
 type historyEntry struct {
@@ -25,24 +35,24 @@ type historyEntry struct {
 
 // DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
 type DiaryDiff struct {
-	GradesDelta      int
-	RemarksDelta     int
-	AttendanceDelta  int
-	HWDelta          int
-	ExamsDelta       int
-	LessonsDelta     int
-	OverridesDelta   int
-	BellsDelta       int
-	SubjectsDelta    int
-	HolidaysDelta    int
-	RangesDelta      int
-	PrepTracksDelta  int
-	ReviewCardsDelta int
-	SessionsDelta    int
-	SnapshotsDelta   int
-	YearsDelta       int
-	SettingsChanged  bool
-	ContentEdited    bool
+	GradesDelta      int  `json:"grades,omitempty"`
+	RemarksDelta     int  `json:"remarks,omitempty"`
+	AttendanceDelta  int  `json:"attendance,omitempty"`
+	HWDelta          int  `json:"hw,omitempty"`
+	ExamsDelta       int  `json:"exams,omitempty"`
+	LessonsDelta     int  `json:"lessons,omitempty"`
+	OverridesDelta   int  `json:"overrides,omitempty"`
+	BellsDelta       int  `json:"bells,omitempty"`
+	SubjectsDelta    int  `json:"subjects,omitempty"`
+	HolidaysDelta    int  `json:"holidays,omitempty"`
+	RangesDelta      int  `json:"ranges,omitempty"`
+	PrepTracksDelta  int  `json:"prep_tracks,omitempty"`
+	ReviewCardsDelta int  `json:"review_cards,omitempty"`
+	SessionsDelta    int  `json:"sessions,omitempty"`
+	SnapshotsDelta   int  `json:"snapshots,omitempty"`
+	YearsDelta       int  `json:"years,omitempty"`
+	SettingsChanged  bool `json:"settings_changed,omitempty"`
+	ContentEdited    bool `json:"content_edited,omitempty"`
 }
 
 func (d DiaryDiff) HasCountDeltas() bool {
@@ -193,6 +203,7 @@ func reviewCardsEqual(a, b []ReviewCard) bool {
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Prompt != b[i].Prompt || a[i].Answer != b[i].Answer ||
 			a[i].SourceGradeID != b[i].SourceGradeID || a[i].SourceExamID != b[i].SourceExamID ||
+			a[i].SourcePrepTrackID != b[i].SourcePrepTrackID || a[i].SourceMockID != b[i].SourceMockID ||
 			a[i].IntervalDays != b[i].IntervalDays || a[i].EaseFactor != b[i].EaseFactor ||
 			a[i].Repetitions != b[i].Repetitions || a[i].NextReview != b[i].NextReview ||
 			!a[i].LastReview.Equal(b[i].LastReview) || !a[i].CreatedAt.Equal(b[i].CreatedAt) {

@@ -34,16 +34,19 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"summary":        sum,
-		"thresholds":     yc.Thresholds,
-		"period_count":   pCount,
-		"frozen_periods": frozen,
-		"language":       d.Settings.Language,
-		"annual":         d.AnnualMatrix("", includeDrafts),
-		"weekly":         d.WeeklyAverages(period, "", 16, includeDrafts),
-		"subjects":       d.SubjectsForActiveYear(),
-		"years":          d.YearSummaries(includeDrafts),
-		"scale_spec":     yc.ScaleSpec(),
+		"summary":          sum,
+		"thresholds":       yc.Thresholds,
+		"period_count":     pCount,
+		"frozen_periods":   frozen,
+		"language":         d.Settings.Language,
+		"operational_year": d.OperationalYear(),
+		"is_archive_year":  !d.IsOperationalYear(),
+		"annual":           d.AnnualMatrix("", includeDrafts),
+		"weekly":           d.WeeklyAverages(period, "", 16, includeDrafts),
+		"weekly_review":    d.WeeklyReview(now, period, includeDrafts),
+		"subjects":         d.SubjectsForActiveYear(),
+		"years":            d.YearSummaries(includeDrafts),
+		"scale_spec":       yc.ScaleSpec(),
 	})
 }
 
@@ -58,24 +61,65 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	subj := strings.TrimSpace(r.URL.Query().Get("subject"))
 
 	pCount := yc.PeriodCount()
-	pB := period
-	if pB < 2 || pB > pCount {
-		pB = min(pCount, max(2, d.PeriodForDate(d.ActiveYear(), now)))
+	cmpMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("compare_mode")))
+	if cmpMode != "years" {
+		cmpMode = "periods"
 	}
-	pA := max(1, pB-1)
+
+	var (
+		cmpRows []domain.PeriodDeltaRow
+		cmpLblA string
+		cmpLblB string
+	)
+	if cmpMode == "years" {
+		yA := strings.TrimSpace(r.URL.Query().Get("year_a"))
+		yB := strings.TrimSpace(r.URL.Query().Get("year_b"))
+		if (yA == "" || yB == "") && len(d.Years) >= 2 {
+			yA = d.Years[len(d.Years)-2].Year
+			yB = d.Years[len(d.Years)-1].Year
+		}
+		if yA != "" && yB != "" {
+			cmpLblA, cmpLblB = yA, yB
+			cmpRows = d.CompareYears(yA, yB, includeDrafts, now)
+		}
+	} else {
+		pA, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("compare_a")))
+		pB, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("compare_b")))
+		if pA < 1 || pA > pCount || pB < 1 || pB > pCount || pA == pB {
+			pB = period
+			if pB < 2 || pB > pCount {
+				pB = min(pCount, max(2, d.PeriodForDate(d.ActiveYear(), now)))
+			}
+			pA = max(1, pB-1)
+		}
+		cmpLblA = fmt.Sprintf("P%d", pA)
+		cmpLblB = fmt.Sprintf("P%d", pB)
+		cmpRows = d.ComparePeriods(pA, pB, includeDrafts, now)
+	}
+
+	frozen := make([]int, 0, pCount)
+	for p := 1; p <= pCount; p++ {
+		if d.IsPeriodFrozen(p) {
+			frozen = append(frozen, p)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stats":      d.SubjectStats(period, subj, includeDrafts, now),
-		"weekly":     d.WeeklyAverages(period, subj, 16, includeDrafts),
-		"annual":     d.AnnualMatrix(subj, includeDrafts),
-		"compare":    d.ComparePeriods(pA, pB, includeDrafts, now),
-		"compare_a":  pA,
-		"compare_b":  pB,
-		"categories": d.CategoryStats(period, subj, includeDrafts),
-		"attendance": d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
-		"scale":      yc.GradingScale,
-		"scale_spec": yc.ScaleSpec(),
-		"thresholds": yc.Thresholds,
+		"stats":          d.SubjectStats(period, subj, includeDrafts, now),
+		"weekly":         d.WeeklyAverages(period, subj, 16, includeDrafts),
+		"annual":         d.AnnualMatrix(subj, includeDrafts),
+		"compare":        cmpRows,
+		"compare_mode":   cmpMode,
+		"compare_a":      cmpLblA,
+		"compare_b":      cmpLblB,
+		"categories":     d.CategoryStats(period, subj, includeDrafts),
+		"attendance":     d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
+		"scale":          yc.GradingScale,
+		"scale_spec":     yc.ScaleSpec(),
+		"thresholds":     yc.Thresholds,
+		"period_count":   pCount,
+		"frozen_periods": frozen,
+		"years":          d.YearSummaries(includeDrafts),
 	})
 }
 
@@ -129,15 +173,15 @@ func (s *Server) handleGetGrades(w http.ResponseWriter, r *http.Request) {
 }
 
 type gradePayload struct {
-	Subject  string  `json:"subject"`
-	Value    string  `json:"value"`
-	Value100 *int    `json:"value_100"`
-	Weight   float64 `json:"weight"`
-	Period   int     `json:"period"`
-	Category string  `json:"category"`
-	Comment  string  `json:"comment"`
-	Draft    bool    `json:"draft"`
-	Date     string  `json:"date"`
+	Subject  string   `json:"subject"`
+	Value    string   `json:"value"`
+	Value100 *int     `json:"value_100"`
+	Weight   *float64 `json:"weight"`
+	Period   int      `json:"period"`
+	Category string   `json:"category"`
+	Comment  string   `json:"comment"`
+	Draft    bool     `json:"draft"`
+	Date     string   `json:"date"`
 }
 
 func (s *Server) parseGradeInput(d *domain.Diary, req gradePayload, now time.Time) (domain.GradeInput, int, error) {
@@ -147,7 +191,7 @@ func (s *Server) parseGradeInput(d *domain.Diary, req gradePayload, now time.Tim
 	}
 	gradeDate := now
 	if ds := strings.TrimSpace(req.Date); ds != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+		parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
 		if err != nil {
 			return domain.GradeInput{}, http.StatusBadRequest, fmt.Errorf("date must be YYYY-MM-DD")
 		}
@@ -167,14 +211,16 @@ func (s *Server) parseGradeInput(d *domain.Diary, req gradePayload, now time.Tim
 	}
 
 	cat := domain.NormalizeGradeCategory(req.Category)
-	weight := req.Weight
-	if weight <= 0 {
-		if defW := s.cfg.DefaultWeightForCategory(cat); defW > 0 {
-			weight = defW
-		} else {
-			weight = 1.0
+	weight := 1.0
+	if req.Weight != nil && *req.Weight != 0 {
+		if *req.Weight < domain.MinWeight || *req.Weight > domain.MaxWeight {
+			return domain.GradeInput{}, http.StatusBadRequest, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
 		}
+		weight = domain.NormalizeWeight(*req.Weight)
+	} else if defW := s.cfg.DefaultWeightForCategory(cat); defW > 0 {
+		weight = defW
 	}
+
 	return domain.GradeInput{
 		Subject:  req.Subject,
 		Value100: val100,
@@ -211,6 +257,10 @@ func (s *Server) handlePostGrade(w http.ResponseWriter, r *http.Request) {
 	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add grade "+strings.TrimSpace(req.Subject), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		in, code, pErr := s.parseGradeInput(d, req, now)
 		if pErr != nil {
 			statusErr = code
@@ -231,6 +281,7 @@ func (s *Server) handlePostGrade(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -250,12 +301,16 @@ func (s *Server) handlePutGrade(w http.ResponseWriter, r *http.Request) {
 	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit grade #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		in, code, pErr := s.parseGradeInput(d, req, now)
 		if pErr != nil {
 			statusErr = code
 			return pErr
 		}
-		if req.Date == "" {
+		if strings.TrimSpace(req.Date) == "" {
 			in.Date = time.Time{}
 		}
 		if upErr := service.UpdateGrade(d, id, in, now); upErr != nil {
@@ -272,6 +327,7 @@ func (s *Server) handlePutGrade(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -284,6 +340,10 @@ func (s *Server) handleDeleteGrade(w http.ResponseWriter, r *http.Request) {
 	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete grade #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		if delErr := service.DeleteGrade(d, id, s.now()); delErr != nil {
 			statusErr = serviceErrHTTPStatus(delErr)
 			return delErr
@@ -297,6 +357,7 @@ func (s *Server) handleDeleteGrade(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -316,6 +377,10 @@ func (s *Server) handleGradeToReviewCard(w http.ResponseWriter, r *http.Request)
 	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: review card from grade #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		c, cErr := service.CreateReviewCardFromGrade(d, id, req.Prompt, req.Answer, s.now())
 		if cErr != nil {
 			statusErr = serviceErrHTTPStatus(cErr)
@@ -331,6 +396,7 @@ func (s *Server) handleGradeToReviewCard(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, card)
 }
 
@@ -352,7 +418,7 @@ func (s *Server) handlePostRemark(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	remDate := now
 	if ds := strings.TrimSpace(req.Date); ds != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+		parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
 			return
@@ -361,8 +427,13 @@ func (s *Server) handlePostRemark(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var created domain.Remark
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add remark "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddRemark(domain.RemarkInput{
 			Subject: req.Subject,
 			Period:  req.Period,
@@ -373,9 +444,13 @@ func (s *Server) handlePostRemark(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -386,24 +461,28 @@ func (s *Server) handleToggleRemark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Remark
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle remark #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.ToggleRemarkResolvedByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.ToggleRemarkResolvedByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("remark #%d not found", id)
 		}
 		updated, _ = d.GetRemarkByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -413,23 +492,27 @@ func (s *Server) handleDeleteRemark(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid remark id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete remark #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteRemarkByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteRemarkByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("remark #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -449,6 +532,10 @@ func (s *Server) handleRemarkToReviewCard(w http.ResponseWriter, r *http.Request
 	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: review card from remark #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		c, cErr := service.CreateReviewCardFromRemark(d, id, req.Prompt, req.Answer, s.now())
 		if cErr != nil {
 			statusErr = serviceErrHTTPStatus(cErr)
@@ -464,5 +551,153 @@ func (s *Server) handleRemarkToReviewCard(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, card)
+}
+
+func (s *Server) handlePutSubject(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid subject id")
+		return
+	}
+	var req struct {
+		Teacher         string             `json:"teacher"`
+		Credits         float64            `json:"credits"`
+		TargetGrade     string             `json:"target_grade"`
+		TargetGrade100  *int               `json:"target_grade_100"`
+		SyllabusMode    string             `json:"syllabus_mode"`
+		CategoryWeights map[string]float64 `json:"category_weights"`
+		DropLowest      int                `json:"drop_lowest"`
+		Notes           string             `json:"notes"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.DropLowest < 0 || req.DropLowest > 10 {
+		writeJSONError(w, http.StatusBadRequest, "drop_lowest must be between 0 and 10")
+		return
+	}
+	if req.Credits != 0 && (req.Credits < domain.MinCredits || req.Credits > domain.MaxCredits) {
+		writeJSONError(w, http.StatusBadRequest, "credits must be 0 or between 0.5 and 30.0")
+		return
+	}
+
+	var updated domain.Subject
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit subject #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		existing, ok := d.GetSubjectByID(id)
+		if !ok || existing.AcademicYear != d.ActiveYear() {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("subject #%d not found", id)
+		}
+		yc := d.ActiveYearConfig()
+		target100 := 0
+		if req.TargetGrade100 != nil {
+			target100 = *req.TargetGrade100
+		} else if strings.TrimSpace(req.TargetGrade) != "" {
+			v, okV := domain.ParseGradeValue(req.TargetGrade, yc.GradingScale)
+			if !okV {
+				statusErr = http.StatusBadRequest
+				return fmt.Errorf("invalid target_grade %q for scale %s", req.TargetGrade, yc.GradingScale)
+			}
+			target100 = v
+		}
+
+		sub, okUp := d.UpsertSubjectMeta(domain.SubjectMetaInput{
+			AcademicYear:    existing.AcademicYear,
+			Name:            existing.Name,
+			Teacher:         req.Teacher,
+			Credits:         req.Credits,
+			TargetGrade100:  target100,
+			SyllabusMode:    req.SyllabusMode,
+			CategoryWeights: req.CategoryWeights,
+			DropLowest:      req.DropLowest,
+			Notes:           req.Notes,
+		}, s.now())
+		if !okUp {
+			statusErr = http.StatusInternalServerError
+			return fmt.Errorf("failed to update subject #%d", id)
+		}
+		updated = sub
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleFreezePeriod(w http.ResponseWriter, r *http.Request) {
+	period, err := strconv.Atoi(r.PathValue("period"))
+	if err != nil || period <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid period")
+		return
+	}
+	var snap domain.PeriodSnapshot
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: freeze P%d", period), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		var ok bool
+		snap, ok = d.FreezePeriod(period, s.now())
+		if !ok {
+			statusErr = http.StatusBadRequest
+			return fmt.Errorf("cannot freeze period %d (no official grades or invalid period)", period)
+		}
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleUnfreezePeriod(w http.ResponseWriter, r *http.Request) {
+	period, err := strconv.Atoi(r.PathValue("period"))
+	if err != nil || period <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid period")
+		return
+	}
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: unfreeze P%d", period), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UnfreezePeriod(period, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("period %d is not frozen", period)
+		}
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{"unfrozen": period})
 }

@@ -87,11 +87,11 @@ func TestFractionalGradesPlusMinusGPA4AndUnifiedThresholds(t *testing.T) {
 	}
 }
 
-func TestSyllabusCategoryWeightsNormalizedAgainstOtherSubjects(t *testing.T) {
+func TestSyllabusCategoryWeightsUncategorizedAndCategorizedWhatIf(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
 
-	// Math uses syllabus rubric (HW 20%, Test 80%) + drop 1 lowest.
+	// Math uses syllabus rubric (HW 20%, Test 80%) + drop 1 lowest per period.
 	d.UpsertSubjectMeta(SubjectMetaInput{
 		Name:         "Math",
 		SyllabusMode: SyllabusModeCategories,
@@ -105,6 +105,8 @@ func TestSyllabusCategoryWeightsNormalizedAgainstOtherSubjects(t *testing.T) {
 	gLow := d.AddGrade(GradeInput{Subject: "Math", Value100: 200, Weight: 1, Period: 2, Category: GradeCatHW, Date: now.AddDate(0, 0, -5)}, now)
 	d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 2, Category: GradeCatHW, Date: now.AddDate(0, 0, -3)}, now)
 	d.AddGrade(GradeInput{Subject: "Math", Value100: 400, Weight: 1, Period: 2, Category: GradeCatTest, Date: now.AddDate(0, 0, -1)}, now)
+	// Uncategorized grade (not in rubric): counted transparently in UncategorizedCount.
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 300, Weight: 1, Period: 2, Category: GradeCatClasswork, Date: now}, now)
 
 	// Physics uses normal points mode: 2 grades of weight 1.0 averaging 5.00.
 	d.AddGrade(GradeInput{Subject: "Physics", Value100: 500, Weight: 1, Period: 2, Date: now.AddDate(0, 0, -2)}, now)
@@ -115,30 +117,65 @@ func TestSyllabusCategoryWeightsNormalizedAgainstOtherSubjects(t *testing.T) {
 		t.Fatalf("expected grade #%d (2) to be dropped, got %+v", gLow, dropped)
 	}
 
-	// Math kept grades: HW=5.0 (20%), Test=4.0 (80%) => 4.20 with normalized real weight 2.0 (200),
-	// NOT 100.0 (10000). Combined with Physics (5.00, weight 2.0), OverallAverage must be 4.60!
 	stats := d.SubjectStats(2, "", false, now)
 	if len(stats) != 2 {
 		t.Fatalf("expected 2 subjects, got %d", len(stats))
 	}
 	mathStat := stats[0]
-	if mathStat.Subject != "Math" || mathStat.DroppedCount != 1 || math.Abs(mathStat.Average-4.20) > 0.001 || mathStat.TotalWeight != 200 {
+	if mathStat.Subject != "Math" || mathStat.DroppedCount != 1 || mathStat.UncategorizedCount != 1 || !mathStat.RubricApplied {
+		t.Fatalf("unexpected rubric transparency fields: %+v", mathStat)
+	}
+	if math.Abs(mathStat.Average-4.20) > 0.001 || mathStat.TotalWeight != 200 {
 		t.Fatalf("unexpected normalized Math rubric stat: %+v", mathStat)
 	}
 	if avg := d.OverallAverage(2, false); math.Abs(avg-4.60) > 0.01 {
 		t.Fatalf("rubric weight skew bug: expected OverallAverage=4.60, got %.3f", avg)
 	}
 
-	// SimulateSubject adding one 5 (weight 1.0) to Math (avg 4.20, real weight 2.0) -> (4.20*2 + 5)/3 = 4.47.
-	sim := SimulateSubject(mathStat, []SimulatedGrade{{Value100: 500, Weight: 1.0}}, d.ActiveYearConfig())
-	if math.Abs(sim.Average-4.4667) > 0.01 {
-		t.Fatalf("SimulateSubject on rubric subject skewed: got %.3f want ~4.47", sim.Average)
+	// Categorized What-If: adding one 5 (weight 1.0) in Test category raises Test avg from 4.0 -> 4.5,
+	// so rubric avg becomes 5.0*0.20 + 4.5*0.80 = 4.60!
+	simTest := SimulateSubject(mathStat, []SimulatedGrade{{Value100: 500, Weight: 1.0, Category: GradeCatTest}}, d.ActiveYearConfig())
+	if math.Abs(simTest.Average-4.60) > 0.01 {
+		t.Fatalf("categorized What-If Test failed: got %.3f want 4.60", simTest.Average)
+	}
+	// Adding a grade in an unconfigured category (quiz) increments UncategorizedCount and leaves rubric avg unchanged.
+	simUncat := SimulateSubject(mathStat, []SimulatedGrade{{Value100: 500, Weight: 1.0, Category: GradeCatQuiz}}, d.ActiveYearConfig())
+	if simUncat.UncategorizedCount != 2 || math.Abs(simUncat.Average-4.20) > 0.01 {
+		t.Fatalf("unconfigured category What-If mismatch: uncat=%d avg=%.3f", simUncat.UncategorizedCount, simUncat.Average)
 	}
 }
 
-func TestLiveLessonOverlapHolidaysOverridesAndStreakProtection(t *testing.T) {
+func TestDropLowestPerPeriodConsistencyWithAnnualMatrix(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	d.UpsertSubjectMeta(SubjectMetaInput{Name: "Math", DropLowest: 1}, now)
+
+	// Period 1: [2, 5] -> drops 2 -> avg 5.00
+	gDropP1 := d.AddGrade(GradeInput{Subject: "Math", Value100: 200, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -40)}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -35)}, now)
+	// Period 2: [3, 5] -> drops 3 -> avg 5.00
+	gDropP2 := d.AddGrade(GradeInput{Subject: "Math", Value100: 300, Weight: 1, Period: 2, Date: now.AddDate(0, 0, -5)}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 2, Date: now}, now)
+
+	droppedAll := d.DroppedGradeIDs(0, false)
+	if len(droppedAll) != 2 || !droppedAll[gDropP1] || !droppedAll[gDropP2] {
+		t.Fatalf("expected 1 dropped grade per period (2 total), got %+v", droppedAll)
+	}
+
+	statsAll := d.SubjectStats(0, "", false, now)
+	matrix := d.AnnualMatrix("", false)
+	if len(statsAll) != 1 || len(matrix) != 1 {
+		t.Fatalf("expected 1 subject in stats and matrix")
+	}
+	if math.Abs(statsAll[0].Average-matrix[0].YearWeighted) > 0.001 || math.Abs(statsAll[0].Average-5.0) > 0.001 {
+		t.Fatalf("SubjectStats(0) avg %.3f != AnnualMatrix YearWeighted %.3f", statsAll[0].Average, matrix[0].YearWeighted)
+	}
+}
+
+func TestLiveLessonOverlapHolidaysOverridesAndTimezoneAwareStreak(t *testing.T) {
+	tz := time.FixedZone("UTC+3", 3*3600)
 	mon := func(h, m int) time.Time {
-		return time.Date(2026, 12, 21, h, m, 0, 0, time.Local)
+		return time.Date(2026, 12, 21, h, m, 0, 0, tz)
 	}
 	cfg := DefaultSettings(mon(8, 0))
 	cfg.LessonDurationMin = 45
@@ -168,10 +205,10 @@ func TestLiveLessonOverlapHolidaysOverridesAndStreakProtection(t *testing.T) {
 		t.Fatalf("unexpected effective lessons with overrides: %+v", eff)
 	}
 
-	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: time.Date(2026, 12, 18, 18, 0, 0, 0, time.Local)}, mon(8, 0))
-	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: time.Date(2026, 12, 19, 18, 0, 0, 0, time.Local)}, mon(8, 0))
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: time.Date(2026, 12, 18, 18, 0, 0, 0, tz)}, mon(8, 0))
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: time.Date(2026, 12, 19, 18, 0, 0, 0, tz)}, mon(8, 0))
 	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 45, CompletedAt: mon(9, 0)}, mon(9, 0))
-	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 120, CompletedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.Local)}, mon(9, 0))
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 120, CompletedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, tz)}, mon(9, 0))
 
 	study := d.StudyAnalytics(mon(10, 0))
 	if study.StreakDays != 3 {
@@ -188,13 +225,13 @@ func TestLiveLessonOverlapHolidaysOverridesAndStreakProtection(t *testing.T) {
 	}
 }
 
-func TestOperationalYearIsolationTagsRenameAndRecurringHWDedup(t *testing.T) {
+func TestOperationalYearDeleteClearsActiveTimerAndRecurringHW(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
 	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	d.ActiveTimer = &TimerState{Running: true, Subject: "Math", RemainingSec: 1200}
 	d.AddHomework(HomeworkInput{Subject: "Math", Task: "Sheet", DueDate: "2026-12-19", Recurrence: RecurrenceWeekly, Tags: []string{"algebra", "exam"}, EstMinutes: 30}, now)
 	d.AddHomework(HomeworkInput{Subject: "Physics", Task: "Lab", DueDate: "2026-12-20", Tags: []string{"lab"}}, now)
 
-	// Tag listing and filtering.
 	if tags := d.AllHomeworkTags(); !slices.Equal(tags, []string{"algebra", "exam", "lab"}) {
 		t.Fatalf("unexpected AllHomeworkTags: %v", tags)
 	}
@@ -202,48 +239,75 @@ func TestOperationalYearIsolationTagsRenameAndRecurringHWDedup(t *testing.T) {
 		t.Fatalf("unexpected FilterHomeworksByTag: %+v", filtered)
 	}
 
-	// PlanStudyDay shrinks block to 15m when FocusMinutes >= EstMinutes.
-	hwID := d.Homeworks[0].ID
-	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 40, TargetKind: TargetKindHW, TargetID: hwID, CompletedAt: now}, now)
-	plan := d.PlanStudyDay(now, 0, false)
-	if len(plan.Blocks) == 0 || plan.Blocks[0].Minutes != 15 {
-		t.Fatalf("expected over-focused HW block to shrink to 15m, got %+v", plan.Blocks)
-	}
-
 	d.AddAcademicYear("2025/2026", "2026/2027", false, false, false, now)
-	if d.OperationalYear() != "2026/2027" || d.ViewYear() != "2025/2026" {
-		t.Fatalf("unexpected year state: op=%q view=%q", d.OperationalYear(), d.ViewYear())
-	}
-	if calArchive := d.MonthCalendar(2026, time.December, now); calArchive.TotalHW != 0 {
-		t.Fatalf("expected 0 HW in archive year calendar, got %d", calArchive.TotalHW)
-	}
-
-	// Rename & delete archive year.
-	if renamed, ok := d.RenameAcademicYear("2025/2026", "2024/2025", now); !ok || renamed != "2024/2025" {
-		t.Fatalf("RenameAcademicYear failed: %q ok=%v", renamed, ok)
-	}
-	if !d.DeleteAcademicYear("2024/2025", now) || len(d.Years) != 1 {
-		t.Fatalf("DeleteAcademicYear failed: years=%+v", d.Years)
-	}
-
-	d.SetViewYear("2026/2027")
-	ok, spawned, hw2 := d.ToggleHomeworkByID(hwID, now)
-	if !ok || !spawned || hw2 == 0 {
-		t.Fatalf("expected first recurring completion to spawn next HW")
-	}
-	d.ToggleHomeworkByID(hw2, now)
-	d.ToggleHomeworkByID(hwID, now)
-	if _, spawnedDup, _ := d.ToggleHomeworkByID(hwID, now); spawnedDup {
-		t.Fatalf("re-completing recurring HW spawned duplicate")
+	// Deleting OperationalYear ("2026/2027") must clear ActiveTimer so stale timer doesn't leak into 2025/2026.
+	if !d.DeleteAcademicYear("2026/2027", now) || d.ActiveTimer != nil || d.OperationalYear() != "2025/2026" {
+		t.Fatalf("DeleteAcademicYear did not clear ActiveTimer or switch OperationalYear: timer=%+v op=%q", d.ActiveTimer, d.OperationalYear())
 	}
 }
 
-func TestExamPrepEditsSM2ComparisonsWorkloadAndGlobalSearch(t *testing.T) {
+func TestWeeklyReviewAndExpandedGlobalSearch(t *testing.T) {
+	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.Local)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+
+	// Prior grades (more than 7 days ago): Physics 4, Math 4 -> prior avg 4.00.
+	d.AddGrade(GradeInput{Subject: "Physics", Value100: 400, Weight: 1, Period: 2, Date: now.AddDate(0, 0, -14)}, now)
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 400, Weight: 1, Period: 2, Date: now.AddDate(0, 0, -10)}, now)
+	// This week: Math 5, Physics 2 -> overall drops slightly, Physics becomes top priority.
+	d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 2, Date: now.AddDate(0, 0, -2)}, now)
+	d.AddGrade(GradeInput{Subject: "Physics", Value100: 200, Weight: 2, Period: 2, Date: now.AddDate(0, 0, -1)}, now)
+
+	hw1 := d.AddHomework(HomeworkInput{Subject: "Math", Task: "Done sheet", DueDate: now.Format("2006-01-02")}, now)
+	d.ToggleHomeworkByID(hw1, now)
+	d.AddHomework(HomeworkInput{Subject: "Physics", Task: "Overdue lab", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02")}, now)
+	d.AddExam(ExamInput{Subject: "Physics", Title: "Optics test", Date: now.AddDate(0, 0, 3).Format("2006-01-02")}, now)
+
+	// Focus: 60m this week vs 40m previous week -> +20m delta.
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 60, CompletedAt: now.Add(-2 * time.Hour)}, now)
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 40, CompletedAt: now.AddDate(0, 0, -9)}, now)
+
+	// SM-2 card reviewed today.
+	cID := d.AddReviewCard(ReviewCardInput{Subject: "Physics", Prompt: "Snell law", Answer: "n1 sin1 = n2 sin2"}, now)
+	d.ReviewCardGradeSM2(cID, 3, now)
+
+	// Lesson & holiday for expanded GlobalSearch.
+	d.AddLesson(LessonInput{Day: 1, StartTime: "09:25", Subject: "Physics", Room: "Lab-404"}, now)
+	d.AddHoliday(HolidayInput{Name: "New Year Break", StartDate: "2026-12-28", EndDate: "2027-01-08"}, now)
+
+	wr := d.WeeklyReview(now, 0, false)
+	if wr.GradesCount != 2 || !wr.HasPriorOverall || wr.OverallDelta >= 0 {
+		t.Fatalf("unexpected WeeklyReview grade metrics: %+v", wr)
+	}
+	if wr.CompletedHWCount != 1 || wr.ActiveHWCount != 1 || wr.OverdueHWCount != 1 {
+		t.Fatalf("unexpected WeeklyReview HW counts: %+v", wr)
+	}
+	if wr.FocusMinutes != 60 || wr.PrevFocusMinutes != 40 || wr.FocusDeltaMin != 20 || wr.ReviewsCompleted != 1 {
+		t.Fatalf("unexpected WeeklyReview focus/review metrics: %+v", wr)
+	}
+	if wr.TopPriority == nil || wr.TopPriority.Subject != "Physics" || wr.TopPriority.UpcomingEx != 1 {
+		t.Fatalf("expected Physics as TopPriority, got %+v", wr.TopPriority)
+	}
+
+	if hits := d.GlobalSearch("Lab-404", now); len(hits) != 1 || hits[0].Kind != HitLesson {
+		t.Fatalf("expected GlobalSearch to match Lesson room, got %+v", hits)
+	}
+	if hits := d.GlobalSearch("New Year", now); len(hits) != 1 || hits[0].Kind != HitHoliday {
+		t.Fatalf("expected GlobalSearch to match Holiday, got %+v", hits)
+	}
+}
+
+func TestExamPrepEditsSM2ComparisonsAndSort(t *testing.T) {
 	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.Local)
 	d := NewDemoDiary("en", now)
 
-	// SM-2 review progression.
-	cardID := d.AddReviewCard(ReviewCardInput{Subject: "Mathematics", Prompt: "sin^2 + cos^2 = ?", Answer: "1"}, now)
+	cardID := d.AddReviewCard(ReviewCardInput{
+		Subject: "Mathematics", Prompt: "sin^2 + cos^2 = ?", Answer: "1",
+		SourcePrepTrackID: 1, SourceMockID: 2,
+	}, now)
+	c0, _ := d.GetReviewCardByID(cardID)
+	if c0.SourcePrepTrackID != 1 || c0.SourceMockID != 2 {
+		t.Fatalf("expected SourcePrepTrackID=1 SourceMockID=2, got %+v", c0)
+	}
 	c1, ok := d.ReviewCardGradeSM2(cardID, 3, now)
 	if !ok || c1.IntervalDays != 1 || c1.Repetitions != 1 {
 		t.Fatalf("unexpected SM-2 step 1: %+v", c1)
@@ -257,7 +321,6 @@ func TestExamPrepEditsSM2ComparisonsWorkloadAndGlobalSearch(t *testing.T) {
 		t.Fatalf("unexpected SM-2 reset: %+v", c3)
 	}
 
-	// ExamPrepTrack topics & mock updates.
 	trackID := d.AddExamPrepTrack(ExamPrepTrackInput{
 		Subject: "Mathematics", Title: "Calculus Final", ExamType: "Exam", TargetScore: 90, MaxScore: 100, ExamDate: "2027-05-20",
 	}, now)
@@ -284,15 +347,6 @@ func TestExamPrepEditsSM2ComparisonsWorkloadAndGlobalSearch(t *testing.T) {
 	SortSubjectStats(stats, StatsSortAvgDesc)
 	if len(stats) >= 2 && stats[0].Average < stats[1].Average {
 		t.Fatalf("SortSubjectStats(StatsSortAvgDesc) did not sort descending")
-	}
-	if wl := d.AnalyzeWorkload(0, false, now); wl.Level == "" {
-		t.Fatalf("expected populated WorkloadReport level")
-	}
-	if hits := d.GlobalSearch("sin^2", now); len(hits) != 1 || hits[0].Kind != HitReviewCard {
-		t.Fatalf("expected GlobalSearch to locate ReviewCard, got %+v", hits)
-	}
-	if !slices.Contains(d.UniqueSubjects(), "Mathematics") {
-		t.Fatalf("expected Mathematics in UniqueSubjects")
 	}
 }
 

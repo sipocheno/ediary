@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ── 1. Daily Study Auto-Planner (Part III.5) ─────────────────────────────────
+// ── 1. Daily Study Auto-Planner ──────────────────────────────────────────────
 
 // StudyBlock represents one scheduled focus block in the daily study auto-plan.
 type StudyBlock struct {
@@ -32,11 +32,10 @@ type DayStudyPlan struct {
 // PlanStudyDay schedules top SmartQueue items into free post-class time blocks until 22:00,
 // respecting each homework's EstMinutes (default 30 min; 45 min for exams) and a 10-minute rest between blocks.
 func (d *Diary) PlanStudyDay(now time.Time, period int, includeDrafts bool) DayStudyPlan {
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
 	year := d.ActiveYear()
 	dateStr := localNow.Format("2006-01-02")
 
-	// Start planning after the last effective lesson (+30m decompression) or current time rounded up to 5 min.
 	nowMin := localNow.Hour()*60 + localNow.Minute()
 	startMin := ((nowMin + 4) / 5) * 5
 	if startMin < 9*60 {
@@ -63,7 +62,6 @@ func (d *Diary) PlanStudyDay(now time.Time, period int, includeDrafts bool) DayS
 	}
 	study := d.StudyAnalytics(localNow)
 	remainingGoal := max(30, targetMin-study.TodayMinutes)
-	// Allow planning up to max(remainingGoal, 150) minutes when urgent tasks exist.
 	budget := max(remainingGoal, 120)
 
 	plan := DayStudyPlan{
@@ -120,7 +118,305 @@ func (d *Diary) PlanStudyDay(now time.Time, period int, includeDrafts bool) DayS
 	return plan
 }
 
-// ── 2. Period & Year Comparisons, Stats Sorting, Workload/Burnout (Part III.6) ──
+// ── 2. Weekly Review Retrospective ───────────────────────────────────────────
+
+// WeeklyReview builds a 7-day academic and study retrospective ending on now's calendar day,
+// including grades earned, average delta, completed homework, focus breakdown, SM-2 reviews,
+// and the top recommended priority subject for the coming week.
+func (d *Diary) WeeklyReview(now time.Time, period int, includeDrafts bool) WeeklyReviewReport {
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
+	todayStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	startDay := todayStart.AddDate(0, 0, -6)
+	prevStart := startDay.AddDate(0, 0, -7)
+	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, loc)
+
+	year := d.ActiveYear()
+	yc := d.EffectiveYearConfig(period)
+	spec := yc.ScaleSpec()
+
+	startStr := startDay.Format("2006-01-02")
+	endStr := todayStart.Format("2006-01-02")
+
+	rep := WeeklyReviewReport{
+		StartDate:    startStr,
+		EndDate:      endStr,
+		AcademicYear: year,
+		GradingScale: yc.GradingScale,
+		ReviewsDue:   d.DueReviewCount(localNow),
+	}
+
+	// 1. Grades over the last 7 days vs prior baseline.
+	type subjWeekAcc struct {
+		count int
+		wSum  int64
+		wTot  int64
+	}
+	weekBySubj := make(map[string]*subjWeekAcc)
+	priorBySubj := make(map[string]*subjWeekAcc)
+	var weekSum, weekW, priorSum, priorW int64
+
+	for _, g := range d.Grades {
+		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
+			continue
+		}
+		if period > 0 && g.Period != period {
+			continue
+		}
+		gt := g.Date.In(loc)
+		if gt.After(endOfToday) {
+			continue
+		}
+		w100 := int64(WeightHundredths(g.Weight))
+		if !gt.Before(startDay) {
+			rep.RecentGrades = append(rep.RecentGrades, g)
+			weekSum += int64(g.Value100) * w100
+			weekW += w100
+			a, ok := weekBySubj[g.Subject]
+			if !ok {
+				a = &subjWeekAcc{}
+				weekBySubj[g.Subject] = a
+			}
+			a.count++
+			a.wSum += int64(g.Value100) * w100
+			a.wTot += w100
+		} else {
+			priorSum += int64(g.Value100) * w100
+			priorW += w100
+			a, ok := priorBySubj[g.Subject]
+			if !ok {
+				a = &subjWeekAcc{}
+				priorBySubj[g.Subject] = a
+			}
+			a.count++
+			a.wSum += int64(g.Value100) * w100
+			a.wTot += w100
+		}
+	}
+
+	slices.SortStableFunc(rep.RecentGrades, func(a, b Grade) int {
+		if c := b.Date.Compare(a.Date); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	rep.GradesCount = len(rep.RecentGrades)
+	if weekW > 0 {
+		rep.GradesAvg = float64(weekSum) / (float64(weekW) * 100.0)
+	}
+
+	curSum, curW := d.OverallWeightedTotals(period, includeDrafts)
+	if curW > 0 {
+		rep.OverallAvgNow = float64(curSum) / (float64(curW) * 100.0)
+		rep.OverallTier = ScaleTierFromWeighted(curSum, curW, yc)
+	}
+	if priorW > 0 {
+		rep.HasPriorOverall = true
+		rep.OverallAvgBefore = float64(priorSum) / (float64(priorW) * 100.0)
+		if curW > 0 {
+			rep.OverallDelta = rep.OverallAvgNow - rep.OverallAvgBefore
+		}
+	}
+
+	stats := d.SubjectStats(period, "", includeDrafts, localNow)
+	statBySubj := make(map[string]SubjectStat, len(stats))
+	for _, st := range stats {
+		statBySubj[st.Subject] = st
+	}
+
+	for subj, wa := range weekBySubj {
+		wAvg := float64(wa.wSum) / (float64(wa.wTot) * 100.0)
+		overallAvg := wAvg
+		tier := ScaleTierFromWeighted(wa.wSum, wa.wTot, yc)
+		if st, ok := statBySubj[subj]; ok {
+			overallAvg = st.Average
+			tier = st.Tier
+		}
+		item := WeeklyReviewSubjectDelta{
+			Subject:    subj,
+			Count:      wa.count,
+			WeekAvg:    wAvg,
+			OverallAvg: overallAvg,
+			Tier:       tier,
+		}
+		if pa, ok := priorBySubj[subj]; ok && pa.wTot > 0 {
+			pAvg := float64(pa.wSum) / (float64(pa.wTot) * 100.0)
+			item.HasPrior = true
+			item.Delta = overallAvg - pAvg
+		}
+		rep.SubjectDeltas = append(rep.SubjectDeltas, item)
+	}
+	slices.SortFunc(rep.SubjectDeltas, func(a, b WeeklyReviewSubjectDelta) int {
+		if c := cmp.Compare(b.Count, a.Count); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Subject, b.Subject)
+	})
+
+	// 2. Homework activity & upcoming pressure per subject.
+	upcomingHWBySubj := make(map[string]int)
+	overdueHWBySubj := make(map[string]int)
+	for _, h := range d.Homeworks {
+		if h.AcademicYear != year {
+			continue
+		}
+		if h.Done {
+			createdInWin := !h.Created.In(loc).Before(startDay) && !h.Created.In(loc).After(endOfToday)
+			dueInWin := h.DueDate >= startStr && h.DueDate <= endStr
+			if createdInWin || dueInWin {
+				rep.CompletedHWCount++
+			}
+			continue
+		}
+		rep.ActiveHWCount++
+		if days, ok := DaysUntilDue(h.DueDate, localNow); ok {
+			if days < 0 {
+				rep.OverdueHWCount++
+				overdueHWBySubj[h.Subject]++
+				upcomingHWBySubj[h.Subject]++
+			} else if days <= 7 {
+				upcomingHWBySubj[h.Subject]++
+			}
+		}
+	}
+
+	upcomingExBySubj := make(map[string]int)
+	for _, ex := range d.Exams {
+		if ex.AcademicYear != year || ex.Prepared {
+			continue
+		}
+		if days, ok := DaysUntilDue(ex.Date, localNow); ok && days >= 0 && days <= 7 {
+			upcomingExBySubj[ex.Subject]++
+		}
+	}
+
+	// 3. Focus minutes & comparison with previous 7 days.
+	focusBySubj := make(map[string]*StudyStat)
+	for _, s := range d.StudySessions {
+		if s.AcademicYear != year || s.Minutes <= 0 {
+			continue
+		}
+		t := s.CompletedAt.In(loc)
+		if t.After(endOfToday) {
+			continue
+		}
+		if !t.Before(startDay) {
+			rep.FocusMinutes += s.Minutes
+			rep.FocusSessions++
+			key := strings.TrimSpace(s.Subject)
+			st, ok := focusBySubj[key]
+			if !ok {
+				focusBySubj[key] = &StudyStat{Subject: key, Sessions: 1, Minutes: s.Minutes}
+			} else {
+				st.Sessions++
+				st.Minutes += s.Minutes
+			}
+		} else if !t.Before(prevStart) {
+			rep.PrevFocusMinutes += s.Minutes
+		}
+	}
+	rep.FocusDeltaMin = rep.FocusMinutes - rep.PrevFocusMinutes
+	rep.StreakDays = d.StudyAnalytics(localNow).StreakDays
+
+	if len(focusBySubj) > 0 {
+		rep.FocusBySubject = make([]StudyStat, 0, len(focusBySubj))
+		for _, st := range focusBySubj {
+			rep.FocusBySubject = append(rep.FocusBySubject, *st)
+		}
+		slices.SortFunc(rep.FocusBySubject, func(a, b StudyStat) int {
+			if c := cmp.Compare(b.Minutes, a.Minutes); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Subject, b.Subject)
+		})
+	}
+
+	// 4. SM-2 reviews completed over the last 7 days.
+	for _, rc := range d.ReviewCards {
+		if rc.AcademicYear != year || rc.LastReview.IsZero() {
+			continue
+		}
+		lt := rc.LastReview.In(loc)
+		if !lt.Before(startDay) && !lt.After(endOfToday) {
+			rep.ReviewsCompleted++
+		}
+	}
+
+	// 5. Select top priority subject for the coming week.
+	candSet := make(map[string]struct{})
+	for _, st := range stats {
+		candSet[st.Subject] = struct{}{}
+	}
+	for subj := range upcomingHWBySubj {
+		candSet[subj] = struct{}{}
+	}
+	for subj := range upcomingExBySubj {
+		candSet[subj] = struct{}{}
+	}
+
+	bestScore := 0
+	var bestPrio *WeeklyReviewPriority
+	for subj := range candSet {
+		score := 0
+		var reasons []string
+		st, hasStat := statBySubj[subj]
+		if hasStat {
+			if st.Tier <= 1 {
+				score += 35
+				reasons = append(reasons, "risk")
+			}
+			if st.PersonalGoal100 >= spec.MinGoal100 && !st.GoalMet {
+				score += 25
+				reasons = append(reasons, "goal")
+			}
+			if st.HasDrift && st.Drift30d <= -spec.DriftThreshold {
+				score += 20
+				reasons = append(reasons, "drift")
+			}
+		}
+		exCnt := upcomingExBySubj[subj]
+		if exCnt > 0 {
+			score += exCnt * 22
+			reasons = append(reasons, "exam")
+		}
+		odCnt := overdueHWBySubj[subj]
+		if odCnt > 0 {
+			score += odCnt * 18
+			reasons = append(reasons, "overdue")
+		}
+		hwCnt := upcomingHWBySubj[subj]
+		if hwCnt > odCnt {
+			score += (hwCnt - odCnt) * 10
+			reasons = append(reasons, "due_soon")
+		}
+		if score <= 0 {
+			continue
+		}
+		better := bestPrio == nil || score > bestScore
+		if !better && score == bestScore {
+			if hasStat && st.Average < bestPrio.Average-1e-9 {
+				better = true
+			} else if (!hasStat || math.Abs(st.Average-bestPrio.Average) <= 1e-9) && subj < bestPrio.Subject {
+				better = true
+			}
+		}
+		if better {
+			bestScore = score
+			bestPrio = &WeeklyReviewPriority{
+				Subject:    subj,
+				Average:    st.Average,
+				Tier:       st.Tier,
+				UpcomingHW: hwCnt,
+				UpcomingEx: exCnt,
+				Reasons:    reasons,
+			}
+		}
+	}
+	rep.TopPriority = bestPrio
+	return rep
+}
+
+// ── 3. Period & Year Comparisons, Stats Sorting, Workload/Burnout ────────────
 
 // PeriodDeltaRow compares a subject's performance between two periods or two academic years.
 type PeriodDeltaRow struct {
@@ -251,9 +547,10 @@ type WorkloadReport struct {
 
 // AnalyzeWorkload evaluates academic load and burnout risk signals for the active year.
 func (d *Diary) AnalyzeWorkload(period int, includeDrafts bool, now time.Time) WorkloadReport {
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
 	year := d.ActiveYear()
-	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, time.Local)
+	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, loc)
 	cutoff7 := localNow.AddDate(0, 0, -7)
 	cutoff14 := localNow.AddDate(0, 0, -14)
 
@@ -262,7 +559,7 @@ func (d *Diary) AnalyzeWorkload(period int, includeDrafts bool, now time.Time) W
 		if s.AcademicYear != year || s.Minutes <= 0 {
 			continue
 		}
-		t := s.CompletedAt.In(time.Local)
+		t := s.CompletedAt.In(loc)
 		if t.After(endOfToday) {
 			continue
 		}
@@ -319,7 +616,7 @@ func (d *Diary) AnalyzeWorkload(period int, includeDrafts bool, now time.Time) W
 		score += 12
 		rep.Signals = append(rep.Signals, "drift_drop")
 	}
-	if rep.FocusWeekMin >= 900 { // >= 15h/week
+	if rep.FocusWeekMin >= 900 {
 		score += 20
 		rep.Signals = append(rep.Signals, "heavy_focus")
 	} else if rep.FocusPrevWeekMin >= 180 && rep.FocusWeekMin < rep.FocusPrevWeekMin/2 {
@@ -341,7 +638,7 @@ func (d *Diary) AnalyzeWorkload(period int, includeDrafts bool, now time.Time) W
 	return rep
 }
 
-// ── 3. Global Full-Text Search Across All Entities (Part IV.1) ───────────────
+// ── 4. Global Full-Text Search Across All Entities ───────────────────────────
 
 type SearchHitKind string
 
@@ -352,6 +649,8 @@ const (
 	HitHomework   SearchHitKind = "hw"
 	HitExam       SearchHitKind = "exam"
 	HitSubject    SearchHitKind = "subject"
+	HitLesson     SearchHitKind = "lesson"
+	HitHoliday    SearchHitKind = "holiday"
 	HitSession    SearchHitKind = "session"
 	HitPrepTrack  SearchHitKind = "prep"
 	HitReviewCard SearchHitKind = "review"
@@ -365,14 +664,18 @@ type SearchHit struct {
 	Title   string        `json:"title"`
 	Detail  string        `json:"detail"`
 	Date    string        `json:"date,omitempty"`
+	Day     int           `json:"day,omitempty"`
 }
 
-// GlobalSearch performs a case-insensitive full-text search across every active-year collection.
+// GlobalSearch performs a case-insensitive full-text search across every active-year collection,
+// including schedule lessons and school holidays.
 func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return nil
 	}
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
 	year := d.ActiveYear()
 	yc := d.ActiveYearConfig()
 	hits := make([]SearchHit, 0, 32)
@@ -405,7 +708,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 				Subject: g.Subject,
 				Title:   fmt.Sprintf("%s: %s (×%s)", g.Subject, valStr, FormatWeight(g.Weight)),
 				Detail:  g.Comment,
-				Date:    g.Date.Format("2006-01-02"),
+				Date:    g.Date.In(loc).Format("2006-01-02"),
 			})
 		}
 	}
@@ -417,7 +720,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 				Subject: r.Subject,
 				Title:   "[!] " + r.Subject,
 				Detail:  r.Text,
-				Date:    r.Date.Format("2006-01-02"),
+				Date:    r.Date.In(loc).Format("2006-01-02"),
 			})
 		}
 	}
@@ -429,7 +732,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 				Subject: a.Subject,
 				Title:   fmt.Sprintf("%s [%s ×%d]", a.Subject, a.Kind, a.Lessons),
 				Detail:  a.Reason,
-				Date:    a.Date.Format("2006-01-02"),
+				Date:    a.Date.In(loc).Format("2006-01-02"),
 			})
 		}
 	}
@@ -450,7 +753,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 			})
 		}
 	}
-	for _, ex := range d.FilterExams("", false, now) {
+	for _, ex := range d.FilterExams("", false, localNow) {
 		if match(ex.Subject, ex.Title, ex.Kind, ex.Room, ex.Notes) {
 			hits = append(hits, SearchHit{
 				Kind:    HitExam,
@@ -462,6 +765,35 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 			})
 		}
 	}
+	for day := range WeekdayCount {
+		for _, l := range d.LessonsForDayInYear(year, day, WeekAll) {
+			if match(l.Subject, l.Room, l.StartTime) {
+				det := l.StartTime
+				if l.Room != "" {
+					det += " • " + l.Room
+				}
+				hits = append(hits, SearchHit{
+					Kind:    HitLesson,
+					ID:      l.ID,
+					Subject: l.Subject,
+					Title:   fmt.Sprintf("%s (%s)", l.Subject, l.StartTime),
+					Detail:  det,
+					Day:     l.Day,
+				})
+			}
+		}
+	}
+	for _, hol := range d.HolidaysForYear(year) {
+		if match(hol.Name, hol.StartDate, hol.EndDate) {
+			hits = append(hits, SearchHit{
+				Kind:   HitHoliday,
+				ID:     hol.ID,
+				Title:  hol.Name,
+				Detail: hol.StartDate + " – " + hol.EndDate,
+				Date:   hol.StartDate,
+			})
+		}
+	}
 	for _, s := range d.RecentStudySessions("") {
 		if match(s.Subject, s.Notes, s.TargetTitle) {
 			hits = append(hits, SearchHit{
@@ -470,7 +802,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 				Subject: s.Subject,
 				Title:   fmt.Sprintf("%s (%dm)", s.Subject, s.Minutes),
 				Detail:  strings.TrimSpace(s.TargetTitle + " " + s.Notes),
-				Date:    s.CompletedAt.In(time.Local).Format("2006-01-02"),
+				Date:    s.CompletedAt.In(loc).Format("2006-01-02"),
 			})
 		}
 	}
@@ -490,7 +822,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 			})
 		}
 	}
-	for _, rc := range d.FilterReviewCards("", false, now) {
+	for _, rc := range d.FilterReviewCards("", false, localNow) {
 		if match(rc.Subject, rc.Prompt, rc.Answer) {
 			hits = append(hits, SearchHit{
 				Kind:    HitReviewCard,

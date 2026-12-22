@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,12 +68,13 @@ type WebConfig struct {
 // Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.
 type Config struct {
 	DefaultDB               string             `json:"default_db"`
+	Timezone                string             `json:"timezone,omitempty"`
 	PomodoroPresets         []PomodoroPreset   `json:"pomodoro_presets"`
 	AttendanceWarnThreshold int                `json:"attendance_warn_threshold"`
 	CategoryWeights         map[string]float64 `json:"category_weights"`
 	FocusGoalDailyMin       int                `json:"focus_goal_daily_min"`
 	FocusGoalWeeklyMin      int                `json:"focus_goal_weekly_min"`
-	RestWeekdays            []int              `json:"rest_weekdays,omitempty"`
+	RestWeekdays            []int              `json:"rest_weekdays"`
 	ConfirmDestructive      bool               `json:"confirm_destructive"`
 	OnEventHook             string             `json:"on_event_hook,omitempty"`
 	Telegram                TelegramConfig     `json:"telegram"`
@@ -164,7 +166,7 @@ func LoadFrom(path string) Config {
 }
 
 // LoadFromWithStatus reads path and returns a populated LoadStatus with a clear warning
-// if the file fails to parse or contains unsupported field values (such as socks5:// proxy_url).
+// if the file fails to parse or contains unsupported field values.
 func LoadFromWithStatus(path string) (Config, LoadStatus) {
 	st := LoadStatus{Path: path}
 	raw, err := os.ReadFile(path)
@@ -255,6 +257,30 @@ func SaveTo(path string, cfg Config) error {
 	return nil
 }
 
+// Location returns the configured IANA *time.Location or time.Local when blank/invalid.
+func (c Config) Location() *time.Location {
+	tz := strings.TrimSpace(c.Timezone)
+	if tz == "" || strings.EqualFold(tz, "local") {
+		return time.Local
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.Local
+	}
+	return loc
+}
+
+// NowFunc wraps base (or time.Now) so every timestamp is evaluated in c.Location().
+func (c Config) NowFunc(base func() time.Time) func() time.Time {
+	loc := c.Location()
+	if base == nil {
+		base = time.Now
+	}
+	return func() time.Time {
+		return base().In(loc)
+	}
+}
+
 // Normalize clamps and canonicalizes all Config fields prior to saving or runtime use.
 func (c *Config) Normalize() {
 	def := Default()
@@ -263,8 +289,26 @@ func (c *Config) Normalize() {
 	} else {
 		c.DefaultDB = strings.TrimSpace(c.DefaultDB)
 	}
+	tz := strings.TrimSpace(c.Timezone)
+	if tz == "" || strings.EqualFold(tz, "local") || !IsValidTimezone(tz) {
+		c.Timezone = ""
+	} else {
+		c.Timezone = tz
+	}
 	if len(c.PomodoroPresets) == 0 {
 		c.PomodoroPresets = slices.Clone(def.PomodoroPresets)
+	} else {
+		valid := make([]PomodoroPreset, 0, len(c.PomodoroPresets))
+		for _, p := range c.PomodoroPresets {
+			if p.Work >= 1 && p.Work <= 180 && p.Break >= 1 && p.Break <= 60 {
+				valid = append(valid, p)
+			}
+		}
+		if len(valid) == 0 {
+			c.PomodoroPresets = slices.Clone(def.PomodoroPresets)
+		} else {
+			c.PomodoroPresets = valid
+		}
 	}
 	if c.AttendanceWarnThreshold < 1 || c.AttendanceWarnThreshold > 50 {
 		c.AttendanceWarnThreshold = def.AttendanceWarnThreshold
@@ -278,9 +322,9 @@ func (c *Config) Normalize() {
 	if c.FocusGoalWeeklyMin < 0 || c.FocusGoalWeeklyMin > 10080 {
 		c.FocusGoalWeeklyMin = def.FocusGoalWeeklyMin
 	}
-	if len(c.RestWeekdays) > 0 {
+	if c.RestWeekdays != nil {
 		seen := [7]bool{}
-		clean := make([]int, 0, 7)
+		clean := make([]int, 0, len(c.RestWeekdays))
 		for _, wd := range c.RestWeekdays {
 			if wd >= 0 && wd <= 6 && !seen[wd] {
 				seen[wd] = true
@@ -288,6 +332,8 @@ func (c *Config) Normalize() {
 			}
 		}
 		c.RestWeekdays = clean
+	} else {
+		c.RestWeekdays = []int{}
 	}
 	c.OnEventHook = strings.TrimSpace(c.OnEventHook)
 
@@ -299,7 +345,7 @@ func (c *Config) Normalize() {
 	c.Telegram.APIBaseURL = base
 
 	proxy := strings.TrimSpace(c.Telegram.ProxyURL)
-	if proxy != "" && !IsValidHTTPURL(proxy) {
+	if proxy != "" && !IsValidProxyURL(proxy) {
 		proxy = ""
 	}
 	c.Telegram.ProxyURL = proxy
@@ -330,11 +376,11 @@ func (c *Config) Normalize() {
 		c.Telegram.Reminders.BeforeLessonMin = 0
 	}
 
-	if strings.TrimSpace(c.Web.Addr) == "" {
-		c.Web.Addr = DefaultWebAddr
-	} else {
-		c.Web.Addr = strings.TrimSpace(c.Web.Addr)
+	addr := strings.TrimSpace(c.Web.Addr)
+	if !IsValidListenAddr(addr) {
+		addr = DefaultWebAddr
 	}
+	c.Web.Addr = addr
 	c.Web.Token = strings.TrimSpace(c.Web.Token)
 }
 
@@ -363,7 +409,7 @@ func NormalizeReminderClock(raw string) (string, bool) {
 // IsValidHTTPURL reports whether raw is a syntactically valid http:// or https:// URL with a host.
 func IsValidHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -372,6 +418,44 @@ func IsValidHTTPURL(raw string) bool {
 	default:
 		return false
 	}
+}
+
+// IsValidProxyURL reports whether raw is a supported http://, https://, socks5://, or socks5h:// proxy URL.
+func IsValidProxyURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidTimezone reports whether raw is blank, "Local", or a loadable IANA timezone identifier.
+func IsValidTimezone(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "local") {
+		return true
+	}
+	_, err := time.LoadLocation(s)
+	return err == nil
+}
+
+// IsValidListenAddr reports whether raw is a valid host:port TCP bind address.
+func IsValidListenAddr(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	_, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 0 && port <= 65535
 }
 
 // ParseAllowedUserIDs parses a comma/space-separated list of positive Telegram user IDs.
@@ -408,6 +492,104 @@ func FormatAllowedUserIDs(ids []int64) string {
 	return strings.Join(parts, ", ")
 }
 
+// ParsePomodoroPresets parses a comma/space-separated list of "work/break" pairs (e.g. "25/5, 50/10, 15/3").
+func ParsePomodoroPresets(raw string) ([]PomodoroPreset, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("at least one preset is required (e.g. 25/5, 50/10)")
+	}
+	tokens := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	out := make([]PomodoroPreset, 0, len(tokens))
+	for _, tok := range tokens {
+		parts := strings.Split(tok, "/")
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("invalid preset %q (use work/break, e.g. 25/5)", tok)
+		}
+		work, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+		brk, errB := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if errW != nil || errB != nil || work < 1 || work > 180 || brk < 1 || brk > 60 {
+			return nil, fmt.Errorf("preset %q out of range (work 1..180, break 1..60)", tok)
+		}
+		out = append(out, PomodoroPreset{Work: work, Break: brk})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("at least one preset is required")
+	}
+	return out, nil
+}
+
+// FormatPomodoroPresets renders Pomodoro presets as "25/5, 50/10, 15/3".
+func FormatPomodoroPresets(presets []PomodoroPreset) string {
+	if len(presets) == 0 {
+		return ""
+	}
+	parts := make([]string, len(presets))
+	for i, p := range presets {
+		parts[i] = fmt.Sprintf("%d/%d", p.Work, p.Break)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ParseRestWeekdays parses comma/space-separated weekday indices (0=Mon..6=Sun) or EN/RU weekday names.
+func ParseRestWeekdays(raw string) ([]int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "нет") || trimmed == "-" {
+		return []int{}, nil
+	}
+	tokens := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	seen := [7]bool{}
+	out := make([]int, 0, len(tokens))
+	for _, tok := range tokens {
+		var wd int
+		switch strings.ToLower(strings.TrimSpace(tok)) {
+		case "0", "mon", "monday", "пн", "понедельник":
+			wd = 0
+		case "1", "tue", "tues", "tuesday", "вт", "вторник":
+			wd = 1
+		case "2", "wed", "wednesday", "ср", "среда":
+			wd = 2
+		case "3", "thu", "thur", "thursday", "чт", "четверг":
+			wd = 3
+		case "4", "fri", "friday", "пт", "пятница":
+			wd = 4
+		case "5", "sat", "saturday", "сб", "суббота":
+			wd = 5
+		case "6", "sun", "sunday", "вс", "воскресенье":
+			wd = 6
+		default:
+			return nil, fmt.Errorf("invalid weekday %q (use 0..6 or Mon..Sun)", tok)
+		}
+		if !seen[wd] {
+			seen[wd] = true
+			out = append(out, wd)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// FormatRestWeekdays formats weekday indices (0..6) using short labels or numeric indices.
+func FormatRestWeekdays(days []int, labels [7]string) string {
+	if len(days) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(days))
+	for _, wd := range days {
+		if wd >= 0 && wd <= 6 {
+			if labels[wd] != "" {
+				parts = append(parts, labels[wd])
+			} else {
+				parts = append(parts, strconv.Itoa(wd))
+			}
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 // MaskToken redacts the secret part of a Telegram bot token for safe UI display.
 func MaskToken(token string) string {
 	tok := strings.TrimSpace(token)
@@ -439,6 +621,7 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	def := Default()
 	var parsed struct {
 		DefaultDB               *string            `json:"default_db"`
+		Timezone                *string            `json:"timezone"`
 		PomodoroPresets         []PomodoroPreset   `json:"pomodoro_presets"`
 		AttendanceWarnThreshold *int               `json:"attendance_warn_threshold"`
 		CategoryWeights         map[string]float64 `json:"category_weights"`
@@ -474,6 +657,17 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	if parsed.DefaultDB != nil {
 		if db := strings.TrimSpace(*parsed.DefaultDB); db != "" {
 			cfg.DefaultDB = db
+		}
+	}
+
+	if parsed.Timezone != nil {
+		tz := strings.TrimSpace(*parsed.Timezone)
+		if tz == "" || strings.EqualFold(tz, "local") {
+			cfg.Timezone = ""
+		} else if IsValidTimezone(tz) {
+			cfg.Timezone = tz
+		} else {
+			warnings = append(warnings, fmt.Sprintf("invalid timezone %q (falling back to Local)", tz))
 		}
 	}
 
@@ -524,7 +718,7 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 
 	if parsed.RestWeekdays != nil {
 		seen := [7]bool{}
-		clean := make([]int, 0, 7)
+		clean := make([]int, 0, len(*parsed.RestWeekdays))
 		for _, wd := range *parsed.RestWeekdays {
 			if wd >= 0 && wd <= 6 && !seen[wd] {
 				seen[wd] = true
@@ -558,19 +752,10 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			proxy := strings.TrimSpace(*tg.ProxyURL)
 			if proxy == "" {
 				cfg.Telegram.ProxyURL = ""
-			} else if IsValidHTTPURL(proxy) {
+			} else if IsValidProxyURL(proxy) {
 				cfg.Telegram.ProxyURL = proxy
 			} else {
-				u, parseErr := url.Parse(proxy)
-				scheme := ""
-				if parseErr == nil {
-					scheme = strings.ToLower(u.Scheme)
-				}
-				if scheme == "socks5" || scheme == "socks5h" {
-					warnings = append(warnings, fmt.Sprintf("telegram.proxy_url %q uses unsupported %s:// scheme (only http:// and https:// proxies are supported); ignoring proxy_url", proxy, scheme))
-				} else {
-					warnings = append(warnings, fmt.Sprintf("invalid telegram.proxy_url %q (only http:// and https:// proxies are supported); ignoring proxy_url", proxy))
-				}
+				warnings = append(warnings, fmt.Sprintf("invalid telegram.proxy_url %q (supported schemes: http://, https://, socks5://, socks5h://); ignoring proxy_url", proxy))
 			}
 		}
 		if len(tg.AllowedUserIDs) > 0 {
@@ -613,8 +798,13 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 
 	if w := parsed.Web; w != nil {
 		if w.Addr != nil {
-			if addr := strings.TrimSpace(*w.Addr); addr != "" {
-				cfg.Web.Addr = addr
+			addr := strings.TrimSpace(*w.Addr)
+			if addr != "" {
+				if IsValidListenAddr(addr) {
+					cfg.Web.Addr = addr
+				} else {
+					warnings = append(warnings, fmt.Sprintf("invalid web.addr %q (expected host:port); using %s", addr, DefaultWebAddr))
+				}
 			}
 		}
 		if w.Token != nil {

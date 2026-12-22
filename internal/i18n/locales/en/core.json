@@ -172,7 +172,7 @@
     "Title": "DAILY OVERVIEW • %s • %s • %s",
     "ArchiveNote": "  Viewing archived academic year — Bot & CLI remain on the operational year (Y to switch).",
     "FrozenPeriodNote": "  Showing frozen archive snapshot for %s (press Z to manage snapshots).",
-    "InteractiveHint": "  ↑/↓/Click: select widget item • Enter: open • Space: done • D: day plan • E: review • G: GPA",
+    "InteractiveHint": "  ↑/↓/Click: select widget item • Enter: open • Space: done • D: day plan • W: week • Ctrl+G: GPA",
     "Avg": "Average (%s): ",
     "CreditGPAFmt": "Credit GPA: %s (%s cr., %d/%d)",
     "Grades": "Grades: %d",

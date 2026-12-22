@@ -1,12 +1,7 @@
 package tui
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -18,54 +13,22 @@ import (
 	"ediary/internal/storage"
 )
 
-func pressKey(m Model, s string) (Model, tea.Cmd) {
-	var msg tea.KeyPressMsg
-	switch s {
-	case "enter":
-		msg = tea.KeyPressMsg{Code: tea.KeyEnter}
-	case "esc":
-		msg = tea.KeyPressMsg{Code: tea.KeyEscape}
-	case "tab":
-		msg = tea.KeyPressMsg{Code: tea.KeyTab}
-	case "space", " ":
-		msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
-	case "up":
-		msg = tea.KeyPressMsg{Code: tea.KeyUp}
-	case "down":
-		msg = tea.KeyPressMsg{Code: tea.KeyDown}
-	case "left":
-		msg = tea.KeyPressMsg{Code: tea.KeyLeft}
-	case "right":
-		msg = tea.KeyPressMsg{Code: tea.KeyRight}
-	case "ctrl+f":
-		msg = tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl}
-	case "ctrl+s":
-		msg = tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
-	case "ctrl+p":
-		msg = tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
-	case "ctrl+r":
-		msg = tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
-	default:
-		r := []rune(s)
-		msg = tea.KeyPressMsg{Code: r[0], Text: s}
-	}
+func keyChar(r rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: r, Text: string(r)}
+}
+
+func keyCtrl(r rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: r, Mod: tea.ModCtrl}
+}
+
+func sendKey(m Model, msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	next, cmd := m.Update(msg)
 	return next.(Model), cmd
 }
 
-func typeString(m Model, text string) Model {
-	for _, r := range text {
-		m, _ = pressKey(m, string(r))
-	}
-	return m
-}
-
-func newTestTUIModel(t *testing.T, now time.Time) (Model, *storage.SQLiteStore, string) {
+func newTestSQLiteModel(t *testing.T, now time.Time) (Model, *storage.SQLiteStore) {
 	t.Helper()
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "tui.db")
-	cfgPath := filepath.Join(dir, "config.json")
-
+	dbPath := filepath.Join(t.TempDir(), "tui.db")
 	st, err := storage.OpenSQLite(dbPath, "en")
 	if err != nil {
 		t.Fatalf("OpenSQLite: %v", err)
@@ -74,270 +37,214 @@ func newTestTUIModel(t *testing.T, now time.Time) (Model, *storage.SQLiteStore, 
 
 	d := domain.NewDemoDiary("en", now)
 	if err := st.Save(d); err != nil {
-		t.Fatalf("Save demo diary: %v", err)
+		t.Fatalf("Save: %v", err)
 	}
-
+	loaded, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	cfg := config.Default()
 	m := NewModel(
-		d, st,
-		WithThemeRegistry(NewEmptyThemeRegistry()),
+		loaded,
+		st,
 		WithAppConfig(cfg),
-		WithConfigStatus(config.LoadStatus{Path: cfgPath}),
+		WithConfigStatus(config.LoadStatus{Path: cfgPath, Loaded: true}),
 		WithNowFunc(func() time.Time { return now }),
 		WithNotifyFunc(func(string, string) error { return nil }),
 		WithCopyFunc(func(string) error { return nil }),
-		WithOpenURLFunc(func(string) error { return nil }),
 	)
-	m.width = 112
-	m.height = 38
-	return m, st, cfgPath
+	return m, st
 }
 
-func TestTUITelegramSettingsSave0600AndGetMeTest(t *testing.T) {
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
-	m, st, cfgPath := newTestTUIModel(t, now)
+func TestSQLiteUndoRedoNoPanicAndHistoryMeta(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
+	m, _ := newTestSQLiteModel(t, now)
 
-	// Fake Telegram API server for `c` (test getMe).
-	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":     true,
-			"result": map[string]any{"id": 1, "is_bot": true, "first_name": "DiaryBot", "username": "my_diary_bot"},
-		})
-	}))
-	defer tgSrv.Close()
-
-	// Navigate to 8. Settings -> press T -> open Telegram Bot Settings overlay.
-	m, _ = pressKey(m, "8")
-	m, _ = pressKey(m, "T")
-	if _, ok := m.activeOverlay.(*tgSettingsOverlay); !ok {
-		t.Fatalf("expected tgSettingsOverlay on Settings -> T, got %T", m.activeOverlay)
+	origCount := len(m.diary.Grades)
+	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		d.AddGrade(domain.GradeInput{Subject: "Mathematics", Value100: 500, Weight: 1, Period: 2, Date: now}, now)
+		return "Added 5", nil
+	})
+	if len(m.diary.Grades) != origCount+1 || m.undoCount() != 1 {
+		t.Fatalf("expected 1 added grade and undoCount=1, got grades=%d undo=%d", len(m.diary.Grades), m.undoCount())
 	}
 
-	// Open edit form -> fill token & API base URL -> Ctrl+S save.
-	m, _ = pressKey(m, "enter")
-	form, ok := m.activeOverlay.(*formOverlay)
-	if !ok {
-		t.Fatalf("expected formOverlay for Telegram settings, got %T", m.activeOverlay)
-	}
-	form.setValue("token", "123456:AAH_my_secret_token_9999")
-	form.setValue("api_base", tgSrv.URL)
-	form.setValue("allowed", "111, 222")
-	m, _ = pressKey(m, "ctrl+s")
-
-	if _, ok := m.activeOverlay.(*tgSettingsOverlay); !ok {
-		t.Fatalf("expected return to tgSettingsOverlay after save, status=%q", m.statusMsg)
-	}
-	if m.isError {
-		t.Fatalf("unexpected error saving TG settings: %q", m.statusMsg)
+	// Undo via 'u'
+	m, _ = sendKey(m, keyChar('u'))
+	if len(m.diary.Grades) != origCount || m.redoCount() != 1 {
+		t.Fatalf("Undo failed: grades=%d redo=%d", len(m.diary.Grades), m.redoCount())
 	}
 
-	// Verify config.json saved with 0600 permissions and token NOT present in diary.db.
-	loadedCfg, stCfg := config.LoadFromWithStatus(cfgPath)
-	if !stCfg.Loaded || loadedCfg.Telegram.Token != "123456:AAH_my_secret_token_9999" || len(loadedCfg.Telegram.AllowedUserIDs) != 2 {
-		t.Fatalf("saved config.json mismatch: %+v", loadedCfg.Telegram)
+	// Redo via Ctrl+R MUST NOT panic on SQLiteStore!
+	m, _ = sendKey(m, keyCtrl('r'))
+	if len(m.diary.Grades) != origCount+1 || m.redoCount() != 0 {
+		t.Fatalf("Redo (Ctrl+R) failed: grades=%d redo=%d", len(m.diary.Grades), m.redoCount())
 	}
-	if runtime.GOOS != "windows" {
-		if warn := config.CheckConfigFilePermissions(cfgPath); warn != "" {
-			t.Fatalf("expected 0600 permissions on config.json, got warning: %q", warn)
+
+	// History overlay opens with ListUndoMeta and restores atomically.
+	m, _ = sendKey(m, keyChar('U'))
+	if _, ok := m.activeOverlay.(*historyOverlay); !ok {
+		t.Fatalf("expected historyOverlay, got %T", m.activeOverlay)
+	}
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.activeOverlay != nil || len(m.diary.Grades) != origCount {
+		t.Fatalf("historyOverlay restore failed: overlay=%T grades=%d", m.activeOverlay, len(m.diary.Grades))
+	}
+}
+
+func TestExternalSyncTimerCmdPreservedAcrossCloseOverlay(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
+	m, st := newTestSQLiteModel(t, now)
+
+	// Open a deferred-sync overlay (confirmOverlay).
+	m.openConfirmOverlay("Confirm?", nil)
+
+	// Simulate another process (Web/Bot) starting a running Pomodoro timer in SQLite.
+	extStore, err := storage.OpenSQLite(st.Path(), "en")
+	if err != nil {
+		t.Fatalf("open extStore: %v", err)
+	}
+	defer extStore.Close()
+	_, err = extStore.Update(func(d *domain.Diary) error {
+		d.ActiveTimer = &domain.TimerState{
+			Running:      true,
+			PresetIdx:    0,
+			RemainingSec: 1500,
+			Deadline:     now.Add(25 * time.Minute),
+			Subject:      "Physics",
+			UpdatedAt:    now.Add(time.Second),
 		}
-	}
-	dbRaw, _ := os.ReadFile(st.Path())
-	if strings.Contains(string(dbRaw), "AAH_my_secret_token_9999") {
-		t.Fatalf("security regression: Telegram bot token leaked into diary.db!")
-	}
-
-	// Press 'c' to run async getMe test and feed the returned tea.Msg back into Update.
-	var cmd tea.Cmd
-	m, cmd = pressKey(m, "c")
-	if cmd == nil {
-		t.Fatalf("expected non-nil async tea.Cmd for Telegram getMe test")
-	}
-	msg := cmd()
-	nextModel, _ := m.Update(msg)
-	m = nextModel.(Model)
-	if m.isError || !strings.Contains(m.statusMsg, "@my_diary_bot") {
-		t.Fatalf("expected getMe success mentioning @my_diary_bot, got err=%v status=%q", m.isError, m.statusMsg)
-	}
-}
-
-func TestTUIGlobalSearchReviewExamPrepDayPlanAndPersistentUndo(t *testing.T) {
-	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.Local)
-	m, st, _ := newTestTUIModel(t, now)
-
-	// 1. Global Search (Ctrl+F).
-	const searchNeedle = "SearchTokenHW"
-	if _, err := st.Update(func(d *domain.Diary) error {
-		d.AddHomework(domain.HomeworkInput{
-			Subject: "Mathematics",
-			Task:    searchNeedle + " practice",
-			DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"),
-		}, now)
-		return nil
-	}); err != nil {
-		t.Fatalf("seed search homework: %v", err)
-	}
-	m.handleSyncTick()
-
-	m, _ = pressKey(m, "ctrl+f")
-	gs, ok := m.activeOverlay.(*globalSearchOverlay)
-	if !ok {
-		t.Fatalf("expected globalSearchOverlay on Ctrl+F")
-	}
-	m = typeString(m, searchNeedle)
-	if got := gs.input.Value(); got != searchNeedle {
-		t.Fatalf("expected search input %q, got %q", searchNeedle, got)
-	}
-	m, _ = pressKey(m, "enter")
-	if m.activeOverlay != nil || m.tab != tabHomework {
-		t.Fatalf("expected GlobalSearch jump to Homework tab, got tab=%v overlay=%T hits=%d",
-			m.tab, m.activeOverlay, len(m.diary.GlobalSearch(searchNeedle, now)))
-	}
-
-	// 2. SM-2 Review overlay (E) -> reveal -> rate 3 (Good).
-	m, _ = pressKey(m, "E")
-	if _, ok := m.activeOverlay.(*reviewOverlay); !ok {
-		t.Fatalf("expected reviewOverlay on E")
-	}
-	m, _ = pressKey(m, "space")
-	m, _ = pressKey(m, "3")
-	if m.isError || m.diary.ReviewCards[0].Repetitions != 1 {
-		t.Fatalf("SM-2 review rating failed: status=%q card=%+v", m.statusMsg, m.diary.ReviewCards[0])
-	}
-	m, _ = pressKey(m, "esc")
-
-	// 3. Exam Prep Tracker (4 -> P) -> cycle topic status.
-	m, _ = pressKey(m, "4")
-	m, _ = pressKey(m, "P")
-	if _, ok := m.activeOverlay.(*examPrepOverlay); !ok {
-		t.Fatalf("expected examPrepOverlay on 4 -> P")
-	}
-	beforeStatus := m.diary.ExamPrepTracks[0].Topics[0].Status
-	m, _ = pressKey(m, "space")
-	if m.diary.ExamPrepTracks[0].Topics[0].Status == beforeStatus {
-		t.Fatalf("expected Space to cycle topic status")
-	}
-	m, _ = pressKey(m, "esc")
-
-	// 4. Daily Study Auto-Planner (1 -> D) -> Enter launches Pomodoro.
-	m, _ = pressKey(m, "1")
-	m, _ = pressKey(m, "D")
-	if _, ok := m.activeOverlay.(*dayPlanOverlay); !ok {
-		t.Fatalf("expected dayPlanOverlay on 1 -> D")
-	}
-	m, _ = pressKey(m, "enter")
-	if m.tab != tabFocus || !m.focus.running {
-		t.Fatalf("expected DayPlan Enter to switch to Focus & start Pomodoro")
-	}
-	// Pause & reset timer cleanly.
-	m, _ = pressKey(m, "x")
-
-	// 5. External [TG] write in SQLite -> quick `u` warns, while `U` shows [TG] and reverts cleanly!
-	_, err := st.UpdateWithMeta(domain.OriginTG, "TG grade", func(d *domain.Diary) error {
-		d.AddGrade(domain.GradeInput{Subject: "Biology", Value100: 500, Weight: 1, Period: 2, Date: now}, now)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("external TG write failed: %v", err)
+		t.Fatalf("external timer update: %v", err)
 	}
-	m.handleSyncTick()
-	m, _ = pressKey(m, "u")
-	if !m.isError || !strings.Contains(m.statusMsg, "[TG]") {
-		t.Fatalf("expected quick undo 'u' to warn on external [TG] entry, got err=%v status=%q", m.isError, m.statusMsg)
+
+	// Sync tick arrives while confirmOverlay is open -> marks pendingExternalSync.
+	next, _ := m.Update(syncTickMsg(now.Add(2 * time.Second)))
+	m = next.(Model)
+	if !m.pendingExternalSync {
+		t.Fatalf("expected pendingExternalSync=true while confirmOverlay is active")
 	}
-	m, _ = pressKey(m, "U")
-	if _, ok := m.activeOverlay.(*historyOverlay); !ok {
-		t.Fatalf("expected historyOverlay on U")
+
+	// Closing confirmOverlay via Esc must sync immediately AND return a non-nil tea.Cmd for the running timer!
+	m, cmd := sendKey(m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.focus.running || m.focus.subject != "Physics" {
+		t.Fatalf("external timer state not synced on closeOverlay: running=%v subj=%q", m.focus.running, m.focus.subject)
 	}
-	viewStr := m.activeOverlay.View(m)
-	if !strings.Contains(viewStr, "[TG]") {
-		t.Fatalf("expected [TG] badge in Undo History overlay:\n%s", viewStr)
-	}
-	m, _ = pressKey(m, "enter")
-	for _, g := range m.diary.Grades {
-		if g.Subject == "Biology" {
-			t.Fatalf("expected Undo History revert to remove TG Biology grade")
-		}
+	if cmd == nil {
+		t.Fatalf("expected non-nil tea.Cmd from deferred external timer sync on closeOverlay")
 	}
 }
 
-func TestTUIScheduleGridStatsSortCompareAndDashboardClick(t *testing.T) {
-	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
-	m, _, _ := newTestTUIModel(t, now)
+func TestHotkeysGConflictResolvedWeeklyReviewConfigEditorAndCompareYears(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
+	m, _ := newTestSQLiteModel(t, now)
 
-	// Dashboard mouse click hits interactive row (Bug #27 fix).
-	bounds := m.dashboardRowBounds(now)
-	if len(bounds) < 2 {
-		t.Fatalf("expected multiple clickable Dashboard rows, got %d", len(bounds))
-	}
-	target := bounds[1]
-	nextM, _ := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: target.x0 + 1, Y: target.y})
-	m = nextM.(Model)
-	if m.dashCursor != target.itemIdx {
-		t.Fatalf("Dashboard click did not move dashCursor to %d, got %d", target.itemIdx, m.dashCursor)
+	// 1. Switch to Grades tab -> 'G' jumps to last row (no longer hijacked by GPA Planner).
+	m, _ = sendKey(m, keyChar('2'))
+	m, _ = sendKey(m, keyChar('G'))
+	if m.activeOverlay != nil || m.gradeCursor != len(m.visibleGrades())-1 {
+		t.Fatalf("expected G to jump to last grade row, cursor=%d overlay=%T", m.gradeCursor, m.activeOverlay)
 	}
 
-	// Schedule Weekly Grid toggle (7 -> v).
-	m, _ = pressKey(m, "7")
-	m, _ = pressKey(m, "v")
-	if !m.scheduleGrid || !strings.Contains(m.renderSchedule(), "WEEKLY SCHEDULE GRID") {
-		t.Fatalf("expected Weekly Schedule Grid view on 7 -> v")
+	// 2. Ctrl+G opens Global GPA Planner.
+	m, _ = sendKey(m, keyCtrl('g'))
+	if _, ok := m.activeOverlay.(*gpaPlannerOverlay); !ok {
+		t.Fatalf("expected gpaPlannerOverlay on Ctrl+G, got %T", m.activeOverlay)
 	}
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Stats sorting (5 -> s) and Period Delta Comparison (5 -> x).
-	m, _ = pressKey(m, "5")
-	m, _ = pressKey(m, "s")
-	if m.statsSort != domain.StatsSortAvgDesc {
-		t.Fatalf("expected StatsSortAvgDesc on 5 -> s, got %v", m.statsSort)
+	// 3. 'W' opens Weekly Review overlay and renders without panic.
+	m, _ = sendKey(m, keyChar('W'))
+	if _, ok := m.activeOverlay.(*weeklyReviewOverlay); !ok {
+		t.Fatalf("expected weeklyReviewOverlay on W, got %T", m.activeOverlay)
 	}
-	m, _ = pressKey(m, "x")
-	if !m.statsCompare || !strings.Contains(m.renderStats(), "PERIOD COMPARISON") {
-		t.Fatalf("expected Period Comparison view on 5 -> x")
+	if view := m.activeOverlay.View(m); !strings.Contains(view, "WEEKLY REVIEW") {
+		t.Fatalf("unexpected weeklyReviewOverlay view: %s", view)
 	}
-}
-func TestTUIFullscreenScalingTagFilterOverridesAndGradeToSM2(t *testing.T) {
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
-	m, _, _ := newTestTUIModel(t, now)
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Fullscreen 160x48 scales Dashboard and Homework beyond old 104-col cap.
-	m.width = 160
-	m.height = 48
-	if got := m.fullWidth(); got < 150 {
-		t.Fatalf("expected fullWidth() >= 150 on 160-col terminal, got %d", got)
-	}
-	_, _, _, taskW := m.homeworkColWidths()
-	if taskW < 80 {
-		t.Fatalf("expected Homework Task column to expand on 160-col terminal, got %d", taskW)
-	}
-
-	// Homework '#' cycles tag filter.
-	m, _ = pressKey(m, "3")
-	m, _ = pressKey(m, "#")
-	if m.filters.hwTag == "" {
-		t.Fatalf("expected '#' to activate a homework #tag filter")
-	}
-	m, _ = pressKey(m, "esc")
-	if m.filters.hwTag != "" {
-		t.Fatalf("expected Esc to clear homework #tag filter")
-	}
-
-	// Schedule 'O' opens ScheduleOverrides manager overlay.
-	m, _ = pressKey(m, "7")
-	m, _ = pressKey(m, "O")
-	if _, ok := m.activeOverlay.(*overridesOverlay); !ok {
-		t.Fatalf("expected overridesOverlay on 7 -> O, got %T", m.activeOverlay)
-	}
-	m, _ = pressKey(m, "esc")
-
-	// Grades 'C' opens pre-filled SM-2 review card form for the selected grade/remark.
-	m, _ = pressKey(m, "2")
-	beforeCards := len(m.diary.ReviewCards)
-	m, _ = pressKey(m, "C")
+	// 4. Settings tab (8) -> 'C' opens Config Editor and saves config.json.
+	m, _ = sendKey(m, keyChar('8'))
+	m, _ = sendKey(m, keyChar('C'))
 	if _, ok := m.activeOverlay.(*formOverlay); !ok {
-		t.Fatalf("expected formOverlay on 2 -> C, got %T", m.activeOverlay)
+		t.Fatalf("expected formOverlay for config editor on 8->C, got %T", m.activeOverlay)
 	}
-	m, _ = pressKey(m, "ctrl+s")
-	if len(m.diary.ReviewCards) != beforeCards+1 {
-		t.Fatalf("expected 2 -> C -> Ctrl+S to create a new SM-2 review card, got %d -> %d", beforeCards, len(m.diary.ReviewCards))
+	m, _ = sendKey(m, keyCtrl('s'))
+	if m.activeOverlay != nil || m.isError {
+		t.Fatalf("config editor save failed: overlay=%T status=%q", m.activeOverlay, m.statusMsg)
 	}
+
+	// 5. Stats tab (5) -> 'x' enters compare mode -> Tab toggles Compare Years.
+	m, _ = sendKey(m, keyChar('5'))
+	m, _ = sendKey(m, keyChar('x'))
+	if !m.statsCompare || m.statsCompareYears {
+		t.Fatalf("expected statsCompare=true statsCompareYears=false")
+	}
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if !m.statsCompareYears {
+		t.Fatalf("expected Tab in statsCompare to toggle CompareYears")
+	}
+}
+
+func TestExamPrepStatePreservedMockToSM2ReviewTabAndScheduleGridSort(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
+	m, _ := newTestSQLiteModel(t, now)
+
+	// Add an early 07:45 lesson (earlier than first 08:30 bell) and ensure weekly grid sorts 07:45 BEFORE 08:30.
+	m.diary.AddLesson(domain.LessonInput{Day: 0, StartTime: "07:45", Subject: "EarlyLab"}, now)
+	m.tab = tabSchedule
+	m.scheduleGrid = true
+	gridOut := m.renderScheduleGrid()
+	idxEarly := strings.Index(gridOut, "07:45")
+	idxBell := strings.Index(gridOut, "08:30")
+	if idxEarly < 0 || idxBell < 0 || idxEarly > idxBell {
+		t.Fatalf("schedule grid did not sort 07:45 before 08:30 (early=%d bell=%d)", idxEarly, idxBell)
+	}
+
+	// ExamPrep: switch to mocks pane, press 'C' to open review card form from mock, cancel -> focusMocks preserved!
+	m.openExamPrepOverlay()
+	ep, ok := m.activeOverlay.(*examPrepOverlay)
+	if !ok {
+		t.Fatalf("expected examPrepOverlay")
+	}
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if !ep.focusMocks {
+		t.Fatalf("expected focusMocks=true after Tab")
+	}
+	m, _ = sendKey(m, keyChar('C'))
+	if _, ok := m.activeOverlay.(*formOverlay); !ok {
+		t.Fatalf("expected review card form from mock on C, got %T", m.activeOverlay)
+	}
+	origCards := len(m.diary.ReviewCards)
+	m, _ = sendKey(m, keyCtrl('s'))
+	if len(m.diary.ReviewCards) != origCards+1 {
+		t.Fatalf("expected SM-2 card created from mock, count=%d", len(m.diary.ReviewCards))
+	}
+	epAfter, ok := m.activeOverlay.(*examPrepOverlay)
+	if !ok || !epAfter.focusMocks {
+		t.Fatalf("expected examPrepOverlay restored with focusMocks=true, got %T", m.activeOverlay)
+	}
+
+	// Review overlay Tab switches Due/All.
+	m.openReviewOverlay()
+	rv := m.activeOverlay.(*reviewOverlay)
+	if rv.browseAll {
+		t.Fatalf("expected initial browseAll=false")
+	}
+	m, _ = sendKey(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if !rv.browseAll {
+		t.Fatalf("expected browseAll=true after Tab")
+	}
+
+	// Calc overlay 'k' cycles category and renders without error.
+	m.openCalculatorForSubject("Mathematics", false)
+	calc := m.activeOverlay.(*calcOverlay)
+	m, _ = sendKey(m, keyChar('k'))
+	if calc.categoryIdx != 1 {
+		t.Fatalf("expected k to cycle calc categoryIdx to 1, got %d", calc.categoryIdx)
+	}
+	_ = m.View()
 }

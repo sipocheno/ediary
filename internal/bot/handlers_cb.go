@@ -31,7 +31,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 	msgID := cq.Message.MessageID
 	b.auth.EnsureChatRecorded(cq.From, chatID)
 
-	sess, _ := b.sessions.Get(chatID)
+	sess := b.getSession(chatID)
 	sess.menuMessageID = msgID
 	sess.clearInput()
 
@@ -70,6 +70,8 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			outText, outKB = b.renderHome(d, sess)
 		case "now":
 			outText, outKB = b.renderNow(d, sess)
+		case "wk":
+			outText, outKB = b.renderWeeklyReview(d, sess)
 		case "gr":
 			if len(parts) >= 3 {
 				if p, err := strconv.Atoi(parts[2]); err == nil {
@@ -106,7 +108,10 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		case "st":
 			if len(parts) >= 3 {
 				if per, err := strconv.Atoi(parts[2]); err == nil && per >= 0 && per <= d.ActiveYearConfig().PeriodCount() {
-					sess.period = per
+					if sess.period != per {
+						sess.period = per
+						b.saveSessionPrefs(chatID, sess)
+					}
 				}
 			}
 			outText, outKB = b.renderStats(d, sess)
@@ -296,28 +301,29 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				}
 				break
 			}
+			draft := sess.grade
 			now := b.now()
 			var (
 				addedID   int
 				frozenLbl string
 				scaleHint string
 			)
-			updated, err := b.mutateDiary("Grade "+sess.grade.subject, func(d *domain.Diary) error {
+			updated, err := b.mutateDiary("Grade "+draft.subject, func(d *domain.Diary) error {
 				tr := i18n.Get(d.Settings.Language)
 				yc := d.ActiveYearConfig()
 				id, addErr := service.AddGrade(d, domain.GradeInput{
-					Subject:  sess.grade.subject,
-					Value100: sess.grade.value100,
-					Weight:   sess.grade.weight,
-					Period:   sess.grade.period,
-					Category: sess.grade.category,
-					Comment:  sess.grade.comment,
-					Draft:    sess.grade.draft,
+					Subject:  draft.subject,
+					Value100: draft.value100,
+					Weight:   draft.weight,
+					Period:   draft.period,
+					Category: draft.category,
+					Comment:  draft.comment,
+					Draft:    draft.draft,
 					Date:     now,
 				}, now)
 				if addErr != nil {
 					if errors.Is(addErr, service.ErrFrozenPeriod) {
-						frozenLbl = tr.PeriodLabel(sess.grade.period, yc.PeriodMode)
+						frozenLbl = tr.PeriodLabel(draft.period, yc.PeriodMode)
 					} else if errors.Is(addErr, service.ErrScaleMismatch) {
 						scaleHint = domain.FormatScaleRange(yc.GradingScale)
 					}
@@ -346,7 +352,8 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				failSave(err)
 				return
 			}
-			outText, outKB = b.renderGradeSaved(updated, sess, addedID, sess.grade.subject, sess.grade.value100, sess.grade.weight, sess.grade.period)
+			sess.grade = gradeWizardDraft{}
+			outText, outKB = b.renderGradeSaved(updated, sess, addedID, draft.subject, draft.value100, draft.weight, draft.period)
 
 		case "undo":
 			if len(parts) >= 3 {
@@ -430,7 +437,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 
 		case "ov":
 			now := b.now()
-			todayStr := now.In(time.Local).Format("2006-01-02")
+			todayStr := now.Format("2006-01-02")
 			var found bool
 			updated, err := b.mutateDiary("Cancel lesson today", func(d *domain.Diary) error {
 				if _, ok := d.GetLessonByID(lessonID); !ok {
@@ -714,14 +721,15 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					}
 					break
 				}
+				draft := sess.lesson
 				now := b.now()
 				updated, err := b.mutateDiary("Add lesson", func(d *domain.Diary) error {
 					d.AddLesson(domain.LessonInput{
-						Day:        sess.lesson.day,
-						StartTime:  sess.lesson.startTime,
-						Subject:    sess.lesson.subject,
+						Day:        draft.day,
+						StartTime:  draft.startTime,
+						Subject:    draft.subject,
 						Room:       "",
-						WeekParity: sess.lesson.parity,
+						WeekParity: draft.parity,
 					}, now)
 					return nil
 				})
@@ -729,7 +737,8 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					failSave(err)
 					return
 				}
-				sess.schedDay = sess.lesson.day
+				sess.lesson = lessonWizardDraft{}
+				sess.schedDay = draft.day
 				toast = i18n.Get(updated.Settings.Language).Bot.LessonUpdated
 				outText, outKB = b.renderSchedule(updated, sess)
 			}
@@ -928,7 +937,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				outText = esc(tr.Bot.AskHWDate)
 				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
 			} else if days, err := strconv.Atoi(parts[2]); err == nil {
-				sess.hw.dueDate = b.now().In(time.Local).AddDate(0, 0, days).Format("2006-01-02")
+				sess.hw.dueDate = b.now().AddDate(0, 0, days).Format("2006-01-02")
 				sess.awaiting = inputHWTask
 				outText = esc(tr.Bot.AskHWTask)
 				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:hw:0")}}}
@@ -979,14 +988,15 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				}
 				break
 			}
+			draft := sess.hw
 			now := b.now()
 			updated, err := b.mutateDiary("Add homework", func(d *domain.Diary) error {
 				d.AddHomework(domain.HomeworkInput{
-					Subject:    sess.hw.subject,
-					Task:       sess.hw.task,
-					DueDate:    sess.hw.dueDate,
-					Priority:   sess.hw.priority,
-					Recurrence: sess.hw.recurrence,
+					Subject:    draft.subject,
+					Task:       draft.task,
+					DueDate:    draft.dueDate,
+					Priority:   draft.priority,
+					Recurrence: draft.recurrence,
 				}, now)
 				return nil
 			})
@@ -994,7 +1004,8 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				failSave(err)
 				return
 			}
-			toast = fmt.Sprintf(i18n.Get(updated.Settings.Language).Homework.StatusAdded, sess.hw.subject)
+			sess.hw = hwWizardDraft{}
+			toast = fmt.Sprintf(i18n.Get(updated.Settings.Language).Homework.StatusAdded, draft.subject)
 			outText, outKB = b.renderHomeworks(updated, sess)
 		}
 
@@ -1094,7 +1105,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				outText = esc(tr.Bot.AskHWDate)
 				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
 			} else if days, err := strconv.Atoi(parts[2]); err == nil {
-				sess.exam.date = b.now().In(time.Local).AddDate(0, 0, days).Format("2006-01-02")
+				sess.exam.date = b.now().AddDate(0, 0, days).Format("2006-01-02")
 				sess.awaiting = inputExamTitle
 				outText = esc(tr.Bot.AskExamTitle)
 				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "nav:ex:0")}}}
@@ -1105,7 +1116,33 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		if len(parts) < 2 {
 			return
 		}
-		if parts[1] == "del" && len(parts) >= 4 {
+		if parts[1] == "sm2" && len(parts) >= 4 {
+			subjID, errS := strconv.Atoi(parts[2])
+			gradeID, errG := strconv.Atoi(parts[3])
+			if errS == nil && errG == nil {
+				updated, err := b.mutateDiary("SM-2 card from grade", func(d *domain.Diary) error {
+					_, cErr := service.CreateReviewCardFromGrade(d, gradeID, "", "", b.now())
+					return cErr
+				})
+				if err != nil {
+					if errors.Is(err, service.ErrNotFound) {
+						if d, rErr := b.readDiary(); rErr == nil {
+							toast = i18n.Get(d.Settings.Language).Bot.ErrNotFound
+							outText, outKB, _ = b.renderSubjectCard(d, sess, subjID)
+						}
+						break
+					}
+					failSave(err)
+					return
+				}
+				toast = i18n.Get(updated.Settings.Language).Bot.CardCreatedOK
+				if text, kb, ok := b.renderSubjectCard(updated, sess, subjID); ok {
+					outText, outKB = text, kb
+				} else {
+					outText, outKB = b.renderStats(updated, sess)
+				}
+			}
+		} else if parts[1] == "del" && len(parts) >= 4 {
 			subjID, errS := strconv.Atoi(parts[2])
 			gradeID, errG := strconv.Atoi(parts[3])
 			if errS == nil && errG == nil {
@@ -1424,6 +1461,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				}
 				break
 			}
+			draft := sess.att
 			now := b.now()
 			updated, err := b.mutateDiary("Log attendance", func(d *domain.Diary) error {
 				yc := d.ActiveYearConfig()
@@ -1432,9 +1470,9 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					p = d.PeriodForDate(d.ActiveYear(), now)
 				}
 				d.AddAttendance(domain.AttendanceInput{
-					Subject: sess.att.subject,
-					Kind:    sess.att.kind,
-					Lessons: max(1, sess.att.lessons),
+					Subject: draft.subject,
+					Kind:    draft.kind,
+					Lessons: max(1, draft.lessons),
 					Period:  p,
 					Date:    now,
 				}, now)
@@ -1444,8 +1482,9 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				failSave(err)
 				return
 			}
+			sess.att = attWizardDraft{}
 			tr := i18n.Get(updated.Settings.Language)
-			toast = fmt.Sprintf(tr.Attendance.StatusAdded, tr.FormatAttendanceKind(sess.att.kind), max(1, sess.att.lessons), sess.att.subject)
+			toast = fmt.Sprintf(tr.Attendance.StatusAdded, tr.FormatAttendanceKind(draft.kind), max(1, draft.lessons), draft.subject)
 			outText, outKB = b.renderRemarksAndAttendance(updated, sess)
 		}
 
@@ -1455,7 +1494,6 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		}
 		switch parts[1] {
 		case "lang":
-			// All locks are released by mutateDiary BEFORE renderSettings calls remindersEnabled/isMuted (fixes deadlock).
 			var nextLang string
 			updated, err := b.mutateDiary("Switch language", func(d *domain.Diary) error {
 				nextLang = i18n.NextLang(d.Settings.Language)
@@ -1471,6 +1509,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 
 		case "drafts":
 			sess.includeDrafts = !sess.includeDrafts
+			b.saveSessionPrefs(chatID, sess)
 			if d, err := b.readDiary(); err == nil {
 				if len(parts) >= 3 && parts[2] == "st" {
 					outText, outKB = b.renderStats(d, sess)
@@ -1480,14 +1519,25 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 
 		case "rem":
-			b.setMutedUntil(time.Time{})
-			b.toggleRemindersEnabled()
-			if d, err := b.readDiary(); err == nil {
-				outText, outKB = b.renderSettings(d, sess)
+			// When muted, unmute first instead of inverting reminders_enabled to OFF.
+			if b.isMuted(b.now()) {
+				b.setMutedUntil(time.Time{})
+				if !b.remindersEnabled() {
+					b.toggleRemindersEnabled()
+				}
+				if d, err := b.readDiary(); err == nil {
+					toast = i18n.Get(d.Settings.Language).Bot.MuteOff
+					outText, outKB = b.renderSettings(d, sess)
+				}
+			} else {
+				b.toggleRemindersEnabled()
+				if d, err := b.readDiary(); err == nil {
+					outText, outKB = b.renderSettings(d, sess)
+				}
 			}
 
 		case "mute24":
-			until := b.now().In(time.Local).Add(24 * time.Hour)
+			until := b.now().Add(24 * time.Hour)
 			b.setMutedUntil(until)
 			if d, err := b.readDiary(); err == nil {
 				tr := i18n.Get(d.Settings.Language)

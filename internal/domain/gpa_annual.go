@@ -393,7 +393,8 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		for i := range pCount {
 			pa := acc.periods[i]
 			if !pa.frozen && len(pa.rawItems) > 0 {
-				pa.wSum, pa.wTotal, _, _, _ = computeSubjectWeightedTotals(pa.rawItems, meta)
+				tot := computeSubjectWeightedTotals(pa.rawItems, meta)
+				pa.wSum, pa.wTotal = tot.wSum, tot.wTotal
 			}
 			if pa.wTotal <= 0 && !pa.frozen {
 				continue
@@ -487,8 +488,9 @@ func AnnualSummaryAverages(rows []AnnualSubjectRow) (avgOfFinals, avgOfWeighted 
 }
 
 func mondayOfWeek(t time.Time) time.Time {
-	local := t.In(time.Local)
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+	local := resolveNow(t)
+	loc := resolveLocation(local)
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 	wd := int(midnight.Weekday())
 	if wd == 0 {
 		wd = 7

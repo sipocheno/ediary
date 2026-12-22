@@ -2,8 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
-	"time"
 
 	"charm.land/lipgloss/v2"
 
@@ -50,7 +50,7 @@ func (m Model) renderScheduleGrid() string {
 	availW := m.availableContentWidth()
 	bells := m.diary.ActiveBells()
 	live := m.cachedLiveLessonStatus(now)
-	todayIdx := int(now.In(time.Local).Weekday()) - 1
+	todayIdx := int(now.Weekday()) - 1
 
 	var b strings.Builder
 	title := fmt.Sprintf(m.tr.Schedule.GridTitleFmt, m.tr.Schedule.WeekParityLabels[m.scheduleWeek])
@@ -85,6 +85,7 @@ func (m Model) renderScheduleGrid() string {
 			}
 		}
 	}
+	slices.Sort(slotStarts)
 
 	grid := make([][]domain.Lesson, domain.WeekdayCount)
 	for day := range domain.WeekdayCount {
@@ -290,6 +291,11 @@ func (m Model) renderSettings() string {
 		cfgState = m.tr.Settings.ConfigLoaded
 	}
 
+	tzLabel := m.appCfg.Timezone
+	if tzLabel == "" {
+		tzLabel = "Local"
+	}
+
 	tgTok, fromCfg := m.appCfg.ResolveTelegramToken()
 	tgStatus := m.tr.TGSettings.TokenNotSet
 	if tgTok != "" {
@@ -316,6 +322,7 @@ func (m Model) renderSettings() string {
 	fmt.Fprintf(&raw, m.tr.Settings.Owner, m.diary.Owner)
 	fmt.Fprintf(&raw, m.tr.Settings.Storage, storePath, storeKind)
 	fmt.Fprintf(&raw, m.tr.Settings.ConfigPath, cfgPath, cfgState)
+	fmt.Fprintf(&raw, m.tr.Settings.TimezoneLine, tzLabel)
 	fmt.Fprintf(&raw, m.tr.Settings.ActiveYear, m.diary.ActiveYear(), m.diary.OperationalYear())
 	fmt.Fprintf(&raw, m.tr.Settings.PeriodMode, m.tr.PeriodModeLabel(yc.PeriodMode))
 	fmt.Fprintf(&raw, m.tr.Settings.PeriodWeights, formatPeriodWeights(yc))

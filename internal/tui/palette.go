@@ -42,7 +42,7 @@ type paletteItem struct {
 	quick    quickcmd.Command
 }
 
-// paletteOverlay caches its item list and incremental filter results across frames (Bug #31 / Part IV.5).
+// paletteOverlay caches its item list and incremental filter results across frames.
 type paletteOverlay struct {
 	input          textinput.Model
 	cursor         int
@@ -304,6 +304,9 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	actions := []struct {
 		id, title, hint string
 	}{
+		{"weekly_review", m.tr.Palette.ActWeeklyReview, "W"},
+		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "Ctrl+G"},
+		{"config_editor", m.tr.Palette.ActConfigEditor, "8 + C"},
 		{"tg_settings", m.tr.Palette.ActTGSettings, "8 + T"},
 		{"global_find", m.tr.Palette.ActGlobalFind, "Ctrl+F"},
 		{"day_plan", m.tr.Palette.ActDayPlan, "1 + D"},
@@ -312,7 +315,6 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		{"holidays", m.tr.Palette.ActHolidays, "Y + h"},
 		{"overrides", m.tr.Palette.ActOverrides, "7 + O"},
 		{"subject_card", m.tr.Palette.ActSubjectCard, "I"},
-		{"gpa_planner", m.tr.Palette.ActGPAPlanner, "G"},
 		{"years", m.tr.Palette.ActYears, "Y"},
 		{"bells", m.tr.Palette.ActBells, "7 + g"},
 		{"copy_day", m.tr.Palette.ActCopyDay, "7 + C"},
@@ -323,7 +325,7 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		{"yank", m.tr.Palette.ActYank, "y"},
 		{"snapshots", m.tr.Palette.ActSnapshots, "Z"},
 		{"week_cycle", m.tr.Palette.ActWeekCycle, "7 + w"},
-		{"weight_profile", m.tr.Palette.ActWeightProf, "W"},
+		{"weight_profile", m.tr.Palette.ActWeightProf, "8 + w"},
 		{"focus_top", m.tr.Palette.ActFocusTop, "F"},
 		{"calc", m.tr.Palette.ActCalc, "c"},
 		{"scenarios", m.tr.Palette.ActScenarios, "c + Tab"},
@@ -493,6 +495,10 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 
 	case palKindAction:
 		switch it.actionID {
+		case "weekly_review":
+			return m.openWeeklyReviewOverlay()
+		case "config_editor":
+			return m.openConfigEditorOverlay()
 		case "tg_settings":
 			return m.openTGSettingsOverlay()
 		case "global_find":

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"html"
 	"strings"
-	"time"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
@@ -149,8 +148,71 @@ func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKey
 			{btn(fmt.Sprintf(tr.Bot.BtnHWFmt, dash.ActiveHW), "nav:hw:0"), btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))},
 			{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)), btn(tr.Bot.BtnExams, "nav:ex:0")},
 			{btn(tr.Bot.BtnCalc, "nav:calc"), btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnReview, "nav:rv")},
-			{btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnNow, "nav:now")},
+			{btn(tr.Bot.BtnWeekReview, "nav:wk"), btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnNow, "nav:now")},
 			{btn(tr.Bot.BtnSettings, "nav:cfg"), btn(tr.Bot.BtnRefresh, "nav:home")},
+		},
+	}
+	return sb.String(), kb
+}
+
+func (b *Bot) renderWeeklyReview(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	tr := i18n.Get(d.Settings.Language)
+	period := clampSessionPeriod(d, sess)
+	wr := d.WeeklyReview(now, period, sess.includeDrafts)
+	scale := wr.GradingScale
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, tr.Bot.WeekTitleFmt+"\n\n", esc(wr.StartDate), esc(wr.EndDate))
+
+	gradeLine := fmt.Sprintf(
+		tr.WeeklyReview.GradesLineFmt,
+		wr.GradesCount,
+		domain.FormatAverage(wr.GradesAvg, scale),
+		domain.FormatAverage(wr.OverallAvgNow, scale),
+	)
+	if wr.HasPriorOverall {
+		gradeLine += fmt.Sprintf(tr.WeeklyReview.DeltaFmt, wr.OverallDelta)
+	}
+	sb.WriteString("📘 " + esc(gradeLine) + "\n")
+	sb.WriteString("📝 " + esc(fmt.Sprintf(tr.WeeklyReview.HWLineFmt, wr.CompletedHWCount, wr.ActiveHWCount, wr.OverdueHWCount)) + "\n")
+	sb.WriteString("⏱ " + esc(fmt.Sprintf(tr.WeeklyReview.FocusLineFmt, tr.FormatDuration(wr.FocusMinutes), tr.FormatSignedDuration(wr.FocusDeltaMin), wr.StreakDays)) + "\n")
+	sb.WriteString("🧠 " + esc(fmt.Sprintf(tr.WeeklyReview.ReviewLineFmt, wr.ReviewsCompleted, wr.ReviewsDue)) + "\n")
+
+	if len(wr.SubjectDeltas) > 0 {
+		sb.WriteString("\n<b>" + esc(tr.WeeklyReview.SecSubjects) + "</b>\n")
+		limit := min(5, len(wr.SubjectDeltas))
+		for i := range limit {
+			sd := wr.SubjectDeltas[i]
+			deltaPart := ""
+			if sd.HasPrior {
+				deltaPart = fmt.Sprintf(" (%+.2f)", sd.Delta)
+			}
+			fmt.Fprintf(&sb, "• <b>%s</b>: %d× → <code>%s</code>%s\n",
+				esc(sd.Subject), sd.Count, esc(domain.FormatAverage(sd.WeekAvg, scale)), esc(deltaPart))
+		}
+	}
+
+	if wr.TopPriority != nil {
+		reasons := make([]string, 0, len(wr.TopPriority.Reasons))
+		for _, r := range wr.TopPriority.Reasons {
+			reasons = append(reasons, tr.FormatQueueReason(r))
+		}
+		sb.WriteString("\n🎯 <b>" + esc(tr.WeeklyReview.SecPriority) + "</b>\n")
+		sb.WriteString(esc(fmt.Sprintf(
+			tr.WeeklyReview.PriorityFmt,
+			wr.TopPriority.Subject,
+			domain.FormatAverage(wr.TopPriority.Average, scale),
+			wr.TopPriority.UpcomingHW,
+			wr.TopPriority.UpcomingEx,
+			strings.Join(reasons, ", "),
+		)) + "\n")
+	}
+
+	kb := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)), btn(tr.Bot.BtnRefresh, "nav:wk")},
+			{btn(tr.Bot.BtnHome, "nav:home")},
 		},
 	}
 	return sb.String(), kb
@@ -504,7 +566,7 @@ func (b *Bot) renderSchedule(d *domain.Diary, sess *chatSession) (string, *Inlin
 	parity := domain.NormalizeWeekParity(sess.schedParity)
 	lessons := d.LessonsForDay(day, parity)
 	live := d.LiveLessonStatus(now)
-	todayIdx := int(now.In(time.Local).Weekday()) - 1
+	todayIdx := int(now.Weekday()) - 1
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, tr.Bot.SchedTitleFmt+"\n\n", esc(tr.Nav.Weekdays[day]), esc(tr.Schedule.WeekParityLabels[parity]))

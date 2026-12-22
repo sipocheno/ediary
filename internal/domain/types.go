@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v5.0.0 SQLite/JSON schema (user_version = 12).
-	CurrentSchemaVersion = 12
+	// CurrentSchemaVersion identifies the clean v5.2.0 SQLite/JSON schema (user_version = 13).
+	CurrentSchemaVersion = 13
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -125,6 +125,13 @@ func resolveNow(now time.Time) time.Time {
 	return now
 }
 
+func resolveLocation(t time.Time) *time.Location {
+	if loc := t.Location(); loc != nil {
+		return loc
+	}
+	return time.Local
+}
+
 // NormalizeWeekParity ensures week parity is one of WeekAll (0), WeekOdd (1), or WeekEven (2).
 func NormalizeWeekParity(p int) int {
 	switch p {
@@ -137,7 +144,7 @@ func NormalizeWeekParity(p int) int {
 
 // CurrentWeekParity returns WeekOdd for odd ISO calendar weeks and WeekEven for even ISO weeks.
 func CurrentWeekParity(t time.Time) int {
-	_, isoWeek := resolveNow(t).In(time.Local).ISOWeek()
+	_, isoWeek := resolveNow(t).ISOWeek()
 	if isoWeek%2 == 1 {
 		return WeekOdd
 	}
@@ -194,7 +201,7 @@ func PeriodCount(mode string) int {
 
 // DefaultPeriod infers the active academic period index (1..PeriodCount) from a calendar date.
 func DefaultPeriod(t time.Time, mode string) int {
-	mo := resolveNow(t).In(time.Local).Month()
+	mo := resolveNow(t).Month()
 	switch NormalizePeriodMode(mode) {
 	case PeriodModeTrimesters:
 		switch mo {
@@ -228,7 +235,7 @@ func DefaultPeriod(t time.Time, mode string) int {
 
 // DefaultAcademicYear returns the academic year label (e.g. "2026/2027") for timestamp t.
 func DefaultAcademicYear(t time.Time) string {
-	local := resolveNow(t).In(time.Local)
+	local := resolveNow(t)
 	y := local.Year()
 	if local.Month() >= time.September {
 		return fmt.Sprintf("%d/%d", y, y+1)
@@ -296,10 +303,11 @@ func NormalizeRecurrence(s string) string {
 // NextRecurrenceDate computes the next future due date string (YYYY-MM-DD) for a recurring homework item.
 // If the completed task was overdue, it advances by recurrence intervals until strictly after today.
 func NextRecurrenceDate(dueStr, recurrence string, now time.Time) string {
-	localNow := resolveNow(now).In(time.Local)
-	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
 
-	base, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dueStr), time.Local)
+	base, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dueStr), loc)
 	if err != nil {
 		base = today
 	}
@@ -501,13 +509,13 @@ func NormalizeTags(tags []string) []string {
 	return out
 }
 
-// DaysUntilDue returns calendar days from now (evaluated in local timezone) until dueStr (YYYY-MM-DD).
+// DaysUntilDue returns calendar days from now (evaluated in now's location) until dueStr (YYYY-MM-DD).
 func DaysUntilDue(dueStr string, now time.Time) (int, bool) {
 	due, err := time.Parse("2006-01-02", strings.TrimSpace(dueStr))
 	if err != nil {
 		return 0, false
 	}
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
 	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
 	dueUTC := time.Date(due.Year(), due.Month(), due.Day(), 0, 0, 0, 0, time.UTC)
 	return int(dueUTC.Sub(today).Hours() / 24), true
@@ -537,7 +545,7 @@ type Subject struct {
 	TargetGrade100  int                `json:"target_grade_100,omitempty"`
 	SyllabusMode    string             `json:"syllabus_mode,omitempty"`    // "points" (default) or "categories"
 	CategoryWeights map[string]float64 `json:"category_weights,omitempty"` // relative percentages per category
-	DropLowest      int                `json:"drop_lowest,omitempty"`      // 0..10 worst grades dropped
+	DropLowest      int                `json:"drop_lowest,omitempty"`      // 0..10 worst grades dropped per period
 	Notes           string             `json:"notes,omitempty"`
 	UpdatedAt       time.Time          `json:"updated_at"`
 }
@@ -711,8 +719,7 @@ func (y YearConfig) ThresholdHundredths(tier int) int {
 	return int(math.Round(y.Thresholds[tier-1] * 100))
 }
 
-// GoalThresholdHundredths returns the exact hundredths threshold required for PeriodGrade >= goal100,
-// consistent with both half-up rounding and custom ScaleTier boundaries (Bug #9 fix).
+// GoalThresholdHundredths returns the exact hundredths threshold required for PeriodGrade >= goal100.
 func (y YearConfig) GoalThresholdHundredths(goal100 int) int {
 	spec := y.ScaleSpec()
 	switch spec.ID {
@@ -812,21 +819,19 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 }
 
 // Settings stores global application preferences independent of per-year grading rules.
-// OperationalYear is persisted for Telegram bot, reminders, and default CLI operations,
-// while TUI browsing uses a local session ViewYear so browsing archives never hijacks the bot.
 type Settings struct {
-	Language           string `json:"language"`                // "en" or "ru"
-	Theme              string `json:"theme"`                   // built-in or custom theme name
-	OperationalYear    string `json:"operational_year"`        // shared working year for Bot / CLI / default TUI view
-	WeightProfile      string `json:"weight_profile"`          // "school", "university", "flat"
-	LessonDurationMin  int    `json:"lesson_duration_min"`     // 15..180, default 45
-	Notifications      bool   `json:"notifications"`           // true = OS Pomodoro alerts enabled
-	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`    // 0 = disabled, default 60
-	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"`   // 0 = disabled, default 300
-	RestWeekdays       []int  `json:"rest_weekdays,omitempty"` // 0=Mon..6=Sun protected from streak decay (default: [6] Sunday)
+	Language           string `json:"language"`              // "en" or "ru"
+	Theme              string `json:"theme"`                 // built-in or custom theme name
+	OperationalYear    string `json:"operational_year"`      // shared working year for Bot / CLI / default TUI view
+	WeightProfile      string `json:"weight_profile"`        // "school", "university", "flat"
+	LessonDurationMin  int    `json:"lesson_duration_min"`   // 15..180, default 45
+	Notifications      bool   `json:"notifications"`         // true = OS Pomodoro alerts enabled
+	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`  // 0 = disabled, default 60
+	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
+	RestWeekdays       []int  `json:"rest_weekdays"`         // 0=Mon..6=Sun protected from streak decay
 }
 
-// DefaultSettings returns default v5.0.0 global settings.
+// DefaultSettings returns default global settings.
 func DefaultSettings(now time.Time) Settings {
 	year := DefaultAcademicYear(now)
 	return Settings{
@@ -906,9 +911,9 @@ func (s *Settings) Normalize(now time.Time) {
 	if s.FocusWeeklyGoalMin < 0 || s.FocusWeeklyGoalMin > 10080 {
 		s.FocusWeeklyGoalMin = DefaultFocusWeeklyGoalMin
 	}
-	if len(s.RestWeekdays) > 0 {
+	if s.RestWeekdays != nil {
 		seen := [7]bool{}
-		clean := make([]int, 0, 7)
+		clean := make([]int, 0, len(s.RestWeekdays))
 		for _, wd := range s.RestWeekdays {
 			if wd >= 0 && wd <= 6 && !seen[wd] {
 				seen[wd] = true
@@ -916,6 +921,8 @@ func (s *Settings) Normalize(now time.Time) {
 			}
 		}
 		s.RestWeekdays = clean
+	} else {
+		s.RestWeekdays = []int{}
 	}
 }
 
@@ -1201,30 +1208,34 @@ type MockAttemptInput struct {
 
 // ReviewCard is an error-journal / SM-2 spaced repetition flashcard.
 type ReviewCard struct {
-	ID            int       `json:"id"`
-	AcademicYear  string    `json:"academic_year"`
-	SubjectID     int       `json:"subject_id,omitempty"`
-	Subject       string    `json:"subject"`
-	Prompt        string    `json:"prompt"`
-	Answer        string    `json:"answer"`
-	SourceGradeID int       `json:"source_grade_id,omitempty"`
-	SourceExamID  int       `json:"source_exam_id,omitempty"`
-	IntervalDays  int       `json:"interval_days"`
-	EaseFactor    float64   `json:"ease_factor"` // >= 1.30, default 2.50
-	Repetitions   int       `json:"repetitions"`
-	NextReview    string    `json:"next_review"` // YYYY-MM-DD
-	LastReview    time.Time `json:"last_review,omitzero"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID                int       `json:"id"`
+	AcademicYear      string    `json:"academic_year"`
+	SubjectID         int       `json:"subject_id,omitempty"`
+	Subject           string    `json:"subject"`
+	Prompt            string    `json:"prompt"`
+	Answer            string    `json:"answer"`
+	SourceGradeID     int       `json:"source_grade_id,omitempty"`
+	SourceExamID      int       `json:"source_exam_id,omitempty"`
+	SourcePrepTrackID int       `json:"source_prep_track_id,omitempty"`
+	SourceMockID      int       `json:"source_mock_id,omitempty"`
+	IntervalDays      int       `json:"interval_days"`
+	EaseFactor        float64   `json:"ease_factor"` // >= 1.30, default 2.50
+	Repetitions       int       `json:"repetitions"`
+	NextReview        string    `json:"next_review"` // YYYY-MM-DD
+	LastReview        time.Time `json:"last_review,omitzero"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // ReviewCardInput carries parameters for creating or editing a ReviewCard.
 type ReviewCardInput struct {
-	AcademicYear  string
-	Subject       string
-	Prompt        string
-	Answer        string
-	SourceGradeID int
-	SourceExamID  int
+	AcademicYear      string
+	Subject           string
+	Prompt            string
+	Answer            string
+	SourceGradeID     int
+	SourceExamID      int
+	SourcePrepTrackID int
+	SourceMockID      int
 }
 
 // Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).

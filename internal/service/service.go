@@ -3,11 +3,13 @@ package service
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
+	"ediary/internal/storage"
 )
 
 var (
@@ -214,7 +216,22 @@ func MoveGradesToPeriod(d *domain.Diary, gradeIDs, remarkIDs []int, targetPeriod
 
 // ── Shared Pomodoro ActiveTimer Lifecycle (TUI / Telegram / Web) ─────────────
 
+// ResumeTimer resumes a paused d.ActiveTimer without resetting its remaining duration.
+func ResumeTimer(d *domain.Diary, now time.Time) (*domain.TimerState, bool) {
+	now = resolveNow(now)
+	if d == nil || d.ActiveTimer == nil || d.ActiveTimer.Running || d.ActiveTimer.RemainingSec <= 0 {
+		return nil, false
+	}
+	d.ActiveTimer.Running = true
+	d.ActiveTimer.Deadline = now.Add(time.Duration(d.ActiveTimer.RemainingSec) * time.Second)
+	d.ActiveTimer.UpdatedAt = now
+	d.UpdatedAt = now
+	return d.ActiveTimer, true
+}
+
 // StartTimer starts a new Pomodoro timer or resumes a paused one in d.ActiveTimer.
+// If a paused timer exists and the requested subject/preset matches it (or is unspecified),
+// it resumes from RemainingSec instead of resetting back to full duration.
 func StartTimer(
 	d *domain.Diary,
 	presets []config.PomodoroPreset,
@@ -225,18 +242,21 @@ func StartTimer(
 	now time.Time,
 ) *domain.TimerState {
 	now = resolveNow(now)
-	if d.ActiveTimer != nil && !d.ActiveTimer.Running && d.ActiveTimer.RemainingSec > 0 && subject == "" && presetIdx < 0 {
-		d.ActiveTimer.Running = true
-		d.ActiveTimer.Deadline = now.Add(time.Duration(d.ActiveTimer.RemainingSec) * time.Second)
-		d.ActiveTimer.UpdatedAt = now
-		d.UpdatedAt = now
-		return d.ActiveTimer
+	subjName := strings.TrimSpace(subject)
+	tKind := strings.TrimSpace(targetKind)
+
+	if d.ActiveTimer != nil && !d.ActiveTimer.Running && d.ActiveTimer.RemainingSec > 0 && tKind == "" && targetID == 0 {
+		presetMatches := presetIdx < 0 || presetIdx == d.ActiveTimer.PresetIdx
+		subjMatches := (presetIdx < 0 && subjName == "") || strings.EqualFold(subjName, d.ActiveTimer.Subject)
+		if presetMatches && subjMatches {
+			resumed, _ := ResumeTimer(d, now)
+			return resumed
+		}
 	}
 
 	p, idx := presetAt(presets, presetIdx)
 	remSec := p.Work * 60
 	var subjID int
-	subjName := strings.TrimSpace(subject)
 	if subjName != "" {
 		s := d.EnsureSubject(d.OperationalYear(), subjName, now)
 		subjID = s.ID
@@ -251,7 +271,7 @@ func StartTimer(
 		Deadline:     now.Add(time.Duration(remSec) * time.Second),
 		SubjectID:    subjID,
 		Subject:      subjName,
-		TargetKind:   strings.TrimSpace(targetKind),
+		TargetKind:   tKind,
 		TargetID:     targetID,
 		TargetTitle:  strings.TrimSpace(targetTitle),
 		UpdatedAt:    now,
@@ -338,7 +358,7 @@ func CompleteExpiredTimer(d *domain.Diary, presets []config.PomodoroPreset, note
 	return true, wasBreak, minutes, subject
 }
 
-// ── Cross-Module Linking: Grade / Remark → SM-2 Review Card ──────────────────
+// ── Cross-Module Linking: Grade / Remark / Exam Mock → SM-2 Review Card ──────
 
 // BuildReviewPromptFromGrade builds a concise default prompt from a Grade for pre-filling review card creation.
 func BuildReviewPromptFromGrade(d *domain.Diary, g domain.Grade) string {
@@ -361,6 +381,15 @@ func BuildReviewPromptFromRemark(r domain.Remark) string {
 		return fmt.Sprintf("[!] %s (%s)", txt, r.Date.Format("2006-01-02"))
 	}
 	return fmt.Sprintf("[!] %s (%s)", r.Subject, r.Date.Format("2006-01-02"))
+}
+
+// BuildReviewPromptFromMock builds a default SM-2 review prompt from an ExamPrepTrack mock attempt.
+func BuildReviewPromptFromMock(track domain.ExamPrepTrack, mock domain.MockAttempt) string {
+	base := fmt.Sprintf("%s: %d/%d (%s)", track.Title, mock.ScaledScore, track.MaxScore, mock.Date)
+	if notes := strings.TrimSpace(mock.Notes); notes != "" {
+		return fmt.Sprintf("%s — %s", base, notes)
+	}
+	return base
 }
 
 // CreateReviewCardFromGrade creates and links a new SM-2 ReviewCard directly from a grade record.
@@ -408,4 +437,324 @@ func CreateReviewCardFromRemark(d *domain.Diary, remarkID int, customPrompt, ans
 	}, resolveNow(now))
 	card, _ := d.GetReviewCardByID(id)
 	return card, nil
+}
+
+// CreateReviewCardFromMock creates and links a new SM-2 ReviewCard directly from an exam mock attempt.
+func CreateReviewCardFromMock(d *domain.Diary, trackID, mockID int, customPrompt, answer string, now time.Time) (domain.ReviewCard, error) {
+	if d == nil {
+		return domain.ReviewCard{}, ErrNotFound
+	}
+	tr, ok := d.GetExamPrepTrackByID(trackID)
+	if !ok {
+		return domain.ReviewCard{}, ErrNotFound
+	}
+	var foundMock domain.MockAttempt
+	mockOK := false
+	for _, mk := range tr.Mocks {
+		if mk.ID == mockID {
+			foundMock = mk
+			mockOK = true
+			break
+		}
+	}
+	if !mockOK {
+		return domain.ReviewCard{}, ErrNotFound
+	}
+	prompt := strings.TrimSpace(customPrompt)
+	if prompt == "" {
+		prompt = BuildReviewPromptFromMock(tr, foundMock)
+	}
+	id := d.AddReviewCard(domain.ReviewCardInput{
+		AcademicYear:      tr.AcademicYear,
+		Subject:           tr.Subject,
+		Prompt:            prompt,
+		Answer:            strings.TrimSpace(answer),
+		SourceExamID:      tr.ExamID,
+		SourcePrepTrackID: tr.ID,
+		SourceMockID:      foundMock.ID,
+	}, resolveNow(now))
+	card, _ := d.GetReviewCardByID(id)
+	return card, nil
+}
+
+// ── What-If Calculator, Global GPA Planner & Weekly Review ───────────────────
+
+// CalcWhatIfRequest parameterizes a backend What-If & Scenarios calculation.
+type CalcWhatIfRequest struct {
+	Subject          string                  `json:"subject"`
+	Period           int                     `json:"period"`
+	IncludeDrafts    bool                    `json:"include_drafts"`
+	GradeWeight      float64                 `json:"grade_weight"`
+	RemainingLessons int                     `json:"remaining_lessons"`
+	Simulated        []domain.SimulatedGrade `json:"simulated"`
+}
+
+// CalcTierResult reports exact reachability, safety margin, and required incoming marks for one tier.
+type CalcTierResult struct {
+	Tier          int                `json:"tier"`
+	TargetMark100 int                `json:"target_mark_100"`
+	Threshold     float64            `json:"threshold"`
+	Reached       bool               `json:"reached"`
+	MarginMark100 int                `json:"margin_mark_100"`
+	SafetyMargin  int                `json:"safety_margin"`
+	NeededOptions []CalcNeededOption `json:"needed_options,omitempty"`
+}
+
+// CalcNeededOption pairs an incoming mark (Value100) with the minimum count needed to reach a tier.
+type CalcNeededOption struct {
+	Mark100 int `json:"mark_100"`
+	Count   int `json:"count"`
+}
+
+// CalcWhatIfResponse returns exact 64-bit What-If simulation, tier margins, and optional scenarios.
+type CalcWhatIfResponse struct {
+	Subject      string                  `json:"subject"`
+	GradingScale string                  `json:"grading_scale"`
+	GradeWeight  float64                 `json:"grade_weight"`
+	Base         domain.SubjectStat      `json:"base"`
+	Simulated    domain.SubjectStat      `json:"simulated"`
+	Delta        float64                 `json:"delta"`
+	Tiers        []CalcTierResult        `json:"tiers"`
+	Scenarios    []domain.ScenarioReport `json:"scenarios,omitempty"`
+}
+
+// CalcWhatIf evaluates What-If simulation and period scenarios using exact domain math.
+func CalcWhatIf(d *domain.Diary, req CalcWhatIfRequest, now time.Time) (CalcWhatIfResponse, error) {
+	if d == nil {
+		return CalcWhatIfResponse{}, fmt.Errorf("%w: diary is nil", ErrInvalidInput)
+	}
+	now = resolveNow(now)
+	subjName := strings.TrimSpace(req.Subject)
+	if subjName == "" {
+		return CalcWhatIfResponse{}, fmt.Errorf("%w: subject is required", ErrInvalidInput)
+	}
+
+	yc := d.EffectiveYearConfig(req.Period)
+	spec := yc.ScaleSpec()
+	w := domain.NormalizeWeight(req.GradeWeight)
+	w100 := domain.WeightHundredths(w)
+
+	for i := range req.Simulated {
+		if req.Simulated[i].Value100 < spec.Min100 || req.Simulated[i].Value100 > spec.Max100 {
+			return CalcWhatIfResponse{}, fmt.Errorf("%w (%s)", ErrScaleMismatch, domain.FormatScaleRange(yc.GradingScale))
+		}
+		if req.Simulated[i].Weight <= 0 {
+			req.Simulated[i].Weight = w
+		}
+	}
+
+	var base domain.SubjectStat
+	found := false
+	for _, st := range d.SubjectStats(req.Period, "", req.IncludeDrafts, now) {
+		if strings.EqualFold(st.Subject, subjName) {
+			base = st
+			found = true
+			break
+		}
+	}
+	if !found {
+		meta, ok := d.GetSubject(subjName)
+		if !ok {
+			return CalcWhatIfResponse{}, ErrNotFound
+		}
+		base = domain.SubjectStat{
+			SubjectID:       meta.ID,
+			Subject:         meta.Name,
+			SyllabusMode:    domain.NormalizeSyllabusMode(meta.SyllabusMode),
+			CategoryWeights: maps.Clone(meta.CategoryWeights),
+			PersonalGoal100: meta.TargetGrade100,
+			Credits:         meta.Credits,
+		}
+	}
+
+	sim := domain.SimulateSubject(base, req.Simulated, yc)
+	tierSpecs := yc.TierSpecs()
+	tiers := make([]CalcTierResult, 0, len(tierSpecs))
+	for _, sp := range tierSpecs {
+		thr100 := yc.ThresholdHundredths(sp.Tier)
+		reached := sim.TotalWeight > 0 && sim.WeightedSum >= int64(thr100)*sim.TotalWeight
+		tr := CalcTierResult{
+			Tier:          sp.Tier,
+			TargetMark100: sp.TargetMark100,
+			Threshold:     sp.Threshold,
+			Reached:       reached,
+			MarginMark100: sp.MarginMark100,
+		}
+		if reached {
+			tr.SafetyMargin = domain.SafetyMarginFor(sim.WeightedSum, sim.TotalWeight, thr100, sp.MarginMark100, w100)
+		} else {
+			for _, g100 := range sp.Options100 {
+				if n := domain.GradesNeededFor(sim.WeightedSum, sim.TotalWeight, thr100, g100, w100); n > 0 {
+					tr.NeededOptions = append(tr.NeededOptions, CalcNeededOption{Mark100: g100, Count: n})
+				}
+			}
+		}
+		tiers = append(tiers, tr)
+	}
+
+	var scenarios []domain.ScenarioReport
+	if req.RemainingLessons > 0 {
+		scenarios = make([]domain.ScenarioReport, 0, len(tierSpecs))
+		for _, sp := range tierSpecs {
+			scenarios = append(scenarios, domain.SolvePeriodScenarios(base.WeightedSum, base.TotalWeight, sp.Tier, yc, req.RemainingLessons, w))
+		}
+	}
+
+	return CalcWhatIfResponse{
+		Subject:      base.Subject,
+		GradingScale: yc.GradingScale,
+		GradeWeight:  w,
+		Base:         base,
+		Simulated:    sim,
+		Delta:        sim.Average - base.Average,
+		Tiers:        tiers,
+		Scenarios:    scenarios,
+	}, nil
+}
+
+// PlanGPA computes the global GPA lift ranking and greedy multi-subject path.
+func PlanGPA(d *domain.Diary, period int, includeDrafts bool, gradeWeight, targetAvg float64, useCredits bool, now time.Time) (domain.GlobalGPAPlan, domain.CreditGPASummary) {
+	if d == nil {
+		return domain.GlobalGPAPlan{}, domain.CreditGPASummary{}
+	}
+	now = resolveNow(now)
+	yc := d.EffectiveYearConfig(period)
+	stats := d.SubjectStats(period, "", includeDrafts, now)
+	cg := domain.CreditWeightedGPA(stats, yc)
+	plan := domain.PlanGlobalGPA(stats, yc, gradeWeight, targetAvg, useCredits)
+	return plan, cg
+}
+
+// WeeklyReview computes the 7-day academic and study retrospective.
+func WeeklyReview(d *domain.Diary, now time.Time, period int, includeDrafts bool) domain.WeeklyReviewReport {
+	if d == nil {
+		return domain.WeeklyReviewReport{}
+	}
+	return d.WeeklyReview(resolveNow(now), period, includeDrafts)
+}
+
+// ── Unified Import Application with Frozen-Period Guard ──────────────────────
+
+// ImportApplyResult summarizes the concrete mutations applied by ApplyImport.
+type ImportApplyResult struct {
+	Kind                string
+	AddedGrades         int
+	SkippedFrozenGrades int
+	AddedRemarks        int
+	AddedLessons        int
+	AddedBells          int
+	AddedExams          int
+	AddedHW             int
+	SkippedDuplicates   int
+	SkippedInvalidRows  int
+}
+
+// ApplyImport applies a prepared ImportPreview (JSON, CSV, or ICS) to d while enforcing
+// frozen-period protection on CSV grade imports so archived periods are never silently mutated.
+func ApplyImport(d *domain.Diary, prev *storage.ImportPreview, now time.Time) (ImportApplyResult, error) {
+	if d == nil || prev == nil {
+		return ImportApplyResult{}, fmt.Errorf("%w: diary or import preview is nil", ErrInvalidInput)
+	}
+	now = resolveNow(now)
+	res := ImportApplyResult{
+		Kind:               prev.Kind,
+		SkippedInvalidRows: prev.SkippedRows,
+	}
+
+	switch prev.Kind {
+	case storage.ImportKindJSON:
+		if prev.ImportedDiary == nil {
+			return res, fmt.Errorf("%w: missing imported diary payload", ErrInvalidInput)
+		}
+		*d = *prev.ImportedDiary.Clone()
+		return res, nil
+
+	case storage.ImportKindCSV:
+		if prev.SkipDuplicates {
+			res.SkippedDuplicates = prev.DuplicateCount
+		}
+		year := d.ActiveYear()
+		for _, g := range prev.EffectiveGrades() {
+			targetP := g.Period
+			if targetP <= 0 {
+				targetP = d.PeriodForDate(year, g.Date)
+			}
+			if d.IsPeriodFrozenForYear(year, targetP) {
+				res.SkippedFrozenGrades++
+				continue
+			}
+			d.AddGrade(domain.GradeInput{
+				AcademicYear: year,
+				Subject:      g.Subject,
+				Value100:     g.Value100,
+				Weight:       g.Weight,
+				Period:       targetP,
+				Category:     g.Category,
+				Comment:      g.Comment,
+				Draft:        g.Draft,
+				Date:         g.Date,
+			}, now)
+			res.AddedGrades++
+		}
+		for _, r := range prev.EffectiveRemarks() {
+			d.AddRemark(domain.RemarkInput{
+				AcademicYear: year,
+				Subject:      r.Subject,
+				Period:       r.Period,
+				Text:         r.Text,
+				Resolved:     r.Resolved,
+				Date:         r.Date,
+			}, now)
+			res.AddedRemarks++
+		}
+		return res, nil
+
+	case storage.ImportKindICS:
+		res.SkippedDuplicates = prev.DuplicateCount
+		for _, l := range prev.ICSLessons {
+			d.AddLesson(domain.LessonInput{
+				Day:        l.Day,
+				StartTime:  l.StartTime,
+				Subject:    l.Subject,
+				Room:       l.Room,
+				WeekParity: l.WeekParity,
+			}, now)
+			res.AddedLessons++
+		}
+		for _, bs := range prev.ICSBells {
+			if d.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now) {
+				res.AddedBells++
+			}
+		}
+		for _, ex := range prev.ICSExams {
+			d.AddExam(domain.ExamInput{
+				Subject: ex.Subject,
+				Title:   ex.Title,
+				Kind:    ex.Kind,
+				Date:    ex.Date,
+				Room:    ex.Room,
+				Notes:   ex.Notes,
+			}, now)
+			res.AddedExams++
+		}
+		for _, h := range prev.ICSHW {
+			hwID := d.AddHomework(domain.HomeworkInput{
+				Subject:    h.Subject,
+				Task:       h.Task,
+				DueDate:    h.DueDate,
+				Priority:   h.Priority,
+				Recurrence: h.Recurrence,
+			}, now)
+			for _, st := range h.Subtasks {
+				if sid, ok := d.AddSubtask(hwID, st.Title, now); ok && st.Done {
+					d.ToggleSubtask(hwID, sid, now)
+				}
+			}
+			res.AddedHW++
+		}
+		return res, nil
+
+	default:
+		return res, fmt.Errorf("%w: unsupported import kind %q", ErrInvalidInput, prev.Kind)
+	}
 }

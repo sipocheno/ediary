@@ -1,0 +1,1243 @@
+"use strict";
+
+(function () {
+  const {
+    t,
+    esc,
+    formatDuration,
+    formatSignedDuration,
+    formatGrade,
+    formatAvg,
+    tierClass,
+    categoryLabel,
+    attendanceLabel,
+    attendanceBadgeClass,
+  } = window.ED_I18N;
+  const {
+    renderWeeklyChart,
+    renderDistributionBars,
+    renderCategoryBars,
+    renderHeatmapSVG,
+    renderPomodoroRing,
+  } = window.ED_CHARTS;
+
+  function roDisabled(state) {
+    return state.isArchive ? " disabled" : "";
+  }
+
+  // ── 1. Overview (Bento Dashboard + Weekly Review) ────────────────────────
+
+  function renderOverview(state) {
+    const data = state.summaryData;
+    if (!data || !data.summary) return `<div class="empty-state">…</div>`;
+    const sum = data.summary;
+    const scale = sum.grading_scale || "5";
+    const wr = data.weekly_review;
+
+    const kpiAvgSub =
+      sum.credit_gpa && sum.credit_gpa.valid
+        ? `${t("kpi_grades_sub", { n: sum.total_grades })} • ${t("kpi_credit_gpa")}: ${formatAvg(sum.credit_gpa.avg, scale)}`
+        : t("kpi_grades_sub", { n: sum.total_grades });
+    const loadKey = `load_${(sum.workload && sum.workload.level) || "low"}`;
+
+    let html = `<div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent:var(--accent)">
+        <div class="kpi-label">${esc(t("kpi_avg"))}</div>
+        <div class="kpi-val">${esc(formatAvg(sum.overall_avg, scale))}</div>
+        <div class="kpi-sub">${esc(kpiAvgSub)}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent:${sum.overdue_hw > 0 ? "var(--err)" : "var(--ok)"}">
+        <div class="kpi-label">${esc(t("kpi_hw"))}</div>
+        <div class="kpi-val">${sum.active_hw}</div>
+        <div class="kpi-sub">${esc(sum.overdue_hw > 0 ? t("kpi_overdue", { n: sum.overdue_hw }) : t("kpi_on_track"))}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent:var(--info)">
+        <div class="kpi-label">${esc(t("kpi_focus"))}</div>
+        <div class="kpi-val">${esc(formatDuration(sum.study_today_min))}</div>
+        <div class="kpi-sub">${esc(t("kpi_streak", { w: formatDuration(sum.study_week_min), d: sum.study_streak_days }))}</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent:${sum.due_reviews > 0 ? "var(--warn)" : "var(--ok)"}">
+        <div class="kpi-label">${esc(t("kpi_review"))}</div>
+        <div class="kpi-val">${sum.due_reviews}</div>
+        <div class="kpi-sub">${esc(t("kpi_load", { lvl: t(loadKey) }))}</div>
+      </div>
+    </div>`;
+
+    // Weekly Review Strip
+    if (wr) {
+      const deltaStr = wr.has_prior_overall
+        ? ` (${wr.overall_delta >= 0 ? "+" : ""}${wr.overall_delta.toFixed(2)})`
+        : "";
+      html += `<section class="card">
+        <div class="card-head">
+          <h2 class="card-title">${esc(t("sec_weekly_review"))}</h2>
+          <span class="badge">${esc(wr.start_date)} – ${esc(wr.end_date)}</span>
+        </div>
+        <div class="week-strip">
+          <div class="week-metric">
+            <div class="lbl">${esc(t("wr_grades"))}</div>
+            <div class="val">${wr.grades_count} <span class="muted" style="font-size:13px">${esc(formatAvg(wr.grades_avg, scale))}</span></div>
+            <div class="sub">${esc(formatAvg(wr.overall_avg_now, scale))}${esc(deltaStr)}</div>
+          </div>
+          <div class="week-metric">
+            <div class="lbl">${esc(t("wr_hw"))}</div>
+            <div class="val">${wr.completed_hw_count} ✓</div>
+            <div class="sub">${wr.active_hw_count} ${esc(t("kpi_hw").toLowerCase())} (${wr.overdue_hw_count} !)</div>
+          </div>
+          <div class="week-metric">
+            <div class="lbl">${esc(t("wr_focus"))}</div>
+            <div class="val">${esc(formatDuration(wr.focus_minutes))}</div>
+            <div class="sub">${esc(formatSignedDuration(wr.focus_delta_min))} • 🔥 ${wr.streak_days}d</div>
+          </div>
+          <div class="week-metric">
+            <div class="lbl">${esc(t("wr_review"))}</div>
+            <div class="val">${wr.reviews_completed}</div>
+            <div class="sub">${esc(t("kpi_review"))}: ${wr.reviews_due}</div>
+          </div>
+        </div>
+        ${
+          wr.top_priority
+            ? `<div class="prio-callout">
+              <div><strong>${esc(t("wr_priority"))}:</strong> ${esc(wr.top_priority.subject)} — ${esc(formatAvg(wr.top_priority.average, scale))} (${wr.top_priority.upcoming_hw} HW, ${wr.top_priority.upcoming_exams} Ex)</div>
+              <button type="button" class="btn btn-xs btn-primary" data-action="open-whatif" data-subject="${esc(wr.top_priority.subject)}">${esc(t("tab_whatif"))}</button>
+            </div>`
+            : `<div class="muted" style="font-size:13px">✓ ${esc(t("wr_balanced"))}</div>`
+        }
+      </section>`;
+    }
+
+    // Main Bento Row: Priority Queue + Today Schedule
+    html += `<div class="grid-asymm">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">${esc(t("sec_queue"))}</h2>
+          <div class="card-actions">
+            <button type="button" class="btn btn-xs btn-primary" data-action="modal-grade"${roDisabled(state)}>${esc(t("btn_add_grade"))}</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-action="modal-hw"${roDisabled(state)}>${esc(t("btn_add_hw"))}</button>
+          </div>
+        </div>
+        ${
+          !sum.smart_queue || sum.smart_queue.length === 0
+            ? `<div class="empty-state">✓ ${esc(t("empty_queue"))}</div>`
+            : `<div class="queue-list">${sum.smart_queue
+                .slice(0, 6)
+                .map(
+                  (it) => `
+              <div class="queue-item">
+                <div class="queue-main">
+                  <div class="queue-title">
+                    <span class="badge ${it.kind === "exam" ? "badge-err" : "badge-accent"}">${esc(it.kind.toUpperCase())}</span>
+                    ${esc(it.subject)} — ${esc(it.title)}
+                  </div>
+                  <div class="queue-meta">
+                    <span>${esc(it.due_date || "")}</span>
+                    ${it.est_minutes ? `<span>~${esc(formatDuration(it.est_minutes))}</span>` : ""}
+                    ${it.priority ? `<span class="badge badge-warn">!</span>` : ""}
+                  </div>
+                </div>
+                <div class="card-actions">
+                  ${
+                    it.kind === "hw"
+                      ? `<button type="button" class="btn btn-xs btn-ghost" data-action="toggle-hw" data-id="${it.id}"${roDisabled(state)}>✓</button>`
+                      : `<button type="button" class="btn btn-xs btn-ghost" data-action="toggle-exam" data-id="${it.id}"${roDisabled(state)}>✓</button>`
+                  }
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="focus-target" data-kind="${esc(it.kind)}" data-id="${it.id}" data-subject="${esc(it.subject)}" data-title="${esc(it.title)}"${roDisabled(state)}>🍅</button>
+                </div>
+              </div>`,
+                )
+                .join("")}</div>`
+        }
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">${esc(t("sec_today_sched"))}</h2>
+          <button type="button" class="btn btn-xs btn-ghost" data-nav="schedule">${esc(t("nav_schedule"))} →</button>
+        </div>
+        ${
+          !sum.today_lessons || sum.today_lessons.length === 0
+            ? `<div class="empty-state">${esc(t("empty_lessons"))}</div>`
+            : `<div class="queue-list">${sum.today_lessons
+                .map(
+                  (l) => `
+              <div class="queue-item">
+                <div class="queue-main">
+                  <div class="queue-title"><code>${esc(l.start_time)}</code> ${esc(l.subject)} ${l.overridden ? `<span class="badge badge-warn">sub</span>` : ""}</div>
+                  <div class="queue-meta">${l.room ? `${esc(t("col_room"))}: ${esc(l.room)}` : ""}${l.notes ? ` • ${esc(l.notes)}` : ""}</div>
+                </div>
+              </div>`,
+                )
+                .join("")}</div>`
+        }
+      </section>
+    </div>`;
+
+    // Charts Row
+    html += `<div class="grid-2">
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">${esc(t("sec_weekly_trend"))}</h2></div>
+        ${renderWeeklyChart(data.weekly, scale)}
+      </section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">${esc(t("sec_distribution"))}</h2></div>
+        ${renderDistributionBars(sum.buckets)}
+      </section>
+    </div>`;
+
+    // Subjects to Watch
+    if (sum.risk_subjects && sum.risk_subjects.length > 0) {
+      html += `<section class="card">
+        <div class="card-head"><h2 class="card-title">${esc(t("sec_risk"))}</h2></div>
+        <div class="chip-bar">
+          ${sum.risk_subjects
+            .map(
+              (rs) => `
+            <button type="button" class="chip" data-action="open-whatif" data-subject="${esc(rs.subject)}">
+              ${esc(rs.subject)} · <strong>${esc(formatAvg(rs.average, scale))}</strong>
+            </button>`,
+            )
+            .join("")}
+        </div>
+      </section>`;
+    }
+
+    return html;
+  }
+
+  // ── 2. Grades & Remarks ──────────────────────────────────────────────────
+
+  function renderGrades(state) {
+    const data = state.viewData || {};
+    const grades = data.grades || [];
+    const remarks = data.remarks || [];
+    const dropped = data.dropped_ids || {};
+    const scale = data.scale || "5";
+    const frozenSet = new Set(data.frozen_periods || []);
+    const isCurPeriodFrozen = state.period > 0 && frozenSet.has(state.period);
+
+    const freezeBtn =
+      state.period > 0
+        ? isCurPeriodFrozen
+          ? `<button type="button" class="btn btn-sm btn-ghost" data-action="unfreeze-period" data-period="${state.period}"${roDisabled(state)}>🔓 ${esc(t("btn_unfreeze"))}</button>`
+          : `<button type="button" class="btn btn-sm btn-ghost" data-action="freeze-period" data-period="${state.period}"${roDisabled(state)}>🔒 ${esc(t("btn_freeze"))}</button>`
+        : "";
+
+    let html = `<div class="toolbar">
+      <div class="toolbar-group">
+        <input id="view-search" type="search" value="${esc(state.search)}" placeholder="${esc(t("filter_placeholder"))}" />
+        ${isCurPeriodFrozen ? `<span class="badge badge-warn">🔒 ${esc(t("frozen_tag"))}</span>` : ""}
+      </div>
+      <div class="toolbar-group">
+        ${freezeBtn}
+        <button type="button" class="btn btn-ghost btn-sm" data-action="modal-remark"${roDisabled(state)}>${esc(t("btn_add_remark"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="modal-grade"${roDisabled(state)}>${esc(t("btn_add_grade"))}</button>
+      </div>
+    </div>`;
+
+    html += `<section class="card">
+      <div class="table-wrap">
+        ${
+          grades.length === 0
+            ? `<div class="empty-state">${esc(t("empty_grades"))}</div>`
+            : `<table>
+              <thead>
+                <tr>
+                  <th>${esc(t("col_date"))}</th>
+                  <th>${esc(t("col_period"))}</th>
+                  <th>${esc(t("col_subject"))}</th>
+                  <th class="num">${esc(t("col_grade"))}</th>
+                  <th class="num">${esc(t("col_weight"))}</th>
+                  <th>${esc(t("col_category"))}</th>
+                  <th>${esc(t("col_comment"))}</th>
+                  <th class="actions"></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${grades
+                  .map((g) => {
+                    const isDropped = !!dropped[g.id];
+                    const isLocked = frozenSet.has(g.period);
+                    const dateStr = (g.date || "").slice(0, 10);
+                    return `<tr class="${isDropped ? "row-muted" : ""}">
+                    <td><code>${esc(dateStr)}</code></td>
+                    <td>P${g.period}${isLocked ? " 🔒" : ""}</td>
+                    <td><button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(g.subject)}">${esc(g.subject)}</button></td>
+                    <td class="num">
+                      <span class="badge ${g.draft ? "badge-warn" : "badge-accent"}">${esc(formatGrade(g.value_100, scale))}</span>
+                      ${isDropped ? `<span class="badge">drop</span>` : ""}
+                    </td>
+                    <td class="num">×${g.weight}</td>
+                    <td>${esc(categoryLabel(g.category))}</td>
+                    <td class="muted">${esc(g.comment || "")}</td>
+                    <td class="actions">
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="grade-sm2" data-id="${g.id}"${roDisabled(state)}>${esc(t("btn_to_sm2"))}</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="edit-grade" data-id="${g.id}"${isLocked || state.isArchive ? " disabled" : ""}>${esc(t("btn_edit"))}</button>
+                      <button type="button" class="btn btn-xs btn-danger" data-action="del-grade" data-id="${g.id}"${isLocked || state.isArchive ? " disabled" : ""}>${esc(t("btn_delete"))}</button>
+                    </td>
+                  </tr>`;
+                  })
+                  .join("")}
+              </tbody>
+            </table>`
+        }
+      </div>
+    </section>`;
+
+    if (remarks.length > 0) {
+      html += `<section class="card">
+        <div class="card-head"><h2 class="card-title">❗ ${esc(t("btn_add_remark").replace("+ ", ""))} (${remarks.length})</h2></div>
+        <div class="queue-list">
+          ${remarks
+            .map(
+              (r) => `
+            <div class="queue-item ${r.resolved ? "row-muted" : ""}">
+              <div class="queue-main">
+                <div class="queue-title">
+                  <span class="badge ${r.resolved ? "badge-ok" : "badge-err"}">${r.resolved ? "✓" : "!"}</span>
+                  ${esc(r.subject)} — ${esc(r.text)}
+                </div>
+                <div class="queue-meta"><code>${esc((r.date || "").slice(0, 10))}</code> • P${r.period}</div>
+              </div>
+              <div class="card-actions">
+                <button type="button" class="btn btn-xs btn-ghost" data-action="toggle-remark" data-id="${r.id}"${roDisabled(state)}>✓</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-action="remark-sm2" data-id="${r.id}"${roDisabled(state)}>${esc(t("btn_to_sm2"))}</button>
+                <button type="button" class="btn btn-xs btn-danger" data-action="del-remark" data-id="${r.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+              </div>
+            </div>`,
+            )
+            .join("")}
+        </div>
+      </section>`;
+    }
+    return html;
+  }
+
+  // ── 3. Homework ──────────────────────────────────────────────────────────
+
+  function renderHomework(state) {
+    const data = state.viewData || {};
+    const hws = data.homeworks || [];
+    const tags = data.tags || [];
+
+    let html = `<div class="toolbar">
+      <div class="toolbar-group">
+        <input id="view-search" type="search" value="${esc(state.search)}" placeholder="${esc(t("filter_placeholder"))}" />
+        <label class="ctrl-check">
+          <input type="checkbox" id="hw-active-only"${state.hwActiveOnly ? " checked" : ""} />
+          <span>${esc(t("hide_done"))}</span>
+        </label>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-primary btn-sm" data-action="modal-hw"${roDisabled(state)}>${esc(t("btn_add_hw"))}</button>
+      </div>
+    </div>`;
+
+    if (tags.length > 0) {
+      html += `<div class="chip-bar">
+        <button type="button" class="chip ${state.hwTag === "" ? "active" : ""}" data-action="hw-tag" data-tag="">${esc(t("all_tags"))}</button>
+        ${tags.map((tg) => `<button type="button" class="chip ${state.hwTag === tg ? "active" : ""}" data-action="hw-tag" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join("")}
+      </div>`;
+    }
+
+    html += `<section class="card">
+      ${
+        hws.length === 0
+          ? `<div class="empty-state">${esc(t("empty_hw"))}</div>`
+          : `<div class="queue-list">${hws
+              .map(
+                (h) => `
+            <div class="queue-item ${h.done ? "row-done" : ""}" style="align-items:flex-start">
+              <div class="queue-main">
+                <div class="queue-title">
+                  ${h.priority ? `<span class="badge badge-warn">!</span> ` : ""}
+                  <strong>${esc(h.subject)}</strong> — ${esc(h.task)}
+                </div>
+                <div class="queue-meta">
+                  <span>📅 ${esc(h.due_date)}</span>
+                  ${h.recurrence ? `<span class="badge">↻ ${esc(h.recurrence)}</span>` : ""}
+                  ${h.est_minutes ? `<span>~${esc(formatDuration(h.est_minutes))}</span>` : ""}
+                  ${(h.tags || []).map((tg) => `<span class="badge badge-accent">#${esc(tg)}</span>`).join("")}
+                  ${h.link ? `<a href="${esc(h.link)}" target="_blank" rel="noopener noreferrer">🔗 link</a>` : ""}
+                </div>
+                ${
+                  h.subtasks && h.subtasks.length > 0
+                    ? `<div class="subtasks">${h.subtasks
+                        .map(
+                          (st) => `
+                      <div class="subtask-row ${st.done ? "done" : ""}">
+                        <button type="button" class="btn btn-xs btn-ghost" data-action="toggle-subtask" data-id="${h.id}" data-sid="${st.id}"${roDisabled(state)}>${st.done ? "✓" : "○"}</button>
+                        <span>${esc(st.title)}</span>
+                        <button type="button" class="btn btn-xs btn-danger" data-action="del-subtask" data-id="${h.id}" data-sid="${st.id}"${roDisabled(state)}>×</button>
+                      </div>`,
+                        )
+                        .join("")}</div>`
+                    : ""
+                }
+                ${
+                  !state.isArchive
+                    ? `<form class="subtask-add-form" data-hw-id="${h.id}" style="display:flex;gap:6px;margin-top:8px;max-width:340px">
+                      <input type="text" name="title" placeholder="${esc(t("subtask_placeholder"))}" style="padding:4px 8px;font-size:12px;flex:1" />
+                      <button type="submit" class="btn btn-xs btn-ghost">+</button>
+                    </form>`
+                    : ""
+                }
+              </div>
+              <div class="card-actions">
+                <button type="button" class="btn btn-xs btn-ghost" data-action="toggle-hw" data-id="${h.id}"${roDisabled(state)}>${esc(h.done ? t("btn_reopen") : t("btn_done"))}</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-action="edit-hw" data-id="${h.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
+                <button type="button" class="btn btn-xs btn-danger" data-action="del-hw" data-id="${h.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+              </div>
+            </div>`,
+              )
+              .join("")}</div>`
+      }
+    </section>`;
+
+    return html;
+  }
+
+  // ── 4. Exams & Exam Prep Tracker ─────────────────────────────────────────
+
+  function renderExams(state) {
+    const data = state.viewData || {};
+    const exams = data.exams || [];
+    const tracks = data.prep_tracks || [];
+
+    let html = `<div class="toolbar">
+      <div class="toolbar-group">
+        <input id="view-search" type="search" value="${esc(state.search)}" placeholder="${esc(t("filter_placeholder"))}" />
+        <label class="ctrl-check">
+          <input type="checkbox" id="exams-upcoming-only"${state.examsUpcomingOnly ? " checked" : ""} />
+          <span>${esc(t("upcoming_only"))}</span>
+        </label>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="modal-track"${roDisabled(state)}>${esc(t("btn_add_track"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="modal-exam"${roDisabled(state)}>${esc(t("btn_add_exam"))}</button>
+      </div>
+    </div>`;
+
+    html += `<section class="card">
+      <div class="table-wrap">
+        ${
+          exams.length === 0
+            ? `<div class="empty-state">${esc(t("empty_exams"))}</div>`
+            : `<table>
+              <thead>
+                <tr>
+                  <th>${esc(t("col_date"))}</th>
+                  <th>${esc(t("col_subject"))}</th>
+                  <th>${esc(t("col_type"))}</th>
+                  <th>${esc(t("col_title"))}</th>
+                  <th>${esc(t("col_room"))}</th>
+                  <th class="actions"></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${exams
+                  .map(
+                    (ex) => `<tr class="${ex.prepared ? "row-done" : ""}">
+                  <td><code>${esc(ex.date)}</code></td>
+                  <td><strong>${esc(ex.subject)}</strong></td>
+                  <td><span class="badge">${esc(ex.kind || "")}</span></td>
+                  <td>${esc(ex.title)}${ex.notes ? `<div class="muted" style="font-size:12px">${esc(ex.notes)}</div>` : ""}</td>
+                  <td>${esc(ex.room || "—")}</td>
+                  <td class="actions">
+                    <button type="button" class="btn btn-xs btn-ghost" data-action="toggle-exam" data-id="${ex.id}"${roDisabled(state)}>${ex.prepared ? "✓" : "○"}</button>
+                    <button type="button" class="btn btn-xs btn-ghost" data-action="edit-exam" data-id="${ex.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
+                    <button type="button" class="btn btn-xs btn-danger" data-action="del-exam" data-id="${ex.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+                  </td>
+                </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+        }
+      </div>
+    </section>`;
+
+    html += `<section class="card">
+      <div class="card-head">
+        <h2 class="card-title">🎯 ${esc(t("nav_exams"))}</h2>
+        <button type="button" class="btn btn-xs btn-ghost" data-action="modal-track"${roDisabled(state)}>${esc(t("btn_add_track"))}</button>
+      </div>
+      ${
+        tracks.length === 0
+          ? `<div class="empty-state">${esc(t("empty_tracks"))}</div>`
+          : tracks
+              .map((tr) => {
+                const topics = tr.topics || [];
+                const mocks = tr.mocks || [];
+                const mastered = topics.filter(
+                  (tp) => tp.status === "mastered",
+                ).length;
+                const pct = topics.length
+                  ? Math.round((mastered * 100) / topics.length)
+                  : 0;
+                return `<div class="prep-card">
+              <div class="card-head" style="margin-bottom:6px">
+                <div>
+                  <strong>${esc(tr.title)}</strong>
+                  <span class="badge badge-accent">${esc(tr.exam_type || tr.subject)}</span>
+                  <span class="muted" style="margin-left:6px;font-size:12px">${esc(tr.subject)} • ${tr.target_score}/${tr.max_score}${tr.exam_date ? ` • ${esc(tr.exam_date)}` : ""}</span>
+                </div>
+                <div class="card-actions">
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="modal-mock" data-track-id="${tr.id}"${roDisabled(state)}>+ Mock</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="edit-track" data-id="${tr.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
+                  <button type="button" class="btn btn-xs btn-danger" data-action="del-track" data-id="${tr.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+                </div>
+              </div>
+              <div class="muted" style="font-size:12px">${mastered}/${topics.length} (${pct}%)</div>
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <div class="grid-2" style="margin-bottom:0">
+                <div>
+                  ${topics
+                    .map((tp) => {
+                      const icon =
+                        tp.status === "mastered"
+                          ? "✓"
+                          : tp.status === "progress"
+                            ? "~"
+                            : "○";
+                      const bCls =
+                        tp.status === "mastered"
+                          ? "badge-ok"
+                          : tp.status === "progress"
+                            ? "badge-warn"
+                            : "";
+                      return `<div class="topic-row">
+                      <span>
+                        <button type="button" class="btn btn-xs btn-ghost ${bCls}" data-action="cycle-topic" data-track-id="${tr.id}" data-tid="${tp.id}"${roDisabled(state)}>${icon}</button>
+                        ${esc(tp.title)}
+                      </span>
+                      <span class="card-actions">
+                        <button type="button" class="btn btn-xs btn-ghost" data-action="edit-topic" data-track-id="${tr.id}" data-tid="${tp.id}"${roDisabled(state)}>✎</button>
+                        <button type="button" class="btn btn-xs btn-danger" data-action="del-topic" data-track-id="${tr.id}" data-tid="${tp.id}"${roDisabled(state)}>×</button>
+                      </span>
+                    </div>`;
+                    })
+                    .join("")}
+                  ${
+                    !state.isArchive
+                      ? `<form class="topic-add-form" data-track-id="${tr.id}" style="display:flex;gap:6px;margin-top:8px">
+                        <input type="text" name="title" placeholder="${esc(t("topic_placeholder"))}" style="padding:5px 8px;font-size:12px;flex:1" />
+                        <button type="submit" class="btn btn-xs btn-ghost">+</button>
+                      </form>`
+                      : ""
+                  }
+                </div>
+                <div>
+                  ${
+                    mocks.length === 0
+                      ? `<div class="muted" style="font-size:12.5px">—</div>`
+                      : mocks
+                          .slice()
+                          .reverse()
+                          .map(
+                            (mk) => `
+                        <div class="topic-row">
+                          <span>
+                            <code>${esc(mk.date)}</code>
+                            <strong class="${mk.scaled_score >= tr.target_score ? "ok" : "warn"}">${mk.scaled_score}/${tr.max_score}</strong>
+                            ${mk.raw_score ? `<span class="muted">(raw ${mk.raw_score})</span>` : ""}
+                            ${mk.notes ? `<span class="muted">— ${esc(mk.notes)}</span>` : ""}
+                          </span>
+                          <span class="card-actions">
+                            <button type="button" class="btn btn-xs btn-ghost" data-action="mock-sm2" data-track-id="${tr.id}" data-mid="${mk.id}"${roDisabled(state)}>${esc(t("btn_to_sm2"))}</button>
+                            <button type="button" class="btn btn-xs btn-ghost" data-action="edit-mock" data-track-id="${tr.id}" data-mid="${mk.id}"${roDisabled(state)}>✎</button>
+                            <button type="button" class="btn btn-xs btn-danger" data-action="del-mock" data-track-id="${tr.id}" data-mid="${mk.id}"${roDisabled(state)}>×</button>
+                          </span>
+                        </div>`,
+                          )
+                          .join("")
+                  }
+                </div>
+              </div>
+            </div>`;
+              })
+              .join("")
+      }
+    </section>`;
+    return html;
+  }
+
+  // ── 5. Stats 2.0 (Subjects, Matrix, What-If, GPA Planner, Compare) ───────
+
+  function renderStats(state) {
+    const data = state.viewData || {};
+    const stats = data.stats || [];
+    const scale = data.scale || "5";
+    const subTab = state.statsSubTab || "subjects";
+
+    let html = `<div class="toolbar">
+      <div class="segmented">
+        <button type="button" class="seg-btn ${subTab === "subjects" ? "active" : ""}" data-action="stats-tab" data-tab="subjects">${esc(t("tab_subjects"))}</button>
+        <button type="button" class="seg-btn ${subTab === "matrix" ? "active" : ""}" data-action="stats-tab" data-tab="matrix">${esc(t("tab_matrix"))}</button>
+        <button type="button" class="seg-btn ${subTab === "whatif" ? "active" : ""}" data-action="stats-tab" data-tab="whatif">${esc(t("tab_whatif"))}</button>
+        <button type="button" class="seg-btn ${subTab === "gpa" ? "active" : ""}" data-action="stats-tab" data-tab="gpa">${esc(t("tab_gpa"))}</button>
+        <button type="button" class="seg-btn ${subTab === "compare" ? "active" : ""}" data-action="stats-tab" data-tab="compare">${esc(t("tab_compare"))}</button>
+      </div>
+    </div>`;
+
+    if (subTab === "subjects") {
+      html += `<section class="card">
+        <div class="table-wrap">
+          ${
+            stats.length === 0
+              ? `<div class="empty-state">${esc(t("empty_stats"))}</div>`
+              : `<table>
+                <thead>
+                  <tr>
+                    <th>${esc(t("col_subject"))}</th>
+                    <th class="num">${esc(t("col_avg"))}</th>
+                    <th class="num">${esc(t("col_final"))}</th>
+                    <th class="num">${esc(t("col_drift"))}</th>
+                    <th>${esc(t("col_goal"))}</th>
+                    <th class="actions"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${stats
+                    .map(
+                      (s) => `<tr>
+                    <td>
+                      <button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(s.subject)}">${esc(s.subject)}</button>
+                      ${s.syllabus_mode === "categories" ? `<span class="badge badge-accent">Rubric</span>` : ""}
+                      ${s.dropped_count > 0 ? `<span class="badge">-${s.dropped_count}</span>` : ""}
+                      ${s.uncategorized_count > 0 ? `<span class="badge badge-warn">! ${s.uncategorized_count}</span>` : ""}
+                    </td>
+                    <td class="num"><strong>${esc(formatAvg(s.average, scale))}</strong> <span class="muted">(${s.count})</span></td>
+                    <td class="num"><span class="badge ${tierClass(s.tier)}">${esc(formatGrade(s.period_grade_100, scale))}</span></td>
+                    <td class="num ${s.has_drift ? (s.drift_30d >= 0 ? "ok" : "err") : "muted"}">${s.has_drift ? `${s.drift_30d >= 0 ? "+" : ""}${s.drift_30d.toFixed(2)}` : "—"}</td>
+                    <td>${s.personal_goal_100 ? `<span class="badge ${s.goal_met ? "badge-ok" : "badge-warn"}">${esc(formatGrade(s.personal_goal_100, scale))}</span>` : "—"}</td>
+                    <td class="actions">
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="open-whatif" data-subject="${esc(s.subject)}">🧮</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="modal-subject-by-name" data-subject="${esc(s.subject)}"${roDisabled(state)}>⚙</button>
+                    </td>
+                  </tr>`,
+                    )
+                    .join("")}
+                </tbody>
+              </table>`
+          }
+        </div>
+      </section>
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">${esc(t("sec_weekly_trend"))}</h2></div>
+          ${renderWeeklyChart(data.weekly, scale)}
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">${esc(t("sec_categories"))}</h2></div>
+          ${renderCategoryBars(data.categories, scale)}
+        </section>
+      </div>`;
+      return html;
+    }
+
+    if (subTab === "matrix") {
+      const rows = data.annual || [];
+      const pCount = data.period_count || 4;
+      const frozen = new Set(data.frozen_periods || []);
+      html += `<section class="card">
+        <div class="table-wrap">
+          ${
+            rows.length === 0
+              ? `<div class="empty-state">${esc(t("empty_stats"))}</div>`
+              : `<table>
+                <thead>
+                  <tr>
+                    <th>${esc(t("col_subject"))}</th>
+                    ${Array.from({ length: pCount }, (_, i) => `<th class="num">P${i + 1}${frozen.has(i + 1) ? " 🔒" : ""}</th>`).join("")}
+                    <th class="num">${esc(t("col_avg"))}</th>
+                    <th class="num">${esc(t("col_final"))}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows
+                    .map(
+                      (r) => `<tr>
+                    <td><strong>${esc(r.subject)}</strong></td>
+                    ${(r.periods || [])
+                      .map((c) => {
+                        if (!c.has_data && !c.frozen)
+                          return `<td class="num muted">—</td>`;
+                        const sc = c.grading_scale || scale;
+                        return `<td class="num"><span class="badge ${tierClass(c.tier)}">${esc(formatGrade(c.period_grade_100, sc))}${c.frozen ? "*" : ""}</span> <span class="muted" style="font-size:11px">${esc(formatAvg(c.average, sc))}</span></td>`;
+                      })
+                      .join("")}
+                    <td class="num">${r.has_annual ? esc(formatAvg(r.year_weighted, scale)) : "—"}</td>
+                    <td class="num">${r.has_annual ? `<span class="badge ${tierClass(r.annual_tier)}">${esc(formatGrade(r.annual_grade_100, scale))}</span>` : "—"}</td>
+                  </tr>`,
+                    )
+                    .join("")}
+                </tbody>
+              </table>`
+          }
+        </div>
+      </section>`;
+      return html;
+    }
+
+    if (subTab === "whatif") {
+      const subjList = (state.summaryData && state.summaryData.subjects) || [];
+      const spec = data.scale_spec || { quick_marks_100: [200, 300, 400, 500] };
+      const quickMarks = spec.QuickMarks100 ||
+        spec.quick_marks_100 || [200, 300, 400, 500];
+      const cState = state.calc;
+      const res = cState.result;
+      const isRubric =
+        res && res.base && res.base.syllabus_mode === "categories";
+
+      html += `<section class="card">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <label class="muted">${esc(t("calc_select_subj"))}:</label>
+            <select id="calc-subject" class="ctrl-select">
+              ${subjList.map((s) => `<option value="${esc(s.name)}"${s.name === cState.subject ? " selected" : ""}>${esc(s.name)}</option>`).join("")}
+            </select>
+            <label class="muted">${esc(t("calc_weight"))}:</label>
+            <select id="calc-weight" class="ctrl-select">
+              ${[0.5, 1, 1.5, 2, 3].map((w) => `<option value="${w}"${Number(cState.weight) === w ? " selected" : ""}>×${w}</option>`).join("")}
+            </select>
+            ${
+              isRubric
+                ? `<label class="muted">${esc(t("calc_category"))}:</label>
+            <select id="calc-category" class="ctrl-select">
+              <option value="">${esc(t("cat_none"))}</option>
+              ${["hw", "classwork", "quiz", "test", "exam"].map((c) => `<option value="${c}"${cState.category === c ? " selected" : ""}>${esc(categoryLabel(c))}</option>`).join("")}
+            </select>`
+                : ""
+            }
+          </div>
+          <div class="toolbar-group">
+            <span class="muted">${esc(t("calc_add_mark"))}</span>
+            ${quickMarks.map((m100) => `<button type="button" class="btn btn-sm btn-ghost" data-action="calc-add" data-val="${m100}">+${esc(formatGrade(m100, scale))}</button>`).join("")}
+            <button type="button" class="btn btn-sm btn-danger" data-action="calc-clear">${esc(t("calc_clear"))}</button>
+          </div>
+        </div>
+        ${
+          cState.simulated.length > 0
+            ? `<div class="sim-chips">${cState.simulated
+                .map(
+                  (sg, i) => `
+              <span class="sim-chip">
+                ${esc(formatGrade(sg.value_100, scale))} ×${sg.weight}${sg.category ? ` [${esc(categoryLabel(sg.category))}]` : ""}
+                <button type="button" data-action="calc-remove" data-idx="${i}">×</button>
+              </span>`,
+                )
+                .join("")}</div>`
+            : ""
+        }
+        ${
+          res
+            ? `${
+                res.simulated && res.simulated.uncategorized_count > 0
+                  ? `<div class="warn-banner">! ${esc(t("calc_uncat_warn", { n: res.simulated.uncategorized_count }))}</div>`
+                  : ""
+              }
+            <div class="grid-2" style="margin-bottom:12px">
+              <div class="week-metric">
+                <div class="lbl">${esc(t("calc_current"))}</div>
+                <div class="val">${esc(formatAvg(res.base.average, scale))} <span class="badge ${tierClass(res.base.tier)}">${esc(formatGrade(res.base.period_grade_100, scale))}</span></div>
+              </div>
+              <div class="week-metric">
+                <div class="lbl">${esc(t("calc_simulated"))}</div>
+                <div class="val">${esc(formatAvg(res.simulated.average, scale))} <span class="badge ${tierClass(res.simulated.tier)}">${esc(formatGrade(res.simulated.period_grade_100, scale))}</span>
+                  <span class="${res.delta >= 0 ? "ok" : "err"}" style="font-size:13px">${res.delta >= 0 ? "+" : ""}${res.delta.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+            <div class="tier-list">
+              ${(res.tiers || [])
+                .map(
+                  (tr) => `
+                <div class="tier-row">
+                  <div><span class="badge ${tierClass(tr.tier)}">${esc(formatGrade(tr.target_mark_100, scale))}</span> <span class="muted">≥ ${tr.threshold.toFixed(2)}</span></div>
+                  <div>${
+                    tr.reached
+                      ? `<span class="ok">✓ ${esc(t("calc_reached"))}</span> <span class="muted">(${esc(t("calc_margin", { n: Math.max(0, tr.safety_margin) }))} ${esc(formatGrade(tr.margin_mark_100, scale))})</span>`
+                      : tr.needed_options && tr.needed_options.length > 0
+                        ? tr.needed_options
+                            .map(
+                              (o) =>
+                                `<strong>+${o.count}×${esc(formatGrade(o.mark_100, scale))}</strong>`,
+                            )
+                            .join(" / ")
+                        : `<span class="err">${esc(t("calc_unreachable"))}</span>`
+                  }</div>
+                </div>`,
+                )
+                .join("")}
+            </div>`
+            : `<div class="empty-state">${esc(t("empty_stats"))}</div>`
+        }
+      </section>`;
+      return html;
+    }
+
+    if (subTab === "gpa") {
+      const gState = state.gpa;
+      const plan = gState.data && gState.data.plan;
+      const cg = gState.data && gState.data.credit_gpa;
+      html += `<section class="card">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <label class="muted">${esc(t("gpa_target"))}:</label>
+            <input id="gpa-target-input" type="number" step="0.05" value="${esc(gState.target || (plan ? plan.target_avg.toFixed(2) : ""))}" style="width:100px" />
+            <label class="muted">${esc(t("calc_weight"))}:</label>
+            <select id="gpa-weight-select" class="ctrl-select">
+              ${[0.5, 1, 1.5, 2, 3].map((w) => `<option value="${w}"${Number(gState.weight) === w ? " selected" : ""}>×${w}</option>`).join("")}
+            </select>
+            ${cg && cg.valid ? `<label class="ctrl-check"><input type="checkbox" id="gpa-credits-toggle"${gState.useCredits ? " checked" : ""}/><span>${esc(t("gpa_use_credits"))}</span></label>` : ""}
+            <button type="button" class="btn btn-sm btn-primary" data-action="gpa-refresh">↻</button>
+          </div>
+        </div>
+        ${
+          !plan || !plan.items || plan.items.length === 0
+            ? `<div class="empty-state">${esc(t("empty_stats"))}</div>`
+            : `<div class="prio-callout" style="margin-bottom:14px">
+              ${
+                plan.already_met
+                  ? `<span class="ok">✓ ${esc(t("gpa_already_met"))} (${esc(formatAvg(plan.current_avg, scale))})</span>`
+                  : plan.reachable
+                    ? `<div><strong>${esc(t("gpa_fastest", { n: plan.total_marks_req, mark: formatGrade(plan.top_mark_100, scale), proj: formatAvg(plan.projected_avg, scale) }))}</strong> ${(plan.greedy_plan || []).map((st) => `${esc(st.subject)} ×${st.count}`).join(", ")}</div>`
+                    : `<span class="err">${esc(t("gpa_unreachable", { proj: formatAvg(plan.projected_avg, scale) }))}</span>`
+              }
+            </div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>${esc(t("col_subject"))}</th><th class="num">${esc(t("col_avg"))}</th><th class="num">${esc(t("col_impact"))}</th><th class="num">${esc(t("col_solo"))}</th></tr></thead>
+              <tbody>
+                ${plan.items
+                  .map(
+                    (it) => `<tr>
+                  <td><strong>${esc(it.subject)}</strong></td>
+                  <td class="num">${esc(formatAvg(it.current_avg, scale))}</td>
+                  <td class="num ok">+${it.metric_delta.toFixed(3)}</td>
+                  <td class="num">${it.solo_needed === 0 ? "✓" : it.solo_needed > 0 ? `+${it.solo_needed}×${esc(formatGrade(plan.top_mark_100, scale))}` : "—"}</td>
+                </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table></div>`
+        }
+      </section>`;
+      return html;
+    }
+
+    // Compare Periods / Years
+    const cmpRows = data.compare || [];
+    const cmpMode = data.compare_mode || "periods";
+    const pCount = data.period_count || 4;
+    const years = data.years || [];
+    html += `<section class="card">
+      <div class="toolbar">
+        <div class="segmented">
+          <button type="button" class="seg-btn ${cmpMode === "periods" ? "active" : ""}" data-action="cmp-mode" data-mode="periods">${esc(t("cmp_periods"))}</button>
+          <button type="button" class="seg-btn ${cmpMode === "years" ? "active" : ""}" data-action="cmp-mode" data-mode="years">${esc(t("cmp_years"))}</button>
+        </div>
+        <div class="toolbar-group">
+          ${
+            cmpMode === "periods"
+              ? `<select id="cmp-p-a" class="ctrl-select">${Array.from({ length: pCount }, (_, i) => `<option value="${i + 1}"${data.compare_a === `P${i + 1}` ? " selected" : ""}>P${i + 1}</option>`).join("")}</select>
+               <span>→</span>
+               <select id="cmp-p-b" class="ctrl-select">${Array.from({ length: pCount }, (_, i) => `<option value="${i + 1}"${data.compare_b === `P${i + 1}` ? " selected" : ""}>P${i + 1}</option>`).join("")}</select>`
+              : `<select id="cmp-y-a" class="ctrl-select">${years.map((y) => `<option value="${esc(y.year)}"${data.compare_a === y.year ? " selected" : ""}>${esc(y.year)}</option>`).join("")}</select>
+               <span>→</span>
+               <select id="cmp-y-b" class="ctrl-select">${years.map((y) => `<option value="${esc(y.year)}"${data.compare_b === y.year ? " selected" : ""}>${esc(y.year)}</option>`).join("")}</select>`
+          }
+        </div>
+      </div>
+      <div class="table-wrap">
+        ${
+          cmpRows.length === 0
+            ? `<div class="empty-state">${esc(t("empty_stats"))}</div>`
+            : `<table>
+              <thead><tr><th>${esc(t("col_subject"))}</th><th class="num">${esc(data.compare_a || "A")}</th><th class="num">${esc(data.compare_b || "B")}</th><th class="num">${esc(t("col_delta"))}</th></tr></thead>
+              <tbody>
+                ${cmpRows
+                  .map(
+                    (r) => `<tr>
+                  <td><strong>${esc(r.subject)}</strong></td>
+                  <td class="num">${r.has_a ? esc(formatAvg(r.avg_a, scale)) : "—"}</td>
+                  <td class="num">${r.has_b ? esc(formatAvg(r.avg_b, scale)) : "—"}</td>
+                  <td class="num ${r.has_a && r.has_b ? (r.delta > 0.005 ? "ok" : r.delta < -0.005 ? "err" : "muted") : "muted"}">
+                    ${r.has_a && r.has_b ? `${r.delta >= 0 ? "+" : ""}${r.delta.toFixed(2)}` : "—"}
+                  </td>
+                </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+        }
+      </div>
+    </section>`;
+    return html;
+  }
+
+  // ── 6. Schedule (Weekly Grid with .sched-cell.live + Overrides) ──────────
+
+  function renderSchedule(state) {
+    const data = state.viewData || {};
+    const days = data.days || [[], [], [], [], [], []];
+    const bells = data.bells || [];
+    const live = data.live_lesson || {};
+    const todayIdx = data.today_idx ?? -1;
+    const overrides = data.overrides || [];
+    const conflicts = data.conflicts || [];
+    const dayLabels = t("days_short");
+
+    const conflictIDs = new Set();
+    conflicts.forEach((c) => {
+      if (c.lesson_a) conflictIDs.add(c.lesson_a.id);
+      if (c.lesson_b) conflictIDs.add(c.lesson_b.id);
+    });
+
+    const slotSet = new Set(bells.map((b) => b.start_time));
+    days.forEach((dl) => (dl || []).forEach((l) => slotSet.add(l.start_time)));
+    const slots = Array.from(slotSet).sort();
+
+    let html = `<div class="toolbar">
+      <div class="segmented">
+        <button type="button" class="seg-btn ${state.schedParity === 0 ? "active" : ""}" data-action="sched-parity" data-parity="0">${esc(t("parity_all"))}</button>
+        <button type="button" class="seg-btn ${state.schedParity === 1 ? "active" : ""}" data-action="sched-parity" data-parity="1">${esc(t("parity_odd"))}</button>
+        <button type="button" class="seg-btn ${state.schedParity === 2 ? "active" : ""}" data-action="sched-parity" data-parity="2">${esc(t("parity_even"))}</button>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="modal-override"${roDisabled(state)}>${esc(t("btn_add_override"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="modal-lesson"${roDisabled(state)}>${esc(t("btn_add_lesson"))}</button>
+      </div>
+    </div>`;
+
+    if (conflicts.length > 0) {
+      html += `<div class="warn-banner">! ${esc(t("sec_conflicts"))}: ${conflicts.length}</div>`;
+    }
+
+    html += `<section class="card"><div class="table-wrap"><table class="sched-grid">
+      <thead><tr><th></th>${dayLabels.map((lbl, idx) => `<th class="${idx === todayIdx ? "today-col" : ""}">${esc(lbl)}</th>`).join("")}</tr></thead>
+      <tbody>
+        ${slots
+          .map((slotTime) => {
+            const bell = bells.find((b) => b.start_time === slotTime);
+            const timeLbl = bell
+              ? `${bell.lesson_number}. ${slotTime}–${bell.end_time}`
+              : slotTime;
+            return `<tr>
+            <td class="sched-time">${esc(timeLbl)}</td>
+            ${days
+              .map((dl, dIdx) => {
+                const matched = (dl || []).filter(
+                  (l) => l.start_time === slotTime,
+                );
+                if (matched.length === 0)
+                  return `<td class="sched-cell empty">—</td>`;
+                const isLive =
+                  !live.on_holiday &&
+                  live.state === "in_class" &&
+                  live.current_lesson &&
+                  dIdx === todayIdx &&
+                  matched.some((l) => l.id === live.current_lesson.id);
+                const isConflict =
+                  matched.length > 1 ||
+                  matched.some((l) => conflictIDs.has(l.id));
+                const cls = isConflict ? "conflict" : isLive ? "live" : "";
+                return `<td class="sched-cell ${cls}">
+                ${matched
+                  .map(
+                    (l) => `<div class="lesson-chip">
+                  <div class="lesson-head">
+                    <span>${esc(l.subject)}</span>
+                    <span class="card-actions">
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="edit-lesson" data-id="${l.id}"${roDisabled(state)}>✎</button>
+                      <button type="button" class="btn btn-xs btn-danger" data-action="del-lesson" data-id="${l.id}"${roDisabled(state)}>×</button>
+                    </span>
+                  </div>
+                  <div class="lesson-sub">${l.room ? esc(l.room) : "—"}${l.week_parity ? ` • W${l.week_parity}` : ""}</div>
+                </div>`,
+                  )
+                  .join("")}
+              </td>`;
+              })
+              .join("")}
+          </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table></div></section>`;
+
+    if (overrides.length > 0) {
+      html += `<section class="card">
+        <div class="card-head"><h2 class="card-title">${esc(t("sec_overrides"))} (${overrides.length})</h2></div>
+        <div class="queue-list">
+          ${overrides
+            .map(
+              (ov) => `<div class="queue-item">
+            <div class="queue-main">
+              <div class="queue-title">
+                <code>${esc(ov.date)}</code>
+                ${ov.canceled ? `<span class="badge badge-err">canceled</span>` : `<span class="badge badge-warn">sub</span>`}
+                ${esc(ov.subject || `#${ov.lesson_id}`)} ${ov.start_time ? `(${esc(ov.start_time)})` : ""}
+              </div>
+              <div class="queue-meta">${ov.room ? `${esc(t("col_room"))}: ${esc(ov.room)}` : ""}${ov.notes ? ` • ${esc(ov.notes)}` : ""}</div>
+            </div>
+            <button type="button" class="btn btn-xs btn-danger" data-action="del-override" data-id="${ov.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+          </div>`,
+            )
+            .join("")}
+        </div>
+      </section>`;
+    }
+
+    return html;
+  }
+
+  // ── 7. Attendance ────────────────────────────────────────────────────────
+
+  function renderAttendance(state) {
+    const data = state.viewData || {};
+    const records = data.records || [];
+    const sum = data.summary || {};
+    const warnThr = data.warn_threshold || 3;
+    const warned = (sum.by_subject || [])
+      .filter((s) => s.warning)
+      .map((s) => `${s.subject} (${s.absent_lessons})`);
+
+    let html = `<div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-accent:var(--err)"><div class="kpi-label">${esc(t("att_absent"))}</div><div class="kpi-val">${sum.absent_lessons || 0}</div></div>
+      <div class="kpi-card" style="--kpi-accent:var(--info)"><div class="kpi-label">${esc(t("att_sick"))}</div><div class="kpi-val">${sum.sick_lessons || 0}</div></div>
+      <div class="kpi-card" style="--kpi-accent:var(--ok)"><div class="kpi-label">${esc(t("att_excused"))}</div><div class="kpi-val">${sum.excused_lessons || 0}</div></div>
+      <div class="kpi-card" style="--kpi-accent:var(--warn)"><div class="kpi-label">${esc(t("att_late"))}</div><div class="kpi-val">${sum.late_count || 0}</div></div>
+    </div>`;
+
+    if (warned.length > 0) {
+      html += `<div class="warn-banner">! ${esc(t("att_warn", { t: warnThr, list: warned.join(", ") }))}</div>`;
+    }
+
+    html += `<div class="toolbar">
+      <input id="view-search" type="search" value="${esc(state.search)}" placeholder="${esc(t("filter_placeholder"))}" />
+      <button type="button" class="btn btn-primary btn-sm" data-action="modal-att"${roDisabled(state)}>${esc(t("btn_add_att"))}</button>
+    </div>`;
+
+    html += `<section class="card"><div class="table-wrap">
+      ${
+        records.length === 0
+          ? `<div class="empty-state">✓ ${esc(t("empty_attendance"))}</div>`
+          : `<table>
+            <thead><tr><th>${esc(t("col_date"))}</th><th>${esc(t("col_subject"))}</th><th>${esc(t("col_status"))}</th><th class="num">${esc(t("col_lessons"))}</th><th>${esc(t("col_reason"))}</th><th class="actions"></th></tr></thead>
+            <tbody>
+              ${records
+                .map(
+                  (a) => `<tr>
+                <td><code>${esc((a.date || "").slice(0, 10))}</code></td>
+                <td><strong>${esc(a.subject)}</strong></td>
+                <td><button type="button" class="badge ${attendanceBadgeClass(a.kind)}" style="cursor:pointer" data-action="cycle-att" data-id="${a.id}"${roDisabled(state)}>${esc(attendanceLabel(a.kind))}</button></td>
+                <td class="num">${a.lessons}</td>
+                <td class="muted">${esc(a.reason || "")}</td>
+                <td class="actions">
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="edit-att" data-id="${a.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
+                  <button type="button" class="btn btn-xs btn-danger" data-action="del-att" data-id="${a.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+                </td>
+              </tr>`,
+                )
+                .join("")}
+            </tbody>
+          </table>`
+      }
+    </div></section>`;
+    return html;
+  }
+
+  // ── 8. Focus Pomodoro & Activity Heatmap ─────────────────────────────────
+
+  function renderFocus(state) {
+    const data = state.viewData || {};
+    const analytics = data.analytics || {};
+    const presets = data.presets || [{ work: 25, break: 5 }];
+    const sessions = data.sessions || [];
+    const plan = data.day_plan || {};
+    const subjects = (state.summaryData && state.summaryData.subjects) || [];
+
+    const tmr = state.timer;
+    const pIdx = Math.max(
+      0,
+      Math.min(presets.length - 1, state.pomoPresetIdx || 0),
+    );
+    const curPreset = presets[pIdx] || { work: 25, break: 5 };
+    const totalSec =
+      (tmr && tmr.on_break ? curPreset.break : curPreset.work) * 60;
+    const remSec =
+      state.timerRemainingSec != null
+        ? state.timerRemainingSec
+        : curPreset.work * 60;
+    const isRunning = !!(tmr && tmr.running);
+    const isPaused = !!(tmr && !tmr.running && tmr.remaining_sec > 0);
+    const selectedSubj = state.pomoSubject || (tmr && tmr.subject) || "";
+
+    let html = `<div class="grid-2">
+      <section class="card">
+        <div class="pomo-hero">
+          <div class="toolbar-group" style="justify-content:center;margin-bottom:8px">
+            <select id="pomo-subject" class="ctrl-select"${isRunning ? " disabled" : ""}>
+              <option value="">${esc(t("pomo_general"))}</option>
+              ${subjects.map((s) => `<option value="${esc(s.name)}"${s.name === selectedSubj ? " selected" : ""}>${esc(s.name)}</option>`).join("")}
+            </select>
+            <select id="pomo-preset" class="ctrl-select"${isRunning ? " disabled" : ""}>
+              ${presets.map((p, i) => `<option value="${i}"${i === pIdx ? " selected" : ""}>${p.work}/${p.break}m</option>`).join("")}
+            </select>
+          </div>
+          ${renderPomodoroRing(remSec, totalSec, isRunning, !!(tmr && tmr.on_break))}
+          ${tmr && tmr.target_title ? `<div class="badge badge-accent" style="margin-bottom:6px">${esc(tmr.target_title)}</div>` : ""}
+          <div class="pomo-controls">
+            ${
+              isRunning
+                ? `<button type="button" class="btn btn-ghost" data-action="pomo" data-pomo="pause">⏸ ${esc(t("btn_pause"))}</button>`
+                : `<button type="button" class="btn btn-primary" data-action="pomo" data-pomo="${isPaused ? "resume" : "start"}">▶ ${esc(isPaused ? t("btn_resume") : t("btn_start"))}</button>`
+            }
+            <button type="button" class="btn btn-ok" data-action="pomo" data-pomo="finish"${!tmr ? " disabled" : ""}>✓ ${esc(t("btn_finish"))}</button>
+            <button type="button" class="btn btn-danger" data-action="pomo" data-pomo="reset"${!tmr ? " disabled" : ""}>⏹ ${esc(t("btn_reset"))}</button>
+          </div>
+          <div class="muted" style="margin-top:12px;font-size:12.5px">
+            ${esc(t("kpi_focus"))}: <strong>${esc(formatDuration(analytics.today_minutes))}</strong> •
+            ${esc(t("kpi_streak", { w: formatDuration(analytics.week_minutes), d: analytics.streak_days || 0 }))}
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">${esc(t("sec_day_plan"))}</h2>
+          <span class="badge">${esc(plan.window_start || "")}–${esc(plan.window_end || "")}</span>
+        </div>
+        ${
+          !plan.blocks || plan.blocks.length === 0
+            ? `<div class="empty-state">${esc(t("empty_day_plan"))}</div>`
+            : `<div class="queue-list">${plan.blocks
+                .map(
+                  (blk) => `<div class="queue-item">
+              <div class="queue-main">
+                <div class="queue-title"><code>${esc(blk.start_time)}–${esc(blk.end_time)}</code> ${esc(blk.item.subject)}</div>
+                <div class="queue-meta">${esc(blk.item.title)} (${esc(formatDuration(blk.minutes))})</div>
+              </div>
+              <button type="button" class="btn btn-xs btn-primary" data-action="focus-target" data-kind="${esc(blk.item.kind)}" data-id="${blk.item.id}" data-subject="${esc(blk.item.subject)}" data-title="${esc(blk.item.title)}">▶</button>
+            </div>`,
+                )
+                .join("")}</div>`
+        }
+      </section>
+    </div>`;
+
+    html += `<section class="card">
+      <div class="card-head">
+        <h2 class="card-title">${esc(t("sec_heatmap"))}</h2>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="modal-focus"${roDisabled(state)}>${esc(t("btn_log_focus"))}</button>
+      </div>
+      ${renderHeatmapSVG(data.heatmap)}
+    </section>`;
+
+    html += `<section class="card">
+      <div class="card-head"><h2 class="card-title">${esc(t("sec_sessions"))}</h2></div>
+      <div class="table-wrap">
+        ${
+          sessions.length === 0
+            ? `<div class="empty-state">${esc(t("empty_sessions"))}</div>`
+            : `<table>
+              <thead><tr><th>${esc(t("col_date"))}</th><th>${esc(t("col_subject"))}</th><th class="num">${esc(t("col_minutes"))}</th><th>${esc(t("col_notes"))}</th><th class="actions"></th></tr></thead>
+              <tbody>
+                ${sessions
+                  .slice(0, 20)
+                  .map(
+                    (s) => `<tr>
+                  <td><code>${esc((s.completed_at || "").slice(0, 16).replace("T", " "))}</code></td>
+                  <td><strong>${esc(s.subject || t("pomo_general"))}</strong></td>
+                  <td class="num">${esc(formatDuration(s.minutes))}</td>
+                  <td class="muted">${esc([s.target_title, s.notes].filter(Boolean).join(" • "))}</td>
+                  <td class="actions"><button type="button" class="btn btn-xs btn-danger" data-action="del-focus" data-id="${s.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button></td>
+                </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+        }
+      </div>
+    </section>`;
+    return html;
+  }
+
+  // ── 9. SM-2 Spaced Repetition Review ─────────────────────────────────────
+
+  function renderReview(state) {
+    const data = state.viewData || {};
+    const due = data.due || [];
+    const all = data.all || [];
+    const mode = state.reviewMode || "due";
+    const list = mode === "all" ? all : due;
+    const card = list.find((c) => c.id === state.reviewCardID) || list[0];
+
+    let html = `<div class="toolbar">
+      <div class="segmented">
+        <button type="button" class="seg-btn ${mode === "due" ? "active" : ""}" data-action="review-mode" data-mode="due">${esc(t("mode_due"))} (${due.length})</button>
+        <button type="button" class="seg-btn ${mode === "all" ? "active" : ""}" data-action="review-mode" data-mode="all">${esc(t("mode_all"))} (${all.length})</button>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" data-action="modal-card"${roDisabled(state)}>${esc(t("btn_add_card"))}</button>
+    </div>`;
+
+    if (!card) {
+      html += `<section class="card"><div class="empty-state">✓ ${esc(t("empty_review"))}</div></section>`;
+    } else {
+      html += `<section class="card">
+        <div class="flashcard">
+          <div>
+            <span class="badge badge-accent">${esc(card.subject)}</span>
+            <span class="muted" style="margin-left:8px;font-size:12px">EF ${Number(card.ease_factor || 2.5).toFixed(2)} • rep ${card.repetitions || 0} • ${esc(t("next_review"))}: ${esc(card.next_review)}</span>
+          </div>
+          <div class="flashcard-prompt">${esc(card.prompt)}</div>
+          ${
+            !state.reviewRevealed
+              ? `<button type="button" class="btn btn-primary" data-action="review-reveal">${esc(t("btn_reveal"))}</button>`
+              : `<div class="flashcard-answer">${esc(card.answer || "—")}</div>
+               <div class="rate-grid">
+                 <button type="button" class="btn btn-danger" data-action="review-rate" data-id="${card.id}" data-rating="1"${roDisabled(state)}>${esc(t("rate_1"))}</button>
+                 <button type="button" class="btn btn-ghost" data-action="review-rate" data-id="${card.id}" data-rating="2"${roDisabled(state)}>${esc(t("rate_2"))}</button>
+                 <button type="button" class="btn btn-primary" data-action="review-rate" data-id="${card.id}" data-rating="3"${roDisabled(state)}>${esc(t("rate_3"))}</button>
+                 <button type="button" class="btn btn-ok" data-action="review-rate" data-id="${card.id}" data-rating="4"${roDisabled(state)}>${esc(t("rate_4"))}</button>
+               </div>`
+          }
+        </div>
+      </section>`;
+    }
+
+    if (all.length > 0) {
+      html += `<section class="card"><div class="table-wrap"><table>
+        <thead><tr><th>${esc(t("col_subject"))}</th><th>${esc(t("lbl_prompt"))}</th><th>${esc(t("next_review"))}</th><th class="actions"></th></tr></thead>
+        <tbody>
+          ${all
+            .map(
+              (c) => `<tr>
+            <td><strong>${esc(c.subject)}</strong></td>
+            <td><button type="button" class="link-btn" data-action="review-select" data-id="${c.id}">${esc(c.prompt)}</button></td>
+            <td><code>${esc(c.next_review)}</code></td>
+            <td class="actions">
+              <button type="button" class="btn btn-xs btn-ghost" data-action="edit-card" data-id="${c.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
+              <button type="button" class="btn btn-xs btn-danger" data-action="del-card" data-id="${c.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
+            </td>
+          </tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table></div></section>`;
+    }
+    return html;
+  }
+
+  window.ED_VIEWS = {
+    overview: renderOverview,
+    grades: renderGrades,
+    homework: renderHomework,
+    exams: renderExams,
+    stats: renderStats,
+    schedule: renderSchedule,
+    attendance: renderAttendance,
+    focus: renderFocus,
+    review: renderReview,
+  };
+})();

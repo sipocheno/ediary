@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -42,13 +41,14 @@ func (m Model) updateMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				case headerLiveLesson:
 					m.switchTab(tabSchedule)
-					todayDay := int(now.In(time.Local).Weekday()) - 1
+					todayDay := int(now.Weekday()) - 1
 					if todayDay >= 0 && todayDay < domain.WeekdayCount {
 						m.dayCursor = todayDay
 						m.scheduleWeek = domain.CurrentWeekParity(now)
 						m.lessonCursor = 0
 					}
 					return m, nil
+
 				case headerRemarks:
 					cmd := m.openRemarksOverlay(0)
 					return m, cmd

@@ -140,7 +140,24 @@
     "Empty": "  No pending tasks or remaining study window left for today.",
     "BlockFmt": "%s–%s (%s)  [%s] %s — %s",
     "StatusStart": "Started Pomodoro for planned block: %s",
-    "Footer": "↑/↓: select block • Enter/F: launch in Pomodoro • Esc: close"
+    "Footer": "↑/↓/Click: select block • Enter/F: launch in Pomodoro • Esc: close"
+  },
+  "WeeklyReview": {
+    "Modal": "WEEKLY REVIEW (LAST 7 DAYS)",
+    "HeaderFmt": "%s – %s  •  %s",
+    "GradesLineFmt": "Grades (7d): %d (avg %s) • Overall: %s",
+    "DeltaFmt": " (%+.2f vs prior)",
+    "HWLineFmt": "Homework: %d completed • %d active (%d overdue)",
+    "FocusLineFmt": "Focus (7d): %s (%s vs prev week) • Streak: %dd",
+    "ReviewLineFmt": "SM-2 Review: %d reviewed • %d due today",
+    "SecSubjects": "Subject momentum (last 7 days)",
+    "SecFocus": "Focus breakdown (last 7 days)",
+    "SecPriority": "Top priority for next week",
+    "PriorityFmt": "%s — avg %s • %d HW • %d exam(s) (%s)",
+    "NoGrades": "  No grades recorded in the last 7 days.",
+    "NoFocus": "  No focus sessions logged in the last 7 days.",
+    "NoPriority": "  ✓ Everything looks balanced for next week!",
+    "Footer": "y: copy summary • Esc / W: close"
   },
   "ExamPrep": {
     "Modal": "EXAM PREPARATION TRACKER (SAT / ЕГЭ / ОГЭ / SESSION)",
@@ -153,7 +170,7 @@
     "Empty": "  No exam prep tracks yet. Press [a] to add a track (e.g. SAT, ЕГЭ, Calculus Final).",
     "HeaderFmt": "%s (%s) • Target: %d/%d • Topics: %d/%d (%d%%) • Mocks: %d",
     "TopicsSec": "Syllabus topics (Space: status • t: add • r: edit • x: del)",
-    "MocksSec": "Mock test log (m: log • r: edit • x: del)",
+    "MocksSec": "Mock test log (m: log • r: edit • C: SM-2 card • x: del)",
     "TopicTodo": "[ ]",
     "TopicProgress": "[~]",
     "TopicMastered": "[✓]",
@@ -178,20 +195,23 @@
     "StatusMockAdd": "Logged mock attempt (%d/%d)",
     "StatusMockUpd": "Updated mock attempt (%d/%d)",
     "StatusMockDel": "Deleted mock attempt (u to undo)",
+    "StatusCardFromMock": "Created SM-2 review card from mock (%s)",
     "ErrScore": "Enter a valid score between 0 and max score",
-    "Footer": "←/→: track • Tab: topics/mocks • ↑/↓ • Space: status • a: new • e: edit track • r: edit item • t/m: add • x/d: del • Esc"
+    "Footer": "←/→: track • Tab/Click: topics/mocks • Space: status • C: mock→SM-2 • a/e/r/t/m/x/d • Esc"
   },
   "Review": {
     "Modal": "ERROR JOURNAL & SPACED REPETITION (SM-2)",
     "ModalAddCard": "New Review Card",
     "ModalEditCard": "Edit Review Card",
-    "HeaderFmt": "Due today: %d  •  Total cards: %d  •  Space: reveal answer",
+    "HeaderFmt": "Due today: %d  •  Total cards: %d  •  Mode: %s (Tab)",
     "BrowseCardFmt": "Browse %d/%d  •  next review: %s",
+    "ModeDue": "Due today",
+    "ModeAll": "All cards",
     "Empty": "  No review cards yet. Press [a] to record a mistake or concept to remember.",
-    "AllCaughtUp": "  ✓ All review cards are caught up for today! Use ←/→ to browse all cards or [a] to add.",
+    "AllCaughtUp": "  ✓ All review cards are caught up for today! Press [Tab] or ←/→ to browse all cards.",
     "PromptLabel": "Question / Mistake:",
     "AnswerLabel": "Explanation / Answer:",
-    "RevealHint": "Press [Space] or [Enter] to reveal the answer...",
+    "RevealHint": "Press [Space], [Enter], or Click to reveal the answer...",
     "RateAgain": "1: Again (1d)",
     "RateHard": "2: Hard",
     "RateGood": "3: Good",
@@ -206,7 +226,7 @@
     "StatusFromEntry": "Created SM-2 review card for «%s»",
     "StatusDeleted": "Deleted review card (u to undo)",
     "StatusRatedFmt": "Scheduled next review in %d day(s) (%s)",
-    "Footer": "Space: reveal • 1-4: rate • ←/→: browse all • a: add • r: edit • d: delete • Esc: close"
+    "Footer": "Space/Click: reveal • 1-4/Click: rate • Tab: due/all • ←/→: browse • a/r/d • Esc"
   },
   "Focus": {
     "Title": "FOCUS TIMER (POMODORO)",

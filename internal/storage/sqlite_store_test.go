@@ -42,9 +42,9 @@ func encodeCP1251ForTest(s string) []byte {
 	return out
 }
 
-func TestSQLiteV12CleanInitUndoLogConcurrentUpdatesAndBotStateIsolation(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "v12.db")
-	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local)
+func TestSQLiteV13CleanInitUndoMetaAtomicRestoreAndBotIsolation(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v13.db")
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
 
 	storeA, err := OpenSQLite(dbPath, "en")
 	if err != nil {
@@ -79,19 +79,41 @@ func TestSQLiteV12CleanInitUndoLogConcurrentUpdatesAndBotStateIsolation(t *testi
 		t.Fatalf("bot_state/bot_users bumped DiaryRevision: %d -> %d", revA1, revA2)
 	}
 
-	// UpdateLabeled persists an atomic undo_log entry with dynamic label.
+	// Step 1: storeB (TG) adds Chemistry grade + linked review card with mock IDs.
 	if _, err := storeB.UpdateLabeled(domain.OriginTG, func(d *domain.Diary) (string, error) {
 		d.AddGrade(domain.GradeInput{Subject: "Chemistry", Value100: 450, Weight: 2, Period: 2, Category: domain.GradeCatTest, Comment: "From Bot", Date: now}, now)
+		d.AddReviewCard(domain.ReviewCardInput{Subject: "Chemistry", Prompt: "PV=nRT", Answer: "Ideal gas law", SourcePrepTrackID: 3, SourceMockID: 7}, now)
 		return "Added Chemistry 4.5", nil
 	}); err != nil {
 		t.Fatalf("storeB UpdateLabeled: %v", err)
 	}
 
-	undoRecs, err := storeA.ListUndoLog(10)
-	if err != nil || len(undoRecs) != 1 || undoRecs[0].Origin != domain.OriginTG || undoRecs[0].Label != "Added Chemistry 4.5" || len(undoRecs[0].Snapshot.Grades) != 0 {
-		t.Fatalf("unexpected persistent undo_log: %+v err=%v", undoRecs, err)
+	// Verify SourcePrepTrackID/SourceMockID round-trip.
+	loadedAfterTG, _, err := storeA.Reload()
+	if err != nil || len(loadedAfterTG.ReviewCards) != 1 || loadedAfterTG.ReviewCards[0].SourcePrepTrackID != 3 || loadedAfterTG.ReviewCards[0].SourceMockID != 7 {
+		t.Fatalf("ReviewCard mock source fields lost in SQLite v13: %+v err=%v", loadedAfterTG.ReviewCards, err)
 	}
 
+	// Verify UndoCount and ListUndoMeta (diff_json populated without decompressing state_blob).
+	cnt, err := storeA.UndoCount()
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected UndoCount=1, got %d err=%v", cnt, err)
+	}
+	metas, err := storeA.ListUndoMeta(10)
+	if err != nil || len(metas) != 1 || metas[0].Origin != domain.OriginTG || metas[0].Diff.GradesDelta != -1 || metas[0].Diff.ReviewCardsDelta != -1 {
+		t.Fatalf("unexpected UndoMeta: %+v err=%v", metas, err)
+	}
+
+	// RestoreUndo with ExpectedOrigin=TUI must reject external [TG] top entry atomically without mutating DB.
+	extRes, err := storeA.RestoreUndo(RestoreUndoOptions{ExpectedOrigin: domain.OriginTUI})
+	if !errors.Is(err, ErrExternalUndo) || extRes.Meta.Origin != domain.OriginTG {
+		t.Fatalf("expected ErrExternalUndo for TG entry, got res=%+v err=%v", extRes, err)
+	}
+	if cntAfter, _ := storeA.UndoCount(); cntAfter != 1 {
+		t.Fatalf("ErrExternalUndo mutated undo_log: count=%d", cntAfter)
+	}
+
+	// Concurrent writers stress test.
 	const perWorker = 6
 	var wg sync.WaitGroup
 	errCh := make(chan error, perWorker*2)
@@ -122,22 +144,23 @@ func TestSQLiteV12CleanInitUndoLogConcurrentUpdatesAndBotStateIsolation(t *testi
 		t.Fatalf("concurrent update error: %v", err)
 	}
 
-	finalD, _, err := storeA.Reload()
-	if err != nil || len(finalD.StudySessions) != perWorker*2 || len(finalD.Grades) != 1 || finalD.Grades[0].Value100 != 450 {
-		t.Fatalf("unexpected state after concurrent updates: sessions=%d grades=%+v err=%v", len(finalD.StudySessions), finalD.Grades, err)
+	// Restore back to the earliest undo entry while preserving a custom active timer.
+	allMeta, _ := storeA.ListUndoMeta(50)
+	earliest := allMeta[len(allMeta)-1]
+	keepTimer := &domain.TimerState{Running: true, Subject: "Physics", RemainingSec: 900, UpdatedAt: now}
+	res, err := storeA.RestoreUndo(RestoreUndoOptions{
+		TargetID:      earliest.ID,
+		PreserveTimer: true,
+		TimerOverride: keepTimer,
+	})
+	if err != nil {
+		t.Fatalf("RestoreUndo failed: %v", err)
 	}
-
-	// PopUndoTo trims entries cleanly.
-	recs, _ := storeA.ListUndoLog(50)
-	if len(recs) < 2 {
-		t.Fatalf("expected >=2 undo records, got %d", len(recs))
+	if res.Popped != len(allMeta) || len(res.Restored.Grades) != 0 || res.Restored.ActiveTimer == nil || res.Restored.ActiveTimer.Subject != "Physics" {
+		t.Fatalf("unexpected RestoreUndo result: popped=%d grades=%d timer=%+v", res.Popped, len(res.Restored.Grades), res.Restored.ActiveTimer)
 	}
-	if err := storeA.PopUndoTo(recs[0].ID); err != nil {
-		t.Fatalf("PopUndoTo failed: %v", err)
-	}
-	afterPop, _ := storeA.ListUndoLog(50)
-	if len(afterPop) != len(recs)-1 {
-		t.Fatalf("expected %d undo records after PopUndoTo, got %d", len(recs)-1, len(afterPop))
+	if cntFinal, _ := storeA.UndoCount(); cntFinal != 0 {
+		t.Fatalf("expected undo_log empty after restoring earliest entry, got %d", cntFinal)
 	}
 }
 
@@ -158,7 +181,6 @@ func TestSQLiteSubjectSwapAndIDReplacementNoUniqueConflict(t *testing.T) {
 		t.Fatalf("initial Save: %v", err)
 	}
 
-	// Swap subject names on existing IDs inside a single Update -> must NOT trigger UNIQUE(academic_year, name).
 	swapped, err := st.Update(func(d *domain.Diary) error {
 		for i := range d.Subjects {
 			switch d.Subjects[i].Name {
@@ -177,7 +199,6 @@ func TestSQLiteSubjectSwapAndIDReplacementNoUniqueConflict(t *testing.T) {
 		t.Fatalf("expected 2 subjects after swap, got %+v", swapped.Subjects)
 	}
 
-	// Replace with brand new IDs for the same names (e.g. restore/undo snapshot).
 	if _, err := st.Update(func(d *domain.Diary) error {
 		d.Subjects = []domain.Subject{
 			{ID: 50, AcademicYear: "2026/2027", Name: "Math", UpdatedAt: now},
@@ -258,7 +279,6 @@ func TestCSVQuoteAwareDelimiterUSDateCategoryDedupDefaultPeriodAndManualMapping(
 		t.Fatalf("CP1251 import failed: res=%+v err=%v", cpRes, err)
 	}
 
-	// Unrecognized header with numeric column 1 (period=2) must NOT silently import garbage; must return ErrCSVNeedsMapping.
 	trickyPath := filepath.Join(dir, "tricky.csv")
 	_ = os.WriteFile(trickyPath, []byte("When,TermNum,CourseName,Result\n2026-12-10,2,Biology,5\n"), 0o644)
 	if _, err := PreviewImport(d, trickyPath, 2, nil, fixedNow); !errors.Is(err, ErrCSVNeedsMapping) {
@@ -390,17 +410,17 @@ func TestExportsHTMLFocusSectionObsidianFrozenCSVScaleAndZIP(t *testing.T) {
 
 func TestSQLiteUnsupportedSchemaVersionError(t *testing.T) {
 	dir := t.TempDir()
-	oldPath := filepath.Join(dir, "old_v11.db")
+	oldPath := filepath.Join(dir, "old_v12.db")
 	rawDB, err := sql.Open("sqlite", oldPath)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
 	}
-	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 11;`); err != nil {
+	if _, err := rawDB.Exec(`CREATE TABLE dummy(id INT); PRAGMA user_version = 12;`); err != nil {
 		t.Fatalf("stamp old schema: %v", err)
 	}
 	_ = rawDB.Close()
 
 	if _, err := OpenSQLite(oldPath, "en"); !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for user_version=11, got %v", err)
+		t.Fatalf("expected ErrUnsupportedSchema for user_version=12, got %v", err)
 	}
 }

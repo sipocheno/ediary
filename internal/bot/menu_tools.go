@@ -425,6 +425,7 @@ func (b *Bot) renderSubjectCard(d *domain.Diary, sess *chatSession, subjID int) 
 			}
 			fmt.Fprintf(&sb, "• <code>%s</code> <b>%s</b> (×%s)%s\n", g.Date.Format("01-02"), esc(valStr), esc(domain.FormatWeight(g.Weight)), esc(extra))
 			rows = append(rows, []InlineKeyboardButton{
+				btn(fmt.Sprintf(tr.Bot.BtnGradeToSM2, valStr), fmt.Sprintf("scard:sm2:%d:%d", subjID, g.ID)),
 				btn(fmt.Sprintf(tr.Bot.BtnDeleteGradeFmt, valStr+" ×"+domain.FormatWeight(g.Weight), g.Date.Format("01-02")), fmt.Sprintf("scard:del:%d:%d", subjID, g.ID)),
 			})
 		}
@@ -690,8 +691,11 @@ func (b *Bot) renderAttReasonPrompt(d *domain.Diary) (string, *InlineKeyboardMar
 func (b *Bot) renderSettings(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	tr := i18n.Get(d.Settings.Language)
 	yc := d.ActiveYearConfig()
+	now := b.now()
 	remState := tr.Bot.RemindersOff
-	if b.remindersEnabled() && !b.isMuted(b.now()) {
+	if b.isMuted(now) {
+		remState = fmt.Sprintf(tr.Bot.MutedUntilFmt, b.mutedUntil().Format("01-02 15:04"))
+	} else if b.remindersEnabled() {
 		remState = tr.Bot.RemindersOn
 	}
 	morning := b.cfg.Telegram.Reminders.MorningTime

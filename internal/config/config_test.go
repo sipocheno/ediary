@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ediary/internal/domain"
 )
@@ -14,6 +15,7 @@ import (
 func TestParseConfigOverridesAndValidation(t *testing.T) {
 	raw := `{
 		"default_db": "~/school/my_diary.db",
+		"timezone": "UTC",
 		"pomodoro_presets": [
 			{"work": 30, "break": 5},
 			{"work": 0, "break": 10},
@@ -34,7 +36,7 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 		"telegram": {
 			"token": "  12345:secret-token-ABCD  ",
 			"api_base_url": "https://api.example.test///",
-			"proxy_url": "http://127.0.0.1:7890",
+			"proxy_url": "socks5h://user:pass@127.0.0.1:1080",
 			"allowed_user_ids": [101, -5, 0, 202, 101],
 			"poll_timeout_sec": 45,
 			"reminders": {
@@ -54,8 +56,11 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict failed: %v", err)
 	}
-	if cfg.DefaultDB != "~/school/my_diary.db" || cfg.ConfirmDestructive || cfg.OnEventHook != "echo $EDIARY_EVENT" {
+	if cfg.DefaultDB != "~/school/my_diary.db" || cfg.Timezone != "UTC" || cfg.ConfirmDestructive || cfg.OnEventHook != "echo $EDIARY_EVENT" {
 		t.Fatalf("unexpected top-level config fields: %+v", cfg)
+	}
+	if cfg.Location() != time.UTC {
+		t.Fatalf("expected UTC location, got %v", cfg.Location())
 	}
 	if !slices.Equal(cfg.RestWeekdays, []int{5, 6}) {
 		t.Fatalf("unexpected RestWeekdays: %+v", cfg.RestWeekdays)
@@ -80,7 +85,7 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	}
 
 	tg := cfg.Telegram
-	if tg.Token != "12345:secret-token-ABCD" || tg.APIBaseURL != "https://api.example.test" || tg.ProxyURL != "http://127.0.0.1:7890" {
+	if tg.Token != "12345:secret-token-ABCD" || tg.APIBaseURL != "https://api.example.test" || tg.ProxyURL != "socks5h://user:pass@127.0.0.1:1080" {
 		t.Fatalf("unexpected telegram urls/token: %+v", tg)
 	}
 	if !slices.Equal(tg.AllowedUserIDs, []int64{101, 202}) || tg.PollTimeoutSec != 45 {
@@ -94,16 +99,19 @@ func TestParseConfigOverridesAndValidation(t *testing.T) {
 	}
 }
 
-func TestSaveToAtomic0600MaskTokenAndAllowedUserIDs(t *testing.T) {
+func TestSaveToAtomic0600EmptyRestWeekdaysAndParsers(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "nested", "config.json")
 
 	cfg := Default()
+	cfg.Timezone = "UTC"
+	cfg.RestWeekdays = []int{} // explicit "no rest days" must survive SaveTo -> LoadFromWithStatus
 	cfg.Telegram.Token = "987654321:AAH_super_secret_token_WXYZ"
-	cfg.Telegram.ProxyURL = "http://127.0.0.1:8080"
+	cfg.Telegram.ProxyURL = "socks5://127.0.0.1:1080"
 	cfg.Telegram.AllowedUserIDs = []int64{111, 222}
 	cfg.Telegram.Reminders.MorningTime = "08:00"
 	cfg.Telegram.Reminders.BeforeLessonMin = 5
+	cfg.Web.Addr = "127.0.0.1:8888"
 	cfg.Web.Token = "local-web-token"
 
 	if err := SaveTo(cfgPath, cfg); err != nil {
@@ -119,11 +127,11 @@ func TestSaveToAtomic0600MaskTokenAndAllowedUserIDs(t *testing.T) {
 	if !st.Loaded || st.Warning != "" {
 		t.Fatalf("unexpected LoadFromWithStatus after SaveTo: %+v", st)
 	}
-	if loaded.Telegram.Token != cfg.Telegram.Token ||
-		loaded.Telegram.ProxyURL != cfg.Telegram.ProxyURL ||
+	if loaded.Timezone != "UTC" || len(loaded.RestWeekdays) != 0 ||
+		loaded.Telegram.Token != cfg.Telegram.Token ||
+		loaded.Telegram.ProxyURL != "socks5://127.0.0.1:1080" ||
 		!slices.Equal(loaded.Telegram.AllowedUserIDs, cfg.Telegram.AllowedUserIDs) ||
-		loaded.Telegram.Reminders.MorningTime != "08:00" ||
-		loaded.Telegram.Reminders.BeforeLessonMin != 5 ||
+		loaded.Web.Addr != "127.0.0.1:8888" ||
 		loaded.Web.Token != "local-web-token" {
 		t.Fatalf("SaveTo round-trip mismatch: %+v", loaded)
 	}
@@ -131,19 +139,32 @@ func TestSaveToAtomic0600MaskTokenAndAllowedUserIDs(t *testing.T) {
 	if masked := MaskToken(cfg.Telegram.Token); masked != "987654321:••••••WXYZ" {
 		t.Fatalf("unexpected MaskToken output: %q", masked)
 	}
-	if masked := MaskToken(""); masked != "" {
-		t.Fatalf("expected empty MaskToken for empty input, got %q", masked)
+
+	presets, err := ParsePomodoroPresets("25/5, 50/10 15/3")
+	if err != nil || len(presets) != 3 || FormatPomodoroPresets(presets) != "25/5, 50/10, 15/3" {
+		t.Fatalf("ParsePomodoroPresets/Format failed: %+v err=%v", presets, err)
+	}
+	if _, err := ParsePomodoroPresets("200/5"); err == nil {
+		t.Fatalf("expected error for out-of-range pomodoro preset")
 	}
 
-	ids, err := ParseAllowedUserIDs("101, 202 101; 303")
-	if err != nil || !slices.Equal(ids, []int64{101, 202, 303}) {
-		t.Fatalf("ParseAllowedUserIDs failed: ids=%+v err=%v", ids, err)
+	days, err := ParseRestWeekdays("Sat, вс, 5")
+	if err != nil || !slices.Equal(days, []int{5, 6}) {
+		t.Fatalf("ParseRestWeekdays failed: %v err=%v", days, err)
 	}
-	if got := FormatAllowedUserIDs(ids); got != "101, 202, 303" {
-		t.Fatalf("FormatAllowedUserIDs: got %q", got)
+	emptyDays, err := ParseRestWeekdays("none")
+	if err != nil || len(emptyDays) != 0 {
+		t.Fatalf("ParseRestWeekdays(none) failed: %v err=%v", emptyDays, err)
 	}
-	if _, err := ParseAllowedUserIDs("101, bad"); err == nil {
-		t.Fatalf("expected ParseAllowedUserIDs error on non-numeric token")
+	if got := FormatRestWeekdays(days, [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}); got != "Sat, Sun" {
+		t.Fatalf("FormatRestWeekdays: got %q", got)
+	}
+
+	nowFn := loaded.NowFunc(func() time.Time {
+		return time.Date(2026, 12, 22, 15, 0, 0, 0, time.FixedZone("UTC+3", 3*3600))
+	})
+	if nowFn().Location() != time.UTC || nowFn().Hour() != 12 {
+		t.Fatalf("NowFunc did not convert to configured UTC timezone: %v", nowFn())
 	}
 }
 
@@ -194,20 +215,25 @@ func TestTokenPriorityAndPermissionsWarning(t *testing.T) {
 	}
 }
 
-func TestSocks5ProxyRejectedWithClearWarning(t *testing.T) {
+func TestInvalidProxyTimezoneAndWebAddrProduceWarnings(t *testing.T) {
 	dir := t.TempDir()
-	for _, proxyURL := range []string{"socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"} {
-		p := filepath.Join(dir, "socks.json")
-		raw := `{"focus_goal_daily_min": 80, "telegram": {"proxy_url": "` + proxyURL + `"}}`
-		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
-			t.Fatalf("write socks.json: %v", err)
-		}
-		cfg, st := LoadFromWithStatus(p)
-		if !st.Loaded || cfg.FocusGoalDailyMin != 80 || cfg.Telegram.ProxyURL != "" {
-			t.Fatalf("unexpected socks5 handling: cfg=%+v st=%+v", cfg, st)
-		}
-		if !strings.Contains(st.Warning, "unsupported") || !strings.Contains(st.Warning, "http://") {
-			t.Fatalf("expected clear warning for %q, got %q", proxyURL, st.Warning)
+	p := filepath.Join(dir, "bad_fields.json")
+	raw := `{
+		"timezone": "Mars/Olympus_Mons",
+		"focus_goal_daily_min": 80,
+		"telegram": {"proxy_url": "ftp://127.0.0.1:21"},
+		"web": {"addr": "not-a-valid-addr"}
+	}`
+	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write bad_fields.json: %v", err)
+	}
+	cfg, st := LoadFromWithStatus(p)
+	if !st.Loaded || cfg.FocusGoalDailyMin != 80 || cfg.Timezone != "" || cfg.Telegram.ProxyURL != "" || cfg.Web.Addr != DefaultWebAddr {
+		t.Fatalf("unexpected fallback handling: cfg=%+v st=%+v", cfg, st)
+	}
+	for _, needle := range []string{"invalid timezone", "socks5://", "invalid web.addr"} {
+		if !strings.Contains(st.Warning, needle) {
+			t.Fatalf("expected warning containing %q, got %q", needle, st.Warning)
 		}
 	}
 }

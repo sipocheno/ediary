@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -26,30 +27,30 @@ func (o *historyOverlay) maxRows(m Model) int {
 	return max(5, min(10, m.height-18))
 }
 
-func (o *historyOverlay) entries(m Model) ([]domain.HistoryEntryInfo, []domain.UndoRecord) {
+func (o *historyOverlay) entries(m Model) []domain.HistoryEntryInfo {
 	if us, ok := m.store.(storage.UndoStore); ok {
-		recs, err := us.ListUndoLog(maxHistoryLogEntries)
-		if err != nil || len(recs) == 0 {
-			return nil, nil
+		metas, err := us.ListUndoMeta(maxHistoryLogEntries)
+		if err != nil || len(metas) == 0 {
+			return nil
 		}
-		out := make([]domain.HistoryEntryInfo, 0, len(recs))
-		for i, r := range recs {
-			orig := r.Origin
+		out := make([]domain.HistoryEntryInfo, 0, len(metas))
+		for i, meta := range metas {
+			orig := meta.Origin
 			if orig == "" {
 				orig = domain.OriginTUI
 			}
 			out = append(out, domain.HistoryEntryInfo{
-				ID:        r.ID,
+				ID:        meta.ID,
 				StepsBack: i + 1,
 				Origin:    orig,
-				Label:     r.Label,
-				Timestamp: r.CreatedAt,
-				Diff:      domain.DiffDiaries(m.diary, r.Snapshot),
+				Label:     meta.Label,
+				Timestamp: meta.CreatedAt,
+				Diff:      meta.Diff,
 			})
 		}
-		return out, recs
+		return out
 	}
-	return m.history.UndoEntries(m.diary, maxHistoryLogEntries), nil
+	return m.history.UndoEntries(m.diary, maxHistoryLogEntries)
 }
 
 func (o *historyOverlay) headerBlock(m Model, innerW int) string {
@@ -64,27 +65,33 @@ func (o *historyOverlay) firstRowY(m Model) int {
 }
 
 func (o *historyOverlay) restoreSelected(m *Model) {
-	entries, recs := o.entries(*m)
+	entries := o.entries(*m)
 	if len(entries) == 0 || o.cursor >= len(entries) {
 		return
 	}
 
-	if us, ok := m.store.(storage.UndoStore); ok && len(recs) > o.cursor {
-		targetRec := recs[o.cursor]
-		stepsBack := entries[o.cursor].StepsBack
-		currentBefore := m.diary.Clone()
-		if m.commitUpdate(false, func(d *domain.Diary) (string, error) {
-			cp := targetRec.Snapshot.Clone()
-			if m.focus.hasActiveTimer() {
-				cp.ActiveTimer = m.buildTimerState()
+	if us, ok := m.store.(storage.UndoStore); ok {
+		target := entries[o.cursor]
+		res, err := us.RestoreUndo(storage.RestoreUndoOptions{
+			TargetID:      target.ID,
+			PreserveTimer: true,
+			TimerOverride: m.buildTimerState(),
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, storage.ErrUndoEmpty), errors.Is(err, storage.ErrUndoNotFound):
+				m.setStatus(m.tr.Status.UndoEmpty, true)
+			default:
+				m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
 			}
-			*d = *cp
-			return fmt.Sprintf(m.tr.History.RestoredFmt, stepsBack), nil
-		}) {
-			_ = us.PopUndoTo(targetRec.ID)
-			m.redoStack = append(m.redoStack, currentBefore)
-			m.clearSelections()
+			m.closeOverlay()
+			return
 		}
+		popped := res.Popped
+		if popped <= 0 {
+			popped = target.StepsBack
+		}
+		m.applyRestoredUndo(res, fmt.Sprintf(m.tr.History.RestoredFmt, popped))
 		m.closeOverlay()
 		return
 	}
@@ -95,11 +102,9 @@ func (o *historyOverlay) restoreSelected(m *Model) {
 		m.setStatus(m.tr.Status.UndoEmpty, true)
 		return
 	}
-	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+	m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
 		cp := restored.Clone()
-		if m.focus.hasActiveTimer() {
-			cp.ActiveTimer = m.buildTimerState()
-		}
+		cp.ActiveTimer = m.buildTimerState()
 		*d = *cp
 		return fmt.Sprintf(m.tr.History.RestoredFmt, count), nil
 	})
@@ -108,7 +113,7 @@ func (o *historyOverlay) restoreSelected(m *Model) {
 }
 
 func (o *historyOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
-	entries, _ := o.entries(*m)
+	entries := o.entries(*m)
 	if len(entries) > 0 && o.cursor >= len(entries) {
 		o.cursor = len(entries) - 1
 	}
@@ -141,7 +146,7 @@ func (o *historyOverlay) SyncTheme(*Model)                  {}
 func (o *historyOverlay) Footer(m Model) string             { return m.tr.Footers.History }
 
 func (o *historyOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
-	entries, _ := o.entries(*m)
+	entries := o.entries(*m)
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		if o.cursor > 0 {
@@ -159,7 +164,7 @@ func (o *historyOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	if msg.Button != tea.MouseLeft {
 		return nil
 	}
-	entries, _ := o.entries(*m)
+	entries := o.entries(*m)
 	start, end := visibleWindow(len(entries), o.cursor, o.maxRows(*m))
 	relRow := msg.Y - o.firstRowY(*m)
 	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
@@ -207,7 +212,7 @@ func (m Model) formatDiaryDiff(diff domain.DiaryDiff) string {
 }
 
 func (o *historyOverlay) View(m Model) string {
-	entries, _ := o.entries(m)
+	entries := o.entries(m)
 	boxW := m.boxWidth(88)
 	innerW := max(36, boxW-6)
 	header := o.headerBlock(m, innerW)

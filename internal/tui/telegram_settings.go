@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"ediary/internal/bot"
@@ -66,6 +67,8 @@ func (m *Model) openTGSettingsForm() tea.Cmd {
 	tg := m.appCfg.Telegram
 
 	tokenIn := newTextInput(m.tr.TGSettings.PhToken, 128, w, dark)
+	tokenIn.EchoMode = textinput.EchoPassword
+	tokenIn.EchoCharacter = '•'
 	tokenIn.SetValue(tg.Token)
 
 	proxyIn := newTextInput(m.tr.TGSettings.PhProxy, 200, w, dark)
@@ -114,7 +117,7 @@ func (m *Model) openTGSettingsForm() tea.Cmd {
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			proxy := strings.TrimSpace(f.value("proxy"))
-			if proxy != "" && !config.IsValidHTTPURL(proxy) {
+			if proxy != "" && !config.IsValidProxyURL(proxy) {
 				m.setStatus(m.tr.TGSettings.ErrProxyURL, true)
 				return f.focusByID("proxy")
 			}

@@ -105,9 +105,11 @@ type GradeBucket struct {
 }
 
 // SimulatedGrade represents a hypothetical weighted grade (in Value100 hundredths) used in What-If.
+// Optional Category is applied when the subject uses SyllabusModeCategories.
 type SimulatedGrade struct {
 	Value100 int     `json:"value_100"`
 	Weight   float64 `json:"weight"`
+	Category string  `json:"category,omitempty"`
 }
 
 // TargetRequirement describes how many top-mark incoming grades (weight 1.0) are needed to reach a tier.
@@ -259,34 +261,38 @@ type LinkedStudyStat struct {
 }
 
 // SubjectStat aggregates weighted grades (exact 64-bit hundredths), syllabus rubric weights,
-// dropped lowest grades, 30-day drift, anomalies, goal progress, credits, and targets.
+// dropped lowest grades, uncategorized rubric grades, 30-day drift, anomalies, goal progress, credits, and targets.
 type SubjectStat struct {
-	SubjectID       int                 `json:"subject_id,omitempty"`
-	Subject         string              `json:"subject"`
-	Count           int                 `json:"count"`
-	DroppedCount    int                 `json:"dropped_count,omitempty"`
-	SyllabusMode    string              `json:"syllabus_mode,omitempty"`
-	WeightedSum     int64               `json:"weighted_sum_10000"`
-	TotalWeight     int64               `json:"total_weight_100"`
-	Average         float64             `json:"average"`
-	AvgWeight       float64             `json:"avg_weight"`
-	HeavyWeightPct  int                 `json:"heavy_weight_pct"`
-	PeriodGrade100  int                 `json:"period_grade_100"`
-	Tier            int                 `json:"tier"`
-	PersonalGoal100 int                 `json:"personal_goal_100,omitempty"`
-	Credits         float64             `json:"credits,omitempty"`
-	GoalMet         bool                `json:"goal_met,omitempty"`
-	GoalNeedTop     int                 `json:"goal_need_top,omitempty"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable
-	Min100          int                 `json:"min_100"`
-	Max100          int                 `json:"max_100"`
-	Trend100        []int               `json:"trend_100"`
-	Targets         []TargetRequirement `json:"targets"`
-	HasDrift        bool                `json:"has_drift,omitempty"`
-	Recent30dAvg    float64             `json:"recent_30d_avg,omitempty"`
-	PriorAvg        float64             `json:"prior_avg,omitempty"`
-	Drift30d        float64             `json:"drift_30d,omitempty"`
-	Anomalies       []GradeAnomaly      `json:"anomalies,omitempty"`
-	Frozen          bool                `json:"frozen,omitempty"`
+	SubjectID          int                 `json:"subject_id,omitempty"`
+	Subject            string              `json:"subject"`
+	Count              int                 `json:"count"`
+	DroppedCount       int                 `json:"dropped_count,omitempty"`
+	UncategorizedCount int                 `json:"uncategorized_count,omitempty"`
+	SyllabusMode       string              `json:"syllabus_mode,omitempty"`
+	RubricApplied      bool                `json:"rubric_applied,omitempty"`
+	CategoryWeights    map[string]float64  `json:"category_weights,omitempty"`
+	RubricCats         []CategoryStat      `json:"rubric_cats,omitempty"`
+	WeightedSum        int64               `json:"weighted_sum_10000"`
+	TotalWeight        int64               `json:"total_weight_100"`
+	Average            float64             `json:"average"`
+	AvgWeight          float64             `json:"avg_weight"`
+	HeavyWeightPct     int                 `json:"heavy_weight_pct"`
+	PeriodGrade100     int                 `json:"period_grade_100"`
+	Tier               int                 `json:"tier"`
+	PersonalGoal100    int                 `json:"personal_goal_100,omitempty"`
+	Credits            float64             `json:"credits,omitempty"`
+	GoalMet            bool                `json:"goal_met,omitempty"`
+	GoalNeedTop        int                 `json:"goal_need_top,omitempty"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable
+	Min100             int                 `json:"min_100"`
+	Max100             int                 `json:"max_100"`
+	Trend100           []int               `json:"trend_100"`
+	Targets            []TargetRequirement `json:"targets"`
+	HasDrift           bool                `json:"has_drift,omitempty"`
+	Recent30dAvg       float64             `json:"recent_30d_avg,omitempty"`
+	PriorAvg           float64             `json:"prior_avg,omitempty"`
+	Drift30d           float64             `json:"drift_30d,omitempty"`
+	Anomalies          []GradeAnomaly      `json:"anomalies,omitempty"`
+	Frozen             bool                `json:"frozen,omitempty"`
 }
 
 // PeriodCell holds the aggregated weighted average and final mark for one subject in one period.
@@ -363,6 +369,56 @@ type StudyHeatmap struct {
 	ActiveDays   int              `json:"active_days"`
 	TotalMinutes int              `json:"total_minutes"`
 	MaxMinutes   int              `json:"max_minutes"`
+}
+
+// WeeklyReviewSubjectDelta summarizes one subject's grades earned over the last 7 days vs prior average.
+type WeeklyReviewSubjectDelta struct {
+	Subject    string  `json:"subject"`
+	Count      int     `json:"count"`
+	WeekAvg    float64 `json:"week_avg"`
+	OverallAvg float64 `json:"overall_avg"`
+	Delta      float64 `json:"delta"`
+	HasPrior   bool    `json:"has_prior"`
+	Tier       int     `json:"tier"`
+}
+
+// WeeklyReviewPriority identifies the top subject to prioritize in the upcoming week.
+type WeeklyReviewPriority struct {
+	Subject    string   `json:"subject"`
+	Average    float64  `json:"average"`
+	Tier       int      `json:"tier"`
+	UpcomingHW int      `json:"upcoming_hw"`
+	UpcomingEx int      `json:"upcoming_exams"`
+	Reasons    []string `json:"reasons,omitempty"`
+}
+
+// WeeklyReviewReport aggregates a 7-day academic & productivity retrospective.
+type WeeklyReviewReport struct {
+	StartDate        string                     `json:"start_date"`
+	EndDate          string                     `json:"end_date"`
+	AcademicYear     string                     `json:"academic_year"`
+	GradingScale     string                     `json:"grading_scale"`
+	GradesCount      int                        `json:"grades_count"`
+	GradesAvg        float64                    `json:"grades_avg"`
+	OverallAvgBefore float64                    `json:"overall_avg_before"`
+	OverallAvgNow    float64                    `json:"overall_avg_now"`
+	OverallDelta     float64                    `json:"overall_delta"`
+	HasPriorOverall  bool                       `json:"has_prior_overall"`
+	OverallTier      int                        `json:"overall_tier"`
+	RecentGrades     []Grade                    `json:"recent_grades,omitempty"`
+	SubjectDeltas    []WeeklyReviewSubjectDelta `json:"subject_deltas,omitempty"`
+	CompletedHWCount int                        `json:"completed_hw_count"`
+	ActiveHWCount    int                        `json:"active_hw_count"`
+	OverdueHWCount   int                        `json:"overdue_hw_count"`
+	FocusMinutes     int                        `json:"focus_minutes"`
+	PrevFocusMinutes int                        `json:"prev_focus_minutes"`
+	FocusDeltaMin    int                        `json:"focus_delta_min"`
+	FocusSessions    int                        `json:"focus_sessions"`
+	StreakDays       int                        `json:"streak_days"`
+	FocusBySubject   []StudyStat                `json:"focus_by_subject,omitempty"`
+	ReviewsCompleted int                        `json:"reviews_completed"`
+	ReviewsDue       int                        `json:"reviews_due"`
+	TopPriority      *WeeklyReviewPriority      `json:"top_priority,omitempty"`
 }
 
 // DashboardSummary aggregates data rendered on the daily overview tab, CLI summary, and Web UI.

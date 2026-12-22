@@ -36,6 +36,12 @@ var (
 	ErrEncryptedBackup = errors.New("backup is encrypted (passphrase required)")
 	// ErrInvalidPassphrase is returned when AES-256-GCM decryption fails due to a wrong password or corrupted ciphertext.
 	ErrInvalidPassphrase = errors.New("invalid passphrase or corrupted encrypted backup")
+	// ErrUndoEmpty is returned by RestoreUndo when undo_log has no entries.
+	ErrUndoEmpty = errors.New("undo log is empty")
+	// ErrUndoNotFound is returned by RestoreUndo when the requested undo entry ID does not exist.
+	ErrUndoNotFound = errors.New("undo entry not found")
+	// ErrExternalUndo is returned by RestoreUndo when ExpectedOrigin does not match the top undo entry's origin.
+	ErrExternalUndo = errors.New("latest undo entry came from another interface")
 )
 
 // Store defines the persistence and cross-process synchronization contract
@@ -54,11 +60,29 @@ type Store interface {
 	Close() error
 }
 
-// UndoStore manages the persistent cross-process undo_log table in SQLite v12.
+// RestoreUndoOptions configures an atomic rollback inside UndoStore.RestoreUndo.
+type RestoreUndoOptions struct {
+	TargetID       int64              // 0 = latest (top) entry
+	ExpectedOrigin string             // optional; rejects rollback with ErrExternalUndo if top origin differs
+	PreserveTimer  bool               // when true, replaces restored ActiveTimer with TimerOverride
+	TimerOverride  *domain.TimerState // timer state to keep when PreserveTimer is true
+}
+
+// RestoreUndoResult describes the outcome of an atomic UndoStore.RestoreUndo transaction.
+type RestoreUndoResult struct {
+	Meta     domain.UndoMeta
+	Restored *domain.Diary
+	Previous *domain.Diary
+	Popped   int
+}
+
+// UndoStore manages the persistent cross-process undo_log table in SQLite v13.
 type UndoStore interface {
+	UndoCount() (int, error)
+	ListUndoMeta(limit int) ([]domain.UndoMeta, error)
 	ListUndoLog(limit int) ([]domain.UndoRecord, error)
-	PushUndo(origin, label string, snapshot *domain.Diary, createdAt time.Time) error
-	PopUndoTo(id int64) error
+	PushUndo(origin, label string, diff domain.DiaryDiff, snapshot *domain.Diary, createdAt time.Time) error
+	RestoreUndo(opts RestoreUndoOptions) (RestoreUndoResult, error)
 	ClearUndoLog() error
 }
 
@@ -71,7 +95,7 @@ type BotUser struct {
 	PairedAt  time.Time `json:"paired_at"`
 }
 
-// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v12
+// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v13
 // without touching domain.Diary, diary_revision, or undo_log.
 type BotStore interface {
 	ListBotUsers() ([]BotUser, error)
@@ -329,7 +353,6 @@ func LoadBackupWithPass(backupPath, passphrase string) (*domain.Diary, error) {
 		return DecryptDiary(raw, passphrase)
 	}
 
-	// Also sniff magic header in case an encrypted file was renamed.
 	if f, err := os.Open(backupPath); err == nil {
 		hdr := make([]byte, len(encryptedMagic))
 		n, _ := f.Read(hdr)
@@ -355,7 +378,6 @@ func LoadBackupWithPass(backupPath, passphrase string) (*domain.Diary, error) {
 }
 
 // ValidateBackup verifies that a backup file can be opened and decoded cleanly without modifying it.
-// For encrypted backups, ValidateBackup checks that the header is valid and returns ErrEncryptedBackup if passphrase is empty.
 func ValidateBackup(backupPath string) error {
 	if IsEncryptedPath(backupPath) {
 		raw, err := os.ReadFile(ExpandUserPath(backupPath))
@@ -372,7 +394,7 @@ func ValidateBackup(backupPath string) error {
 }
 
 // QuarantineCorrupted moves a corrupted storage file to a unique <path>.corrupt.<timestamp> path
-// and removes stale SQLite -wal, -shm, and -journal sidecar files so a clean database can be initialized.
+// and removes stale SQLite -wal, -shm, and -journal sidecar files.
 func QuarantineCorrupted(path string) (string, error) {
 	path = ExpandUserPath(path)
 	if path == "" || path == ":memory:" {
@@ -397,7 +419,7 @@ func QuarantineCorrupted(path string) (string, error) {
 	return quarantined, nil
 }
 
-// RestoreQuarantined moves a previously quarantined file back to origPath if recovery failed (Bug #31 fix).
+// RestoreQuarantined moves a previously quarantined file back to origPath if recovery failed.
 func RestoreQuarantined(origPath, quarantinedPath string) error {
 	origPath = ExpandUserPath(origPath)
 	quarantinedPath = ExpandUserPath(quarantinedPath)

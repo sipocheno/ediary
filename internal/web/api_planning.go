@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ediary/internal/domain"
+	"ediary/internal/service"
 )
 
 // ── Homeworks & Subtasks ─────────────────────────────────────────────────────
@@ -50,15 +51,20 @@ func (s *Server) handlePostHomework(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	due := strings.TrimSpace(req.DueDate)
 	if due == "" {
-		due = now.In(time.Local).AddDate(0, 0, 1).Format("2006-01-02")
+		due = now.AddDate(0, 0, 1).Format("2006-01-02")
 	} else if _, err := time.Parse("2006-01-02", due); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "due_date must be YYYY-MM-DD")
 		return
 	}
 
 	var created domain.Homework
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add homework "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddHomework(domain.HomeworkInput{
 			Subject:    req.Subject,
 			Task:       req.Task,
@@ -73,9 +79,13 @@ func (s *Server) handlePostHomework(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -102,10 +112,14 @@ func (s *Server) handlePutHomework(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var updated domain.Homework
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit homework #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.UpdateHomeworkByID(id, domain.HomeworkInput{
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateHomeworkByID(id, domain.HomeworkInput{
 			Subject:    req.Subject,
 			Task:       req.Task,
 			DueDate:    req.DueDate,
@@ -114,21 +128,21 @@ func (s *Server) handlePutHomework(w http.ResponseWriter, r *http.Request) {
 			EstMinutes: req.EstMinutes,
 			Tags:       req.Tags,
 			Link:       req.Link,
-		}, s.now())
-		if !found {
+		}, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", id)
 		}
 		updated, _ = d.GetHomeworkByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -139,25 +153,29 @@ func (s *Server) handleToggleHomework(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Homework
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle homework #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		ok, _, _ := d.ToggleHomeworkByID(id, s.now())
-		found = ok
 		if !ok {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", id)
 		}
 		updated, _ = d.GetHomeworkByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -167,23 +185,27 @@ func (s *Server) handleDeleteHomework(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid homework id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete homework #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteHomeworkByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteHomeworkByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -201,24 +223,28 @@ func (s *Server) handlePostSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Homework
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: add subtask to HW #%d", hwID), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		_, found = d.AddSubtask(hwID, req.Title, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if _, ok := d.AddSubtask(hwID, req.Title, s.now()); !ok {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", hwID)
 		}
 		updated, _ = d.GetHomeworkByID(hwID)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, updated)
 }
 
@@ -230,24 +256,28 @@ func (s *Server) handleToggleSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Homework
-	var found bool
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle subtask #%d/%d", hwID, subID), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.ToggleSubtask(hwID, subID, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.ToggleSubtask(hwID, subID, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("subtask not found")
 		}
 		updated, _ = d.GetHomeworkByID(hwID)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -259,24 +289,28 @@ func (s *Server) handleDeleteSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Homework
-	var found bool
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete subtask #%d/%d", hwID, subID), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteSubtask(hwID, subID, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteSubtask(hwID, subID, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("subtask not found")
 		}
 		updated, _ = d.GetHomeworkByID(hwID)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -320,8 +354,13 @@ func (s *Server) handlePostExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.Exam
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add exam "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddExam(domain.ExamInput{
 			Subject: req.Subject,
 			Title:   req.Title,
@@ -334,9 +373,13 @@ func (s *Server) handlePostExam(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -360,31 +403,35 @@ func (s *Server) handlePutExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Exam
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit exam #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.UpdateExamByID(id, domain.ExamInput{
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateExamByID(id, domain.ExamInput{
 			Subject: req.Subject,
 			Title:   req.Title,
 			Kind:    req.Kind,
 			Date:    req.Date,
 			Room:    req.Room,
 			Notes:   req.Notes,
-		}, s.now())
-		if !found {
+		}, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("exam #%d not found", id)
 		}
 		updated, _ = d.GetExamByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -395,24 +442,28 @@ func (s *Server) handleToggleExam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.Exam
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: toggle exam #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.ToggleExamPreparedByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.ToggleExamPreparedByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("exam #%d not found", id)
 		}
 		updated, _ = d.GetExamByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -422,23 +473,27 @@ func (s *Server) handleDeleteExam(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid exam id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete exam #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteExamByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteExamByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("exam #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -468,8 +523,13 @@ func (s *Server) handlePostPrepTrack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var created domain.ExamPrepTrack
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add exam prep "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddExamPrepTrack(domain.ExamPrepTrackInput{
 			Subject:     req.Subject,
 			Title:       req.Title,
@@ -482,9 +542,13 @@ func (s *Server) handlePostPrepTrack(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -503,32 +567,42 @@ func (s *Server) handlePutPrepTrack(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "subject is required")
 		return
 	}
+	if strings.TrimSpace(req.ExamDate) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(req.ExamDate)); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "exam_date must be YYYY-MM-DD")
+			return
+		}
+	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit prep track #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.UpdateExamPrepTrackByID(id, domain.ExamPrepTrackInput{
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateExamPrepTrackByID(id, domain.ExamPrepTrackInput{
 			Subject:     req.Subject,
 			Title:       req.Title,
 			ExamType:    req.ExamType,
 			TargetScore: req.TargetScore,
 			MaxScore:    req.MaxScore,
 			ExamDate:    req.ExamDate,
-		}, s.now())
-		if !found {
+		}, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("prep track #%d not found", id)
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -538,23 +612,27 @@ func (s *Server) handleDeletePrepTrack(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid prep track id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete prep track #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteExamPrepTrackByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteExamPrepTrackByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("prep track #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -572,25 +650,69 @@ func (s *Server) handlePostPrepTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: add topic to track #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		_, found = d.AddExamTopic(id, req.Title, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if _, ok := d.AddExamTopic(id, req.Title, s.now()); !ok {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("prep track #%d not found", id)
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, updated)
+}
+
+func (s *Server) handlePutPrepTopic(w http.ResponseWriter, r *http.Request) {
+	id, err1 := strconv.Atoi(r.PathValue("id"))
+	tid, err2 := strconv.Atoi(r.PathValue("tid"))
+	if err1 != nil || err2 != nil || id <= 0 || tid <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid track or topic id")
+		return
+	}
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeJSONError(w, http.StatusBadRequest, "topic title is required")
+		return
+	}
+	var updated domain.ExamPrepTrack
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit topic #%d/%d", id, tid), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateExamTopicTitle(id, tid, req.Title, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("topic not found")
+		}
+		updated, _ = d.GetExamPrepTrackByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleCyclePrepTopic(w http.ResponseWriter, r *http.Request) {
@@ -601,24 +723,28 @@ func (s *Server) handleCyclePrepTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: cycle topic #%d/%d", id, tid), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		_, found = d.CycleExamTopicStatus(id, tid, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if _, ok := d.CycleExamTopicStatus(id, tid, s.now()); !ok {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("topic not found")
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -630,25 +756,37 @@ func (s *Server) handleDeletePrepTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete topic #%d/%d", id, tid), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteExamTopic(id, tid, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteExamTopic(id, tid, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("topic not found")
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
+}
+
+type mockPayload struct {
+	Date        string `json:"date"`
+	RawScore    int    `json:"raw_score"`
+	ScaledScore int    `json:"scaled_score"`
+	DurationMin int    `json:"duration_min"`
+	Notes       string `json:"notes"`
 }
 
 func (s *Server) handlePostPrepMock(w http.ResponseWriter, r *http.Request) {
@@ -657,43 +795,97 @@ func (s *Server) handlePostPrepMock(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid prep track id")
 		return
 	}
-	var req struct {
-		Date        string `json:"date"`
-		RawScore    int    `json:"raw_score"`
-		ScaledScore int    `json:"scaled_score"`
-		DurationMin int    `json:"duration_min"`
-		Notes       string `json:"notes"`
-	}
+	var req mockPayload
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
+	if strings.TrimSpace(req.Date) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(req.Date)); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
+			return
+		}
+	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: log mock on track #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		_, found = d.AddMockAttempt(id, domain.MockAttemptInput{
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if _, ok := d.AddMockAttempt(id, domain.MockAttemptInput{
 			Date:        req.Date,
 			RawScore:    req.RawScore,
 			ScaledScore: req.ScaledScore,
 			DurationMin: req.DurationMin,
 			Notes:       req.Notes,
-		}, s.now())
-		if !found {
+		}, s.now()); !ok {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("prep track #%d not found", id)
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, updated)
+}
+
+func (s *Server) handlePutPrepMock(w http.ResponseWriter, r *http.Request) {
+	id, err1 := strconv.Atoi(r.PathValue("id"))
+	mid, err2 := strconv.Atoi(r.PathValue("mid"))
+	if err1 != nil || err2 != nil || id <= 0 || mid <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid track or mock id")
+		return
+	}
+	var req mockPayload
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(req.Date) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(req.Date)); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
+			return
+		}
+	}
+	var updated domain.ExamPrepTrack
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit mock #%d/%d", id, mid), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateMockAttempt(id, mid, domain.MockAttemptInput{
+			Date:        req.Date,
+			RawScore:    req.RawScore,
+			ScaledScore: req.ScaledScore,
+			DurationMin: req.DurationMin,
+			Notes:       req.Notes,
+		}, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("mock attempt not found")
+		}
+		updated, _ = d.GetExamPrepTrackByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleDeletePrepMock(w http.ResponseWriter, r *http.Request) {
@@ -704,25 +896,69 @@ func (s *Server) handleDeletePrepMock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.ExamPrepTrack
-	var found bool
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete mock #%d/%d", id, mid), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteMockAttempt(id, mid, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteMockAttempt(id, mid, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("mock attempt not found")
 		}
 		updated, _ = d.GetExamPrepTrackByID(id)
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleMockToReviewCard(w http.ResponseWriter, r *http.Request) {
+	id, err1 := strconv.Atoi(r.PathValue("id"))
+	mid, err2 := strconv.Atoi(r.PathValue("mid"))
+	if err1 != nil || err2 != nil || id <= 0 || mid <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid track or mock id")
+		return
+	}
+	var req struct {
+		Prompt string `json:"prompt"`
+		Answer string `json:"answer"`
+	}
+	_ = decodeJSONBody(r, &req)
+
+	var card domain.ReviewCard
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: review card from mock #%d/%d", id, mid), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		c, cErr := service.CreateReviewCardFromMock(d, id, mid, req.Prompt, req.Answer, s.now())
+		if cErr != nil {
+			statusErr = serviceErrHTTPStatus(cErr)
+			return cErr
+		}
+		card = c
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusCreated, card)
 }
 
 // ── Schedule & Single-Date Overrides ─────────────────────────────────────────
@@ -744,9 +980,15 @@ func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 		byDay[day] = d.LessonsForDay(day, parity)
 	}
 	now := s.now()
+	todayIdx := int(now.Weekday()) - 1
+	if todayIdx < 0 || todayIdx >= domain.WeekdayCount {
+		todayIdx = -1
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"days":        byDay,
 		"today":       d.EffectiveLessonsForDate(now),
+		"today_idx":   todayIdx,
+		"live_lesson": d.LiveLessonStatus(now),
 		"bells":       d.ActiveBells(),
 		"conflicts":   d.ScheduleConflicts(),
 		"holidays":    d.HolidaysForYear(d.ActiveYear()),
@@ -755,14 +997,16 @@ func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type lessonPayload struct {
+	Day        int    `json:"day"`
+	StartTime  string `json:"start_time"`
+	Subject    string `json:"subject"`
+	Room       string `json:"room"`
+	WeekParity int    `json:"week_parity"`
+}
+
 func (s *Server) handlePostLesson(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Day        int    `json:"day"`
-		StartTime  string `json:"start_time"`
-		Subject    string `json:"subject"`
-		Room       string `json:"room"`
-		WeekParity int    `json:"week_parity"`
-	}
+	var req lessonPayload
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
@@ -776,8 +1020,13 @@ func (s *Server) handlePostLesson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.Lesson
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: add lesson "+req.Subject, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
 		id := d.AddLesson(domain.LessonInput{
 			Day:        req.Day,
 			StartTime:  req.StartTime,
@@ -789,10 +1038,65 @@ func (s *Server) handlePostLesson(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handlePutLesson(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid lesson id")
+		return
+	}
+	var req lessonPayload
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.Day < 0 || req.Day >= domain.WeekdayCount || strings.TrimSpace(req.Subject) == "" {
+		writeJSONError(w, http.StatusBadRequest, "valid day (0..5) and subject are required")
+		return
+	}
+	if _, err := time.Parse("15:04", strings.TrimSpace(req.StartTime)); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "start_time must be HH:MM")
+		return
+	}
+	var updated domain.Lesson
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit lesson #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateLessonByID(id, domain.LessonInput{
+			Day:        req.Day,
+			StartTime:  req.StartTime,
+			Subject:    req.Subject,
+			Room:       req.Room,
+			WeekParity: req.WeekParity,
+		}, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("lesson #%d not found", id)
+		}
+		updated, _ = d.GetLessonByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleDeleteLesson(w http.ResponseWriter, r *http.Request) {
@@ -801,23 +1105,27 @@ func (s *Server) handleDeleteLesson(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid lesson id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete lesson #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteLessonByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteLessonByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("lesson #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
@@ -840,8 +1148,19 @@ func (s *Server) handlePostOverride(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var createdID int
+	var statusErr int
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: schedule override "+req.Date, func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if req.LessonID > 0 {
+			if l, ok := d.GetLessonByID(req.LessonID); !ok || l.AcademicYear != d.ActiveYear() {
+				statusErr = http.StatusNotFound
+				return fmt.Errorf("lesson #%d not found", req.LessonID)
+			}
+		}
 		createdID = d.AddScheduleOverride(domain.ScheduleOverrideInput{
 			Date:      req.Date,
 			LessonID:  req.LessonID,
@@ -852,14 +1171,19 @@ func (s *Server) handlePostOverride(w http.ResponseWriter, r *http.Request) {
 			Notes:     req.Notes,
 		}, s.now())
 		if createdID == 0 {
+			statusErr = http.StatusBadRequest
 			return fmt.Errorf("invalid schedule override parameters")
 		}
 		return nil
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		if statusErr == 0 {
+			statusErr = http.StatusBadRequest
+		}
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusCreated, map[string]any{"id": createdID})
 }
 
@@ -869,22 +1193,26 @@ func (s *Server) handleDeleteOverride(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid override id")
 		return
 	}
-	var found bool
+	var statusErr int
 	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete override #%d", id), func(d *domain.Diary) error {
 		d.SetViewYear(d.OperationalYear())
-		found = d.DeleteScheduleOverrideByID(id, s.now())
-		if !found {
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteScheduleOverrideByID(id, s.now()) {
+			statusErr = http.StatusNotFound
 			return fmt.Errorf("override #%d not found", id)
 		}
 		return nil
 	})
 	if err != nil {
-		if !found {
-			writeJSONError(w, http.StatusNotFound, err.Error())
-			return
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		writeJSONError(w, statusErr, err.Error())
 		return
 	}
+	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }

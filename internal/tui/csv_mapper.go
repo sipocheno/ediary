@@ -38,7 +38,6 @@ func (m *Model) openCSVMapperOverlay(path string) tea.Cmd {
 		return nil
 	}
 	roles := make([]csvRole, len(tbl.Headers))
-	// Sensible starter defaults if there are at least 2 columns.
 	if len(roles) >= 2 {
 		roles[0] = csvRoleSubject
 		roles[1] = csvRoleGrade
@@ -48,6 +47,11 @@ func (m *Model) openCSVMapperOverlay(path string) tea.Cmd {
 		roles: roles,
 	})
 	return nil
+}
+
+func (o *csvMapperOverlay) headerBlock(m Model, innerW int) string {
+	return m.theme.SectionTitle.Render(truncate(m.tr.CSVMapper.Modal, innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.CSVMapper.HeaderFmt, o.table.Path), innerW))
 }
 
 func (o *csvMapperOverlay) roleLabel(m Model, r csvRole) string {
@@ -103,7 +107,6 @@ func (o *csvMapperOverlay) cycleRole(delta int) {
 		return
 	}
 	next := csvRole((int(o.roles[o.cursor]) + delta + int(csvRoleCount)) % int(csvRoleCount))
-	// Clear duplicate unique role from any other column.
 	if next != csvRoleSkip {
 		for i := range o.roles {
 			if i != o.cursor && o.roles[i] == next {
@@ -147,10 +150,31 @@ func (o *csvMapperOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (o *csvMapperOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *csvMapperOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *csvMapperOverlay) SyncTheme(*Model)                              {}
-func (o *csvMapperOverlay) Footer(m Model) string                         { return m.tr.CSVMapper.Footer }
+func (o *csvMapperOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *csvMapperOverlay) SyncTheme(*Model)                  {}
+func (o *csvMapperOverlay) Footer(m Model) string             { return m.tr.CSVMapper.Footer }
+
+func (o *csvMapperOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+		return nil
+	}
+	if len(o.roles) == 0 {
+		return nil
+	}
+	innerW := max(24, m.boxWidth(86)-6)
+	firstY := m.overlayBodyStartY(o.headerBlock(*m, innerW))
+	rel := msg.Y - firstY
+	if rel >= 0 && rel < len(o.roles) {
+		already := o.cursor == rel
+		o.cursor = rel
+		if msg.Button == tea.MouseRight {
+			o.cycleRole(-1)
+		} else if already {
+			o.cycleRole(1)
+		}
+	}
+	return nil
+}
 
 func (o *csvMapperOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	switch msg.Button {
@@ -169,9 +193,7 @@ func (o *csvMapperOverlay) HandleWheel(_ *Model, msg tea.MouseWheelMsg) tea.Cmd 
 func (o *csvMapperOverlay) View(m Model) string {
 	boxW := m.boxWidth(86)
 	innerW := max(24, boxW-6)
-
-	header := m.theme.SectionTitle.Render(truncate(m.tr.CSVMapper.Modal, innerW)) + "\n" +
-		m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.CSVMapper.HeaderFmt, o.table.Path), innerW))
+	header := o.headerBlock(m, innerW)
 
 	var sampleRow []string
 	if len(o.table.Rows) > 1 {

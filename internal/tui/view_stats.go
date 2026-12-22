@@ -229,6 +229,12 @@ func (m Model) renderStats() string {
 		}
 		b.WriteByte('\n')
 
+		if selectedStat.UncategorizedCount > 0 {
+			warn := strings.TrimSpace(fmt.Sprintf(m.tr.Calc.UncatWarnFmt, selectedStat.UncategorizedCount))
+			b.WriteString(m.theme.Soon.Render("  " + truncate(warn, max(12, maxLine-2))))
+			b.WriteByte('\n')
+		}
+
 		analyticsParts := []string{
 			fmt.Sprintf(m.tr.Stats.DriftAlertLineFmt, selectedSubj, selectedStat.AvgWeight, selectedStat.HeavyWeightPct),
 		}
@@ -272,33 +278,82 @@ func (m Model) renderStats() string {
 	return b.String()
 }
 
+func (m Model) statsCompareLabels() (colA, colB string) {
+	if m.statsCompareYears {
+		if yA, yB, ok := m.compareYearPair(); ok {
+			return yA, yB
+		}
+		return "—", "—"
+	}
+	yc := m.diary.ActiveYearConfig()
+	pA, pB := m.comparePeriodPair()
+	return m.tr.PeriodShort(pA, yc.PeriodMode), m.tr.PeriodShort(pB, yc.PeriodMode)
+}
+
+func (m Model) statsCompareColWidths() (subjW, colW, deltaW int) {
+	maxLine := m.availableContentWidth()
+	colW = 11
+	deltaW = 14
+	if maxLine < 56 {
+		colW = 8
+		deltaW = 10
+	}
+	subjW = min(34, max(12, maxLine-2-colW*2-deltaW))
+	return subjW, colW, deltaW
+}
+
+func (m Model) statsCompareTableHeader() string {
+	colA, colB := m.statsCompareLabels()
+	subjW, colW, deltaW := m.statsCompareColWidths()
+	return m.theme.TableHeader.Render(lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(2).Render(""),
+		lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.Cols.Subject, subjW-1)),
+		lipgloss.NewStyle().Width(colW).Render(truncate(colA, colW-1)),
+		lipgloss.NewStyle().Width(colW).Render(truncate(colB, colW-1)),
+		lipgloss.NewStyle().Width(deltaW).Render(truncate(m.tr.Cols.Delta, deltaW-1)),
+	))
+}
+
 func (m Model) renderStatsCompare() string {
 	yc := m.diary.ActiveYearConfig()
 	scale := yc.GradingScale
-	pA, pB := m.comparePeriodPair()
-	rows := m.diary.ComparePeriods(pA, pB, m.includeDrafts, m.now())
 	maxLine := m.availableContentWidth()
+	colA, colB := m.statsCompareLabels()
 
 	var b strings.Builder
-	title := fmt.Sprintf(m.tr.Stats.CompareTitleFmt, m.tr.PeriodShort(pA, yc.PeriodMode), m.tr.PeriodShort(pB, yc.PeriodMode))
-	b.WriteString(m.theme.SectionTitle.Render(truncate(title, maxLine)))
+	if m.statsCompareYears {
+		if _, _, ok := m.compareYearPair(); !ok {
+			b.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.Stats.CompareYearsTitleFmt, "—", "—"), maxLine)))
+			b.WriteString("\n\n")
+			b.WriteString(m.theme.Muted.Render(m.tr.Stats.CompareYearsEmpty))
+			return b.String()
+		}
+		title := fmt.Sprintf(m.tr.Stats.CompareYearsTitleFmt, colA, colB)
+		b.WriteString(m.theme.SectionTitle.Render(truncate(title, maxLine)))
+	} else {
+		title := fmt.Sprintf(m.tr.Stats.CompareTitleFmt, colA, colB)
+		b.WriteString(m.theme.SectionTitle.Render(truncate(title, maxLine)))
+	}
 	b.WriteString("\n\n")
 
+	rows := m.compareRows(m.now())
 	if len(rows) == 0 {
 		b.WriteString(m.theme.Muted.Render(m.tr.Stats.CompareEmpty))
 		return b.String()
 	}
 
-	subjW := min(34, max(14, maxLine-40))
-	hdr := m.theme.TableHeader.Render(lipgloss.JoinHorizontal(lipgloss.Top,
-		lipgloss.NewStyle().Width(2).Render(""),
-		lipgloss.NewStyle().Width(subjW).Render(truncate(m.tr.Cols.Subject, subjW-1)),
-		lipgloss.NewStyle().Width(11).Render(m.tr.PeriodShort(pA, yc.PeriodMode)),
-		lipgloss.NewStyle().Width(11).Render(m.tr.PeriodShort(pB, yc.PeriodMode)),
-		lipgloss.NewStyle().Width(14).Render(m.tr.Cols.Delta),
-	))
-	b.WriteString(hdr)
+	b.WriteString(m.statsCompareTableHeader())
 	b.WriteByte('\n')
+
+	subjW, colW, deltaW := m.statsCompareColWidths()
+	scaleA := scale
+	scaleB := scale
+	if m.statsCompareYears {
+		if yA, yB, ok := m.compareYearPair(); ok {
+			scaleA = m.diary.YearConfigFor(yA).GradingScale
+			scaleB = m.diary.YearConfigFor(yB).GradingScale
+		}
+	}
 
 	start, end := visibleWindow(len(rows), m.statCursor, m.statsMaxRows())
 	for i := start; i < end; i++ {
@@ -311,12 +366,12 @@ func (m Model) renderStatsCompare() string {
 		aStr, bStr, dStr := "—", "—", "—"
 		dStyle := m.theme.Muted
 		if r.HasA {
-			aStr = domain.FormatAverage(r.AvgA, scale)
+			aStr = domain.FormatAverage(r.AvgA, scaleA)
 		}
 		if r.HasB {
-			bStr = domain.FormatAverage(r.AvgB, scale)
+			bStr = domain.FormatAverage(r.AvgB, scaleB)
 		}
-		if r.HasA && r.HasB {
+		if r.HasA && r.HasB && scaleA == scaleB {
 			switch {
 			case r.Delta > 0.005:
 				dStr = fmt.Sprintf("%+.2f ↑", r.Delta)
@@ -331,9 +386,9 @@ func (m Model) renderStatsCompare() string {
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(subjW, sel, nil).Render(truncate(r.Subject, max(6, subjW-2))),
-			m.theme.Cell(11, sel, nil).Render(aStr),
-			m.theme.Cell(11, sel, nil).Render(bStr),
-			m.theme.Cell(14, sel, &dStyle).Render(dStr),
+			m.theme.Cell(colW, sel, nil).Render(truncate(aStr, max(4, colW-1))),
+			m.theme.Cell(colW, sel, nil).Render(truncate(bStr, max(4, colW-1))),
+			m.theme.Cell(deltaW, sel, &dStyle).Render(truncate(dStr, max(4, deltaW-1))),
 		)
 		b.WriteString(row)
 		b.WriteByte('\n')

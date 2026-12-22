@@ -1,0 +1,497 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"ediary/internal/domain"
+	"ediary/internal/i18n"
+	"ediary/internal/quickcmd"
+	"ediary/internal/service"
+)
+
+// ── Global Search & Quick-Add Command Palette ────────────────────────────────
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	d, _, _, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	hits := d.GlobalSearch(q, s.now())
+	if hits == nil {
+		hits = []domain.SearchHit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query": q,
+		"hits":  hits,
+		"count": len(hits),
+	})
+}
+
+func (s *Server) handleQuickCmd(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Input   string `json:"input"`
+		Period  int    `json:"period"`
+		Preview bool   `json:"preview"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	input := strings.TrimSpace(req.Input)
+	if input == "" {
+		writeJSONError(w, http.StatusBadRequest, "input is required")
+		return
+	}
+	now := s.now()
+
+	if req.Preview {
+		d, _, _, err := s.loadOperationalDiary(r)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		tr := i18n.Get(d.Settings.Language)
+		parsed, hint, ok := quickcmd.Parse(input, quickcmd.Options{
+			GradingScale:      d.ActiveYearConfig().GradingScale,
+			Subjects:          d.UniqueSubjects(),
+			DefaultExamKind:   tr.Nav.DefaultKind,
+			WeightForCategory: s.cfg.DefaultWeightForCategory,
+			Now:               now,
+			Catalog:           tr,
+			AllowBareVerb:     true,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      ok,
+			"preview": parsed.Preview,
+			"hint":    hint,
+		})
+		return
+	}
+
+	var (
+		res       quickcmd.ApplyResult
+		statusErr int
+	)
+	_, err := s.store.UpdateLabeled(domain.OriginWeb, func(d *domain.Diary) (string, error) {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return "", wErr
+		}
+		tr := i18n.Get(d.Settings.Language)
+		parsed, hint, ok := quickcmd.Parse(input, quickcmd.Options{
+			GradingScale:      d.ActiveYearConfig().GradingScale,
+			Subjects:          d.UniqueSubjects(),
+			DefaultExamKind:   tr.Nav.DefaultKind,
+			WeightForCategory: s.cfg.DefaultWeightForCategory,
+			Now:               now,
+			Catalog:           tr,
+			AllowBareVerb:     true,
+		})
+		if !ok {
+			statusErr = http.StatusBadRequest
+			if hint != "" {
+				return "", errors.New(hint)
+			}
+			return "", fmt.Errorf("unrecognized quick command")
+		}
+
+		applyOpts := quickcmd.ApplyOptions{
+			Period:  req.Period,
+			Now:     now,
+			Catalog: tr,
+		}
+		if parsed.Kind == quickcmd.KindGrade {
+			yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
+			id, addErr := service.AddGrade(d, domain.GradeInput{
+				AcademicYear: yr,
+				Subject:      parsed.Subject,
+				Value100:     parsed.Value100,
+				Weight:       parsed.Weight,
+				Period:       targetP,
+				Category:     parsed.Category,
+				Comment:      parsed.Text,
+				Draft:        parsed.Draft,
+				Date:         now,
+			}, now)
+			if addErr != nil {
+				statusErr = serviceErrHTTPStatus(addErr)
+				return "", addErr
+			}
+			res = quickcmd.ApplyResult{
+				Kind:          quickcmd.KindGrade,
+				ID:            id,
+				Period:        targetP,
+				StatusMessage: quickcmd.FormatStatus(parsed, d.YearConfigFor(yr).GradingScale, tr),
+			}
+			return parsed.Preview, nil
+		}
+
+		res = quickcmd.Apply(d, parsed, applyOpts)
+		return parsed.Preview, nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":      true,
+		"id":      res.ID,
+		"message": res.StatusMessage,
+	})
+}
+
+// ── Exact Backend What-If Calculator, GPA Planner & Weekly Review ────────────
+
+func (s *Server) handleCalc(w http.ResponseWriter, r *http.Request) {
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req service.CalcWhatIfRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.Period == 0 {
+		req.Period = period
+	}
+	if !req.IncludeDrafts {
+		req.IncludeDrafts = includeDrafts
+	}
+
+	res, err := service.CalcWhatIf(d, req, s.now())
+	if err != nil {
+		writeJSONError(w, serviceErrHTTPStatus(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGPAPlan(w http.ResponseWriter, r *http.Request) {
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	weight := 1.0
+	if wStr := strings.TrimSpace(r.URL.Query().Get("weight")); wStr != "" {
+		if v, errV := strconv.ParseFloat(wStr, 64); errV == nil && v >= domain.MinWeight && v <= domain.MaxWeight {
+			weight = v
+		}
+	}
+	targetAvg := 0.0
+	if tStr := strings.TrimSpace(r.URL.Query().Get("target")); tStr != "" {
+		if v, errV := strconv.ParseFloat(tStr, 64); errV == nil && v > 0 {
+			targetAvg = v
+		}
+	}
+	useCredits := r.URL.Query().Get("credits") == "1" || strings.EqualFold(r.URL.Query().Get("credits"), "true")
+
+	plan, cg := service.PlanGPA(d, period, includeDrafts, weight, targetAvg, useCredits, s.now())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plan":       plan,
+		"credit_gpa": cg,
+		"scale":      d.EffectiveYearConfig(period).GradingScale,
+	})
+}
+
+func (s *Server) handleWeeklyReview(w http.ResponseWriter, r *http.Request) {
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, service.WeeklyReview(d, s.now(), period, includeDrafts))
+}
+
+// ── Attendance CRUD ──────────────────────────────────────────────────────────
+
+func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
+	d, period, _, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query().Get("q")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"records":        d.FilterAttendance(period, q),
+		"summary":        d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
+		"warn_threshold": s.cfg.AttendanceWarnThreshold,
+	})
+}
+
+type attendancePayload struct {
+	Subject string `json:"subject"`
+	Kind    string `json:"kind"`
+	Lessons int    `json:"lessons"`
+	Period  int    `json:"period"`
+	Reason  string `json:"reason"`
+	Date    string `json:"date"`
+}
+
+func (s *Server) handlePostAttendance(w http.ResponseWriter, r *http.Request) {
+	var req attendancePayload
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(req.Subject) == "" {
+		writeJSONError(w, http.StatusBadRequest, "subject is required")
+		return
+	}
+	kind, okKind := domain.ParseAttendanceKind(req.Kind)
+	if !okKind {
+		writeJSONError(w, http.StatusBadRequest, "kind must be absent, excused, sick, or late")
+		return
+	}
+	if req.Lessons <= 0 {
+		req.Lessons = 1
+	}
+	if req.Lessons > 10 {
+		writeJSONError(w, http.StatusBadRequest, "lessons must be between 1 and 10")
+		return
+	}
+	now := s.now()
+	attDate := now
+	if ds := strings.TrimSpace(req.Date); ds != "" {
+		parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
+			return
+		}
+		attDate = parsed
+	}
+
+	var created domain.Attendance
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: log attendance "+req.Subject, func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		id := d.AddAttendance(domain.AttendanceInput{
+			Subject: req.Subject,
+			Kind:    kind,
+			Lessons: req.Lessons,
+			Period:  req.Period,
+			Reason:  req.Reason,
+			Date:    attDate,
+		}, now)
+		created, _ = d.GetAttendanceByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handlePutAttendance(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid attendance id")
+		return
+	}
+	var req attendancePayload
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(req.Subject) == "" {
+		writeJSONError(w, http.StatusBadRequest, "subject is required")
+		return
+	}
+	kind, okKind := domain.ParseAttendanceKind(req.Kind)
+	if !okKind {
+		writeJSONError(w, http.StatusBadRequest, "kind must be absent, excused, sick, or late")
+		return
+	}
+	if req.Lessons < 1 || req.Lessons > 10 {
+		writeJSONError(w, http.StatusBadRequest, "lessons must be between 1 and 10")
+		return
+	}
+	now := s.now()
+	var attDate time.Time
+	if ds := strings.TrimSpace(req.Date); ds != "" {
+		parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
+			return
+		}
+		attDate = parsed
+	}
+
+	var updated domain.Attendance
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: edit attendance #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.UpdateAttendanceByID(id, domain.AttendanceInput{
+			Subject: req.Subject,
+			Kind:    kind,
+			Lessons: req.Lessons,
+			Period:  req.Period,
+			Reason:  req.Reason,
+			Date:    attDate,
+		}, now) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found", id)
+		}
+		updated, _ = d.GetAttendanceByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleCycleAttendance(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid attendance id")
+		return
+	}
+	var updated domain.Attendance
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: cycle attendance #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.CycleAttendanceKindByID(id, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found", id)
+		}
+		updated, _ = d.GetAttendanceByID(id)
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteAttendance(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid attendance id")
+		return
+	}
+	var statusErr int
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: delete attendance #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if !d.DeleteAttendanceByID(id, s.now()) {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("attendance #%d not found", id)
+		}
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+// ── Settings Sync (Language / Operational Year / Scale / Period Mode) ────────
+
+func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Language        *string `json:"language"`
+		OperationalYear *string `json:"operational_year"`
+		GradingScale    *string `json:"grading_scale"`
+		PeriodMode      *string `json:"period_mode"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	now := s.now()
+	var (
+		outLang string
+		outYear string
+		status  int
+	)
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: update settings", func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if req.Language != nil {
+			d.Settings.Language = i18n.NormalizeLang(*req.Language)
+		}
+		if req.OperationalYear != nil {
+			y := strings.TrimSpace(*req.OperationalYear)
+			if !d.HasAcademicYear(y) {
+				status = http.StatusNotFound
+				return fmt.Errorf("academic year %q not found", y)
+			}
+			d.SetOperationalYear(y, now)
+		}
+		if req.GradingScale != nil {
+			d.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+				yc.ApplyGradingScale(*req.GradingScale)
+			}, now)
+		}
+		if req.PeriodMode != nil {
+			d.UpdateActiveYearConfig(func(yc *domain.YearConfig) {
+				yc.PeriodMode = domain.NormalizePeriodMode(*req.PeriodMode)
+			}, now)
+		}
+		outLang = d.Settings.Language
+		outYear = d.OperationalYear()
+		return nil
+	})
+	if err != nil {
+		if status == 0 {
+			status = http.StatusInternalServerError
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"language":         outLang,
+		"operational_year": outYear,
+	})
+}

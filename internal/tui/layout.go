@@ -147,7 +147,6 @@ func (m Model) boxWidth(preferred int) int {
 	if avail <= preferred {
 		return avail
 	}
-	// Allow wide terminals to grow modals proportionally up to a comfortable reading ceiling.
 	expanded := min(avail, max(preferred, (avail*82)/100))
 	return min(expanded, preferred+36)
 }
@@ -179,7 +178,7 @@ func (m Model) tableFirstRowYForTab(tab activeTab) int {
 		return m.contentStartY() + 2 + lipgloss.Height(m.examsTableHeader())
 	case tabStats:
 		if m.statsCompare {
-			return m.contentStartY() + 3
+			return m.contentStartY() + 2 + lipgloss.Height(m.statsCompareTableHeader())
 		}
 		if m.statsMatrix {
 			return m.contentStartY() + 2 + lipgloss.Height(m.statsMatrixTableHeader())
@@ -413,25 +412,77 @@ func (m Model) visibleAnnualMatrix() []domain.AnnualSubjectRow {
 	return out
 }
 
-func (m Model) statsItemCount() int {
-	if m.statsCompare {
-		pA, pB := m.comparePeriodPair()
-		return len(m.diary.ComparePeriods(pA, pB, m.includeDrafts, m.now()))
-	}
-	if m.statsMatrix {
-		return len(m.visibleAnnualMatrix())
-	}
-	return len(m.visibleSubjectStats(m.now()))
-}
-
 func (m Model) comparePeriodPair() (int, int) {
 	yc := m.diary.ActiveYearConfig()
 	maxP := yc.PeriodCount()
+	pairCount := max(1, maxP-1)
+	if m.comparePairIdx >= 0 && m.comparePairIdx < pairCount {
+		return m.comparePairIdx + 1, m.comparePairIdx + 2
+	}
 	pB := m.periodFilter
 	if pB < 2 || pB > maxP {
 		pB = min(maxP, max(2, m.diary.PeriodForDate(m.diary.ActiveYear(), m.now())))
 	}
 	return pB - 1, pB
+}
+
+func (m Model) compareYearPair() (string, string, bool) {
+	n := len(m.diary.Years)
+	if n < 2 {
+		return "", "", false
+	}
+	pairCount := n - 1
+	idx := m.comparePairIdx
+	if idx < 0 || idx >= pairCount {
+		idx = pairCount - 1
+	}
+	return m.diary.Years[idx].Year, m.diary.Years[idx+1].Year, true
+}
+
+func (m *Model) stepComparePair(delta int) {
+	if m.statsCompareYears {
+		pairCount := len(m.diary.Years) - 1
+		if pairCount < 1 {
+			return
+		}
+		cur := m.comparePairIdx
+		if cur < 0 || cur >= pairCount {
+			cur = pairCount - 1
+		}
+		m.comparePairIdx = (cur + delta + pairCount) % pairCount
+		m.clampCursors()
+		return
+	}
+	pairCount := m.diary.ActiveYearConfig().PeriodCount() - 1
+	if pairCount < 1 {
+		return
+	}
+	pA, _ := m.comparePeriodPair()
+	cur := max(0, min(pairCount-1, pA-1))
+	m.comparePairIdx = (cur + delta + pairCount) % pairCount
+	m.clampCursors()
+}
+
+func (m Model) compareRows(now time.Time) []domain.PeriodDeltaRow {
+	if m.statsCompareYears {
+		yA, yB, ok := m.compareYearPair()
+		if !ok {
+			return nil
+		}
+		return m.diary.CompareYears(yA, yB, m.includeDrafts, now)
+	}
+	pA, pB := m.comparePeriodPair()
+	return m.diary.ComparePeriods(pA, pB, m.includeDrafts, now)
+}
+
+func (m Model) statsItemCount() int {
+	if m.statsCompare {
+		return len(m.compareRows(m.now()))
+	}
+	if m.statsMatrix {
+		return len(m.visibleAnnualMatrix())
+	}
+	return len(m.visibleSubjectStats(m.now()))
 }
 
 func (m *Model) clampCursors() {
@@ -544,8 +595,7 @@ func (m Model) currentSelectedSubject() string {
 		}
 	case tabStats:
 		if m.statsCompare {
-			pA, pB := m.comparePeriodPair()
-			rows := m.diary.ComparePeriods(pA, pB, m.includeDrafts, now)
+			rows := m.compareRows(now)
 			if m.statCursor >= 0 && m.statCursor < len(rows) {
 				return rows[m.statCursor].Subject
 			}

@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "5.1.0"
+const Version = "5.2.0"
 
 const (
 	layoutLeftPad = 2
@@ -232,9 +233,18 @@ func WithSessionYear(year string) ModelOption {
 		if year == "" {
 			return
 		}
-		norm := m.diary.EnsureAcademicYear(year, m.now())
-		m.viewYear = norm
-		m.diary.SetViewYear(norm)
+		if m.diary.SetViewYear(year) {
+			m.viewYear = m.diary.ActiveYear()
+		}
+	}
+}
+
+func WithSessionPeriod(period int) ModelOption {
+	return func(m *Model) {
+		maxP := m.diary.ActiveYearConfig().PeriodCount()
+		if period >= 0 && period <= maxP {
+			m.periodFilter = period
+		}
 	}
 }
 
@@ -271,6 +281,7 @@ type Model struct {
 
 	lastDiaryRev        int64
 	pendingExternalSync bool
+	pendingCmds         []tea.Cmd
 
 	viewYear         string
 	savedLanguage    string
@@ -280,19 +291,21 @@ type Model struct {
 	activeOverlay overlay
 	pendingG      bool
 
-	periodFilter    int
-	scheduleWeek    int
-	scheduleGrid    bool
-	sortMode        domain.GradeSortMode
-	statsSort       domain.StatsSortMode
-	filters         filterState
-	hideDoneHW      bool
-	hidePastExams   bool
-	includeDrafts   bool
-	statsMatrix     bool
-	statsCompare    bool
-	chartOverall    bool
-	chartCumulative bool
+	periodFilter      int
+	scheduleWeek      int
+	scheduleGrid      bool
+	sortMode          domain.GradeSortMode
+	statsSort         domain.StatsSortMode
+	filters           filterState
+	hideDoneHW        bool
+	hidePastExams     bool
+	includeDrafts     bool
+	statsMatrix       bool
+	statsCompare      bool
+	statsCompareYears bool
+	comparePairIdx    int
+	chartOverall      bool
+	chartCumulative   bool
 
 	dashCursor   int
 	gradeCursor  int
@@ -335,6 +348,7 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		tab:             tabDashboard,
 		scheduleWeek:    domain.WeekAll,
 		hidePastExams:   true,
+		comparePairIdx:  -1,
 		chartCumulative: true,
 		selGrades:       make(map[gradeSelKey]bool),
 		selHW:           make(map[int]bool),
@@ -353,6 +367,9 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		m.viewYear = m.diary.OperationalYear()
 		m.diary.SetViewYear(m.viewYear)
 	}
+	if maxP := m.diary.ActiveYearConfig().PeriodCount(); m.periodFilter > maxP || m.periodFilter < 0 {
+		m.periodFilter = 0
+	}
 	m.focus = newFocusState(m.appCfg.PomodoroPresets)
 	if m.statusMsg == "" {
 		if m.cfgStatus.Warning != "" {
@@ -369,7 +386,7 @@ func NewModel(d *domain.Diary, store storage.Store, opts ...ModelOption) Model {
 		}
 	}
 
-	todayDay := int(m.now().In(time.Local).Weekday()) - 1
+	todayDay := int(m.now().Weekday()) - 1
 	if todayDay < 0 || todayDay >= domain.WeekdayCount {
 		todayDay = 0
 	}
@@ -384,6 +401,25 @@ func (m Model) now() time.Time {
 		return m.nowFn()
 	}
 	return time.Now()
+}
+
+func (m *Model) enqueueCmd(cmd tea.Cmd) {
+	if cmd != nil {
+		m.pendingCmds = append(m.pendingCmds, cmd)
+	}
+}
+
+func (m *Model) drainPendingCmds(cmd tea.Cmd) tea.Cmd {
+	if len(m.pendingCmds) == 0 {
+		return cmd
+	}
+	cmds := make([]tea.Cmd, 0, len(m.pendingCmds)+1)
+	if cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	cmds = append(cmds, m.pendingCmds...)
+	m.pendingCmds = nil
+	return tea.Batch(cmds...)
 }
 
 func (m Model) attendanceWarnThreshold() int {
@@ -404,8 +440,8 @@ func (m Model) hasPersistentUndo() bool {
 
 func (m Model) undoCount() int {
 	if us, ok := m.store.(storage.UndoStore); ok {
-		if recs, err := us.ListUndoLog(50); err == nil {
-			return len(recs)
+		if cnt, err := us.UndoCount(); err == nil {
+			return cnt
 		}
 	}
 	return m.history.UndoLen()
@@ -434,7 +470,9 @@ func (m *Model) openOverlay(ov overlay) {
 	m.pendingG = false
 	m.activeOverlay = ov
 	if m.pendingExternalSync && !m.isSyncDeferred() {
-		m.syncFromExternalStore(true)
+		if _, cmd := m.syncFromExternalStore(true); cmd != nil {
+			m.enqueueCmd(cmd)
+		}
 	}
 }
 
@@ -442,7 +480,9 @@ func (m *Model) closeOverlay() {
 	m.pendingG = false
 	m.activeOverlay = nil
 	if m.pendingExternalSync {
-		m.syncFromExternalStore(true)
+		if _, cmd := m.syncFromExternalStore(true); cmd != nil {
+			m.enqueueCmd(cmd)
+		}
 	}
 }
 
@@ -571,13 +611,11 @@ func (m *Model) syncPreferences() {
 	}
 }
 
-// commitUpdate executes fn atomically inside Store.UpdateLabeled (single BEGIN IMMEDIATE transaction
-// including undo_log recording), preserving local TUI ViewYear, session -lang override, and Pomodoro state.
 func (m *Model) commitUpdate(recordHistory bool, fn func(*domain.Diary) (string, error)) bool {
-	return m.commitUpdateWithOrigin(recordHistory, domain.OriginTUI, fn)
+	return m.commitUpdateInternal(recordHistory, domain.OriginTUI, false, fn)
 }
 
-func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn func(*domain.Diary) (string, error)) bool {
+func (m *Model) commitUpdateInternal(recordHistory bool, origin string, preserveRedo bool, fn func(*domain.Diary) (string, error)) bool {
 	now := m.now()
 	prevLocal := m.diary
 	curViewYear := m.viewYear
@@ -603,7 +641,9 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 		if recordHistory {
 			m.history.PushLabeledWithOrigin(preSnap, origin, msg, now)
 		}
-		m.redoStack = nil
+		if !preserveRedo {
+			m.redoStack = nil
+		}
 		m.viewYear = m.diary.ActiveYear()
 		m.syncPreferences()
 		m.clampCursors()
@@ -660,14 +700,18 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 	if err != nil {
 		if errors.Is(err, errRecordNotFound) {
 			if externalChanged || m.pendingExternalSync {
-				m.syncFromExternalStore(false)
+				if _, cmd := m.syncFromExternalStore(false); cmd != nil {
+					m.enqueueCmd(cmd)
+				}
 			}
 			m.setStatus(m.tr.Errors.RecordNotFound, true)
 			return false
 		}
 		if errors.Is(err, errNoOpMutation) {
 			if externalChanged || m.pendingExternalSync {
-				m.syncFromExternalStore(false)
+				if _, cmd := m.syncFromExternalStore(false); cmd != nil {
+					m.enqueueCmd(cmd)
+				}
 			}
 			return false
 		}
@@ -684,7 +728,9 @@ func (m *Model) commitUpdateWithOrigin(recordHistory bool, origin string, fn fun
 				m.history.PushLabeledWithOrigin(preSnap, origin, statusMsg, now)
 			}
 		}
-		m.redoStack = nil
+		if !preserveRedo {
+			m.redoStack = nil
+		}
 	}
 
 	if nextViewYear != "" && updated.HasAcademicYear(nextViewYear) {
@@ -722,7 +768,42 @@ func (m *Model) commitMutation(mutate func(), okMsg string) bool {
 	})
 }
 
-// applyUndoOrRedo atomically reverts or re-applies changes via persistent SQLite undo_log or in-memory History.
+func (m *Model) applyRestoredUndo(res storage.RestoreUndoResult, okMsg string) {
+	sessionLang := ""
+	if m.diary != nil {
+		sessionLang = m.diary.Settings.Language
+	}
+	restored := res.Restored
+	if m.viewYear != "" && restored.HasAcademicYear(m.viewYear) {
+		restored.SetViewYear(m.viewYear)
+	} else {
+		m.viewYear = restored.OperationalYear()
+		restored.SetViewYear(m.viewYear)
+	}
+	if m.overrideLanguage && sessionLang != "" {
+		m.savedLanguage = restored.Settings.Language
+		restored.Settings.Language = i18n.NormalizeLang(sessionLang)
+	}
+
+	m.diary = restored
+	if m.store != nil {
+		if rev, err := m.store.DiaryRevision(); err == nil {
+			m.lastDiaryRev = rev
+		}
+	}
+	m.pendingExternalSync = false
+	if res.Previous != nil {
+		m.redoStack = append(m.redoStack, res.Previous.Clone())
+	}
+	m.clearSelections()
+	m.syncPreferences()
+	m.clampCursors()
+	if okMsg != "" {
+		m.setStatus(okMsg, false)
+	}
+}
+
+// applyUndoOrRedo atomically reverts or re-applies changes via SQLite UndoStore.RestoreUndo or in-memory History.
 func (m *Model) applyUndoOrRedo(isRedo bool) {
 	now := m.now()
 
@@ -733,44 +814,36 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 				return
 			}
 			target := m.redoStack[len(m.redoStack)-1]
-			if m.commitUpdateWithOrigin(true, domain.OriginTUI, func(d *domain.Diary) (string, error) {
+			remainingRedo := slices.Clone(m.redoStack[:len(m.redoStack)-1])
+			if m.commitUpdateInternal(true, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
 				cp := target.Clone()
-				if m.focus.hasActiveTimer() {
-					cp.ActiveTimer = m.buildTimerState()
-				}
+				cp.ActiveTimer = m.buildTimerState()
 				*d = *cp
 				return m.tr.Status.RedoOK, nil
 			}) {
-				m.redoStack = m.redoStack[:len(m.redoStack)-1]
+				m.redoStack = remainingRedo
 				m.clearSelections()
 			}
 			return
 		}
 
-		recs, err := us.ListUndoLog(1)
-		if err != nil || len(recs) == 0 {
-			m.setStatus(m.tr.Status.UndoEmpty, true)
-			return
-		}
-		top := recs[0]
-		if top.Origin != "" && top.Origin != domain.OriginTUI {
-			m.setStatus(fmt.Sprintf(m.tr.History.ExternalUndoWarn, top.Origin), true)
-			return
-		}
-
-		currentBefore := m.diary.Clone()
-		if m.commitUpdate(false, func(d *domain.Diary) (string, error) {
-			cp := top.Snapshot.Clone()
-			if m.focus.hasActiveTimer() {
-				cp.ActiveTimer = m.buildTimerState()
+		res, err := us.RestoreUndo(storage.RestoreUndoOptions{
+			ExpectedOrigin: domain.OriginTUI,
+			PreserveTimer:  true,
+			TimerOverride:  m.buildTimerState(),
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, storage.ErrUndoEmpty):
+				m.setStatus(m.tr.Status.UndoEmpty, true)
+			case errors.Is(err, storage.ErrExternalUndo):
+				m.setStatus(fmt.Sprintf(m.tr.History.ExternalUndoWarn, res.Meta.Origin), true)
+			default:
+				m.setStatus(fmt.Sprintf(m.tr.Status.SaveErr, err), true)
 			}
-			*d = *cp
-			return m.tr.Status.UndoOK, nil
-		}) {
-			_ = us.PopUndoTo(top.ID)
-			m.redoStack = append(m.redoStack, currentBefore)
-			m.clearSelections()
+			return
 		}
+		m.applyRestoredUndo(res, m.tr.Status.UndoOK)
 		return
 	}
 
@@ -794,11 +867,9 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 	if isRedo {
 		okMsg = m.tr.Status.RedoOK
 	}
-	m.commitUpdate(false, func(d *domain.Diary) (string, error) {
+	m.commitUpdateInternal(false, domain.OriginTUI, true, func(d *domain.Diary) (string, error) {
 		cp := target.Clone()
-		if m.focus.hasActiveTimer() {
-			cp.ActiveTimer = m.buildTimerState()
-		}
+		cp.ActiveTimer = m.buildTimerState()
 		*d = *cp
 		return okMsg, nil
 	})
@@ -806,6 +877,7 @@ func (m *Model) applyUndoOrRedo(isRedo bool) {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -813,44 +885,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if r, ok := m.activeOverlay.(resizableOverlay); ok {
 			r.Resize(&m)
 		}
-		return m, nil
 
 	case tea.BackgroundColorMsg:
 		m.terminalDark = msg.IsDark()
 		m.syncPreferences()
-		return m, nil
 
 	case clockTickMsg:
 		m.clampCursors()
-		return m, scheduleClockTick()
+		cmd = scheduleClockTick()
 
 	case syncTickMsg:
-		cmd := m.handleSyncTick()
-		return m, tea.Batch(scheduleSyncTick(), cmd)
+		cmd = tea.Batch(scheduleSyncTick(), m.handleSyncTick())
 
 	case focusTickMsg:
-		cmd := m.handleFocusTick(msg)
-		return m, cmd
+		cmd = m.handleFocusTick(msg)
 
 	case tea.MouseWheelMsg:
 		if m.activeOverlay != nil {
-			cmd := m.activeOverlay.HandleWheel(&m, msg)
-			return m, cmd
+			cmd = m.activeOverlay.HandleWheel(&m, msg)
+		} else {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.moveCursor(-1)
+			case tea.MouseWheelDown:
+				m.moveCursor(1)
+			}
 		}
-		switch msg.Button {
-		case tea.MouseWheelUp:
-			m.moveCursor(-1)
-		case tea.MouseWheelDown:
-			m.moveCursor(1)
-		}
-		return m, nil
 
 	case tea.MouseClickMsg:
 		if m.activeOverlay != nil {
-			cmd := m.activeOverlay.HandleClick(&m, msg)
-			return m, cmd
+			cmd = m.activeOverlay.HandleClick(&m, msg)
+		} else {
+			var nextModel tea.Model
+			nextModel, cmd = m.updateMouseClick(msg)
+			m = nextModel.(Model)
 		}
-		return m.updateMouseClick(msg)
 
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
@@ -858,17 +927,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if m.activeOverlay != nil {
-			cmd := m.activeOverlay.UpdateKey(&m, msg)
-			return m, cmd
+			cmd = m.activeOverlay.UpdateKey(&m, msg)
+		} else {
+			var nextModel tea.Model
+			nextModel, cmd = m.updateNormal(msg)
+			m = nextModel.(Model)
 		}
-		return m.updateNormal(msg)
+
+	default:
+		if m.activeOverlay != nil {
+			cmd = m.activeOverlay.UpdateMsg(&m, msg)
+		}
 	}
 
-	if m.activeOverlay != nil {
-		cmd := m.activeOverlay.UpdateMsg(&m, msg)
-		return m, cmd
-	}
-	return m, nil
+	return m, m.drainPendingCmds(cmd)
 }
 
 // View returns the declarative Bubble Tea v2 view with alt-screen, mouse mode, and live window title.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -200,6 +201,41 @@ func (m *Model) openBackupsOverlay() tea.Cmd {
 	return nil
 }
 
+func (m *Model) openEncryptedBackupForm() tea.Cmd {
+	if m.store == nil || m.store.Path() == ":memory:" {
+		m.setStatus(m.tr.Errors.NoStorage, true)
+		return nil
+	}
+	passIn := newTextInput(m.tr.Forms.PhPassphrase, 128, m.inputWidth(), m.theme.IsDark)
+	passIn.EchoMode = textinput.EchoPassword
+	passIn.EchoCharacter = '•'
+
+	form := &formOverlay{
+		title:  m.tr.Forms.ModalEncBackup,
+		fields: []formField{{id: "pass", label: m.tr.Forms.LblPassphrase, input: passIn}},
+		onCancel: func(m *Model) {
+			m.openBackupsOverlay()
+		},
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			pass := strings.TrimSpace(f.value("pass"))
+			if pass == "" {
+				m.setStatus(m.tr.Errors.PassphraseEmpty, true)
+				return f.focusByID("pass")
+			}
+			outPath, err := storage.BackupEncrypted(m.diary, m.store.Path(), "", pass)
+			if err != nil {
+				m.setStatus(fmt.Sprintf(m.tr.Status.BackupErr, err), true)
+				return nil
+			}
+			m.setStatus(fmt.Sprintf(m.tr.Status.BackupEncOK, outPath), false)
+			return m.openBackupsOverlay()
+		},
+	}
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
 func (o *backupsOverlay) maxRows(m Model) int {
 	return max(5, min(12, m.height-18))
 }
@@ -225,7 +261,6 @@ func (m *Model) applyBackupRestore(target storage.BackupInfo, passphrase string)
 		}
 	}
 	msg := fmt.Sprintf(m.tr.Status.Restored, target.Name)
-	// Bug #31 fix: restore atomically via commitUpdate while preserving any active Pomodoro timer.
 	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 		cp := restored.Clone()
 		if m.focus.hasActiveTimer() {
@@ -250,10 +285,12 @@ func (o *backupsOverlay) openRestoreFlow(m *Model) tea.Cmd {
 	}
 	target := o.backups[o.cursor]
 	if target.Encrypted {
-		passIn := newTextInput("passphrase", 128, m.inputWidth(), m.theme.IsDark)
+		passIn := newTextInput(m.tr.Forms.PhPassphrase, 128, m.inputWidth(), m.theme.IsDark)
+		passIn.EchoMode = textinput.EchoPassword
+		passIn.EchoCharacter = '•'
 		form := &formOverlay{
 			title:  target.Name,
-			fields: []formField{{id: "pass", label: "Passphrase (.ediary.enc):", input: passIn}},
+			fields: []formField{{id: "pass", label: m.tr.Forms.LblPassphrase, input: passIn}},
 			onCancel: func(m *Model) {
 				m.openBackupsOverlay()
 			},
@@ -300,6 +337,8 @@ func (o *backupsOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			o.backups = list
 			o.cursor = 0
 		}
+	case "E":
+		return m.openEncryptedBackupForm()
 	case "enter":
 		return o.openRestoreFlow(m)
 	}
@@ -331,7 +370,11 @@ func (o *backupsOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	start, end := visibleWindow(len(o.backups), o.cursor, o.maxRows(*m))
 	relRow := msg.Y - o.firstRowY(*m)
 	if idx := start + relRow; relRow >= 0 && idx >= start && idx < end {
+		alreadySel := o.cursor == idx
 		o.cursor = idx
+		if alreadySel {
+			return o.openRestoreFlow(m)
+		}
 	}
 	return nil
 }

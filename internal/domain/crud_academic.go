@@ -34,7 +34,7 @@ func (d *Diary) PeriodRangesForYear(year string) []PeriodRange {
 // PeriodForDate determines the academic period (1..PeriodCount) for timestamp t in year,
 // consulting exact PeriodRanges first and falling back to calendar-month heuristics.
 func (d *Diary) PeriodForDate(year string, t time.Time) int {
-	t = resolveNow(t).In(time.Local)
+	t = resolveNow(t)
 	dateStr := t.Format("2006-01-02")
 	yc := d.YearConfigFor(year)
 	maxP := yc.PeriodCount()
@@ -136,12 +136,12 @@ func (d *Diary) IsHolidayDate(year, dateStr string) (Holiday, bool) {
 
 // IsHoliday reports whether timestamp t falls inside a Holiday in year.
 func (d *Diary) IsHoliday(year string, t time.Time) (Holiday, bool) {
-	return d.IsHolidayDate(year, resolveNow(t).In(time.Local).Format("2006-01-02"))
+	return d.IsHolidayDate(year, resolveNow(t).Format("2006-01-02"))
 }
 
 // IsRestDay reports whether timestamp t falls on a configured rest weekday (Settings.RestWeekdays, 0=Mon..6=Sun).
 func (d *Diary) IsRestDay(t time.Time) bool {
-	local := resolveNow(t).In(time.Local)
+	local := resolveNow(t)
 	wd := (int(local.Weekday()) + 6) % 7 // Mon=0 .. Sun=6
 	return slices.Contains(d.Settings.RestWeekdays, wd)
 }

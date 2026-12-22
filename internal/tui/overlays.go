@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 )
 
@@ -81,6 +82,7 @@ func (o *remarksOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.cursor > 0 {
 			o.cursor--
 		}
+
 	case "C":
 		if len(remarks) > 0 {
 			return m.openReviewCardFormFromRemark(remarks[o.cursor], true)
@@ -272,7 +274,6 @@ func (o *importPreviewOverlay) applyJSONReplacement(m *Model, p *storage.ImportP
 			return nil
 		}
 	}
-	// Bug #31 fix: commit JSON import atomically via commitUpdate while preserving any active Pomodoro timer.
 	if m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 		cp := p.ImportedDiary.Clone()
 		if m.focus.hasActiveTimer() {
@@ -319,45 +320,12 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 				m.closeOverlay()
 				return nil
 			}
-			msgText := fmt.Sprintf(m.tr.Import.StatusICSFmt, len(p.ICSLessons), len(p.ICSBells), len(p.ICSExams), len(p.ICSHW))
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-				for _, l := range p.ICSLessons {
-					d.AddLesson(domain.LessonInput{
-						Day:        l.Day,
-						StartTime:  l.StartTime,
-						Subject:    l.Subject,
-						Room:       l.Room,
-						WeekParity: l.WeekParity,
-					}, now)
+				res, err := service.ApplyImport(d, p, now)
+				if err != nil {
+					return "", err
 				}
-				for _, bs := range p.ICSBells {
-					d.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
-				}
-				for _, ex := range p.ICSExams {
-					d.AddExam(domain.ExamInput{
-						Subject: ex.Subject,
-						Title:   ex.Title,
-						Kind:    ex.Kind,
-						Date:    ex.Date,
-						Room:    ex.Room,
-						Notes:   ex.Notes,
-					}, now)
-				}
-				for _, h := range p.ICSHW {
-					hwID := d.AddHomework(domain.HomeworkInput{
-						Subject:    h.Subject,
-						Task:       h.Task,
-						DueDate:    h.DueDate,
-						Priority:   h.Priority,
-						Recurrence: h.Recurrence,
-					}, now)
-					for _, st := range h.Subtasks {
-						if subID, ok := d.AddSubtask(hwID, st.Title, now); ok && st.Done {
-							d.ToggleSubtask(hwID, subID, now)
-						}
-					}
-				}
-				return msgText, nil
+				return fmt.Sprintf(m.tr.Import.StatusICSFmt, res.AddedLessons, res.AddedBells, res.AddedExams, res.AddedHW), nil
 			})
 			m.closeOverlay()
 			return nil
@@ -365,41 +333,32 @@ func (o *importPreviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd 
 
 		if p.Kind == storage.ImportKindCSV {
 			now := m.now()
-			grades := p.EffectiveGrades()
-			remarks := p.EffectiveRemarks()
-			total := len(grades) + len(remarks)
+			totalPlanned := len(p.EffectiveGrades()) + len(p.EffectiveRemarks())
 			skippedDups := 0
 			if p.SkipDuplicates {
 				skippedDups = p.DuplicateCount
 			}
-			if total == 0 {
+			if totalPlanned == 0 {
 				m.setStatus(fmt.Sprintf(m.tr.Import.StatusCSVNoNew, skippedDups, p.SkippedRows), false)
 				m.closeOverlay()
 				return nil
 			}
-			msgText := fmt.Sprintf(m.tr.Import.StatusCSVFmt, total, skippedDups, p.SkippedRows)
 
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-				for _, g := range grades {
-					d.AddGrade(domain.GradeInput{
-						Subject: g.Subject, Value100: g.Value100, Weight: g.Weight,
-						Period: g.Period, Category: g.Category, Comment: g.Comment,
-						Date: g.Date, Draft: g.Draft,
-					}, now)
+				res, err := service.ApplyImport(d, p, now)
+				if err != nil {
+					return "", err
 				}
-				for _, r := range remarks {
-					d.AddRemark(domain.RemarkInput{
-						Subject: r.Subject, Period: r.Period, Text: r.Text,
-						Resolved: r.Resolved, Date: r.Date,
-					}, now)
+				added := res.AddedGrades + res.AddedRemarks
+				if res.SkippedFrozenGrades > 0 {
+					return fmt.Sprintf(m.tr.Import.StatusCSVFrozenFmt, added, res.SkippedFrozenGrades, res.SkippedDuplicates, res.SkippedInvalidRows), nil
 				}
-				return msgText, nil
+				return fmt.Sprintf(m.tr.Import.StatusCSVFmt, added, res.SkippedDuplicates, res.SkippedInvalidRows), nil
 			})
 			m.closeOverlay()
 			return nil
 		}
 
-		// JSON full diary replacement.
 		return o.applyJSONReplacement(m, p)
 	}
 	return nil

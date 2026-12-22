@@ -1,10 +1,12 @@
 {
   "Search": {
     "Modal": "GLOBAL FULL-TEXT SEARCH (Ctrl+F)",
-    "Ph": "Search across grades, remarks, HW, exams, notes, focus, prep & cards...",
+    "Ph": "Search grades, remarks, HW, exams, lessons, holidays, notes, focus, prep & cards...",
     "Empty": "  No matching records found across the active academic year.",
     "Prompt": "  Type a keyword to search across all diary collections...",
     "CountFmt": "%d result(s)",
+    "CatLesson": "LES",
+    "CatHoliday": "HOL",
     "Footer": "Type to search • ↑/↓/Click: select • Enter: jump to record • Esc: close"
   },
   "Confirm": {
@@ -15,11 +17,11 @@
     "ClearDoneHWFmt": "Clear all %d completed homework task(s)? (Undoable via u)",
     "RestoreBkFmt": "Restore backup «%s» (replaces current diary state)?",
     "ImportJSONWarn": "Replace current diary with imported JSON file?",
-    "Footer": "y / Enter: confirm • n / Esc: cancel"
+    "Footer": "y / Enter / Click: confirm • n / Esc: cancel"
   },
   "CSVMapper": {
     "Modal": "INTERACTIVE CSV COLUMN MAPPER",
-    "HeaderFmt": "File: %s • Map columns below (←/→ or Space to assign role, Enter to import)",
+    "HeaderFmt": "File: %s • Map columns below (←/→, Space, or Click to assign role, Enter to import)",
     "RowSample": "Sample: %s",
     "ColSkip": "Skip",
     "ColDate": "Date",
@@ -31,7 +33,27 @@
     "ColComment": "Comment",
     "ColDraft": "Draft",
     "ErrNeedCols": "Map both Subject* and Grade* columns before importing",
-    "Footer": "↑/↓: column • ←/→/Space: change role • Enter: preview & import • Esc: cancel"
+    "Footer": "↑/↓/Click: column • ←/→/Space: role • Enter: preview & import • Esc: cancel"
+  },
+  "ConfigEditor": {
+    "Modal": "APP CONFIGURATION (config.json • chmod 0600)",
+    "HeaderFmt": "File: %s",
+    "LblWebAddr": "Web UI bind address (host:port):",
+    "PhWebAddr": "127.0.0.1:8765",
+    "LblTimezone": "Timezone (IANA, e.g. Europe/Moscow, blank = Local):",
+    "PhTimezone": "Europe/Moscow (or blank for Local)",
+    "LblPresets": "Pomodoro presets (work/break, comma-separated):",
+    "PhPresets": "25/5, 50/10, 15/3",
+    "LblRestDays": "Streak rest weekdays (Mon..Sun, 0..6, or none):",
+    "PhRestDays": "Sun (or Sat, Sun / none)",
+    "LblConfirm": "Confirm destructive actions (yes/no):",
+    "LblHook": "Event hook shell command (optional):",
+    "PhHook": "e.g. echo $EDIARY_EVENT $EDIARY_SUBJECT",
+    "ErrWebAddr": "Web address must be a valid host:port (e.g. 127.0.0.1:8765)",
+    "ErrTimezone": "Invalid IANA timezone (e.g. Europe/Moscow, UTC, or blank)",
+    "ErrPresets": "Invalid Pomodoro presets (use work/break pairs, e.g. 25/5, 50/10)",
+    "ErrRestDays": "Invalid rest weekdays (use 0..6, Mon..Sun, or none)",
+    "StatusSaved": "Saved app config to %s (0600)"
   },
   "TGSettings": {
     "Modal": "TELEGRAM BOT SETTINGS (config.json • chmod 0600)",
@@ -41,7 +63,7 @@
     "TokenNotSet": "(not configured — press Enter or [e] to add)",
     "TokenEnvTag": "[from EDIARY_TG_TOKEN]",
     "TokenConfigTag": "[saved in config.json]",
-    "ProxyLabel": "HTTP/HTTPS proxy:",
+    "ProxyLabel": "Proxy (HTTP/SOCKS5):",
     "APIBaseLabel": "API base URL:",
     "AllowedIDsLabel": "Static allowed IDs:",
     "RemindersLabel": "Daily reminders:",
@@ -49,8 +71,8 @@
     "EditModalTitle": "Edit Telegram Bot Settings",
     "LblToken": "Telegram Bot Token from @BotFather (saved to config.json, chmod 0600):",
     "PhToken": "123456789:AAH... (leave blank to clear)",
-    "LblProxy": "HTTP/HTTPS proxy URL (optional, e.g. http://127.0.0.1:7890):",
-    "PhProxy": "http://127.0.0.1:7890 (or blank)",
+    "LblProxy": "Proxy URL (optional: http://, https://, socks5://, socks5h://):",
+    "PhProxy": "socks5h://127.0.0.1:1080 or http://127.0.0.1:7890",
     "LblAPIBase": "Telegram API Base URL:",
     "PhAPIBase": "https://api.telegram.org",
     "LblAllowedIDs": "Static allowed Telegram user IDs (optional, comma-separated):",
@@ -67,7 +89,7 @@
     "StatusTestOKFmt": "✓ Connected to Telegram bot @%s (%s)",
     "StatusTestErrFmt": "Telegram getMe failed: %v",
     "ErrNoToken": "Configure a Telegram bot token first (press Enter or e)",
-    "ErrProxyURL": "Proxy URL must be blank or a valid http:// or https:// URL",
+    "ErrProxyURL": "Proxy URL must be blank or a valid http://, https://, socks5://, or socks5h:// URL",
     "ErrAPIBaseURL": "API base URL must be a valid http:// or https:// URL",
     "ErrAllowedIDs": "Allowed user IDs must be positive integers separated by commas",
     "ErrClockFormat": "Reminder time must be HH:MM or blank",
@@ -110,14 +132,16 @@
     "HintExam": "Syntax: exam <Subject> [+Nd | today | tomorrow | YYYY-MM-DD] [@Kind] [room:<Room>] <title>",
     "HintLesson": "Syntax: lesson <mon..sat | 1..6> <HH:MM> <Subject> [odd|even|all] [Room]",
     "ActSubjectCard": "Open Subject Card (full subject drill-down)",
-    "ActGPAPlanner": "Open Global GPA Planner (multi-subject lift)",
+    "ActGPAPlanner": "Open Global GPA Planner (Ctrl+G)",
+    "ActWeeklyReview": "Open Weekly Review (7-day summary, W)",
+    "ActConfigEditor": "Edit App Config (config.json: web, timezone, presets)",
     "ActDayPlan": "Open Daily Study Auto-Planner",
     "ActGlobalFind": "Open Global Full-Text Search (Ctrl+F)",
     "ActExamPrep": "Open Exam Prep Tracker (SAT / ЕГЭ / ОГЭ)",
     "ActReviewCards": "Open Error Journal & SM-2 Spaced Repetition",
     "ActHolidays": "Open Academic Calendar (Holidays & Period Dates)",
     "ActOverrides": "Open Schedule Overrides & Substitutions Manager",
-    "ActTGSettings": "Open Telegram Bot Settings (token & reminders)",
+    "ActTGSettings": "Open Telegram Bot Settings (token, SOCKS5 & reminders)",
     "ActCalc": "Open Period Calculator (What-If)",
     "ActScenarios": "Open End-of-Period Scenarios Solver",
     "ActMatrix": "Toggle Period Matrix / Weekly Chart view",
@@ -135,7 +159,7 @@
     "ActDrafts": "Toggle Draft/Forecast preview in stats",
     "ActNotify": "Toggle OS Pomodoro notifications",
     "ActBackup": "Create instant database backup",
-    "ActBackups": "Open Backup Manager (restore snapshot)",
+    "ActBackups": "Open Backup Manager (restore / encrypted backup)",
     "ActHistory": "Open Undo History Log (persistent [TUI]/[TG]/[CLI]/[WEB])",
     "ActExport": "Export (.json / .md / .obsidian.md / .html / .csv / .ics / .zip)",
     "ActImport": "Import diary (.json), portal CSV, or iCalendar (.ics)",
@@ -198,6 +222,7 @@
     "StatusBackupErr": "Import aborted: safety backup failed (%v)",
     "StatusImported": "Diary imported from JSON (u to undo)",
     "StatusCSVFmt": "Imported %d entry(s) from CSV (duplicates skipped: %d, invalid: %d) (u to undo)",
+    "StatusCSVFrozenFmt": "Imported %d entry(s) from CSV (frozen skipped: %d, dup: %d, invalid: %d) (u to undo)",
     "StatusCSVNoNew": "Nothing to import: all %d row(s) already exist (invalid rows: %d)",
     "StatusICSFmt": "Imported from ICS: %d lesson(s), %d bell(s), %d exam(s), %d HW (u to undo)",
     "StatusICSNone": "Nothing new to import from ICS (all events already exist)",
@@ -217,13 +242,14 @@
     "ConfigLoaded": "loaded",
     "ConfigDefault": "defaults",
     "ConfigWarning": "warning: %s",
+    "TimezoneLine": "  Timezone:              %s  (press C to edit config.json)\n",
     "ActiveYear": "  Academic year:         %s  (operational: %s • press Y)\n",
     "PeriodMode": "  Period mode:           %s  (change inside Y)\n",
     "PeriodWeights": "  Period weights:        %s\n",
     "GradingScale": "  Grading scale:         %s  (press S to cycle)\n",
     "Theme": "  Theme:                 %s  (press t to cycle, ~/.config/ediary/themes.json)\n",
     "Language": "  Language:              %s  (press L to switch)\n",
-    "WeightProfile": "  Weight presets:        %s  (press W to cycle)\n",
+    "WeightProfile": "  Weight presets:        %s  (press w to cycle)\n",
     "LessonDur": "  Default lesson length: %d min  (press g in Schedule for bells)\n",
     "FocusGoals": "  Focus goals (day/wk):  %s / %s\n",
     "Notify": "  OS notifications:      %s  (press N to toggle)\n",
@@ -235,8 +261,8 @@
     "Notes": "  Subject goals/rubrics: %d\n",
     "Snapshots": "  Frozen periods:        %d / %d  (press Z to manage)\n",
     "StudyTotals": "  Total focus logged:    %s (%d sessions)\n\n",
-    "Hint1": "  [Enter]/[r] edit diary settings • [T] Telegram bot token & reminders • [Y] years/holidays • [S] scale.",
-    "Hint2": "  [Ctrl+F] global search • [E] SM-2 review • [D] day planner • [G] GPA • [I] Card • [K] Cal • [A] Att.",
+    "Hint1": "  [Enter]/[r] edit diary • [C] edit config.json (timezone/web/presets) • [T] Telegram bot • [Y] years • [S] scale.",
+    "Hint2": "  [Ctrl+F] search • [W] weekly review • [Ctrl+G] GPA • [E] SM-2 • [D] day plan • [I] Card • [K] Cal • [A] Att.",
     "StatusSaved": "Settings saved"
   },
   "Startup": {
@@ -284,6 +310,7 @@
     "ModalExport": "Export (.json / .md / .obsidian.md / .html / .csv / .ics / .zip)",
     "ModalImport": "Import Diary (.json), Portal CSV, or Calendar (.ics)",
     "ModalBackups": "BACKUPS — SELECT TO RESTORE",
+    "ModalEncBackup": "Create Encrypted Backup (.ediary.enc)",
     "HelpTitleFmt": "KEYBOARD & MOUSE SHORTCUTS — ediary v%s",
     "HelpRows": [
       {
@@ -295,12 +322,20 @@
         "Desc": "Fuzzy Command Palette & Quick-Add (add/hw/exam/lesson/rem/att/study)"
       },
       {
-        "Key": "T  (in Settings)",
-        "Desc": "Telegram Bot Settings (save bot token in config.json + test getMe)"
+        "Key": "W  (globally)",
+        "Desc": "Weekly Review (7-day grades, delta, focus, SM-2 & priority subject)"
       },
       {
-        "Key": "E  /  C  (Grades/Rem/Card)",
-        "Desc": "SM-2 Review overlay / Create SM-2 card from selected grade or remark"
+        "Key": "Ctrl+G  (globally)",
+        "Desc": "Global GPA Planner (ranks subjects by GPA lift + fastest path)"
+      },
+      {
+        "Key": "T  /  C  (in Settings)",
+        "Desc": "Telegram Bot Settings (token/SOCKS5) / Edit App Config (config.json)"
+      },
+      {
+        "Key": "E  /  C  (Grades/Rem/Prep)",
+        "Desc": "SM-2 Review overlay / Create SM-2 card from grade, remark, or mock"
       },
       {
         "Key": "P  (Exams)  /  D  (Overview)",
@@ -311,12 +346,8 @@
         "Desc": "Subject Card (←/→ switch subj, a/H/M/C/n/c/F/y quick actions)"
       },
       {
-        "Key": "G  (Dashboard/Stats/Settings)",
-        "Desc": "Global GPA Planner (ranks subjects by GPA lift + fastest path)"
-      },
-      {
         "Key": "gg / G / Ctrl+D / Ctrl+U",
-        "Desc": "Vim list navigation: top, bottom, half-page down/up"
+        "Desc": "Vim list navigation on all tabs: top, bottom, half-page down/up"
       },
       {
         "Key": "v  /  V  (Grades/HW/Exams)",
@@ -328,7 +359,7 @@
       },
       {
         "Key": "s / x / v  (in Stats)",
-        "Desc": "Sort Stats / Period Delta Comparison / Period Matrix"
+        "Desc": "Sort Stats / Compare Periods & Years / Period Matrix"
       },
       {
         "Key": "Y  (or click year badge)",
@@ -368,7 +399,7 @@
       },
       {
         "Key": "u  /  Ctrl+R  /  U",
-        "Desc": "Undo / Redo / Persistent Undo Log ([TUI]/[TG]/[CLI]/[WEB])"
+        "Desc": "Atomic Undo / Redo / Persistent Undo Log ([TUI]/[TG]/[CLI]/[WEB])"
       },
       {
         "Key": "e  and  i",
@@ -376,7 +407,7 @@
       },
       {
         "Key": "t / L / N / b / B / ? / q",
-        "Desc": "Theme / EN↔RU / OS alerts / Backup / Backups / Help / Quit"
+        "Desc": "Theme / EN↔RU / OS alerts / Backup / Backups (E: enc) / Help / Quit"
       }
     ],
     "LblSubject": "Subject:",
@@ -411,6 +442,7 @@
     "LblFilterQuery": "Search query (empty to reset):",
     "LblExportFile": "Output filename (.json, .md, .obsidian.md, .html, .csv, .ics, or .zip — Tab completes):",
     "LblImportFile": "File path (.json, .csv [UTF-8/CP1251], or .ics — Tab completes):",
+    "LblPassphrase": "Encryption passphrase (AES-256-GCM):",
     "PhSubject": "e.g. Mathematics",
     "PhGradeFmt": "%s",
     "PhWeight": "0.5, 1, 1.5, 2, or 3 (blank = auto)",
@@ -439,7 +471,8 @@
     "PhFocusWeeklyGoal": "300",
     "PhFilter": "Subject, keyword, #tag, or subtask (empty to clear)",
     "PhExport": "~/report.html / notes.obsidian.md / bundle.zip",
-    "PhImport": "Path to .json, .csv, or .ics file (supports ~/...)"
+    "PhImport": "Path to .json, .csv, or .ics file (supports ~/...)",
+    "PhPassphrase": "Enter strong passphrase"
   },
   "Status": {
     "Loaded": "ediary v%s • %s (%s)",
@@ -470,6 +503,7 @@
     "ExportErr": "Export error: %v",
     "ImportErr": "Import error: %v",
     "BackupOK": "Backup created: %s",
+    "BackupEncOK": "Encrypted backup created: %s",
     "BackupErr": "Backup error: %v",
     "Restored": "Restored from backup: %s (u to undo)",
     "RestoreErr": "Restore error: %v",
@@ -500,20 +534,21 @@
     "ThreshOrder": "Thresholds must satisfy: min < T1 < T2 < T3 <= max",
     "NoSubjectPick": "Select a grade or subject first",
     "RecordNotFound": "Record no longer exists (deleted externally)",
-    "NoStorage": "No file storage configured for this session"
+    "NoStorage": "No file storage configured for this session",
+    "PassphraseEmpty": "Passphrase cannot be empty"
   },
   "Footers": {
-    "Default": "↑/↓/Click+Enter: act • D: day plan • E: review • Ctrl+F: search • :/Ctrl+P: palette • G: GPA • ?: help",
-    "Grades": "Enter/I: card • C: SM-2 card • v/V: select • f: subj • a/r/d • M: rem • D: draft • :: palette",
+    "Default": "↑/↓/Click+Enter: act • W: week • D: day plan • E: review • Ctrl+F: search • Ctrl+G: GPA • :: palette • ?: help",
+    "Grades": "Enter/I: card • C: SM-2 • v/V: select • f: subj • a/r/d • M: rem • D: draft • W: week • :: palette",
     "HW": "Space: done • s: subtasks • #: tag • O: link • v/V: select • o: overdue • !: prio • F: focus • f: hide",
     "Exams": "Space: ready • P: exam prep • v/V: select • a/r/d • o: <=7d • F: focus • I: card • K: calendar",
-    "Stats": "s: sort • x: compare • v: matrix • G: GPA • I: card • Z: freeze • Enter/c: calc • g/m: chart",
+    "Stats": "s: sort • x: compare • v: matrix • Ctrl+G: GPA • I: card • Z: freeze • Enter/c: calc • g/m: chart",
     "Focus": "Space: start/pause • ←/→: subj • r: edit • f: link • p: preset • g: map • Click: day/row • N: alerts",
     "Schedule": "v: weekly grid • o: override • O: overrides • ←/→: day • p: parity • C: copy day • g: bells • a/r/d",
-    "Settings": "Enter/r: edit diary • T: Telegram bot token • Y: years/holidays • S: scale • t: theme • L: EN/RU",
-    "Calc": "Tab/Click: scenarios • ←/→: subject • 1-4: sim • w: weight • W: scale • A: apply • Esc: close",
+    "Settings": "Enter/r: edit diary • C: config.json • T: Telegram bot • Y: years/holidays • S: scale • w: weights • t: theme",
+    "Calc": "Tab/Click: scenarios • ←/→: subject • 1-4: sim • w: weight • k: cat • W: scale • A: apply • Esc: close",
     "CalcScenarios": "Tab/Click: What-If • ←/→: subject • -/+: remaining works • w: weight • W: scale • Esc: close",
-    "Backups": "↑/↓: select backup • Enter: restore • b: create new backup • Esc: close",
+    "Backups": "↑/↓: select backup • Enter: restore • b: backup • E: encrypted (.ediary.enc) • Esc: close",
     "Palette": "Fuzzy search or quick-add (add/hw/exam/lesson/rem/att/study) • ↑/↓/Click: select • Enter: run • Esc: close",
     "History": "↑/↓/Click: inspect diff • Enter: revert to selected state • Ctrl+R: redo • Esc: close",
     "Remarks": "↑/↓/Click: browse • Space: resolve [✓] • C: SM-2 card • a: add (!) • r: edit • d: delete • y: copy • Esc",

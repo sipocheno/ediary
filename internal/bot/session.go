@@ -116,20 +116,42 @@ func (s *chatSession) clearInput() {
 }
 
 func currentWeekdayIdx(now time.Time) int {
-	todayDay := int(now.In(time.Local).Weekday()) - 1
+	todayDay := int(now.Weekday()) - 1
 	if todayDay < 0 || todayDay >= domain.WeekdayCount {
 		return 0
 	}
 	return todayDay
 }
 
-// syncDate resets schedDay to the new calendar day whenever midnight passes (Bug #21 fix).
+// syncDate resets schedDay to the new calendar day whenever midnight passes in the configured timezone.
 func (s *chatSession) syncDate(now time.Time) {
-	todayKey := now.In(time.Local).Format("2006-01-02")
+	todayKey := now.Format("2006-01-02")
 	if s.schedDate != todayKey {
 		s.schedDate = todayKey
 		s.schedDay = currentWeekdayIdx(now)
 	}
+}
+
+// Get retrieves or initializes a chatSession, pruning expired entries and rolling schedDay past midnight.
+func (st *sessionStore) Get(chatID int64) (*chatSession, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.nowFn()
+	st.pruneLocked(now)
+
+	s, existed := st.sessions[chatID]
+	if !existed {
+		s = &chatSession{
+			updatedAt: now,
+			schedDay:  currentWeekdayIdx(now),
+			schedDate: now.Format("2006-01-02"),
+		}
+		st.sessions[chatID] = s
+	} else {
+		s.updatedAt = now
+		s.syncDate(now)
+	}
+	return s, existed
 }
 
 type sessionStore struct {
@@ -154,28 +176,6 @@ func (st *sessionStore) pruneLocked(now time.Time) {
 			delete(st.sessions, chatID)
 		}
 	}
-}
-
-// Get retrieves or initializes a chatSession, pruning expired entries and rolling schedDay past midnight.
-func (st *sessionStore) Get(chatID int64) (*chatSession, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	now := st.nowFn()
-	st.pruneLocked(now)
-
-	s, existed := st.sessions[chatID]
-	if !existed {
-		s = &chatSession{
-			updatedAt: now,
-			schedDay:  currentWeekdayIdx(now),
-			schedDate: now.In(time.Local).Format("2006-01-02"),
-		}
-		st.sessions[chatID] = s
-	} else {
-		s.updatedAt = now
-		s.syncDate(now)
-	}
-	return s, existed
 }
 
 // Delete removes the session for chatID (e.g. on /unpair).

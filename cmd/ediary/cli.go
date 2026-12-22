@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,86 +20,71 @@ import (
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
-	"ediary/internal/notify"
 	"ediary/internal/quickcmd"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
 	"ediary/internal/web"
 )
 
-const envBackupPass = "EDIARY_BACKUP_PASS"
-
-type cliFlags struct {
-	dbPath      string
-	lang        string
-	year        string
-	period      int
-	drafts      bool
-	summary     bool
-	format      string
-	exportFile  string
-	importFile  string
-	quickGrade  string
-	addHW       string
-	addExam     string
-	logStudy    string
-	logAtt      string
-	backup      bool
-	encrypt     bool
-	passphrase  string
-	restoreFile string
-	runBot      bool
-	botPair     bool
-	botUnpair   bool
-	runWeb      bool
-	webAddr     string
-	runDaemon   bool
-	showVersion bool
+type cliOptions struct {
+	dbPath     string
+	configPath string
+	lang       string
+	year       string
+	period     int
+	drafts     bool
+	format     string
+	summary    bool
+	week       bool
+	quickAdd   string
+	exportPath string
+	importPath string
+	backup     bool
+	encrypt    bool
+	passphrase string
+	restore    string
+	runBot     bool
+	botPair    bool
+	botStatus  bool
+	botUnpair  bool
+	runWeb     bool
+	webAddr    string
+	webToken   string
+	daemon     bool
+	version    bool
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runWithNow(args, stdout, stderr, time.Now)
-}
-
-func runWithNow(args []string, stdout, stderr io.Writer, nowFn func() time.Time) int {
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-
-	appCfg, cfgStatus := config.LoadWithStatus()
-	if cfgStatus.Warning != "" {
-		fmt.Fprintf(stderr, "Warning: %s\n", cfgStatus.Warning)
-	}
-
+	var opts cliOptions
 	fs := flag.NewFlagSet("ediary", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	var fl cliFlags
-	fs.StringVar(&fl.dbPath, "db", "", "Path to SQLite (.db) or JSON (.json) diary file")
-	fs.StringVar(&fl.lang, "lang", "", "Override UI/CLI language for this session (en or ru)")
-	fs.StringVar(&fl.year, "year", "", "Select academic year for this session (e.g. 2026/2027)")
-	fs.IntVar(&fl.period, "period", 0, "Period filter (0 = all, 1..N = specific period)")
-	fs.BoolVar(&fl.drafts, "drafts", false, "Include draft/forecast grades in stats, summary, and export")
-	fs.BoolVar(&fl.summary, "summary", false, "Print diary summary to stdout and exit")
-	fs.StringVar(&fl.format, "format", "text", "Output format for -summary: text or json")
-	fs.StringVar(&fl.exportFile, "export", "", "Export report (.json, .md, .obsidian.md, .html, .csv, .ics, .zip) and exit")
-	fs.StringVar(&fl.importFile, "import", "", "Import diary (.json), portal CSV (.csv), or calendar (.ics) and exit")
-	fs.StringVar(&fl.quickGrade, "quick-grade", "", `Add grade/remark: "Subject:Value[:Weight[:Comment[:draft]]]" or "Subject:!:Text"`)
-	fs.StringVar(&fl.addHW, "add-hw", "", `Add homework: "Subject:[DueDate|+Nd|today|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task"`)
-	fs.StringVar(&fl.addExam, "add-exam", "", `Add exam: "Subject:[Date|+Nd|today|tomorrow]:[Kind]:[room:Room ]Title"`)
-	fs.StringVar(&fl.logStudy, "log-study", "", `Log study session: "Subject:Minutes[:Notes]"`)
-	fs.StringVar(&fl.logAtt, "log-attendance", "", `Log attendance: "Subject:Kind[:Lessons[:Reason]]"`)
-	fs.BoolVar(&fl.backup, "backup", false, "Create a timestamped backup snapshot and exit")
-	fs.BoolVar(&fl.encrypt, "encrypt", false, "Encrypt backup with AES-256-GCM (.ediary.enc) using -pass or EDIARY_BACKUP_PASS")
-	fs.StringVar(&fl.passphrase, "pass", "", "Passphrase for -backup -encrypt or -restore of .ediary.enc")
-	fs.StringVar(&fl.restoreFile, "restore", "", "Restore diary from a backup file (.db, .json, or .ediary.enc) and exit")
-	fs.BoolVar(&fl.runBot, "bot", false, "Run local Telegram bot (long polling + reminders)")
-	fs.BoolVar(&fl.botPair, "bot-pair", false, "Force a new 6-digit pairing code when starting -bot / -daemon")
-	fs.BoolVar(&fl.botUnpair, "bot-unpair", false, "Revoke all paired Telegram users in SQLite and exit")
-	fs.BoolVar(&fl.runWeb, "web", false, "Run local Web UI & authenticated JSON REST API")
-	fs.StringVar(&fl.webAddr, "web-addr", "", "Bind address for -web / -daemon (default 127.0.0.1:8765)")
-	fs.BoolVar(&fl.runDaemon, "daemon", false, "Run both Telegram bot and local Web UI concurrently")
-	fs.BoolVar(&fl.showVersion, "version", false, "Print version and exit")
+	fs.StringVar(&opts.dbPath, "db", "", "path to SQLite (.db) or JSON (.json) diary file")
+	fs.StringVar(&opts.configPath, "config", "", "path to config.json (default ~/.config/ediary/config.json)")
+	fs.StringVar(&opts.lang, "lang", "", "override UI/output language (en or ru)")
+	fs.StringVar(&opts.year, "year", "", "academic year (e.g. 2026/2027)")
+	fs.IntVar(&opts.period, "period", 0, "period filter (0 = all, 1..4)")
+	fs.BoolVar(&opts.drafts, "drafts", false, "include draft/forecast grades")
+	fs.StringVar(&opts.format, "format", "text", "output format for -summary and -week (text or json)")
+	fs.BoolVar(&opts.summary, "summary", false, "print daily dashboard summary and exit")
+	fs.BoolVar(&opts.week, "week", false, "print 7-day weekly review and exit")
+	fs.StringVar(&opts.quickAdd, "add", "", "execute one quick-add command (e.g. 'add Math 5 x2')")
+	fs.StringVar(&opts.exportPath, "export", "", "export report to file (.json/.md/.obsidian.md/.html/.csv/.ics/.zip)")
+	fs.StringVar(&opts.importPath, "import", "", "import diary (.json), portal CSV (.csv), or calendar (.ics)")
+	fs.BoolVar(&opts.backup, "backup", false, "create a timestamped backup snapshot")
+	fs.BoolVar(&opts.encrypt, "encrypt", false, "encrypt -backup output using AES-256-GCM (.ediary.enc)")
+	fs.StringVar(&opts.passphrase, "pass", "", "passphrase for -backup -encrypt or -restore (or env EDIARY_BACKUP_PASS)")
+	fs.StringVar(&opts.restore, "restore", "", "restore diary from a backup file (.db/.json/.ediary.enc)")
+	fs.BoolVar(&opts.runBot, "bot", false, "run local Telegram bot daemon")
+	fs.BoolVar(&opts.botPair, "bot-pair", false, "generate a new one-time Telegram pairing code")
+	fs.BoolVar(&opts.botStatus, "bot-status", false, "show Telegram bot configuration and paired users")
+	fs.BoolVar(&opts.botUnpair, "bot-unpair", false, "remove all paired Telegram users from SQLite")
+	fs.BoolVar(&opts.runWeb, "web", false, "run local Web UI and JSON REST API server")
+	fs.StringVar(&opts.webAddr, "web-addr", "", "listen address for -web / -daemon (default 127.0.0.1:8765)")
+	fs.StringVar(&opts.webToken, "web-token", "", "Bearer token for -web / -daemon")
+	fs.BoolVar(&opts.daemon, "daemon", false, "run Telegram bot and Web UI concurrently")
+	fs.BoolVar(&opts.version, "version", false, "print ediary version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -108,12 +93,29 @@ func runWithNow(args []string, stdout, stderr io.Writer, nowFn func() time.Time)
 		return 2
 	}
 
-	if fl.showVersion {
-		fmt.Fprintf(stdout, "ediary v%s\n", tui.Version)
+	if opts.version {
+		fmt.Fprintf(stdout, "ediary v%s (schema v%d)\n", tui.Version, domain.CurrentSchemaVersion)
 		return 0
 	}
 
-	dbPath := strings.TrimSpace(fl.dbPath)
+	var (
+		appCfg    config.Config
+		cfgStatus config.LoadStatus
+	)
+	if strings.TrimSpace(opts.configPath) != "" {
+		appCfg, cfgStatus = config.LoadFromWithStatus(storage.ExpandUserPath(opts.configPath))
+	} else {
+		appCfg, cfgStatus = config.LoadWithStatus()
+	}
+
+	if cfgStatus.Warning != "" {
+		fmt.Fprintf(stderr, "Warning: %s\n", cfgStatus.Warning)
+	}
+	if permWarn := config.CheckConfigFilePermissions(cfgStatus.Path); permWarn != "" {
+		fmt.Fprintf(stderr, "Warning: %s\n", permWarn)
+	}
+
+	dbPath := strings.TrimSpace(opts.dbPath)
 	if dbPath == "" {
 		dbPath = appCfg.DefaultDB
 	}
@@ -121,83 +123,123 @@ func runWithNow(args []string, stdout, stderr io.Writer, nowFn func() time.Time)
 		dbPath = storage.DefaultDBFile
 	}
 	dbPath = storage.ExpandUserPath(dbPath)
+	nowFn := appCfg.NowFunc(time.Now)
 
-	// 1. Read-only operations (-summary, -export) never create or mutate the database.
-	if fl.summary || fl.exportFile != "" {
-		return runReadOnlyCLI(dbPath, fl, appCfg, stdout, stderr, nowFn())
+	if opts.botStatus || opts.botUnpair {
+		return runBotAdminCLI(opts, dbPath, appCfg, cfgStatus, stdout, stderr)
+	}
+	if opts.summary || opts.week || opts.exportPath != "" {
+		return runReadOnlyCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
+	}
+	if opts.quickAdd != "" || opts.importPath != "" || opts.backup || opts.restore != "" {
+		return runWriteCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
+	}
+	if opts.daemon || opts.runBot || opts.runWeb || opts.botPair {
+		return runServices(opts, dbPath, appCfg, nowFn, stdout, stderr)
 	}
 
-	// 2. Bot unpair CLI operation (takes effect immediately in a running daemon via SQLite data_version).
-	if fl.botUnpair {
-		return runBotUnpair(dbPath, stdout, stderr)
-	}
-
-	// 3. Long-running local services (-bot, -web, -daemon).
-	if fl.runBot || fl.runWeb || fl.runDaemon {
-		return runServices(dbPath, fl, appCfg, cfgStatus, stdout, stderr, nowFn)
-	}
-
-	// 4. Headless write CLI commands.
-	if fl.backup || fl.restoreFile != "" || fl.importFile != "" ||
-		fl.quickGrade != "" || fl.addHW != "" || fl.addExam != "" ||
-		fl.logStudy != "" || fl.logAtt != "" {
-		return runWriteCLI(dbPath, fl, appCfg, stdout, stderr, nowFn())
-	}
-
-	// 5. Interactive Bubble Tea v2 TUI.
-	return runTUI(dbPath, fl, appCfg, cfgStatus, stderr, nowFn)
+	return runTUI(opts, dbPath, appCfg, cfgStatus, nowFn, stderr)
 }
 
-func resolvePassphrase(flagVal string) string {
-	if s := strings.TrimSpace(flagVal); s != "" {
-		return s
+func resolveViewYearStrict(d *domain.Diary, rawYear string) error {
+	y := strings.TrimSpace(rawYear)
+	if y == "" {
+		d.SetViewYear(d.OperationalYear())
+		return nil
 	}
-	return strings.TrimSpace(os.Getenv(envBackupPass))
+	if !d.SetViewYear(y) {
+		return fmt.Errorf("academic year %q not found in diary", y)
+	}
+	return nil
 }
 
-func resolveCLILang(flagLang, diaryLang string) string {
-	if strings.TrimSpace(flagLang) != "" {
-		return i18n.NormalizeLang(flagLang)
+func validatePeriodFilter(d *domain.Diary, period int) error {
+	maxP := d.ActiveYearConfig().PeriodCount()
+	if period < 0 || period > maxP {
+		return fmt.Errorf("invalid -period %d (expected 0..%d for %s)", period, maxP, d.ActiveYearConfig().PeriodMode)
 	}
-	return i18n.NormalizeLang(diaryLang)
+	return nil
 }
 
-func runReadOnlyCLI(dbPath string, fl cliFlags, appCfg config.Config, stdout, stderr io.Writer, now time.Time) int {
-	st, err := storage.OpenReadOnly(dbPath)
+func formatWeeklyReviewText(wr domain.WeeklyReviewReport, tr i18n.Catalog) string {
+	scale := wr.GradingScale
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (%s – %s • %s)\n", tr.WeeklyReview.Modal, wr.StartDate, wr.EndDate, wr.AcademicYear)
+	gradeLine := fmt.Sprintf(
+		tr.WeeklyReview.GradesLineFmt,
+		wr.GradesCount,
+		domain.FormatAverage(wr.GradesAvg, scale),
+		domain.FormatAverage(wr.OverallAvgNow, scale),
+	)
+	if wr.HasPriorOverall {
+		gradeLine += fmt.Sprintf(tr.WeeklyReview.DeltaFmt, wr.OverallDelta)
+	}
+	b.WriteString(gradeLine + "\n")
+	fmt.Fprintf(&b, tr.WeeklyReview.HWLineFmt+"\n", wr.CompletedHWCount, wr.ActiveHWCount, wr.OverdueHWCount)
+	fmt.Fprintf(&b, tr.WeeklyReview.FocusLineFmt+"\n", tr.FormatDuration(wr.FocusMinutes), tr.FormatSignedDuration(wr.FocusDeltaMin), wr.StreakDays)
+	fmt.Fprintf(&b, tr.WeeklyReview.ReviewLineFmt+"\n", wr.ReviewsCompleted, wr.ReviewsDue)
+
+	if len(wr.SubjectDeltas) > 0 {
+		b.WriteString("\n" + tr.WeeklyReview.SecSubjects + ":\n")
+		for _, sd := range wr.SubjectDeltas {
+			deltaStr := ""
+			if sd.HasPrior {
+				deltaStr = fmt.Sprintf(" (%+.2f)", sd.Delta)
+			}
+			fmt.Fprintf(&b, "  - %s: %d× → %s%s\n", sd.Subject, sd.Count, domain.FormatAverage(sd.WeekAvg, scale), deltaStr)
+		}
+	}
+	if wr.TopPriority != nil {
+		reasons := make([]string, 0, len(wr.TopPriority.Reasons))
+		for _, r := range wr.TopPriority.Reasons {
+			reasons = append(reasons, tr.FormatQueueReason(r))
+		}
+		b.WriteString("\n" + tr.WeeklyReview.SecPriority + ":\n")
+		fmt.Fprintf(&b, "  ▸ "+tr.WeeklyReview.PriorityFmt+"\n",
+			wr.TopPriority.Subject,
+			domain.FormatAverage(wr.TopPriority.Average, scale),
+			wr.TopPriority.UpcomingHW,
+			wr.TopPriority.UpcomingEx,
+			strings.Join(reasons, ", "),
+		)
+	}
+	return b.String()
+}
+
+func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn func() time.Time, stdout, stderr io.Writer) int {
+	store, err := storage.OpenReadOnly(dbPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 1
 	}
-	defer st.Close()
+	defer store.Close()
 
-	d, err := st.Load()
+	d, err := store.Load()
 	if err != nil {
 		fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
 		return 1
 	}
-
-	if strings.TrimSpace(fl.year) != "" {
-		if !d.SetViewYear(fl.year) {
-			fmt.Fprintf(stderr, "Error: academic year %q not found in diary\n", fl.year)
-			return 1
-		}
-	} else {
-		d.SetViewYear(d.OperationalYear())
+	if err := resolveViewYearStrict(d, opts.year); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
-
-	yc := d.ActiveYearConfig()
-	if fl.period < 0 || fl.period > yc.PeriodCount() {
-		fmt.Fprintf(stderr, "Error: -period must be between 0 and %d\n", yc.PeriodCount())
+	if err := validatePeriodFilter(d, opts.period); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 1
 	}
 
-	tr := i18n.Get(resolveCLILang(fl.lang, d.Settings.Language))
+	lang := d.Settings.Language
+	if opts.lang != "" {
+		lang = i18n.NormalizeLang(opts.lang)
+	}
+	tr := i18n.Get(lang)
+	now := nowFn()
 
-	if fl.exportFile != "" {
+	if opts.exportPath != "" {
 		outPath, err := storage.Export(d, storage.ExportOptions{
-			Period:                  fl.period,
-			Filename:                fl.exportFile,
-			IncludeDrafts:           fl.drafts,
+			Filename:                opts.exportPath,
+			Period:                  opts.period,
+			IncludeDrafts:           opts.drafts,
 			AttendanceWarnThreshold: appCfg.AttendanceWarnThreshold,
 			Now:                     now,
 		}, tr)
@@ -205,400 +247,349 @@ func runReadOnlyCLI(dbPath string, fl cliFlags, appCfg config.Config, stdout, st
 			fmt.Fprintf(stderr, "Export error: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s\n", fmt.Sprintf(tr.Status.Exported, outPath))
-		return 0
+		fmt.Fprintf(stdout, "Exported to %s\n", outPath)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(fl.format)) {
-	case "", "text":
-		fmt.Fprint(stdout, storage.FormatConsoleSummary(d, fl.period, now, fl.drafts, appCfg.AttendanceWarnThreshold, tr))
-		return 0
-	case "json":
-		raw, err := storage.FormatConsoleSummaryJSON(d, fl.period, now, fl.drafts, appCfg.AttendanceWarnThreshold, tr)
-		if err != nil {
-			fmt.Fprintf(stderr, "JSON summary error: %v\n", err)
-			return 1
+	if opts.week {
+		wr := service.WeeklyReview(d, now, opts.period, opts.drafts)
+		switch strings.ToLower(strings.TrimSpace(opts.format)) {
+		case "json":
+			raw, err := json.MarshalIndent(wr, "", "  ")
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			_, _ = stdout.Write(append(raw, '\n'))
+		default:
+			_, _ = io.WriteString(stdout, formatWeeklyReviewText(wr, tr))
 		}
-		_, _ = stdout.Write(raw)
-		return 0
-	default:
-		fmt.Fprintf(stderr, "Error: unsupported -format %q (use text or json)\n", fl.format)
-		return 2
 	}
-}
 
-func runBotUnpair(dbPath string, stdout, stderr io.Writer) int {
-	if storage.IsJSONPath(dbPath) {
-		fmt.Fprintf(stderr, "Error: Telegram bot requires a SQLite database (.db), got %s\n", dbPath)
-		return 1
+	if opts.summary {
+		switch strings.ToLower(strings.TrimSpace(opts.format)) {
+		case "json":
+			raw, err := storage.FormatConsoleSummaryJSON(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: %v\n", err)
+				return 1
+			}
+			_, _ = stdout.Write(append(raw, '\n'))
+		default:
+			_, _ = io.WriteString(stdout, storage.FormatConsoleSummary(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr))
+		}
 	}
-	if !storage.FileExists(dbPath) {
-		fmt.Fprintf(stderr, "Error: database not found: %s\n", dbPath)
-		return 1
-	}
-	st, err := storage.OpenSQLite(dbPath, i18n.LangEN)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error opening SQLite database: %v\n", err)
-		return 1
-	}
-	defer st.Close()
-
-	if err := st.ClearBotUsers(); err != nil {
-		fmt.Fprintf(stderr, "Error clearing paired Telegram users: %v\n", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "Cleared all paired Telegram accounts in %s.\n", dbPath)
 	return 0
 }
 
-func runWriteCLI(dbPath string, fl cliFlags, appCfg config.Config, stdout, stderr io.Writer, now time.Time) int {
+func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn func() time.Time, stdout, stderr io.Writer) int {
 	defaultLang := i18n.LangEN
-	if fl.lang != "" {
-		defaultLang = i18n.NormalizeLang(fl.lang)
+	if opts.lang != "" {
+		defaultLang = i18n.NormalizeLang(opts.lang)
 	}
 
-	st, err := storage.Open(dbPath, defaultLang)
+	store, err := storage.Open(dbPath, defaultLang)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error opening storage %s: %v\n", dbPath, err)
+		fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
 		return 1
 	}
-	defer st.Close()
+	defer store.Close()
 
-	// 1. Backup (plain or AES-256-GCM encrypted).
-	if fl.backup {
-		if fl.encrypt {
-			pass := resolvePassphrase(fl.passphrase)
-			if pass == "" {
-				fmt.Fprintf(stderr, "Error: -backup -encrypt requires -pass or %s\n", envBackupPass)
-				return 2
-			}
-			d, err := st.Load()
-			if err != nil {
-				fmt.Fprintf(stderr, "Error loading diary for encrypted backup: %v\n", err)
-				return 1
-			}
-			outPath, err := storage.BackupEncrypted(d, st.Path(), "", pass)
-			if err != nil {
-				fmt.Fprintf(stderr, "Encrypted backup error: %v\n", err)
-				return 1
-			}
-			fmt.Fprintf(stdout, "Encrypted backup created: %s\n", outPath)
-			return 0
-		}
-
-		// Ensure the database is initialized before VACUUM INTO.
-		if _, err := st.Load(); err != nil {
-			fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
-			return 1
-		}
-		outPath, err := st.Backup()
-		if err != nil {
-			fmt.Fprintf(stderr, "Backup error: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "Backup created: %s\n", outPath)
-		return 0
+	now := nowFn()
+	pass := opts.passphrase
+	if pass == "" {
+		pass = os.Getenv("EDIARY_BACKUP_PASS")
 	}
 
-	// 2. Restore from plain or encrypted backup.
-	if fl.restoreFile != "" {
-		pass := resolvePassphrase(fl.passphrase)
-		restored, err := storage.LoadBackupWithPass(fl.restoreFile, pass)
+	if opts.restore != "" {
+		restored, err := storage.LoadBackupWithPass(opts.restore, pass)
 		if err != nil {
 			fmt.Fprintf(stderr, "Restore error: %v\n", err)
 			return 1
 		}
-		if st.Path() != ":memory:" && storage.FileExists(st.Path()) {
-			if _, bkErr := st.Backup(); bkErr != nil {
-				fmt.Fprintf(stderr, "Restore aborted: safety backup failed: %v\n", bkErr)
+		if storage.FileExists(dbPath) {
+			if _, bErr := store.Backup(); bErr != nil {
+				fmt.Fprintf(stderr, "Safety backup failed: %v\n", bErr)
 				return 1
 			}
 		}
-		if _, err := st.UpdateWithMeta(domain.OriginCLI, "CLI: restore "+fl.restoreFile, func(d *domain.Diary) error {
+		if _, err := store.UpdateWithMeta(domain.OriginCLI, "CLI: restore backup", func(d *domain.Diary) error {
 			*d = *restored.Clone()
 			return nil
 		}); err != nil {
 			fmt.Fprintf(stderr, "Restore save error: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Restored diary from %s\n", fl.restoreFile)
+		fmt.Fprintf(stdout, "Restored diary from %s\n", opts.restore)
 		return 0
 	}
 
-	// 3. Import (.json, .csv, .ics).
-	if fl.importFile != "" {
-		cur, err := st.Load()
-		if err != nil {
-			fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
-			return 1
+	if opts.backup {
+		if opts.encrypt {
+			if strings.TrimSpace(pass) == "" {
+				fmt.Fprintf(stderr, "Error: encrypted backup requires -pass or EDIARY_BACKUP_PASS\n")
+				return 1
+			}
+			d, err := store.Load()
+			if err != nil {
+				fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
+				return 1
+			}
+			out, err := storage.BackupEncrypted(d, store.Path(), "", pass)
+			if err != nil {
+				fmt.Fprintf(stderr, "Encrypted backup error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Encrypted backup created: %s\n", out)
+		} else {
+			out, err := store.Backup()
+			if err != nil {
+				fmt.Fprintf(stderr, "Backup error: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Backup created: %s\n", out)
 		}
-		if fl.year != "" && !cur.SetViewYear(fl.year) {
-			fmt.Fprintf(stderr, "Error: academic year %q not found\n", fl.year)
-			return 1
+		if opts.quickAdd == "" && opts.importPath == "" {
+			return 0
 		}
-		prev, err := storage.PreviewImport(cur, fl.importFile, fl.period, appCfg.DefaultWeightForCategory, now)
+	}
+
+	if opts.importPath != "" {
+		var res service.ImportApplyResult
+		_, err := store.UpdateWithMeta(domain.OriginCLI, "CLI: import "+opts.importPath, func(d *domain.Diary) error {
+			if err := resolveViewYearStrict(d, opts.year); err != nil {
+				return err
+			}
+			if err := validatePeriodFilter(d, opts.period); err != nil {
+				return err
+			}
+			prev, err := storage.PreviewImport(d, opts.importPath, opts.period, appCfg.DefaultWeightForCategory, now)
+			if err != nil {
+				return err
+			}
+			r, err := service.ApplyImport(d, prev, now)
+			if err != nil {
+				return err
+			}
+			res = r
+			return nil
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "Import error: %v\n", err)
 			return 1
 		}
-		if prev.Kind == storage.ImportKindJSON && st.Path() != ":memory:" && storage.FileExists(st.Path()) {
-			if _, bkErr := st.Backup(); bkErr != nil {
-				fmt.Fprintf(stderr, "Import aborted: safety backup failed: %v\n", bkErr)
-				return 1
-			}
-		}
-
-		tr := i18n.Get(resolveCLILang(fl.lang, cur.Settings.Language))
-		var msg string
-		_, err = st.UpdateWithMeta(domain.OriginCLI, "CLI: import "+fl.importFile, func(d *domain.Diary) error {
-			if fl.year != "" {
-				d.SetViewYear(fl.year)
-			}
-			switch prev.Kind {
-			case storage.ImportKindJSON:
-				*d = *prev.ImportedDiary.Clone()
-				msg = tr.Import.StatusImported
-			case storage.ImportKindCSV:
-				grades := prev.EffectiveGrades()
-				remarks := prev.EffectiveRemarks()
-				for _, g := range grades {
-					d.AddGrade(domain.GradeInput{
-						Subject: g.Subject, Value100: g.Value100, Weight: g.Weight,
-						Period: g.Period, Category: g.Category, Comment: g.Comment,
-						Draft: g.Draft, Date: g.Date,
-					}, now)
-				}
-				for _, r := range remarks {
-					d.AddRemark(domain.RemarkInput{
-						Subject: r.Subject, Period: r.Period, Text: r.Text, Resolved: r.Resolved, Date: r.Date,
-					}, now)
-				}
-				msg = fmt.Sprintf(tr.Import.StatusCSVFmt, len(grades)+len(remarks), prev.DuplicateCount, prev.SkippedRows)
-			case storage.ImportKindICS:
-				for _, l := range prev.ICSLessons {
-					d.AddLesson(domain.LessonInput{Day: l.Day, StartTime: l.StartTime, Subject: l.Subject, Room: l.Room, WeekParity: l.WeekParity}, now)
-				}
-				for _, bs := range prev.ICSBells {
-					d.UpsertBellSlot(bs.LessonNumber, bs.StartTime, bs.EndTime, now)
-				}
-				for _, ex := range prev.ICSExams {
-					d.AddExam(domain.ExamInput{Subject: ex.Subject, Title: ex.Title, Kind: ex.Kind, Date: ex.Date, Room: ex.Room, Notes: ex.Notes}, now)
-				}
-				for _, h := range prev.ICSHW {
-					id := d.AddHomework(domain.HomeworkInput{Subject: h.Subject, Task: h.Task, DueDate: h.DueDate, Priority: h.Priority, Recurrence: h.Recurrence}, now)
-					for _, sub := range h.Subtasks {
-						if sid, ok := d.AddSubtask(id, sub.Title, now); ok && sub.Done {
-							d.ToggleSubtask(id, sid, now)
-						}
-					}
-				}
-				msg = fmt.Sprintf(tr.Import.StatusICSFmt, len(prev.ICSLessons), len(prev.ICSBells), len(prev.ICSExams), len(prev.ICSHW))
-			}
-			return nil
-		})
-		if err != nil {
-			fmt.Fprintf(stderr, "Import save error: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "%s\n", msg)
+		fmt.Fprintf(stdout, "Imported (%s): +%d grades, +%d remarks, +%d lessons, +%d exams, +%d HW (frozen skipped: %d, dup skipped: %d)\n",
+			res.Kind, res.AddedGrades, res.AddedRemarks, res.AddedLessons, res.AddedExams, res.AddedHW, res.SkippedFrozenGrades, res.SkippedDuplicates)
 		return 0
 	}
 
-	// 4. Quick CLI mutations (-quick-grade, -add-hw, -add-exam, -log-study, -log-attendance).
-	var statusLines []string
-	var hookEvents [][3]string
-	_, err = st.UpdateWithMeta(domain.OriginCLI, "CLI quick entry", func(d *domain.Diary) error {
-		if fl.year != "" {
-			if !d.SetViewYear(fl.year) {
-				return fmt.Errorf("academic year %q not found", fl.year)
+	if opts.quickAdd != "" {
+		var statusMsg string
+		_, err := store.UpdateLabeled(domain.OriginCLI, func(d *domain.Diary) (string, error) {
+			if err := resolveViewYearStrict(d, opts.year); err != nil {
+				return "", err
 			}
-		} else {
-			d.SetViewYear(d.OperationalYear())
-		}
-
-		yc := d.ActiveYearConfig()
-		tr := i18n.Get(resolveCLILang(fl.lang, d.Settings.Language))
-		parseOpts := quickcmd.Options{
-			GradingScale:      yc.GradingScale,
-			Subjects:          d.UniqueSubjects(),
-			DefaultExamKind:   tr.Nav.DefaultKind,
-			WeightForCategory: appCfg.DefaultWeightForCategory,
-			Now:               now,
-			Catalog:           tr,
-		}
-		applyOpts := quickcmd.ApplyOptions{
-			AcademicYear: d.ActiveYear(),
-			Period:       fl.period,
-			Now:          now,
-			Catalog:      tr,
-		}
-
-		if fl.quickGrade != "" {
-			cmd, pErr := quickcmd.ParseCLIGrade(fl.quickGrade, parseOpts)
-			if pErr != nil {
-				return pErr
+			if err := validatePeriodFilter(d, opts.period); err != nil {
+				return "", err
 			}
-			if cmd.Kind == quickcmd.KindGrade {
-				yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
-				if d.IsPeriodFrozenForYear(yr, targetP) {
-					return fmt.Errorf(tr.Grades.ErrFrozenPeriod, tr.PeriodLabel(targetP, yc.PeriodMode))
+			lang := d.Settings.Language
+			if opts.lang != "" {
+				lang = i18n.NormalizeLang(opts.lang)
+			}
+			tr := i18n.Get(lang)
+			parsed, hint, ok := quickcmd.Parse(opts.quickAdd, quickcmd.Options{
+				GradingScale:      d.ActiveYearConfig().GradingScale,
+				Subjects:          d.UniqueSubjects(),
+				DefaultExamKind:   tr.Nav.DefaultKind,
+				WeightForCategory: appCfg.DefaultWeightForCategory,
+				Now:               now,
+				Catalog:           tr,
+				AllowBareVerb:     true,
+			})
+			if !ok {
+				if hint != "" {
+					return "", errors.New(hint)
 				}
+				return "", fmt.Errorf("invalid quick-add command %q", opts.quickAdd)
 			}
-			res := quickcmd.Apply(d, cmd, applyOpts)
-			statusLines = append(statusLines, res.StatusMessage)
-			if cmd.Kind == quickcmd.KindGrade {
-				hookEvents = append(hookEvents, [3]string{"grade_added", cmd.Subject, domain.FormatGradeValue(cmd.Value100, yc.GradingScale)})
-			}
-		}
-		if fl.addHW != "" {
-			cmd, pErr := quickcmd.ParseCLIHW(fl.addHW, parseOpts)
-			if pErr != nil {
-				return pErr
-			}
-			res := quickcmd.Apply(d, cmd, applyOpts)
-			statusLines = append(statusLines, res.StatusMessage)
-		}
-		if fl.addExam != "" {
-			cmd, pErr := quickcmd.ParseCLIExam(fl.addExam, parseOpts)
-			if pErr != nil {
-				return pErr
-			}
-			res := quickcmd.Apply(d, cmd, applyOpts)
-			statusLines = append(statusLines, res.StatusMessage)
-		}
-		if fl.logStudy != "" {
-			cmd, pErr := quickcmd.ParseCLIStudy(fl.logStudy, parseOpts)
-			if pErr != nil {
-				return pErr
-			}
-			res := quickcmd.Apply(d, cmd, applyOpts)
-			statusLines = append(statusLines, res.StatusMessage)
-		}
-		if fl.logAtt != "" {
-			cmd, pErr := quickcmd.ParseCLIAttendance(fl.logAtt, parseOpts)
-			if pErr != nil {
-				return pErr
-			}
-			res := quickcmd.Apply(d, cmd, applyOpts)
-			statusLines = append(statusLines, res.StatusMessage)
-		}
-		return nil
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 1
-	}
 
-	for _, line := range statusLines {
-		fmt.Fprintln(stdout, line)
-	}
-	if appCfg.OnEventHook != "" {
-		for _, ev := range hookEvents {
-			_ = notify.RunEventHook(appCfg.OnEventHook, ev[0], ev[1], ev[2])
+			applyOpts := quickcmd.ApplyOptions{Period: opts.period, Now: now, Catalog: tr}
+			if parsed.Kind == quickcmd.KindGrade {
+				yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
+				if _, addErr := service.AddGrade(d, domain.GradeInput{
+					AcademicYear: yr,
+					Subject:      parsed.Subject,
+					Value100:     parsed.Value100,
+					Weight:       parsed.Weight,
+					Period:       targetP,
+					Category:     parsed.Category,
+					Comment:      parsed.Text,
+					Draft:        parsed.Draft,
+					Date:         now,
+				}, now); addErr != nil {
+					return "", addErr
+				}
+				statusMsg = quickcmd.FormatStatus(parsed, d.YearConfigFor(yr).GradingScale, tr)
+				return parsed.Preview, nil
+			}
+			res := quickcmd.Apply(d, parsed, applyOpts)
+			statusMsg = res.StatusMessage
+			return parsed.Preview, nil
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
 		}
+		fmt.Fprintln(stdout, statusMsg)
 	}
 	return 0
 }
 
-func runServices(dbPath string, fl cliFlags, appCfg config.Config, cfgStatus config.LoadStatus, stdout, stderr io.Writer, nowFn func() time.Time) int {
-	wantBot := fl.runBot || fl.runDaemon
-	wantWeb := fl.runWeb || fl.runDaemon
-
-	if wantBot && storage.IsJSONPath(dbPath) {
-		fmt.Fprintf(stderr, "Error: Telegram bot requires a SQLite database (.db), got %s\n", dbPath)
+func runBotAdminCLI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus config.LoadStatus, stdout, stderr io.Writer) int {
+	if storage.IsJSONPath(dbPath) {
+		fmt.Fprintf(stderr, "Error: Telegram bot requires a SQLite database (.db)\n")
 		return 1
 	}
 
-	defaultLang := i18n.LangEN
-	if fl.lang != "" {
-		defaultLang = i18n.NormalizeLang(fl.lang)
+	if opts.botUnpair {
+		st, err := storage.OpenSQLite(dbPath, i18n.LangEN)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		defer st.Close()
+		if err := st.ClearBotUsers(); err != nil {
+			fmt.Fprintf(stderr, "Error clearing bot users: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "Cleared all paired Telegram users.")
+		return 0
 	}
 
-	st, err := storage.Open(dbPath, defaultLang)
+	tok, fromCfg := appCfg.ResolveTelegramToken()
+	tokState := "not configured"
+	if tok != "" {
+		src := config.EnvTelegramToken
+		if fromCfg {
+			src = "config.json"
+		}
+		tokState = fmt.Sprintf("%s (%s)", config.MaskToken(tok), src)
+	}
+	fmt.Fprintf(stdout, "Config: %s\nToken: %s\nProxy: %s\n", cfgStatus.Path, tokState, appCfg.Telegram.ProxyURL)
+
+	if !storage.FileExists(dbPath) {
+		fmt.Fprintf(stdout, "Database: %s (not created yet)\n", dbPath)
+		return 0
+	}
+	st, err := storage.OpenSQLiteReadOnly(dbPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error opening storage %s: %v\n", dbPath, err)
+		fmt.Fprintf(stderr, "Error reading SQLite DB: %v\n", err)
 		return 1
 	}
 	defer st.Close()
+	users, err := st.ListBotUsers()
+	if err != nil {
+		fmt.Fprintf(stderr, "Error reading paired users: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Paired users (%d):\n", len(users))
+	for _, u := range users {
+		fmt.Fprintf(stdout, "  - user_id=%d chat_id=%d @%s (%s)\n", u.UserID, u.ChatID, u.Username, u.FirstName)
+	}
+	return 0
+}
 
-	// Ensure schema/initial clean diary exists before starting services.
-	if _, err := st.Load(); err != nil {
+func runServices(opts cliOptions, dbPath string, appCfg config.Config, nowFn func() time.Time, stdout, stderr io.Writer) int {
+	wantBot := opts.runBot || opts.botPair || opts.daemon
+	wantWeb := opts.runWeb || opts.daemon
+
+	defaultLang := i18n.LangEN
+	if opts.lang != "" {
+		defaultLang = i18n.NormalizeLang(opts.lang)
+	}
+
+	var (
+		store storage.Store
+		sqlSt *storage.SQLiteStore
+		err   error
+	)
+	if wantBot {
+		if storage.IsJSONPath(dbPath) {
+			fmt.Fprintf(stderr, "Error: Telegram bot requires a SQLite database (.db), got %s\n", dbPath)
+			return 1
+		}
+		sqlSt, err = storage.OpenSQLite(dbPath, defaultLang)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error opening SQLite: %v\n", err)
+			return 1
+		}
+		store = sqlSt
+	} else {
+		store, err = storage.Open(dbPath, defaultLang)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
+			return 1
+		}
+	}
+	defer store.Close()
+
+	if _, err := store.Load(); err != nil {
 		fmt.Fprintf(stderr, "Error initializing diary: %v\n", err)
 		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		stop() // Second Ctrl+C restores default OS termination if a service hangs.
-	}()
-
-	defer stop()
 
 	var tgBot *bot.Bot
 	if wantBot {
-		sqlStore, ok := st.(*storage.SQLiteStore)
-		if !ok {
-			fmt.Fprintf(stderr, "Error: Telegram bot requires SQLiteStore\n")
-			return 1
-		}
-		tok, fromCfg := appCfg.ResolveTelegramToken()
+		tok, _ := appCfg.ResolveTelegramToken()
 		if tok == "" {
-			fmt.Fprintf(stderr, "Error: Telegram bot token not configured.\nSet %s or open TUI Settings [8] -> [T] to save your token to %s.\n",
-				config.EnvTelegramToken, config.FilePath())
+			fmt.Fprintf(stderr, "Error: Telegram bot token not configured (set %s or telegram.token in config.json)\n", config.EnvTelegramToken)
 			return 1
-		}
-		if fromCfg && cfgStatus.Path != "" {
-			if warn := config.CheckConfigFilePermissions(cfgStatus.Path); warn != "" {
-				fmt.Fprintf(stderr, "Warning: %s\n", warn)
-			}
 		}
 		tgBot, err = bot.New(bot.Options{
-			Store:     sqlStore,
+			Store:     sqlSt,
 			Config:    appCfg,
 			Token:     tok,
-			ForcePair: fl.botPair,
+			ForcePair: opts.botPair,
 			Stdout:    stdout,
 			Stderr:    stderr,
 			NowFn:     nowFn,
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "Bot init error: %v\n", err)
+			fmt.Fprintf(stderr, "Error initializing Telegram bot: %v\n", err)
 			return 1
 		}
 	}
 
 	var webSrv *web.Server
 	if wantWeb {
-		webTok, fromCfg := appCfg.ResolveWebToken()
-		if fromCfg && cfgStatus.Path != "" {
-			if warn := config.CheckConfigFilePermissions(cfgStatus.Path); warn != "" {
-				fmt.Fprintf(stderr, "Warning: %s\n", warn)
-			}
+		webTok := strings.TrimSpace(opts.webToken)
+		if webTok == "" {
+			webTok, _ = appCfg.ResolveWebToken()
 		}
 		webSrv, err = web.New(web.Options{
-			Store:  st,
+			Store:  store,
 			Config: appCfg,
-			Addr:   fl.webAddr,
+			Addr:   opts.webAddr,
 			Token:  webTok,
 			NowFn:  nowFn,
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "Web server init error: %v\n", err)
+			fmt.Fprintf(stderr, "Error initializing Web server: %v\n", err)
 			return 1
 		}
 	}
 
-	errCh := make(chan error, 2)
 	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
 
 	if tgBot != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if runErr := tgBot.Run(ctx); runErr != nil {
-				errCh <- runErr
+			if rErr := tgBot.Run(ctx); rErr != nil {
+				errCh <- rErr
 				stop()
 			}
 		}()
@@ -607,8 +598,8 @@ func runServices(dbPath string, fl cliFlags, appCfg config.Config, cfgStatus con
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if runErr := webSrv.Run(ctx, stdout); runErr != nil {
-				errCh <- runErr
+			if rErr := webSrv.Run(ctx, stdout); rErr != nil {
+				errCh <- rErr
 				stop()
 			}
 		}()
@@ -616,155 +607,57 @@ func runServices(dbPath string, fl cliFlags, appCfg config.Config, cfgStatus con
 
 	wg.Wait()
 	close(errCh)
-	for runErr := range errCh {
-		if runErr != nil {
-			fmt.Fprintf(stderr, "Service error: %v\n", runErr)
+	for rErr := range errCh {
+		if rErr != nil {
+			fmt.Fprintf(stderr, "Service error: %v\n", rErr)
 			return 1
 		}
 	}
 	return 0
 }
 
-func runTUI(dbPath string, fl cliFlags, appCfg config.Config, cfgStatus config.LoadStatus, stderr io.Writer, nowFn func() time.Time) int {
-	themeReg := tui.NewThemeRegistry()
-	initLang := i18n.LangEN
-	if fl.lang != "" {
-		initLang = i18n.NormalizeLang(fl.lang)
+func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus config.LoadStatus, nowFn func() time.Time, stderr io.Writer) int {
+	defaultLang := i18n.LangEN
+	if opts.lang != "" {
+		defaultLang = i18n.NormalizeLang(opts.lang)
 	}
 
-	var (
-		d          *domain.Diary
-		st         storage.Store
-		initStatus string
-	)
-
-	// First launch wizard when storage file does not exist yet (and not :memory:).
-	if dbPath != ":memory:" && !storage.FileExists(dbPath) {
-		wiz := tui.NewOnboardingModelWithNow(dbPath, initLang, themeReg, appCfg, nowFn)
-		finalModel, err := tea.NewProgram(wiz).Run()
-		if err != nil {
-			fmt.Fprintf(stderr, "Setup wizard error: %v\n", err)
-			return 1
-		}
-		doneWiz, ok := finalModel.(tui.OnboardingModel)
-		if !ok {
-			return 1
-		}
-		resDiary, completed := doneWiz.Result()
-		if !completed || resDiary == nil {
-			return 0
-		}
-		st, err = storage.Open(dbPath, resDiary.Settings.Language)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error creating diary storage %s: %v\n", dbPath, err)
-			return 1
-		}
-		if err := st.Save(resDiary); err != nil {
-			_ = st.Close()
-			fmt.Fprintf(stderr, "Error saving initial diary: %v\n", err)
-			return 1
-		}
-		d = resDiary
-	} else {
-		var openErr error
-		st, openErr = storage.Open(dbPath, initLang)
-		if openErr == nil {
-			d, openErr = st.Load()
-			if openErr != nil {
-				_ = st.Close()
-				st = nil
-			}
-		}
-
-		if openErr != nil {
-			if !errors.Is(openErr, storage.ErrDatabaseCorrupted) && !errors.Is(openErr, storage.ErrUnsupportedSchema) {
-				fmt.Fprintf(stderr, "Error opening %s: %v\n", dbPath, openErr)
-				return 1
-			}
-			// Launch interactive DB recovery screen.
-			rec := tui.NewRecoveryModel(dbPath, openErr, initLang, themeReg)
-			finalRec, recErr := tea.NewProgram(rec).Run()
-			if recErr != nil {
-				fmt.Fprintf(stderr, "Recovery screen error: %v\n", recErr)
-				return 1
-			}
-			doneRec, ok := finalRec.(tui.RecoveryModel)
-			if !ok {
-				return 1
-			}
-			action, restored, note := doneRec.Result()
-			switch action {
-			case tui.RecoveryQuit:
-				return 0
-			case tui.RecoveryRestored:
-				var err error
-				st, err = storage.Open(dbPath, restored.Settings.Language)
-				if err != nil {
-					fmt.Fprintf(stderr, "Error opening recovered database: %v\n", err)
-					return 1
-				}
-				d, err = st.Load()
-				if err != nil {
-					_ = st.Close()
-					fmt.Fprintf(stderr, "Error loading recovered database: %v\n", err)
-					return 1
-				}
-				initStatus = note
-			case tui.RecoveryStartFresh:
-				wiz := tui.NewOnboardingModelWithNow(dbPath, initLang, themeReg, appCfg, nowFn)
-				finalWiz, err := tea.NewProgram(wiz).Run()
-				if err != nil {
-					fmt.Fprintf(stderr, "Setup wizard error: %v\n", err)
-					return 1
-				}
-				doneWiz, ok := finalWiz.(tui.OnboardingModel)
-				if !ok {
-					return 1
-				}
-				resDiary, completed := doneWiz.Result()
-				if !completed || resDiary == nil {
-					return 0
-				}
-				st, err = storage.Open(dbPath, resDiary.Settings.Language)
-				if err != nil {
-					fmt.Fprintf(stderr, "Error creating new diary: %v\n", err)
-					return 1
-				}
-				if err := st.Save(resDiary); err != nil {
-					_ = st.Close()
-					fmt.Fprintf(stderr, "Error saving new diary: %v\n", err)
-					return 1
-				}
-				d = resDiary
-			}
-		}
+	store, err := storage.Open(dbPath, defaultLang)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error opening storage %s: %v\n", dbPath, err)
+		return 1
 	}
-	defer st.Close()
+	defer store.Close()
 
-	// Apply user-configured rest weekdays if diary still has none set.
-	if len(d.Settings.RestWeekdays) == 0 && len(appCfg.RestWeekdays) > 0 {
-		d.Settings.RestWeekdays = slices.Clone(appCfg.RestWeekdays)
+	d, err := store.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
+		return 1
 	}
 
-	opts := []tui.ModelOption{
-		tui.WithThemeRegistry(themeReg),
+	if err := resolveViewYearStrict(d, opts.year); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	if err := validatePeriodFilter(d, opts.period); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+
+	modelOpts := []tui.ModelOption{
+		tui.WithThemeRegistry(tui.NewThemeRegistry()),
 		tui.WithAppConfig(appCfg),
 		tui.WithConfigStatus(cfgStatus),
-		tui.WithIncludeDrafts(fl.drafts),
 		tui.WithNowFunc(nowFn),
-	}
-	if initStatus != "" {
-		opts = append(opts, tui.WithInitialStatus(initStatus))
-	}
-	if fl.year != "" {
-		opts = append(opts, tui.WithSessionYear(fl.year))
-	}
-	if fl.lang != "" {
-		opts = append(opts, tui.WithSessionLang(fl.lang))
+		tui.WithIncludeDrafts(opts.drafts),
+		tui.WithSessionYear(opts.year),
+		tui.WithSessionPeriod(opts.period),
+		tui.WithSessionLang(opts.lang),
 	}
 
-	model := tui.NewModel(d, st, opts...)
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	m := tui.NewModel(d, store, modelOpts...)
+	p := tea.NewProgram(m)
+	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(stderr, "TUI error: %v\n", err)
 		return 1
 	}

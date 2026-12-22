@@ -64,7 +64,7 @@ func (d *Diary) ScheduleGapsForDay(day, weekParity, minMinutes int) []ScheduleGa
 }
 
 func (d *Diary) LiveLessonStatus(now time.Time) LiveLessonInfo {
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
 	year := d.ActiveYear()
 
 	if hol, isHol := d.IsHoliday(year, localNow); isHol {
@@ -316,11 +316,12 @@ func (d *Diary) AttendanceAnalyticsWithThreshold(period, warnThreshold int) Atte
 }
 
 func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCalendarData {
-	now = resolveNow(now)
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
 	activeYear := d.ActiveYear()
-	todayKey := now.In(time.Local).Format("2006-01-02")
+	todayKey := localNow.Format("2006-01-02")
 
-	firstDay := time.Date(year, month, 1, 0, 0, 0, 0, time.Local)
+	firstDay := time.Date(year, month, 1, 0, 0, 0, 0, loc)
 	lastDay := firstDay.AddDate(0, 1, -1)
 	gridStart := mondayOfWeek(firstDay)
 	gridEndMon := mondayOfWeek(lastDay)
@@ -344,14 +345,14 @@ func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCa
 	remarksByDate := make(map[string][]Remark)
 	for _, r := range d.Remarks {
 		if r.AcademicYear == activeYear {
-			key := r.Date.In(time.Local).Format("2006-01-02")
+			key := r.Date.In(loc).Format("2006-01-02")
 			remarksByDate[key] = append(remarksByDate[key], r)
 		}
 	}
 	attByDate := make(map[string][]Attendance)
 	for _, a := range d.Attendance {
 		if a.AcademicYear == activeYear {
-			key := a.Date.In(time.Local).Format("2006-01-02")
+			key := a.Date.In(loc).Format("2006-01-02")
 			attByDate[key] = append(attByDate[key], a)
 		}
 	}
@@ -364,7 +365,7 @@ func (d *Diary) MonthCalendar(year int, month time.Month, now time.Time) MonthCa
 	studyByDate := make(map[string]int)
 	for _, s := range d.StudySessions {
 		if s.AcademicYear == activeYear && s.Minutes > 0 {
-			key := s.CompletedAt.In(time.Local).Format("2006-01-02")
+			key := s.CompletedAt.In(loc).Format("2006-01-02")
 			studyByDate[key] += s.Minutes
 		}
 	}
@@ -444,8 +445,9 @@ func (d *Diary) StudyHeatmap(now time.Time, weeks int, subject string) StudyHeat
 	year := d.ActiveYear()
 	filterSubj := strings.TrimSpace(subject)
 
-	localNow := resolveNow(now).In(time.Local)
-	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
 	endMonday := mondayOfWeek(today)
 	startMonday := endMonday.AddDate(0, 0, -(weeks-1)*7)
 
@@ -457,7 +459,7 @@ func (d *Diary) StudyHeatmap(now time.Time, weeks int, subject string) StudyHeat
 		if filterSubj != "" && !strings.EqualFold(s.Subject, filterSubj) {
 			continue
 		}
-		t := s.CompletedAt.In(time.Local)
+		t := s.CompletedAt.In(loc)
 		if t.Before(startMonday) {
 			continue
 		}
@@ -507,9 +509,10 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 		id   int
 	}
 	year := d.ActiveYear()
-	localNow := resolveNow(now).In(time.Local)
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
 	todayKey := localNow.Format("2006-01-02")
-	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, time.Local)
+	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, loc)
 	weekStart := mondayOfWeek(localNow)
 
 	summary := StudySummary{}
@@ -521,7 +524,7 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 		if s.AcademicYear != year || s.Minutes <= 0 {
 			continue
 		}
-		t := s.CompletedAt.In(time.Local)
+		t := s.CompletedAt.In(loc)
 		if t.After(endOfToday) {
 			continue
 		}
@@ -568,7 +571,7 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 		}
 	}
 
-	cursor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local)
+	cursor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
 	if _, ok := activeDays[cursor.Format("2006-01-02")]; !ok {
 		cursor = cursor.AddDate(0, 0, -1)
 	}
@@ -777,7 +780,7 @@ func (d *Diary) DashboardWithWarnThreshold(period int, now time.Time, includeDra
 		periodFrozen = false
 	}
 
-	dayIdx := int(now.In(time.Local).Weekday()) - 1
+	dayIdx := int(now.Weekday()) - 1
 	if dayIdx < 0 || dayIdx >= WeekdayCount {
 		dayIdx = -1
 	}

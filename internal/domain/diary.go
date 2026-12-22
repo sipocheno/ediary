@@ -866,6 +866,12 @@ func (d *Diary) Normalize(now time.Time) {
 		if rc.Prompt == "" {
 			continue
 		}
+		if rc.SourcePrepTrackID < 0 {
+			rc.SourcePrepTrackID = 0
+		}
+		if rc.SourceMockID < 0 {
+			rc.SourceMockID = 0
+		}
 		if math.IsNaN(rc.EaseFactor) || math.IsInf(rc.EaseFactor, 0) || rc.EaseFactor < MinSM2Ease {
 			rc.EaseFactor = DefaultSM2Ease
 		}

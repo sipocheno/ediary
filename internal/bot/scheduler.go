@@ -27,21 +27,19 @@ func inReminderWindow(now time.Time, targetHHMM string) bool {
 	if !ok {
 		return false
 	}
-	local := now.In(time.Local)
-	nowMin := local.Hour()*60 + local.Minute()
+	nowMin := now.Hour()*60 + now.Minute()
 	delta := (nowMin - targetMin + 1440) % 1440
 	return delta >= 0 && delta < reminderWindowMinutes
 }
 
 func reminderWindowDateKey(now time.Time, targetHHMM string) string {
-	local := now.In(time.Local)
 	if targetMin, ok := parseHHMMMinutes(targetHHMM); ok {
-		nowMin := local.Hour()*60 + local.Minute()
+		nowMin := now.Hour()*60 + now.Minute()
 		if nowMin < targetMin && (nowMin-targetMin+1440)%1440 < reminderWindowMinutes {
-			return local.AddDate(0, 0, -1).Format("2006-01-02")
+			return now.AddDate(0, 0, -1).Format("2006-01-02")
 		}
 	}
-	return local.Format("2006-01-02")
+	return now.Format("2006-01-02")
 }
 
 func (b *Bot) runScheduler(ctx context.Context) {
@@ -64,7 +62,7 @@ func (b *Bot) runScheduler(ctx context.Context) {
 }
 
 // checkReminders evaluates Pomodoro timer completion alerts, morning/evening daily digests,
-// and optional before-lesson alerts, honoring Holidays, ScheduleOverrides, and /mute.
+// and optional before-lesson alerts, honoring config.Timezone, Holidays, ScheduleOverrides, and /mute.
 func (b *Bot) checkReminders(ctx context.Context) {
 	b.syncCommandsIfLangChanged(ctx)
 
@@ -73,7 +71,7 @@ func (b *Bot) checkReminders(ctx context.Context) {
 		return
 	}
 
-	now := b.now().In(time.Local)
+	now := b.now()
 
 	// 0. Check if a shared Pomodoro timer just finished -> log & notify chat.
 	b.checkPomodoroCompletion(ctx, users, now)

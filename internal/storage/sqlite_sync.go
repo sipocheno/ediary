@@ -355,14 +355,14 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 	}
 
 	// review_cards
-	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
+	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
 		for rows.Next() {
 			var rc domain.ReviewCard
 			var lastStr, createdStr string
-			if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.NextReview, &lastStr, &createdStr); err != nil {
+			if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.NextReview, &lastStr, &createdStr); err != nil {
 				return nil, nil, 0, false, err
 			}
 			if t, err := parseStoredTime(lastStr); err == nil {
@@ -1033,28 +1033,31 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Prompt == b.Prompt && a.Answer == b.Answer &&
 				a.SourceGradeID == b.SourceGradeID && a.SourceExamID == b.SourceExamID &&
+				a.SourcePrepTrackID == b.SourcePrepTrackID && a.SourceMockID == b.SourceMockID &&
 				a.IntervalDays == b.IntervalDays && a.EaseFactor == b.EaseFactor &&
 				a.Repetitions == b.Repetitions && a.NextReview == b.NextReview &&
 				a.LastReview.Equal(b.LastReview) && a.CreatedAt.Equal(b.CreatedAt)
 		},
 		deleteSQL:  `DELETE FROM review_cards WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
-				academic_year   = excluded.academic_year,
-				subject_id      = excluded.subject_id,
-				subject         = excluded.subject,
-				prompt          = excluded.prompt,
-				answer          = excluded.answer,
-				source_grade_id = excluded.source_grade_id,
-				source_exam_id  = excluded.source_exam_id,
-				interval_days   = excluded.interval_days,
-				ease_factor     = excluded.ease_factor,
-				repetitions     = excluded.repetitions,
-				next_review     = excluded.next_review,
-				last_review     = excluded.last_review,
-				created_at      = excluded.created_at`,
+				academic_year        = excluded.academic_year,
+				subject_id           = excluded.subject_id,
+				subject              = excluded.subject,
+				prompt               = excluded.prompt,
+				answer               = excluded.answer,
+				source_grade_id      = excluded.source_grade_id,
+				source_exam_id       = excluded.source_exam_id,
+				source_prep_track_id = excluded.source_prep_track_id,
+				source_mock_id       = excluded.source_mock_id,
+				interval_days        = excluded.interval_days,
+				ease_factor          = excluded.ease_factor,
+				repetitions          = excluded.repetitions,
+				next_review          = excluded.next_review,
+				last_review          = excluded.last_review,
+				created_at           = excluded.created_at`,
 		upsertArgs: func(rc domain.ReviewCard) ([]any, error) {
 			lastStr := ""
 			if !rc.LastReview.IsZero() {
@@ -1062,7 +1065,8 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			}
 			return []any{
 				rc.ID, rc.AcademicYear, rc.SubjectID, rc.Subject, rc.Prompt, rc.Answer,
-				rc.SourceGradeID, rc.SourceExamID, rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
+				rc.SourceGradeID, rc.SourceExamID, rc.SourcePrepTrackID, rc.SourceMockID,
+				rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
 				rc.NextReview, lastStr, rc.CreatedAt.Format(time.RFC3339Nano),
 			}, nil
 		},

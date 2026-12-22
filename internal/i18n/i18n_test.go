@@ -87,6 +87,10 @@ func TestFormattingHelpersAndCustomLocale(t *testing.T) {
 	if en.FormatDuration(125) != "2h 5m" || ru.FormatDuration(60) != "1ч" {
 		t.Fatalf("FormatDuration mismatch: en=%q ru=%q", en.FormatDuration(125), ru.FormatDuration(60))
 	}
+	if en.FormatSignedDuration(30) != "+30m" || en.FormatSignedDuration(-90) != "-1h 30m" || ru.FormatSignedDuration(0) != "0м" {
+		t.Fatalf("FormatSignedDuration mismatch: +30=%q -90=%q 0=%q",
+			en.FormatSignedDuration(30), en.FormatSignedDuration(-90), ru.FormatSignedDuration(0))
+	}
 	if en.FormatDeadline("2026-12-20", 0, true) != "Today" || ru.FormatDeadline("2026-12-20", 1, true) != "Завтра" {
 		t.Fatalf("FormatDeadline mismatch")
 	}

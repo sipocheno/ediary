@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	}
 
 	b.auth.EnsureChatRecorded(*msg.From, msg.Chat.ID)
-	sess, _ := b.sessions.Get(msg.Chat.ID)
+	sess := b.getSession(msg.Chat.ID)
 
 	if !isSlash {
 		if sess.awaiting != inputNone {
@@ -119,6 +120,21 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			forceNew = true
 		}
 
+	case "week":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderWeeklyReview(d, sess)
+			useMenu = true
+			forceNew = true
+		}
+
+	case "search", "find", "поиск":
+		b.handleSearchCommand(ctx, msg.Chat.ID, sess, args)
+		return
+
+	case "card", "карточка":
+		b.handleCardCommand(ctx, msg.Chat.ID, sess, args)
+		return
+
 	case "stats":
 		b.handleStatsCommand(ctx, msg.Chat.ID, sess, args)
 		return
@@ -156,7 +172,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		"lesson", "урок",
 		"rem", "remark", "замечание",
 		"att", "attend", "пропуск",
-		"study", "focus_log", "фокус":
+		"study", "фокус":
 		b.handleQuickSlashCommand(ctx, msg.Chat.ID, sess, text)
 		return
 
@@ -195,7 +211,7 @@ func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) 
 
 	switch res {
 	case pairResultOK:
-		sess, _ := b.sessions.Get(msg.Chat.ID)
+		sess := b.getSession(msg.Chat.ID)
 		if d, err := b.readDiary(); err == nil {
 			homeText, homeKB := b.renderHome(d, sess)
 			welcome := esc(tr.Bot.PairOK) + "\n\n" + homeText
@@ -233,6 +249,149 @@ func findSubjectByQuery(d *domain.Diary, q string) (domain.Subject, bool) {
 		}
 	}
 	return domain.Subject{}, false
+}
+
+func (b *Bot) handleSearchCommand(ctx context.Context, chatID int64, sess *chatSession, rawQuery string) {
+	d, err := b.readDiary()
+	if err != nil {
+		return
+	}
+	tr := i18n.Get(d.Settings.Language)
+	q := strings.TrimSpace(rawQuery)
+	if q == "" {
+		_, _ = b.client.SendMessage(ctx, chatID, "<code>"+esc(tr.Bot.SearchUsage)+"</code>", nil)
+		return
+	}
+
+	hits := d.GlobalSearch(q, b.now())
+	var sb strings.Builder
+	fmt.Fprintf(&sb, tr.Bot.SearchTitleFmt+"\n\n", esc(q), len(hits))
+	if len(hits) == 0 {
+		sb.WriteString("<i>" + esc(tr.Bot.SearchEmpty) + "</i>\n")
+	} else {
+		limit := min(12, len(hits))
+		for i := range limit {
+			h := hits[i]
+			icon := "•"
+			switch h.Kind {
+			case domain.HitGrade:
+				icon = "📘"
+			case domain.HitRemark:
+				icon = "❗"
+			case domain.HitAttendance:
+				icon = "📋"
+			case domain.HitHomework:
+				icon = "📝"
+			case domain.HitExam:
+				icon = "🎓"
+			case domain.HitSubject:
+				icon = "📚"
+			case domain.HitLesson:
+				icon = "🕒"
+			case domain.HitHoliday:
+				icon = "🌴"
+			case domain.HitSession:
+				icon = "⏱"
+			case domain.HitPrepTrack:
+				icon = "🎯"
+			case domain.HitReviewCard:
+				icon = "🧠"
+			}
+			line := fmt.Sprintf("%s <b>%s</b>", icon, esc(truncateRunes(h.Title, 52)))
+			if h.Date != "" {
+				line += fmt.Sprintf(" <code>%s</code>", esc(h.Date))
+			}
+			if h.Detail != "" {
+				line += " — " + esc(truncateRunes(h.Detail, 48))
+			}
+			sb.WriteString(line + "\n")
+		}
+	}
+
+	kb := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}},
+	}
+	_ = b.sendOrEditMenu(ctx, chatID, sess, sb.String(), kb, true)
+}
+
+func parseCardCommandArgs(raw string, subjects []string) (subject, prompt, answer string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", "", false
+	}
+	left := raw
+	if bar := strings.IndexByte(raw, '|'); bar >= 0 {
+		left = strings.TrimSpace(raw[:bar])
+		answer = strings.TrimSpace(raw[bar+1:])
+	}
+	if left == "" {
+		return "", "", "", false
+	}
+
+	// Prefer longest case-insensitive prefix match against existing multi-word subjects.
+	lowLeft := strings.ToLower(left)
+	bestLen := 0
+	for _, s := range subjects {
+		lowS := strings.ToLower(s)
+		if len(s) > bestLen && strings.HasPrefix(lowLeft, lowS) && len(left) > len(s) && (left[len(s)] == ' ' || left[len(s)] == '\t') {
+			subject = s
+			prompt = strings.TrimSpace(left[len(s):])
+			bestLen = len(s)
+		}
+	}
+	if subject != "" && prompt != "" {
+		return subject, prompt, answer, true
+	}
+
+	tokens := quickcmd.SplitArgs(left)
+	if len(tokens) < 2 {
+		return "", "", "", false
+	}
+	subject = quickcmd.ResolveSubjectCasing(tokens[0], subjects)
+	prompt = strings.TrimSpace(strings.Join(tokens[1:], " "))
+	if subject == "" || prompt == "" {
+		return "", "", "", false
+	}
+	return subject, prompt, answer, true
+}
+
+func (b *Bot) handleCardCommand(ctx context.Context, chatID int64, sess *chatSession, rawArgs string) {
+	snap, err := b.readDiary()
+	if err != nil {
+		return
+	}
+	tr := i18n.Get(snap.Settings.Language)
+	subj, prompt, answer, ok := parseCardCommandArgs(rawArgs, snap.UniqueSubjects())
+	if !ok {
+		_, _ = b.client.SendMessage(ctx, chatID, "<code>"+esc(tr.Bot.CardUsage)+"</code>", nil)
+		return
+	}
+
+	now := b.now()
+	updated, err := b.mutateDiary("Add SM-2 card "+subj, func(d *domain.Diary) error {
+		d.AddReviewCard(domain.ReviewCardInput{
+			Subject: subj,
+			Prompt:  prompt,
+			Answer:  answer,
+		}, now)
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(b.stderr, "Bot /card save error: %v\n", err)
+		_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ErrSaveFailed), nil)
+		return
+	}
+	curTr := i18n.Get(updated.Settings.Language)
+	outText := fmt.Sprintf("%s\n📘 <b>%s</b>\n%s", esc(curTr.Bot.CardCreatedOK), esc(subj), esc(prompt))
+	if answer != "" {
+		outText += "\n💡 " + esc(answer)
+	}
+	kb := &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{btn(curTr.Bot.BtnReview, "nav:rv"), btn(curTr.Bot.OpenMenuBtn, "nav:home")},
+		},
+	}
+	_ = b.sendOrEditMenu(ctx, chatID, sess, outText, kb, true)
 }
 
 func (b *Bot) handleStatsCommand(ctx context.Context, chatID int64, sess *chatSession, subjectQuery string) {
@@ -312,6 +471,30 @@ func (b *Bot) handleExportCommand(ctx context.Context, chatID int64, sess *chatS
 	}
 }
 
+func parseMuteDuration(raw string) (time.Duration, bool) {
+	arg := strings.ToLower(strings.TrimSpace(raw))
+	if arg == "" {
+		return 24 * time.Hour, true
+	}
+	const maxMute = 30 * 24 * time.Hour
+
+	// Normalize Russian unit suffixes (д/ч/м) to d/h/m.
+	arg = strings.NewReplacer("д", "d", "ч", "h", "м", "m").Replace(arg)
+	if strings.HasSuffix(arg, "d") {
+		numStr := strings.TrimSuffix(arg, "d")
+		days, err := strconv.Atoi(numStr)
+		if err != nil || days <= 0 {
+			return 0, false
+		}
+		return min(maxMute, time.Duration(days)*24*time.Hour), true
+	}
+	parsed, err := time.ParseDuration(arg)
+	if err != nil || parsed <= 0 {
+		return 0, false
+	}
+	return min(maxMute, parsed), true
+}
+
 func (b *Bot) handleMuteCommand(ctx context.Context, chatID int64, rawArg string) {
 	tr := i18n.Get(b.diaryLang())
 	arg := strings.ToLower(strings.TrimSpace(rawArg))
@@ -322,18 +505,13 @@ func (b *Bot) handleMuteCommand(ctx context.Context, chatID int64, rawArg string
 		return
 	}
 
-	dur := 24 * time.Hour
-	if arg != "" {
-		if parsed, err := time.ParseDuration(arg); err == nil && parsed > 0 && parsed <= 30*24*time.Hour {
-			dur = parsed
-		} else if strings.HasSuffix(arg, "d") {
-			if days, errD := time.ParseDuration(strings.TrimSuffix(arg, "d") + "h"); errD == nil && days > 0 {
-				dur = min(30*24*time.Hour, days*24)
-			}
-		}
+	dur, ok := parseMuteDuration(arg)
+	if !ok {
+		_, _ = b.client.SendMessage(ctx, chatID, "<code>"+esc(tr.Bot.MuteUsage)+"</code>", nil)
+		return
 	}
 
-	until := b.now().In(time.Local).Add(dur)
+	until := b.now().Add(dur)
 	b.setMutedUntil(until)
 	_, _ = b.client.SendMessage(ctx, chatID, esc(fmt.Sprintf(tr.Bot.MuteSetFmt, until.Format("2006-01-02 15:04"))), nil)
 }

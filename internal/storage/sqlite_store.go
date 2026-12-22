@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -27,9 +28,9 @@ var sqliteBusyRetries = [...]time.Duration{
 	150 * time.Millisecond,
 }
 
-// SQLiteStore persists diary data, persistent undo_log, and Telegram bot metadata in a
-// SQLite database (PRAGMA user_version = 12) using WAL mode, BEGIN DEFERRED consistent reads,
-// BEGIN IMMEDIATE atomic transactions with busy retries, and incremental per-table diffs.
+// SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), and Telegram bot
+// tables in SQLite (PRAGMA user_version = 13) using WAL mode, BEGIN DEFERRED reads,
+// BEGIN IMMEDIATE atomic writes with busy retries, and incremental per-table diffs.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -77,12 +78,11 @@ func sqliteFileURI(path string, params url.Values) string {
 	if len(slashed) >= 2 && slashed[1] == ':' && !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed
 	}
-	u := url.URL{
+	return (&url.URL{
 		Scheme:   "file",
 		Path:     slashed,
 		RawQuery: params.Encode(),
-	}
-	return u.String()
+	}).String()
 }
 
 func isSQLiteBusyErr(err error) bool {
@@ -105,12 +105,8 @@ func classifySQLiteErr(err error) error {
 	}
 	msg := strings.ToLower(err.Error())
 	for _, tok := range []string{
-		"not a database",
-		"malformed",
-		"corrupt",
-		"file is encrypted",
-		"no such table",
-		"no such column",
+		"not a database", "malformed", "corrupt",
+		"file is encrypted", "no such table", "no such column",
 	} {
 		if strings.Contains(msg, tok) {
 			return fmt.Errorf("%w: %v", ErrDatabaseCorrupted, err)
@@ -136,8 +132,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 	existed := false
 	if path != ":memory:" {
 		path = ExpandUserPath(path)
-		dir := filepath.Dir(path)
-		if dir != "" && dir != "." {
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, err
 			}
@@ -173,7 +168,7 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 }
 
 // OpenSQLiteReadOnly opens an existing SQLite database strictly in read-only mode
-// without creating tables or mutating disk files. Refuses immutable=1 fallback if a non-empty -wal file exists.
+// without creating tables or mutating disk files.
 func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 	path = ExpandUserPath(path)
 	info, err := os.Stat(path)
@@ -552,20 +547,22 @@ func (s *SQLiteStore) initSchema() error {
 			updated_at    TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS review_cards (
-			id              INTEGER PRIMARY KEY,
-			academic_year   TEXT NOT NULL,
-			subject_id      INTEGER NOT NULL DEFAULT 0,
-			subject         TEXT NOT NULL,
-			prompt          TEXT NOT NULL,
-			answer          TEXT NOT NULL DEFAULT '',
-			source_grade_id INTEGER NOT NULL DEFAULT 0,
-			source_exam_id  INTEGER NOT NULL DEFAULT 0,
-			interval_days   INTEGER NOT NULL DEFAULT 0,
-			ease_factor     REAL NOT NULL DEFAULT 2.50,
-			repetitions     INTEGER NOT NULL DEFAULT 0,
-			next_review     TEXT NOT NULL,
-			last_review     TEXT NOT NULL DEFAULT '',
-			created_at      TEXT NOT NULL
+			id                   INTEGER PRIMARY KEY,
+			academic_year        TEXT NOT NULL,
+			subject_id           INTEGER NOT NULL DEFAULT 0,
+			subject              TEXT NOT NULL,
+			prompt               TEXT NOT NULL,
+			answer               TEXT NOT NULL DEFAULT '',
+			source_grade_id      INTEGER NOT NULL DEFAULT 0,
+			source_exam_id       INTEGER NOT NULL DEFAULT 0,
+			source_prep_track_id INTEGER NOT NULL DEFAULT 0,
+			source_mock_id       INTEGER NOT NULL DEFAULT 0,
+			interval_days        INTEGER NOT NULL DEFAULT 0,
+			ease_factor          REAL NOT NULL DEFAULT 2.50,
+			repetitions          INTEGER NOT NULL DEFAULT 0,
+			next_review          TEXT NOT NULL,
+			last_review          TEXT NOT NULL DEFAULT '',
+			created_at           TEXT NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS study_sessions (
 			id            INTEGER PRIMARY KEY,
@@ -597,6 +594,7 @@ func (s *SQLiteStore) initSchema() error {
 			origin     TEXT NOT NULL,
 			label      TEXT NOT NULL,
 			created_at TEXT NOT NULL,
+			diff_json  TEXT NOT NULL DEFAULT '{}',
 			state_blob BLOB NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS bot_users (
@@ -776,12 +774,10 @@ func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 	return nil
 }
 
-// Update executes a read-modify-write cycle inside a single BEGIN IMMEDIATE SQLite transaction.
 func (s *SQLiteStore) Update(fn func(*domain.Diary) error) (*domain.Diary, error) {
 	return s.UpdateWithMeta("", "", fn)
 }
 
-// UpdateWithMeta executes an atomic BEGIN IMMEDIATE read-modify-write with a static undo label.
 func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary) error) (*domain.Diary, error) {
 	return s.UpdateLabeled(origin, func(d *domain.Diary) (string, error) {
 		if err := fn(d); err != nil {
@@ -791,17 +787,44 @@ func (s *SQLiteStore) UpdateWithMeta(origin, label string, fn func(*domain.Diary
 	})
 }
 
-// UpdateLabeled executes an atomic BEGIN IMMEDIATE read-modify-write where fn returns the undo label,
-// persisting the pre-mutation snapshot into undo_log inside the same transaction.
+// UpdateLabeled executes an atomic BEGIN IMMEDIATE read-modify-write and records the pre-mutation
+// snapshot + DiffDiaries(after, before) into undo_log. Gzip compression of the cached snapshot
+// runs outside both s.mu and the SQLite write lock in the common uncontended path.
 func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (string, error)) (*domain.Diary, error) {
+	origin = strings.TrimSpace(origin)
+
+	var (
+		preCompressedRev  int64
+		preCompressedBlob []byte
+	)
+	if origin != "" {
+		var snapToCompress *domain.Diary
+		var snapRev int64
+		s.mu.Lock()
+		if s.readOnly {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("cannot update read-only SQLite store")
+		}
+		if s.lastSaved != nil && s.hasDiaryRev && s.lastDiaryRev > 0 {
+			snapToCompress = s.lastSaved.Clone()
+			snapRev = s.lastDiaryRev
+		}
+		s.mu.Unlock()
+
+		if snapToCompress != nil {
+			if gz, gzErr := CompressDiaryGzip(snapToCompress); gzErr == nil {
+				preCompressedRev = snapRev
+				preCompressedBlob = gz
+			}
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.readOnly {
 		return nil, fmt.Errorf("cannot update read-only SQLite store")
 	}
-
-	origin = strings.TrimSpace(origin)
 
 	var (
 		result       *domain.Diary
@@ -816,8 +839,7 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 			return revErr
 		}
 
-		var base *domain.Diary
-		var prev *domain.Diary
+		var base, prev *domain.Diary
 		var existed bool
 		if revErr == nil && s.lastSaved != nil && s.hasDiaryRev && dbRev == s.lastDiaryRev && dbRev > 0 {
 			base = s.lastSaved.Clone()
@@ -842,8 +864,12 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 		}
 
 		var undoSnap *domain.Diary
+		var undoBlob []byte
 		if origin != "" && existed {
 			undoSnap = base.Clone()
+			if preCompressedBlob != nil && dbRev == preCompressedRev {
+				undoBlob = preCompressedBlob
+			}
 		}
 
 		label, err := fn(base)
@@ -858,9 +884,18 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 			newRev = 1
 		}
 
-		if undoSnap != nil && !domain.DiffDiaries(undoSnap, base).IsEmpty() {
-			if err := pushUndoTx(tx, origin, strings.TrimSpace(label), undoSnap, now); err != nil {
-				return err
+		if undoSnap != nil {
+			// Store rollback delta (before - after) so undo history previews what reverting will change.
+			diff := domain.DiffDiaries(base, undoSnap)
+			if !diff.IsEmpty() {
+				if undoBlob == nil {
+					if undoBlob, err = CompressDiaryGzip(undoSnap); err != nil {
+						return err
+					}
+				}
+				if err := pushUndoBlobTx(tx, origin, strings.TrimSpace(label), diff, undoBlob, now); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -884,10 +919,10 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 	return result.Clone(), nil
 }
 
-// ── UndoStore implementation (persistent undo_log in SQLite v12) ─────────────
+// ── UndoStore implementation (persistent undo_log with diff_json in SQLite v13) ──
 
-func pushUndoTx(tx *connTx, origin, label string, snapshot *domain.Diary, createdAt time.Time) error {
-	if snapshot == nil {
+func pushUndoBlobTx(tx *connTx, origin, label string, diff domain.DiaryDiff, blob []byte, createdAt time.Time) error {
+	if len(blob) == 0 {
 		return nil
 	}
 	if strings.TrimSpace(origin) == "" {
@@ -896,13 +931,13 @@ func pushUndoTx(tx *connTx, origin, label string, snapshot *domain.Diary, create
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
-	blob, err := CompressDiaryGzip(snapshot)
+	diffRaw, err := json.Marshal(diff)
 	if err != nil {
-		return err
+		diffRaw = []byte("{}")
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO undo_log(origin, label, created_at, state_blob) VALUES(?, ?, ?, ?)`,
-		origin, strings.TrimSpace(label), createdAt.Format(time.RFC3339Nano), blob,
+		`INSERT INTO undo_log(origin, label, created_at, diff_json, state_blob) VALUES(?, ?, ?, ?, ?)`,
+		origin, strings.TrimSpace(label), createdAt.Format(time.RFC3339Nano), string(diffRaw), blob,
 	); err != nil {
 		return err
 	}
@@ -914,16 +949,76 @@ func pushUndoTx(tx *connTx, origin, label string, snapshot *domain.Diary, create
 	return err
 }
 
-func (s *SQLiteStore) PushUndo(origin, label string, snapshot *domain.Diary, createdAt time.Time) error {
+func (s *SQLiteStore) PushUndo(origin, label string, diff domain.DiaryDiff, snapshot *domain.Diary, createdAt time.Time) error {
+	if snapshot == nil {
+		return nil
+	}
+	// Compress outside s.mu and outside BEGIN IMMEDIATE.
+	blob, err := CompressDiaryGzip(snapshot)
+	if err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.readOnly {
 		return fmt.Errorf("cannot write undo_log to read-only SQLite store")
 	}
-	err := s.withImmediateTxLocked(func(tx *connTx) error {
-		return pushUndoTx(tx, origin, label, snapshot, createdAt)
+	err = s.withImmediateTxLocked(func(tx *connTx) error {
+		return pushUndoBlobTx(tx, origin, label, diff, blob, createdAt)
 	})
 	return classifySQLiteErr(err)
+}
+
+func (s *SQLiteStore) UndoCount() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var cnt int
+	err := s.execWithBusyRetry(func() error {
+		return s.db.QueryRow(`SELECT COUNT(*) FROM undo_log`).Scan(&cnt)
+	})
+	if err != nil {
+		return 0, classifySQLiteErr(err)
+	}
+	return cnt, nil
+}
+
+func (s *SQLiteStore) ListUndoMeta(limit int) ([]domain.UndoMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = maxUndoLogEntries
+	}
+
+	var out []domain.UndoMeta
+	err := s.withReadTxLocked(func(tx *connTx) error {
+		rows, qErr := tx.Query(`SELECT id, origin, label, created_at, diff_json FROM undo_log ORDER BY id DESC LIMIT ?`, limit)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+
+		out = nil
+		for rows.Next() {
+			var m domain.UndoMeta
+			var tsStr, diffStr string
+			if err := rows.Scan(&m.ID, &m.Origin, &m.Label, &tsStr, &diffStr); err != nil {
+				return err
+			}
+			if t, err := parseStoredTime(tsStr); err == nil {
+				m.CreatedAt = t
+			}
+			if strings.TrimSpace(diffStr) != "" {
+				_ = json.Unmarshal([]byte(diffStr), &m.Diff)
+			}
+			out = append(out, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, classifySQLiteErr(err)
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) ListUndoLog(limit int) ([]domain.UndoRecord, error) {
@@ -935,7 +1030,7 @@ func (s *SQLiteStore) ListUndoLog(limit int) ([]domain.UndoRecord, error) {
 
 	var out []domain.UndoRecord
 	err := s.withReadTxLocked(func(tx *connTx) error {
-		rows, qErr := tx.Query(`SELECT id, origin, label, created_at, state_blob FROM undo_log ORDER BY id DESC LIMIT ?`, limit)
+		rows, qErr := tx.Query(`SELECT id, origin, label, created_at, diff_json, state_blob FROM undo_log ORDER BY id DESC LIMIT ?`, limit)
 		if qErr != nil {
 			return qErr
 		}
@@ -944,13 +1039,16 @@ func (s *SQLiteStore) ListUndoLog(limit int) ([]domain.UndoRecord, error) {
 		out = nil
 		for rows.Next() {
 			var rec domain.UndoRecord
-			var tsStr string
+			var tsStr, diffStr string
 			var blob []byte
-			if err := rows.Scan(&rec.ID, &rec.Origin, &rec.Label, &tsStr, &blob); err != nil {
+			if err := rows.Scan(&rec.ID, &rec.Origin, &rec.Label, &tsStr, &diffStr, &blob); err != nil {
 				return err
 			}
 			if t, err := parseStoredTime(tsStr); err == nil {
 				rec.CreatedAt = t
+			}
+			if strings.TrimSpace(diffStr) != "" {
+				_ = json.Unmarshal([]byte(diffStr), &rec.Diff)
 			}
 			snap, err := DecompressDiaryGzip(blob)
 			if err != nil {
@@ -967,18 +1065,138 @@ func (s *SQLiteStore) ListUndoLog(limit int) ([]domain.UndoRecord, error) {
 	return out, nil
 }
 
-// PopUndoTo deletes the target undo entry and any newer entries (id >= target) after a rollback.
-func (s *SQLiteStore) PopUndoTo(id int64) error {
+// RestoreUndo atomically restores the target (or latest) undo_log snapshot and trims
+// all entries with id >= target.ID inside ONE BEGIN IMMEDIATE transaction.
+func (s *SQLiteStore) RestoreUndo(opts RestoreUndoOptions) (RestoreUndoResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.readOnly {
-		return fmt.Errorf("cannot delete undo_log from read-only SQLite store")
+		return RestoreUndoResult{}, fmt.Errorf("cannot restore undo_log on read-only SQLite store")
 	}
+
+	var (
+		res          RestoreUndoResult
+		committedRev int64
+	)
 	err := s.withImmediateTxLocked(func(tx *connTx) error {
-		_, execErr := tx.Exec(`DELETE FROM undo_log WHERE id >= ?`, id)
-		return execErr
+		now := time.Now()
+
+		var (
+			meta    domain.UndoMeta
+			tsStr   string
+			diffStr string
+			blob    []byte
+			rowErr  error
+		)
+		if opts.TargetID <= 0 {
+			rowErr = tx.QueryRow(
+				`SELECT id, origin, label, created_at, diff_json, state_blob FROM undo_log ORDER BY id DESC LIMIT 1`,
+			).Scan(&meta.ID, &meta.Origin, &meta.Label, &tsStr, &diffStr, &blob)
+			if errors.Is(rowErr, sql.ErrNoRows) {
+				return ErrUndoEmpty
+			}
+		} else {
+			rowErr = tx.QueryRow(
+				`SELECT id, origin, label, created_at, diff_json, state_blob FROM undo_log WHERE id = ?`,
+				opts.TargetID,
+			).Scan(&meta.ID, &meta.Origin, &meta.Label, &tsStr, &diffStr, &blob)
+			if errors.Is(rowErr, sql.ErrNoRows) {
+				return ErrUndoNotFound
+			}
+		}
+		if rowErr != nil {
+			return rowErr
+		}
+		if t, err := parseStoredTime(tsStr); err == nil {
+			meta.CreatedAt = t
+		}
+		if strings.TrimSpace(diffStr) != "" {
+			_ = json.Unmarshal([]byte(diffStr), &meta.Diff)
+		}
+		res.Meta = meta
+
+		if opts.ExpectedOrigin != "" && meta.Origin != "" && meta.Origin != opts.ExpectedOrigin {
+			return ErrExternalUndo
+		}
+
+		snap, err := DecompressDiaryGzip(blob)
+		if err != nil {
+			return err
+		}
+
+		var dbRev int64
+		revErr := tx.QueryRow(`SELECT diary_revision FROM config WHERE id = 1`).Scan(&dbRev)
+		if revErr != nil && !errors.Is(revErr, sql.ErrNoRows) {
+			return revErr
+		}
+
+		var prev *domain.Diary
+		if revErr == nil && s.lastSaved != nil && s.hasDiaryRev && dbRev == s.lastDiaryRev && dbRev > 0 {
+			prev = s.lastSaved.Clone()
+		} else {
+			loaded, beforeNorm, loadedRev, found, loadErr := loadDiaryTx(tx, now)
+			if loadErr != nil {
+				return loadErr
+			}
+			if !found {
+				prev = &domain.Diary{}
+				dbRev = 0
+			} else {
+				_ = loaded
+				prev = beforeNorm
+				dbRev = loadedRev
+			}
+		}
+		res.Previous = prev.Clone()
+
+		if opts.PreserveTimer {
+			if opts.TimerOverride != nil {
+				tsCopy := *opts.TimerOverride
+				snap.ActiveTimer = &tsCopy
+			} else {
+				snap.ActiveTimer = nil
+			}
+		}
+
+		snap.SchemaVersion = domain.CurrentSchemaVersion
+		snap.UpdatedAt = now
+		newRev := dbRev + 1
+		if newRev < 1 {
+			newRev = 1
+		}
+
+		if err := saveConfigTx(tx, snap, newRev); err != nil {
+			return err
+		}
+		if err := syncAllTablesTx(tx, prev, snap); err != nil {
+			return err
+		}
+
+		delRes, err := tx.Exec(`DELETE FROM undo_log WHERE id >= ?`, meta.ID)
+		if err != nil {
+			return err
+		}
+		if affected, err := delRes.RowsAffected(); err == nil {
+			res.Popped = int(affected)
+		}
+
+		res.Restored = snap
+		committedRev = newRev
+		return nil
 	})
-	return classifySQLiteErr(err)
+	if err != nil {
+		if errors.Is(err, ErrExternalUndo) || errors.Is(err, ErrUndoEmpty) || errors.Is(err, ErrUndoNotFound) {
+			return res, err
+		}
+		return RestoreUndoResult{}, classifySQLiteErr(err)
+	}
+
+	s.lastSaved = res.Restored.Clone()
+	s.lastDiaryRev = committedRev
+	s.hasDiaryRev = true
+	res.Restored = res.Restored.Clone()
+	return res, nil
 }
 
 func (s *SQLiteStore) ClearUndoLog() error {

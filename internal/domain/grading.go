@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -315,22 +316,123 @@ func evaluateGoal(wSum, wTotal int64, periodGrade100, personalGoal100 int, yc Ye
 }
 
 // SimulateSubject applies hypothetical grades on top of an existing subject statistic without mutating base.
+// When the subject uses SyllabusModeCategories and a simulated grade specifies a category, the rubric
+// category weights are recalculated accurately; unconfigured categories increment UncategorizedCount.
 func SimulateSubject(base SubjectStat, extra []SimulatedGrade, yc YearConfig) SubjectStat {
 	res := base
 	res.Trend100 = slices.Clone(base.Trend100)
+	res.CategoryWeights = maps.Clone(base.CategoryWeights)
+	res.RubricCats = slices.Clone(base.RubricCats)
+
+	isRubric := NormalizeSyllabusMode(base.SyllabusMode) == SyllabusModeCategories && len(base.CategoryWeights) > 0
+	hasCategorizedSim := false
 	for _, sg := range extra {
-		w100 := int64(WeightHundredths(sg.Weight))
-		res.WeightedSum += int64(sg.Value100) * w100
-		res.TotalWeight += w100
-		res.Count++
-		if res.Count == 1 || sg.Value100 < res.Min100 {
-			res.Min100 = sg.Value100
+		if NormalizeGradeCategory(sg.Category) != GradeCatNone {
+			hasCategorizedSim = true
+			break
 		}
-		if res.Count == 1 || sg.Value100 > res.Max100 {
-			res.Max100 = sg.Value100
-		}
-		res.Trend100 = append(res.Trend100, sg.Value100)
 	}
+
+	if isRubric && hasCategorizedSim {
+		type catAcc struct {
+			count int
+			sum   int64
+			w     int64
+		}
+		byCat := make(map[string]*catAcc, len(base.RubricCats)+len(extra))
+		var realKeptW int64
+		for _, c := range base.RubricCats {
+			if c.TotalWeight <= 0 {
+				continue
+			}
+			byCat[c.Category] = &catAcc{count: c.Count, sum: c.WeightedSum, w: c.TotalWeight}
+			realKeptW += c.TotalWeight
+		}
+
+		var genericExtras []SimulatedGrade
+		for _, sg := range extra {
+			w100 := int64(WeightHundredths(sg.Weight))
+			res.Count++
+			if res.Count == 1 || sg.Value100 < res.Min100 {
+				res.Min100 = sg.Value100
+			}
+			if res.Count == 1 || sg.Value100 > res.Max100 {
+				res.Max100 = sg.Value100
+			}
+			res.Trend100 = append(res.Trend100, sg.Value100)
+
+			cat := NormalizeGradeCategory(sg.Category)
+			if cat == GradeCatNone {
+				genericExtras = append(genericExtras, sg)
+				continue
+			}
+			if cw, ok := base.CategoryWeights[cat]; !ok || cw <= 0 {
+				res.UncategorizedCount++
+				continue
+			}
+			a, ok := byCat[cat]
+			if !ok {
+				a = &catAcc{}
+				byCat[cat] = a
+			}
+			a.count++
+			a.sum += int64(sg.Value100) * w100
+			a.w += w100
+			realKeptW += w100
+		}
+
+		if len(byCat) > 0 && realKeptW > 0 {
+			var rubricSum, rubricWeight int64
+			var rebuiltCats []CategoryStat
+			for _, cat := range AllGradeCategories {
+				a, ok := byCat[cat]
+				if !ok || a.w <= 0 {
+					continue
+				}
+				cw100 := int64(math.Round(base.CategoryWeights[cat] * 100))
+				if cw100 <= 0 {
+					continue
+				}
+				catAvg100 := (2*a.sum + a.w) / (2 * a.w)
+				rubricSum += catAvg100 * cw100
+				rubricWeight += cw100
+				rebuiltCats = append(rebuiltCats, CategoryStat{
+					Category:    cat,
+					Count:       a.count,
+					WeightedSum: a.sum,
+					TotalWeight: a.w,
+					Average:     float64(a.sum) / (float64(a.w) * 100.0),
+				})
+			}
+			if rubricWeight > 0 {
+				res.RubricApplied = true
+				res.RubricCats = rebuiltCats
+				res.TotalWeight = realKeptW
+				res.WeightedSum = int64(math.Round((float64(rubricSum) / float64(rubricWeight)) * float64(realKeptW)))
+			}
+		}
+
+		for _, sg := range genericExtras {
+			w100 := int64(WeightHundredths(sg.Weight))
+			res.WeightedSum += int64(sg.Value100) * w100
+			res.TotalWeight += w100
+		}
+	} else {
+		for _, sg := range extra {
+			w100 := int64(WeightHundredths(sg.Weight))
+			res.WeightedSum += int64(sg.Value100) * w100
+			res.TotalWeight += w100
+			res.Count++
+			if res.Count == 1 || sg.Value100 < res.Min100 {
+				res.Min100 = sg.Value100
+			}
+			if res.Count == 1 || sg.Value100 > res.Max100 {
+				res.Max100 = sg.Value100
+			}
+			res.Trend100 = append(res.Trend100, sg.Value100)
+		}
+	}
+
 	if len(res.Trend100) > 10 {
 		res.Trend100 = res.Trend100[len(res.Trend100)-10:]
 	}
@@ -347,55 +449,77 @@ func SimulateSubject(base SubjectStat, extra []SimulatedGrade, yc YearConfig) Su
 	return res
 }
 
-// ── Drop Lowest N & Syllabus Category Rubric Engine ──────────────────────────
+// ── Drop Lowest N (strictly per-period) & Syllabus Category Rubric Engine ────
 
 type gradeItem struct {
 	grade Grade
 	w100  int64
 }
 
-func selectDroppedIndices(items []gradeItem, dropLowest int) map[int]bool {
+type subjectTotals struct {
+	wSum               int64
+	wTotal             int64
+	heavyW             int64
+	droppedCount       int
+	droppedIDs         map[int]bool
+	uncategorizedCount int
+	rubricApplied      bool
+	rubricCats         []CategoryStat
+}
+
+// selectDroppedIndicesPerPeriod drops the lowest N marks inside each academic period independently,
+// ensuring SubjectStats(0), OverallAverage(0), DroppedGradeIDs(0), and AnnualMatrix agree identically.
+func selectDroppedIndicesPerPeriod(items []gradeItem, dropLowest int) map[int]bool {
 	if dropLowest <= 0 || len(items) <= 1 {
 		return nil
 	}
-	dropCnt := min(dropLowest, len(items)-1)
-	order := make([]int, len(items))
-	for i := range items {
-		order[i] = i
+	byPeriod := make(map[int][]int)
+	for i, it := range items {
+		byPeriod[it.grade.Period] = append(byPeriod[it.grade.Period], i)
 	}
-	slices.SortStableFunc(order, func(a, b int) int {
-		ga, gb := items[a].grade, items[b].grade
-		if c := cmp.Compare(ga.Value100, gb.Value100); c != 0 {
-			return c
+	var dropped map[int]bool
+	for _, idxs := range byPeriod {
+		if len(idxs) <= 1 {
+			continue
 		}
-		if c := cmp.Compare(items[b].w100, items[a].w100); c != 0 {
-			return c
+		dropCnt := min(dropLowest, len(idxs)-1)
+		slices.SortStableFunc(idxs, func(a, b int) int {
+			ga, gb := items[a].grade, items[b].grade
+			if c := cmp.Compare(ga.Value100, gb.Value100); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(items[b].w100, items[a].w100); c != 0 {
+				return c
+			}
+			if c := ga.Date.Compare(gb.Date); c != 0 {
+				return c
+			}
+			return cmp.Compare(ga.ID, gb.ID)
+		})
+		if dropped == nil {
+			dropped = make(map[int]bool, dropCnt)
 		}
-		if c := ga.Date.Compare(gb.Date); c != 0 {
-			return c
+		for i := range dropCnt {
+			dropped[idxs[i]] = true
 		}
-		return cmp.Compare(ga.ID, gb.ID)
-	})
-	dropped := make(map[int]bool, dropCnt)
-	for i := range dropCnt {
-		dropped[order[i]] = true
 	}
 	return dropped
 }
 
 // computeSubjectWeightedTotals computes exact weighted totals for a subject's grades.
-// When SyllabusModeCategories is active, the rubric average is scaled to the real weight of kept
-// grades so rubric subjects never overpower normal subjects in OverallAverage, SimulateSubject, or PlanGlobalGPA.
-func computeSubjectWeightedTotals(items []gradeItem, subj Subject) (wSum, wTotal int64, heavyW int64, droppedCount int, droppedIDs map[int]bool) {
-	droppedIdx := selectDroppedIndices(items, subj.DropLowest)
+// DropLowest is applied per period; when SyllabusModeCategories is active, the rubric average is scaled
+// to the real weight of categorized kept grades and any uncategorized kept grades are counted explicitly.
+func computeSubjectWeightedTotals(items []gradeItem, subj Subject) subjectTotals {
+	var res subjectTotals
+	droppedIdx := selectDroppedIndicesPerPeriod(items, subj.DropLowest)
 	if len(droppedIdx) > 0 {
-		droppedIDs = make(map[int]bool, len(droppedIdx))
+		res.droppedIDs = make(map[int]bool, len(droppedIdx))
 	}
 	kept := make([]gradeItem, 0, len(items))
 	for i, it := range items {
 		if droppedIdx[i] {
-			droppedCount++
-			droppedIDs[it.grade.ID] = true
+			res.droppedCount++
+			res.droppedIDs[it.grade.ID] = true
 			continue
 		}
 		kept = append(kept, it)
@@ -403,17 +527,20 @@ func computeSubjectWeightedTotals(items []gradeItem, subj Subject) (wSum, wTotal
 
 	if NormalizeSyllabusMode(subj.SyllabusMode) == SyllabusModeCategories && len(subj.CategoryWeights) > 0 {
 		type catAcc struct {
-			sum int64
-			w   int64
+			count int
+			sum   int64
+			w     int64
 		}
 		byCat := make(map[string]*catAcc)
 		var realKeptW int64
 		for _, it := range kept {
 			cat := NormalizeGradeCategory(it.grade.Category)
 			if cat == GradeCatNone {
+				res.uncategorizedCount++
 				continue
 			}
-			if _, configured := subj.CategoryWeights[cat]; !configured {
+			if cw, configured := subj.CategoryWeights[cat]; !configured || cw <= 0 {
+				res.uncategorizedCount++
 				continue
 			}
 			a, ok := byCat[cat]
@@ -421,14 +548,16 @@ func computeSubjectWeightedTotals(items []gradeItem, subj Subject) (wSum, wTotal
 				a = &catAcc{}
 				byCat[cat] = a
 			}
+			a.count++
 			a.sum += int64(it.grade.Value100) * it.w100
 			a.w += it.w100
 			realKeptW += it.w100
 		}
 		if len(byCat) > 0 && realKeptW > 0 {
 			var rubricSum, rubricWeight int64
-			for cat, a := range byCat {
-				if a.w <= 0 {
+			for _, cat := range AllGradeCategories {
+				a, ok := byCat[cat]
+				if !ok || a.w <= 0 {
 					continue
 				}
 				cw100 := int64(math.Round(subj.CategoryWeights[cat] * 100))
@@ -438,31 +567,39 @@ func computeSubjectWeightedTotals(items []gradeItem, subj Subject) (wSum, wTotal
 				catAvg100 := (2*a.sum + a.w) / (2 * a.w)
 				rubricSum += catAvg100 * cw100
 				rubricWeight += cw100
+				res.rubricCats = append(res.rubricCats, CategoryStat{
+					Category:    cat,
+					Count:       a.count,
+					WeightedSum: a.sum,
+					TotalWeight: a.w,
+					Average:     float64(a.sum) / (float64(a.w) * 100.0),
+				})
 			}
 			if rubricWeight > 0 {
-				wTotal = realKeptW
-				wSum = int64(math.Round((float64(rubricSum) / float64(rubricWeight)) * float64(realKeptW)))
+				res.rubricApplied = true
+				res.wTotal = realKeptW
+				res.wSum = int64(math.Round((float64(rubricSum) / float64(rubricWeight)) * float64(realKeptW)))
 				for _, it := range kept {
 					if it.w100 > 100 {
-						heavyW += it.w100
+						res.heavyW += it.w100
 					}
 				}
-				return wSum, wTotal, heavyW, droppedCount, droppedIDs
+				return res
 			}
 		}
 	}
 
 	for _, it := range kept {
-		wSum += int64(it.grade.Value100) * it.w100
-		wTotal += it.w100
+		res.wSum += int64(it.grade.Value100) * it.w100
+		res.wTotal += it.w100
 		if it.w100 > 100 {
-			heavyW += it.w100
+			res.heavyW += it.w100
 		}
 	}
-	return wSum, wTotal, heavyW, droppedCount, droppedIDs
+	return res
 }
 
-// DroppedGradeIDs returns the set of Grade.IDs currently excluded by each subject's DropLowest rule.
+// DroppedGradeIDs returns the set of Grade.IDs currently excluded by each subject's per-period DropLowest rule.
 func (d *Diary) DroppedGradeIDs(period int, includeDrafts bool) map[int]bool {
 	year := d.ActiveYear()
 	if period > 0 && d.IsPeriodFrozenForYear(year, period) {
@@ -485,14 +622,17 @@ func (d *Diary) DroppedGradeIDs(period int, includeDrafts bool) map[int]bool {
 		if period > 0 && g.Period != period {
 			continue
 		}
+		if period == 0 && d.IsPeriodFrozenForYear(year, g.Period) {
+			continue
+		}
 		if _, hasDrop := subjs[g.Subject]; hasDrop {
 			grouped[g.Subject] = append(grouped[g.Subject], gradeItem{grade: g, w100: int64(WeightHundredths(g.Weight))})
 		}
 	}
 	out := make(map[int]bool)
 	for name, items := range grouped {
-		_, _, _, _, ids := computeSubjectWeightedTotals(items, subjs[name])
-		for id := range ids {
+		tot := computeSubjectWeightedTotals(items, subjs[name])
+		for id := range tot.droppedIDs {
 			out[id] = true
 		}
 	}
@@ -740,9 +880,9 @@ func (d *Diary) liveOverallWeightedTotalsForYear(year string, period int, includ
 		grouped[g.Subject] = append(grouped[g.Subject], gradeItem{grade: g, w100: int64(WeightHundredths(g.Weight))})
 	}
 	for name, items := range grouped {
-		ws, wt, _, _, _ := computeSubjectWeightedTotals(items, subjs[name])
-		sum10000 += ws
-		weight100 += wt
+		tot := computeSubjectWeightedTotals(items, subjs[name])
+		sum10000 += tot.wSum
+		weight100 += tot.wTotal
 	}
 	return sum10000, weight100
 }
@@ -1089,19 +1229,19 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 		}
 		credits := NormalizeCredits(meta.Credits)
 
-		wSum, wTotal, heavyW, droppedCnt, droppedIDs := computeSubjectWeightedTotals(a.items, meta)
+		tot := computeSubjectWeightedTotals(a.items, meta)
 		avg := 0.0
-		if wTotal > 0 {
-			avg = float64(wSum) / (float64(wTotal) * 100.0)
+		if tot.wTotal > 0 {
+			avg = float64(tot.wSum) / (float64(tot.wTotal) * 100.0)
 		}
 		heavyPct := 0
 		if a.rawWeightTotal > 0 {
-			heavyPct = int((heavyW * 100) / a.rawWeightTotal)
+			heavyPct = int((tot.heavyW * 100) / a.rawWeightTotal)
 		}
 
 		var recSum, recW, priorSum, priorW int64
 		for _, it := range a.items {
-			if droppedIDs[it.grade.ID] {
+			if tot.droppedIDs[it.grade.ID] {
 				continue
 			}
 			if !it.grade.Date.Before(cutoff30) {
@@ -1127,10 +1267,10 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 		}
 
 		var anomalies []GradeAnomaly
-		if a.count-droppedCnt >= 3 {
+		if a.count-tot.droppedCount >= 3 {
 			var rawKeptSum, rawKeptW int64
 			for _, it := range a.items {
-				if droppedIDs[it.grade.ID] {
+				if tot.droppedIDs[it.grade.ID] {
 					continue
 				}
 				rawKeptSum += int64(it.grade.Value100) * it.w100
@@ -1141,7 +1281,7 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 				baseAvg = float64(rawKeptSum) / (float64(rawKeptW) * 100.0)
 			}
 			for _, it := range a.items {
-				if droppedIDs[it.grade.ID] {
+				if tot.droppedIDs[it.grade.ID] {
 					continue
 				}
 				remW := rawKeptW - it.w100
@@ -1168,35 +1308,44 @@ func (d *Diary) liveSubjectStatsForYear(year string, period int, query string, i
 			})
 		}
 
-		pGrade100 := PeriodGrade(wSum, wTotal, yc)
-		goalMet, goalNeedTop := evaluateGoal(wSum, wTotal, pGrade100, personalGoal100, yc)
+		pGrade100 := PeriodGrade(tot.wSum, tot.wTotal, yc)
+		goalMet, goalNeedTop := evaluateGoal(tot.wSum, tot.wTotal, pGrade100, personalGoal100, yc)
+
+		var cwCopy map[string]float64
+		if NormalizeSyllabusMode(meta.SyllabusMode) == SyllabusModeCategories && len(meta.CategoryWeights) > 0 {
+			cwCopy = maps.Clone(meta.CategoryWeights)
+		}
 
 		stats = append(stats, SubjectStat{
-			SubjectID:       meta.ID,
-			Subject:         subjName,
-			Count:           a.count,
-			DroppedCount:    droppedCnt,
-			SyllabusMode:    NormalizeSyllabusMode(meta.SyllabusMode),
-			WeightedSum:     wSum,
-			TotalWeight:     wTotal,
-			Average:         avg,
-			AvgWeight:       (float64(a.rawWeightTotal) / 100.0) / float64(a.count),
-			HeavyWeightPct:  heavyPct,
-			PeriodGrade100:  pGrade100,
-			Tier:            ScaleTierFromWeighted(wSum, wTotal, yc),
-			PersonalGoal100: personalGoal100,
-			Credits:         credits,
-			GoalMet:         goalMet,
-			GoalNeedTop:     goalNeedTop,
-			Min100:          a.min100,
-			Max100:          a.max100,
-			Trend100:        trend,
-			Targets:         buildTargets(wSum, wTotal, yc),
-			HasDrift:        hasDrift,
-			Recent30dAvg:    recentAvg,
-			PriorAvg:        priorAvg,
-			Drift30d:        drift30d,
-			Anomalies:       anomalies,
+			SubjectID:          meta.ID,
+			Subject:            subjName,
+			Count:              a.count,
+			DroppedCount:       tot.droppedCount,
+			UncategorizedCount: tot.uncategorizedCount,
+			SyllabusMode:       NormalizeSyllabusMode(meta.SyllabusMode),
+			RubricApplied:      tot.rubricApplied,
+			CategoryWeights:    cwCopy,
+			RubricCats:         tot.rubricCats,
+			WeightedSum:        tot.wSum,
+			TotalWeight:        tot.wTotal,
+			Average:            avg,
+			AvgWeight:          (float64(a.rawWeightTotal) / 100.0) / float64(a.count),
+			HeavyWeightPct:     heavyPct,
+			PeriodGrade100:     pGrade100,
+			Tier:               ScaleTierFromWeighted(tot.wSum, tot.wTotal, yc),
+			PersonalGoal100:    personalGoal100,
+			Credits:            credits,
+			GoalMet:            goalMet,
+			GoalNeedTop:        goalNeedTop,
+			Min100:             a.min100,
+			Max100:             a.max100,
+			Trend100:           trend,
+			Targets:            buildTargets(tot.wSum, tot.wTotal, yc),
+			HasDrift:           hasDrift,
+			Recent30dAvg:       recentAvg,
+			PriorAvg:           priorAvg,
+			Drift30d:           drift30d,
+			Anomalies:          anomalies,
 		})
 	}
 

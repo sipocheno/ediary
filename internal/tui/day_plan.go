@@ -12,7 +12,7 @@ import (
 	"ediary/internal/domain"
 )
 
-// ── 1. Daily Study Auto-Planner Overlay (Part III.5) ─────────────────────────
+// ── 1. Daily Study Auto-Planner Overlay ──────────────────────────────────────
 
 type dayPlanOverlay struct {
 	cursor int
@@ -20,6 +20,28 @@ type dayPlanOverlay struct {
 
 func (m *Model) openDayPlanOverlay() tea.Cmd {
 	m.openOverlay(&dayPlanOverlay{})
+	return nil
+}
+
+func (o *dayPlanOverlay) headerBlock(m Model, plan domain.DayStudyPlan, innerW int) string {
+	sub := fmt.Sprintf(
+		m.tr.DayPlan.HeaderFmt,
+		plan.Date, plan.WindowStart, plan.WindowEnd,
+		m.tr.FormatDuration(plan.PlannedMinutes),
+		m.tr.FormatDuration(plan.TargetMinutes),
+	)
+	return m.theme.SectionTitle.Render(truncate(m.tr.DayPlan.Modal, innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(sub, innerW))
+}
+
+func (o *dayPlanOverlay) launchBlock(m *Model, blk domain.StudyBlock) tea.Cmd {
+	m.closeOverlay()
+	m.focusOnTarget(blk.Item.Kind, blk.Item.ID, blk.Item.Subject, blk.Item.Title)
+	if !m.focus.running {
+		cmd := m.toggleFocusTimer()
+		m.setStatus(fmt.Sprintf(m.tr.DayPlan.StatusStart, truncate(blk.Item.Title, 32)), false)
+		return cmd
+	}
 	return nil
 }
 
@@ -42,23 +64,36 @@ func (o *dayPlanOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 	case "enter", "F":
 		if len(plan.Blocks) > 0 {
-			blk := plan.Blocks[o.cursor]
-			m.closeOverlay()
-			m.focusOnTarget(blk.Item.Kind, blk.Item.ID, blk.Item.Subject, blk.Item.Title)
-			if !m.focus.running {
-				cmd := m.toggleFocusTimer()
-				m.setStatus(fmt.Sprintf(m.tr.DayPlan.StatusStart, truncate(blk.Item.Title, 32)), false)
-				return cmd
-			}
+			return o.launchBlock(m, plan.Blocks[o.cursor])
 		}
 	}
 	return nil
 }
 
-func (o *dayPlanOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *dayPlanOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *dayPlanOverlay) SyncTheme(*Model)                              {}
-func (o *dayPlanOverlay) Footer(m Model) string                         { return m.tr.DayPlan.Footer }
+func (o *dayPlanOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *dayPlanOverlay) SyncTheme(*Model)                  {}
+func (o *dayPlanOverlay) Footer(m Model) string             { return m.tr.DayPlan.Footer }
+
+func (o *dayPlanOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+		return nil
+	}
+	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
+	if len(plan.Blocks) == 0 {
+		return nil
+	}
+	innerW := max(24, m.boxWidth(88)-6)
+	firstY := m.overlayBodyStartY(o.headerBlock(*m, plan, innerW))
+	rel := msg.Y - firstY
+	if rel >= 0 && rel < len(plan.Blocks) {
+		already := o.cursor == rel
+		o.cursor = rel
+		if already || msg.Button == tea.MouseRight {
+			return o.launchBlock(m, plan.Blocks[rel])
+		}
+	}
+	return nil
+}
 
 func (o *dayPlanOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
@@ -79,15 +114,7 @@ func (o *dayPlanOverlay) View(m Model) string {
 	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
-
-	sub := fmt.Sprintf(
-		m.tr.DayPlan.HeaderFmt,
-		plan.Date, plan.WindowStart, plan.WindowEnd,
-		m.tr.FormatDuration(plan.PlannedMinutes),
-		m.tr.FormatDuration(plan.TargetMinutes),
-	)
-	header := m.theme.SectionTitle.Render(truncate(m.tr.DayPlan.Modal, innerW)) + "\n" +
-		m.theme.Muted.Render(truncate(sub, innerW))
+	header := o.headerBlock(m, plan, innerW)
 
 	if len(plan.Blocks) == 0 {
 		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.DayPlan.Empty, innerW)))
@@ -120,7 +147,7 @@ func (o *dayPlanOverlay) View(m Model) string {
 	return m.renderOverlayFrame(boxW, header, body.String())
 }
 
-// ── 2. Academic Calendar: Holidays & Period Date Ranges Overlay (Part III.1) ──
+// ── 2. Academic Calendar: Holidays & Period Date Ranges Overlay ──────────────
 
 type holidaysOverlay struct {
 	cursor int
@@ -133,7 +160,7 @@ func (m *Model) openHolidaysOverlay() tea.Cmd {
 
 func (m *Model) openAddHolidayForm() tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
-	now := m.now().In(time.Local)
+	now := m.now()
 	nameIn := newTextInput(m.tr.Periods.PhHolidayName, 60, w, dark)
 	startIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
 	startIn.SetValue(now.Format("2006-01-02"))
@@ -228,6 +255,11 @@ func (m *Model) openEditPeriodRangeForm() tea.Cmd {
 	return cmd
 }
 
+func (o *holidaysOverlay) headerBlock(m Model, year string, innerW int) string {
+	return m.theme.SectionTitle.Render(truncate(fmt.Sprintf("%s • %s", m.tr.Periods.ModalHolidays, year), innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(m.tr.Periods.HolidaysHeader, innerW))
+}
+
 func (o *holidaysOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	hols := m.diary.HolidaysForYear(m.diary.ActiveYear())
 	if len(hols) > 0 && o.cursor >= len(hols) {
@@ -263,10 +295,27 @@ func (o *holidaysOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (o *holidaysOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *holidaysOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *holidaysOverlay) SyncTheme(*Model)                              {}
-func (o *holidaysOverlay) Footer(m Model) string                         { return m.tr.Periods.FooterHolidays }
+func (o *holidaysOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *holidaysOverlay) SyncTheme(*Model)                  {}
+func (o *holidaysOverlay) Footer(m Model) string             { return m.tr.Periods.FooterHolidays }
+
+func (o *holidaysOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	year := m.diary.ActiveYear()
+	hols := m.diary.HolidaysForYear(year)
+	if len(hols) == 0 {
+		return nil
+	}
+	innerW := max(24, m.boxWidth(86)-6)
+	firstY := m.overlayBodyStartY(o.headerBlock(*m, year, innerW))
+	rel := msg.Y - firstY
+	if rel >= 0 && rel < len(hols) {
+		o.cursor = rel
+	}
+	return nil
+}
 
 func (o *holidaysOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	hols := m.diary.HolidaysForYear(m.diary.ActiveYear())
@@ -291,9 +340,7 @@ func (o *holidaysOverlay) View(m Model) string {
 
 	boxW := m.boxWidth(86)
 	innerW := max(24, boxW-6)
-
-	header := m.theme.SectionTitle.Render(truncate(fmt.Sprintf("%s • %s", m.tr.Periods.ModalHolidays, year), innerW)) + "\n" +
-		m.theme.Muted.Render(truncate(m.tr.Periods.HolidaysHeader, innerW))
+	header := o.headerBlock(m, year, innerW)
 
 	var body strings.Builder
 	if len(hols) == 0 {

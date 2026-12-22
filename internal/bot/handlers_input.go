@@ -169,20 +169,22 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 				}
 				break
 			}
+			draft := sess.lesson
 			updated, err := b.mutateDiary("Add lesson", func(d *domain.Diary) error {
 				d.AddLesson(domain.LessonInput{
-					Day:        sess.lesson.day,
-					StartTime:  sess.lesson.startTime,
-					Subject:    sess.lesson.subject,
+					Day:        draft.day,
+					StartTime:  draft.startTime,
+					Subject:    draft.subject,
 					Room:       room,
-					WeekParity: sess.lesson.parity,
+					WeekParity: draft.parity,
 				}, now)
 				return nil
 			})
 			if err != nil {
 				failSave(err)
 			} else {
-				sess.schedDay = sess.lesson.day
+				sess.lesson = lessonWizardDraft{}
+				sess.schedDay = draft.day
 				outText, outKB = b.renderSchedule(updated, sess)
 			}
 		}
@@ -267,18 +269,20 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			}
 			break
 		}
+		draft := sess.exam
 		updated, err := b.mutateDiary("Add exam", func(d *domain.Diary) error {
 			d.AddExam(domain.ExamInput{
-				Subject: sess.exam.subject,
+				Subject: draft.subject,
 				Title:   text,
-				Kind:    sess.exam.kind,
-				Date:    sess.exam.date,
+				Kind:    draft.kind,
+				Date:    draft.date,
 			}, now)
 			return nil
 		})
 		if err != nil {
 			failSave(err)
 		} else {
+			sess.exam = examWizardDraft{}
 			outText, outKB = b.renderExams(updated, sess)
 		}
 
@@ -299,6 +303,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			}
 			break
 		}
+		draftSubj := sess.rem.subject
 		updated, err := b.mutateDiary("Add remark", func(d *domain.Diary) error {
 			yc := d.ActiveYearConfig()
 			p := sess.period
@@ -306,7 +311,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 				p = d.PeriodForDate(d.ActiveYear(), now)
 			}
 			d.AddRemark(domain.RemarkInput{
-				Subject: sess.rem.subject,
+				Subject: draftSubj,
 				Period:  p,
 				Text:    text,
 				Date:    now,
@@ -316,6 +321,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		if err != nil {
 			failSave(err)
 		} else {
+			sess.rem = remWizardDraft{}
 			outText, outKB = b.renderRemarksAndAttendance(updated, sess)
 		}
 
@@ -338,6 +344,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			}
 			break
 		}
+		draft := sess.att
 		updated, err := b.mutateDiary("Log attendance", func(d *domain.Diary) error {
 			yc := d.ActiveYearConfig()
 			p := sess.period
@@ -345,9 +352,9 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 				p = d.PeriodForDate(d.ActiveYear(), now)
 			}
 			d.AddAttendance(domain.AttendanceInput{
-				Subject: sess.att.subject,
-				Kind:    sess.att.kind,
-				Lessons: max(1, sess.att.lessons),
+				Subject: draft.subject,
+				Kind:    draft.kind,
+				Lessons: max(1, draft.lessons),
 				Period:  p,
 				Reason:  reason,
 				Date:    now,
@@ -357,6 +364,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		if err != nil {
 			failSave(err)
 		} else {
+			sess.att = attWizardDraft{}
 			outText, outKB = b.renderRemarksAndAttendance(updated, sess)
 		}
 

@@ -24,6 +24,9 @@ const (
 	stateKeyLessonAlert = "last_lesson_alert"
 	stateKeyReminders   = "reminders_enabled"
 	stateKeyMutedUntil  = "reminders_muted_until"
+
+	// Suppress stderr spam and backoff escalation for up to this many consecutive transient EOF drops.
+	silentEOFThreshold = 2
 )
 
 // Options configures constructing a local Telegram Bot instance.
@@ -48,6 +51,7 @@ type Bot struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	nowFn     func() time.Time
+	tzLoc     *time.Location // non-nil when config.Timezone is explicitly configured
 
 	diaryMu     sync.Mutex
 	cachedDiary *domain.Diary
@@ -57,6 +61,7 @@ type Bot struct {
 
 	pollBackoffInitial time.Duration
 	pollBackoffMax     time.Duration
+	pollEOFWait        time.Duration
 	schedInterval      time.Duration
 }
 
@@ -65,10 +70,22 @@ func New(opts Options) (*Bot, error) {
 	if opts.Store == nil {
 		return nil, fmt.Errorf("SQLite store is required for Telegram bot")
 	}
-	nowFn := opts.NowFn
-	if nowFn == nil {
-		nowFn = time.Now
+	baseNow := opts.NowFn
+	if baseNow == nil {
+		baseNow = time.Now
 	}
+	var tzLoc *time.Location
+	if strings.TrimSpace(opts.Config.Timezone) != "" {
+		tzLoc = opts.Config.Location()
+	}
+	effectiveNow := func() time.Time {
+		t := baseNow()
+		if tzLoc != nil {
+			return t.In(tzLoc)
+		}
+		return t
+	}
+
 	stdout := opts.Stdout
 	if stdout == nil {
 		stdout = os.Stdout
@@ -88,7 +105,7 @@ func New(opts Options) (*Bot, error) {
 		return nil, err
 	}
 
-	auth, err := newAuthorizer(opts.Store, opts.Config.Telegram.AllowedUserIDs, nowFn)
+	auth, err := newAuthorizer(opts.Store, opts.Config.Telegram.AllowedUserIDs, effectiveNow)
 	if err != nil {
 		return nil, fmt.Errorf("load bot users: %w", err)
 	}
@@ -98,13 +115,15 @@ func New(opts Options) (*Bot, error) {
 		client:             client,
 		cfg:                opts.Config,
 		auth:               auth,
-		sessions:           newSessionStore(nowFn),
+		sessions:           newSessionStore(effectiveNow),
 		forcePair:          opts.ForcePair,
 		stdout:             stdout,
 		stderr:             stderr,
-		nowFn:              nowFn,
+		nowFn:              effectiveNow,
+		tzLoc:              tzLoc,
 		pollBackoffInitial: time.Second,
 		pollBackoffMax:     30 * time.Second,
+		pollEOFWait:        250 * time.Millisecond,
 		schedInterval:      30 * time.Second,
 	}, nil
 }
@@ -113,7 +132,47 @@ func (b *Bot) now() time.Time {
 	if b.nowFn != nil {
 		return b.nowFn()
 	}
+	if b.tzLoc != nil {
+		return time.Now().In(b.tzLoc)
+	}
 	return time.Now()
+}
+
+func chatPeriodKey(chatID int64) string {
+	return fmt.Sprintf("chat:%d:period", chatID)
+}
+
+func chatDraftsKey(chatID int64) string {
+	return fmt.Sprintf("chat:%d:drafts", chatID)
+}
+
+// getSession retrieves or initializes a chatSession and hydrates persisted period / includeDrafts
+// filters from SQLite bot_state so restarts never wipe user filters.
+func (b *Bot) getSession(chatID int64) *chatSession {
+	sess, existed := b.sessions.Get(chatID)
+	if !existed {
+		if rawP, err := b.store.GetBotState(chatPeriodKey(chatID)); err == nil && rawP != "" {
+			if p, errP := strconv.Atoi(strings.TrimSpace(rawP)); errP == nil && p >= 0 && p <= 4 {
+				sess.period = p
+			}
+		}
+		if rawD, err := b.store.GetBotState(chatDraftsKey(chatID)); err == nil && rawD != "" {
+			sess.includeDrafts = rawD == "1" || strings.EqualFold(rawD, "true")
+		}
+	}
+	return sess
+}
+
+func (b *Bot) saveSessionPrefs(chatID int64, sess *chatSession) {
+	if sess == nil || chatID == 0 {
+		return
+	}
+	_ = b.store.SetBotState(chatPeriodKey(chatID), strconv.Itoa(sess.period))
+	draftVal := "0"
+	if sess.includeDrafts {
+		draftVal = "1"
+	}
+	_ = b.store.SetBotState(chatDraftsKey(chatID), draftVal)
 }
 
 // readDiary returns an isolated clone of the latest diary pinned to OperationalYear.
@@ -208,6 +267,9 @@ func (b *Bot) mutedUntil() time.Time {
 	if err != nil {
 		return time.Time{}
 	}
+	if b.tzLoc != nil {
+		return t.In(b.tzLoc)
+	}
 	return t
 }
 
@@ -231,6 +293,9 @@ func (b *Bot) syncCommands(ctx context.Context, lang string) {
 		{Command: "menu", Description: tr.Bot.CmdMenu},
 		{Command: "now", Description: tr.Bot.CmdNow},
 		{Command: "today", Description: tr.Bot.CmdToday},
+		{Command: "week", Description: tr.Bot.CmdWeek},
+		{Command: "search", Description: tr.Bot.CmdSearch},
+		{Command: "card", Description: tr.Bot.CmdCard},
 		{Command: "add", Description: tr.Bot.CmdAdd},
 		{Command: "hw", Description: tr.Bot.CmdHW},
 		{Command: "exam", Description: tr.Bot.CmdExam},
@@ -340,7 +405,12 @@ func (b *Bot) Run(ctx context.Context) error {
 	if maxBackoff <= 0 {
 		maxBackoff = 30 * time.Second
 	}
+	eofWait := b.pollEOFWait
+	if eofWait <= 0 {
+		eofWait = 250 * time.Millisecond
+	}
 
+	consecutiveEOFs := 0
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -360,6 +430,19 @@ func (b *Bot) Run(ctx context.Context) error {
 				}
 			}
 
+			// Quietly recover from occasional idle EOF drops on proxies/NAT without spamming stderr or ramping backoff.
+			if isTransientEOF(err) {
+				consecutiveEOFs++
+				if consecutiveEOFs <= silentEOFThreshold {
+					if sleepErr := sleepWithContext(ctx, eofWait); sleepErr != nil {
+						return nil
+					}
+					continue
+				}
+			} else {
+				consecutiveEOFs = 0
+			}
+
 			wait := backoff
 			if apiErr != nil && apiErr.RetryAfter > 0 {
 				wait = b.client.retryAfterWait(apiErr.RetryAfter)
@@ -372,6 +455,7 @@ func (b *Bot) Run(ctx context.Context) error {
 			continue
 		}
 
+		consecutiveEOFs = 0
 		backoff = b.pollBackoffInitial
 		if backoff <= 0 {
 			backoff = time.Second

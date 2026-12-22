@@ -13,6 +13,13 @@ import (
 	"ediary/internal/quickcmd"
 )
 
+type examPrepState struct {
+	trackID     int
+	topicCursor int
+	mockCursor  int
+	focusMocks  bool
+}
+
 type examPrepOverlay struct {
 	trackIdx    int
 	topicCursor int
@@ -25,20 +32,42 @@ func (m *Model) openExamPrepOverlay() tea.Cmd {
 }
 
 func (m *Model) openExamPrepOverlayFor(trackID int) tea.Cmd {
-	ov := &examPrepOverlay{}
-	if trackID > 0 {
-		for i, tr := range m.diary.FilterExamPrepTracks("") {
-			if tr.ID == trackID {
+	return m.openExamPrepOverlayWithState(examPrepState{trackID: trackID})
+}
+
+func (m *Model) openExamPrepOverlayWithState(st examPrepState) tea.Cmd {
+	ov := &examPrepOverlay{
+		topicCursor: max(0, st.topicCursor),
+		mockCursor:  max(0, st.mockCursor),
+		focusMocks:  st.focusMocks,
+	}
+	tracks := m.diary.FilterExamPrepTracks("")
+	if st.trackID > 0 {
+		for i, tr := range tracks {
+			if tr.ID == st.trackID {
 				ov.trackIdx = i
 				break
 			}
 		}
 	}
+	ov.clamp(tracks)
 	m.openOverlay(ov)
 	return nil
 }
 
-func (m *Model) openExamPrepTrackForm(existing *domain.ExamPrepTrack) tea.Cmd {
+func (o *examPrepOverlay) snapshot(tracks []domain.ExamPrepTrack) examPrepState {
+	st := examPrepState{
+		topicCursor: o.topicCursor,
+		mockCursor:  o.mockCursor,
+		focusMocks:  o.focusMocks,
+	}
+	if len(tracks) > 0 && o.trackIdx >= 0 && o.trackIdx < len(tracks) {
+		st.trackID = tracks[o.trackIdx].ID
+	}
+	return st
+}
+
+func (m *Model) openExamPrepTrackForm(existing *domain.ExamPrepTrack, ret examPrepState) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subjIn := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
 	titleIn := newTextInput(m.tr.ExamPrep.PhTrackTitle, 60, w, dark)
@@ -81,7 +110,7 @@ func (m *Model) openExamPrepTrackForm(existing *domain.ExamPrepTrack) tea.Cmd {
 			{id: "max", label: m.tr.ExamPrep.LblMaxScore, input: maxIn},
 			{id: "date", label: m.tr.Forms.LblDate, input: dateIn},
 		},
-		onCancel: func(m *Model) { m.openExamPrepOverlayFor(editID) },
+		onCancel: func(m *Model) { m.openExamPrepOverlayWithState(ret) },
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			subj := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if subj == "" {
@@ -125,18 +154,20 @@ func (m *Model) openExamPrepTrackForm(existing *domain.ExamPrepTrack) tea.Cmd {
 				MaxScore:    maxSc,
 				ExamDate:    dateStr,
 			}
-			targetID := editID
+			nextState := ret
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				if editID > 0 {
 					if !d.UpdateExamPrepTrackByID(editID, in, m.now()) {
 						return "", errRecordNotFound
 					}
+					nextState.trackID = editID
 					return fmt.Sprintf(m.tr.ExamPrep.StatusTrackUpd, title), nil
 				}
-				targetID = d.AddExamPrepTrack(in, m.now())
+				id := d.AddExamPrepTrack(in, m.now())
+				nextState = examPrepState{trackID: id}
 				return fmt.Sprintf(m.tr.ExamPrep.StatusAdded, title), nil
 			})
-			return m.openExamPrepOverlayFor(targetID)
+			return m.openExamPrepOverlayWithState(nextState)
 		},
 	}
 	cmd := form.focusIndex(0)
@@ -144,7 +175,7 @@ func (m *Model) openExamPrepTrackForm(existing *domain.ExamPrepTrack) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic) tea.Cmd {
+func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic, ret examPrepState) tea.Cmd {
 	ti := newTextInput(m.tr.ExamPrep.PhTopicTitle, 80, m.inputWidth(), m.theme.IsDark)
 	title := m.tr.ExamPrep.ModalAddTopic
 	editTopicID := 0
@@ -159,7 +190,7 @@ func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic) tea.C
 		title:  title,
 		fields: []formField{{id: "title", label: m.tr.ExamPrep.LblTopicTitle, input: ti}},
 		onCancel: func(m *Model) {
-			m.openExamPrepOverlayFor(trackID)
+			m.openExamPrepOverlayWithState(ret)
 		},
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			text := strings.TrimSpace(f.value("title"))
@@ -167,6 +198,9 @@ func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic) tea.C
 				m.setStatus(m.tr.Homework.ErrSubtaskEmpty, true)
 				return f.focusByID("title")
 			}
+			nextState := ret
+			nextState.trackID = trackID
+			nextState.focusMocks = false
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				if editTopicID > 0 {
 					if !d.UpdateExamTopicTitle(trackID, editTopicID, text, m.now()) {
@@ -177,9 +211,12 @@ func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic) tea.C
 				if _, ok := d.AddExamTopic(trackID, text, m.now()); !ok {
 					return "", errRecordNotFound
 				}
+				if tr, ok := d.GetExamPrepTrackByID(trackID); ok && len(tr.Topics) > 0 {
+					nextState.topicCursor = len(tr.Topics) - 1
+				}
 				return m.tr.ExamPrep.StatusTopicAdd, nil
 			})
-			return m.openExamPrepOverlayFor(trackID)
+			return m.openExamPrepOverlayWithState(nextState)
 		},
 	}
 	cmd := form.focusIndex(0)
@@ -187,7 +224,7 @@ func (m *Model) openExamTopicForm(trackID int, existing *domain.ExamTopic) tea.C
 	return cmd
 }
 
-func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain.MockAttempt) tea.Cmd {
+func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain.MockAttempt, ret examPrepState) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
 	rawIn := newTextInput("0", 5, w, dark)
@@ -210,7 +247,7 @@ func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain
 		notesIn.SetValue(existing.Notes)
 		startFocus = 0
 	} else {
-		dateIn.SetValue(m.now().In(time.Local).Format("2006-01-02"))
+		dateIn.SetValue(m.now().Format("2006-01-02"))
 		rawIn.SetValue("0")
 	}
 
@@ -223,7 +260,7 @@ func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain
 			{id: "dur", label: m.tr.ExamPrep.LblDuration, input: durIn},
 			{id: "notes", label: m.tr.Forms.LblComment, input: notesIn},
 		},
-		onCancel: func(m *Model) { m.openExamPrepOverlayFor(track.ID) },
+		onCancel: func(m *Model) { m.openExamPrepOverlayWithState(ret) },
 		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
 			dateStr := strings.TrimSpace(f.value("date"))
 			if _, err := time.Parse("2006-01-02", dateStr); err != nil {
@@ -244,6 +281,9 @@ func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain
 				DurationMin: max(0, min(600, durVal)),
 				Notes:       strings.TrimSpace(f.value("notes")),
 			}
+			nextState := ret
+			nextState.trackID = track.ID
+			nextState.focusMocks = true
 			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				if editMockID > 0 {
 					if !d.UpdateMockAttempt(track.ID, editMockID, in, m.now()) {
@@ -254,9 +294,10 @@ func (m *Model) openMockAttemptForm(track domain.ExamPrepTrack, existing *domain
 				if _, ok := d.AddMockAttempt(track.ID, in, m.now()); !ok {
 					return "", errRecordNotFound
 				}
+				nextState.mockCursor = 0
 				return fmt.Sprintf(m.tr.ExamPrep.StatusMockAdd, scaled, track.MaxScore), nil
 			})
-			return m.openExamPrepOverlayFor(track.ID)
+			return m.openExamPrepOverlayWithState(nextState)
 		},
 	}
 	cmd := form.focusIndex(startFocus)
@@ -283,9 +324,52 @@ func (o *examPrepOverlay) clamp(tracks []domain.ExamPrepTrack) {
 	}
 }
 
+func (o *examPrepOverlay) headerBlock(m Model, tracks []domain.ExamPrepTrack, innerW int) string {
+	title := m.theme.SectionTitle.Render(truncate(m.tr.ExamPrep.Modal, innerW))
+	if len(tracks) == 0 {
+		return title
+	}
+	tr := tracks[o.trackIdx]
+	mastered, _, totalTopics, pct := tr.MasteryStats()
+	sub := fmt.Sprintf(
+		m.tr.ExamPrep.HeaderFmt,
+		tr.Title, tr.ExamType, tr.TargetScore, tr.MaxScore,
+		mastered, totalTopics, pct, len(tr.Mocks),
+	)
+	if len(tracks) > 1 {
+		sub = fmt.Sprintf("(%d/%d) %s", o.trackIdx+1, len(tracks), sub)
+	}
+	return title + "\n" + m.theme.RowNormal.Render(truncate(sub, innerW))
+}
+
+func (o *examPrepOverlay) rowLayout(m Model, tracks []domain.ExamPrepTrack) (topicY, topStart, topEnd, mockY, mkStart, mkEnd int) {
+	boxW := m.boxWidth(94)
+	innerW := max(24, boxW-6)
+	header := o.headerBlock(m, tracks, innerW)
+	bodyY := m.overlayBodyStartY(header)
+	if len(tracks) == 0 {
+		return bodyY, 0, 0, bodyY, 0, 0
+	}
+	tr := tracks[o.trackIdx]
+	// Line 0: progress bar, Line 1: blank, Line 2: topics section title -> Line 3: first topic row.
+	topicY = bodyY + 3
+	topLines := 1
+	if len(tr.Topics) > 0 {
+		topStart, topEnd = visibleWindow(len(tr.Topics), o.topicCursor, 6)
+		topLines = topEnd - topStart
+	}
+	// Blank line + mocks section title -> first mock row.
+	mockY = topicY + topLines + 2
+	if len(tr.Mocks) > 0 {
+		mkStart, mkEnd = visibleWindow(len(tr.Mocks), o.mockCursor, 5)
+	}
+	return topicY, topStart, topEnd, mockY, mkStart, mkEnd
+}
+
 func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	tracks := m.diary.FilterExamPrepTracks("")
 	o.clamp(tracks)
+	st := o.snapshot(tracks)
 
 	switch msg.String() {
 	case "esc", "q", "P":
@@ -293,11 +377,11 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "tab":
 		o.focusMocks = !o.focusMocks
 	case "a":
-		return m.openExamPrepTrackForm(nil)
+		return m.openExamPrepTrackForm(nil, st)
 	case "e":
 		if len(tracks) > 0 {
 			tr := tracks[o.trackIdx]
-			return m.openExamPrepTrackForm(&tr)
+			return m.openExamPrepTrackForm(&tr, st)
 		}
 	case "left", "h":
 		if len(tracks) > 1 {
@@ -336,7 +420,7 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			if o.focusMocks {
 				if len(tr.Mocks) > 0 {
 					mk := tr.Mocks[len(tr.Mocks)-1-o.mockCursor]
-					return m.openMockAttemptForm(tr, &mk)
+					return m.openMockAttemptForm(tr, &mk, st)
 				}
 				break
 			}
@@ -350,25 +434,33 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 				})
 			}
 		}
+	case "C":
+		if len(tracks) > 0 {
+			tr := tracks[o.trackIdx]
+			if len(tr.Mocks) > 0 {
+				mk := tr.Mocks[len(tr.Mocks)-1-o.mockCursor]
+				return m.openReviewCardFormFromMock(tr, mk, st)
+			}
+		}
 	case "r":
 		if len(tracks) > 0 {
 			tr := tracks[o.trackIdx]
 			if o.focusMocks && len(tr.Mocks) > 0 {
 				mk := tr.Mocks[len(tr.Mocks)-1-o.mockCursor]
-				return m.openMockAttemptForm(tr, &mk)
+				return m.openMockAttemptForm(tr, &mk, st)
 			}
 			if !o.focusMocks && len(tr.Topics) > 0 {
 				tp := tr.Topics[o.topicCursor]
-				return m.openExamTopicForm(tr.ID, &tp)
+				return m.openExamTopicForm(tr.ID, &tp, st)
 			}
 		}
 	case "t":
 		if len(tracks) > 0 {
-			return m.openExamTopicForm(tracks[o.trackIdx].ID, nil)
+			return m.openExamTopicForm(tracks[o.trackIdx].ID, nil, st)
 		}
 	case "m":
 		if len(tracks) > 0 {
-			return m.openMockAttemptForm(tracks[o.trackIdx], nil)
+			return m.openMockAttemptForm(tracks[o.trackIdx], nil, st)
 		}
 	case "x":
 		if len(tracks) > 0 {
@@ -417,10 +509,51 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (o *examPrepOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *examPrepOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *examPrepOverlay) SyncTheme(*Model)                              {}
-func (o *examPrepOverlay) Footer(m Model) string                         { return m.tr.ExamPrep.Footer }
+func (o *examPrepOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *examPrepOverlay) SyncTheme(*Model)                  {}
+func (o *examPrepOverlay) Footer(m Model) string             { return m.tr.ExamPrep.Footer }
+
+func (o *examPrepOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
+		return nil
+	}
+	tracks := m.diary.FilterExamPrepTracks("")
+	if len(tracks) == 0 {
+		return nil
+	}
+	o.clamp(tracks)
+	tr := tracks[o.trackIdx]
+	topicY, topStart, topEnd, mockY, mkStart, mkEnd := o.rowLayout(*m, tracks)
+
+	if rel := msg.Y - topicY; rel >= 0 && topStart+rel < topEnd {
+		idx := topStart + rel
+		already := !o.focusMocks && o.topicCursor == idx
+		o.focusMocks = false
+		o.topicCursor = idx
+		if already || msg.Button == tea.MouseRight {
+			topID := tr.Topics[idx].ID
+			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if _, ok := d.CycleExamTopicStatus(tr.ID, topID, m.now()); !ok {
+					return "", errRecordNotFound
+				}
+				return m.tr.ExamPrep.StatusTopicCyc, nil
+			})
+		}
+		return nil
+	}
+
+	if rel := msg.Y - mockY; rel >= 0 && mkStart+rel < mkEnd {
+		idx := mkStart + rel
+		already := o.focusMocks && o.mockCursor == idx
+		o.focusMocks = true
+		o.mockCursor = idx
+		if already || msg.Button == tea.MouseRight {
+			mk := tr.Mocks[len(tr.Mocks)-1-idx]
+			return m.openMockAttemptForm(tr, &mk, o.snapshot(tracks))
+		}
+	}
+	return nil
+}
 
 func (o *examPrepOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 	tracks := m.diary.FilterExamPrepTracks("")
@@ -455,24 +588,14 @@ func (o *examPrepOverlay) View(m Model) string {
 	boxW := m.boxWidth(94)
 	innerW := max(24, boxW-6)
 
-	title := m.theme.SectionTitle.Render(truncate(m.tr.ExamPrep.Modal, innerW))
 	if len(tracks) == 0 {
-		return m.renderOverlayFrame(boxW, title, m.theme.Muted.Render(truncate(m.tr.ExamPrep.Empty, innerW)))
+		return m.renderOverlayFrame(boxW, o.headerBlock(m, tracks, innerW), m.theme.Muted.Render(truncate(m.tr.ExamPrep.Empty, innerW)))
 	}
 
 	o.clamp(tracks)
 	tr := tracks[o.trackIdx]
-	mastered, _, totalTopics, pct := tr.MasteryStats()
-
-	sub := fmt.Sprintf(
-		m.tr.ExamPrep.HeaderFmt,
-		tr.Title, tr.ExamType, tr.TargetScore, tr.MaxScore,
-		mastered, totalTopics, pct, len(tr.Mocks),
-	)
-	if len(tracks) > 1 {
-		sub = fmt.Sprintf("(%d/%d) %s", o.trackIdx+1, len(tracks), sub)
-	}
-	header := title + "\n" + m.theme.RowNormal.Render(truncate(sub, innerW))
+	_, _, _, pct := tr.MasteryStats()
+	header := o.headerBlock(m, tracks, innerW)
 
 	var body strings.Builder
 	barW := min(32, max(10, innerW-22))
@@ -543,7 +666,6 @@ func (o *examPrepOverlay) View(m Model) string {
 	if len(tr.Mocks) == 0 {
 		body.WriteString(m.theme.Muted.Render("  " + m.tr.SubjectCard.EmptyNone))
 	} else {
-		// Show newest mocks first.
 		startM, endM := visibleWindow(len(tr.Mocks), o.mockCursor, 5)
 		for dispIdx := startM; dispIdx < endM; dispIdx++ {
 			mk := tr.Mocks[len(tr.Mocks)-1-dispIdx]

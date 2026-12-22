@@ -39,7 +39,7 @@ type Client struct {
 	maxRetries    int
 }
 
-// NewClient constructs a Telegram Bot API client using net/http with optional HTTP/HTTPS proxy support.
+// NewClient constructs a Telegram Bot API client using net/http with HTTP/HTTPS and pure-Go SOCKS5 proxy support.
 func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -53,23 +53,37 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 		pollTimeoutSec = 30
 	}
 
-	proxyFn := http.ProxyFromEnvironment
+	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
+	baseTransport.Proxy = http.ProxyFromEnvironment
+
 	if p := strings.TrimSpace(proxyURL); p != "" {
 		parsedProxy, err := url.Parse(p)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
 		}
 		scheme := strings.ToLower(parsedProxy.Scheme)
-		if parsedProxy.Host == "" || (scheme != "http" && scheme != "https") {
-			return nil, fmt.Errorf("invalid proxy_url %q: only http:// and https:// proxies with a host are supported", proxyURL)
+		if parsedProxy.Hostname() == "" {
+			return nil, fmt.Errorf("invalid proxy_url %q: host is required", proxyURL)
 		}
-		proxyFn = http.ProxyURL(parsedProxy)
+		switch scheme {
+		case "http", "https":
+			baseTransport.Proxy = http.ProxyURL(parsedProxy)
+		case "socks5", "socks5h":
+			dialFn, err := newSOCKS5Dialer(parsedProxy)
+			if err != nil {
+				return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
+			}
+			baseTransport.Proxy = nil
+			baseTransport.DialContext = dialFn
+		default:
+			return nil, fmt.Errorf("invalid proxy_url %q: supported schemes are http://, https://, socks5://, socks5h://", proxyURL)
+		}
 	}
 
-	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	baseTransport.Proxy = proxyFn
-
+	// Disable keep-alives on long-polling transport so stale NAT/VPN/proxy sockets
+	// do not trigger unexpected EOF errors during 30s getUpdates requests.
 	pollTransport := baseTransport.Clone()
+	pollTransport.DisableKeepAlives = true
 
 	return &Client{
 		baseURL: baseURL,
@@ -87,6 +101,13 @@ func NewClient(baseURL, token, proxyURL string, pollTimeoutSec int) (*Client, er
 		maxRetryAfter: defaultMaxRetryAfter,
 		maxRetries:    3,
 	}, nil
+}
+
+func isTransientEOF(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func (c *Client) endpoint(method string) string {
@@ -312,7 +333,7 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string
 		return Message{}, err
 	}
 	if strings.TrimSpace(caption) != "" {
-		if err := mw.WriteField("caption", truncateRunes(caption, 1000)); err != nil {
+		if err := mw.WriteField("caption", TruncateTelegramHTML(caption, 1000)); err != nil {
 			return Message{}, err
 		}
 		if err := mw.WriteField("parse_mode", "HTML"); err != nil {

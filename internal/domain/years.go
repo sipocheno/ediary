@@ -348,6 +348,7 @@ func (d *Diary) DeleteAcademicYear(year string, now time.Time) bool {
 	fallback := d.Years[len(d.Years)-1].Year
 	if d.Settings.OperationalYear == year {
 		d.Settings.OperationalYear = fallback
+		d.ActiveTimer = nil
 	}
 	if d.viewYear == year {
 		d.viewYear = fallback

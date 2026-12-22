@@ -23,7 +23,15 @@ func (m *Model) openReviewOverlay() tea.Cmd {
 	return nil
 }
 
-func (m *Model) openReviewCardForm(existing *domain.ReviewCard, prefillSubj, prefillPrompt string, sourceGradeID int, onDone func(*Model) tea.Cmd) tea.Cmd {
+type reviewSourceRef struct {
+	gradeID     int
+	examID      int
+	prepTrackID int
+	mockID      int
+	fromMock    bool
+}
+
+func (m *Model) openReviewCardForm(existing *domain.ReviewCard, prefillSubj, prefillPrompt string, src reviewSourceRef, onDone func(*Model) tea.Cmd) tea.Cmd {
 	w, dark := m.inputWidth(), m.theme.IsDark
 	subjIn := newTextInput(m.tr.Forms.PhSubject, 40, w, dark)
 	promptIn := newTextInput(m.tr.Review.PhPrompt, 160, w, dark)
@@ -90,12 +98,18 @@ func (m *Model) openReviewCardForm(existing *domain.ReviewCard, prefillSubj, pre
 					return m.tr.Review.StatusUpdated, nil
 				}
 				d.AddReviewCard(domain.ReviewCardInput{
-					Subject:       subj,
-					Prompt:        prompt,
-					Answer:        ans,
-					SourceGradeID: sourceGradeID,
+					Subject:           subj,
+					Prompt:            prompt,
+					Answer:            ans,
+					SourceGradeID:     src.gradeID,
+					SourceExamID:      src.examID,
+					SourcePrepTrackID: src.prepTrackID,
+					SourceMockID:      src.mockID,
 				}, m.now())
-				if sourceGradeID > 0 || prefillPrompt != "" {
+				if src.fromMock {
+					return fmt.Sprintf(m.tr.ExamPrep.StatusCardFromMock, subj), nil
+				}
+				if src.gradeID > 0 || prefillPrompt != "" {
 					return fmt.Sprintf(m.tr.Review.StatusFromEntry, subj), nil
 				}
 				return fmt.Sprintf(m.tr.Review.StatusAdded, subj), nil
@@ -119,7 +133,7 @@ func (m *Model) openReviewCardFormFromGrade(g domain.Grade, returnToCard bool) t
 		subj := g.Subject
 		onDone = func(m *Model) tea.Cmd { return m.openSubjectCardOverlay(subj) }
 	}
-	return m.openReviewCardForm(nil, g.Subject, prompt, g.ID, onDone)
+	return m.openReviewCardForm(nil, g.Subject, prompt, reviewSourceRef{gradeID: g.ID}, onDone)
 }
 
 func (m *Model) openReviewCardFormFromRemark(r domain.Remark, returnToRemarks bool) tea.Cmd {
@@ -129,7 +143,18 @@ func (m *Model) openReviewCardFormFromRemark(r domain.Remark, returnToRemarks bo
 		remID := r.ID
 		onDone = func(m *Model) tea.Cmd { return m.openRemarksOverlay(remID) }
 	}
-	return m.openReviewCardForm(nil, r.Subject, prompt, 0, onDone)
+	return m.openReviewCardForm(nil, r.Subject, prompt, reviewSourceRef{}, onDone)
+}
+
+func (m *Model) openReviewCardFormFromMock(tr domain.ExamPrepTrack, mk domain.MockAttempt, ret examPrepState) tea.Cmd {
+	prompt := service.BuildReviewPromptFromMock(tr, mk)
+	return m.openReviewCardForm(
+		nil,
+		tr.Subject,
+		prompt,
+		reviewSourceRef{examID: tr.ExamID, prepTrackID: tr.ID, mockID: mk.ID, fromMock: true},
+		func(m *Model) tea.Cmd { return m.openExamPrepOverlayWithState(ret) },
+	)
 }
 
 func (m *Model) openReviewCardFormForSubject(subject string, returnToCard bool) tea.Cmd {
@@ -137,7 +162,7 @@ func (m *Model) openReviewCardFormForSubject(subject string, returnToCard bool) 
 	if returnToCard {
 		onDone = func(m *Model) tea.Cmd { return m.openSubjectCardOverlay(subject) }
 	}
-	return m.openReviewCardForm(nil, subject, "", 0, onDone)
+	return m.openReviewCardForm(nil, subject, "", reviewSourceRef{}, onDone)
 }
 
 func (o *reviewOverlay) activeList(m Model) (list []domain.ReviewCard, dueCnt, totalCnt int) {
@@ -197,23 +222,71 @@ func (o *reviewOverlay) rate(m *Model, cardID, rating int) {
 	o.revealed = false
 }
 
+func (o *reviewOverlay) headerBlock(m Model, dueCnt, totalCnt, innerW int) string {
+	modeLbl := m.tr.Review.ModeDue
+	if o.browseAll {
+		modeLbl = m.tr.Review.ModeAll
+	}
+	return m.theme.SectionTitle.Render(truncate(m.tr.Review.Modal, innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Review.HeaderFmt, dueCnt, totalCnt, modeLbl), innerW))
+}
+
+type ratingBtnSpan struct {
+	rating int
+	x0     int
+	x1     int
+	text   string
+}
+
+func (o *reviewOverlay) ratingButtons(m Model) ([]ratingBtnSpan, string) {
+	items := []struct {
+		r     int
+		label string
+		st    lipgloss.Style
+	}{
+		{1, "[" + m.tr.Review.RateAgain + "]", m.theme.Urgent.Padding(0, 1)},
+		{2, "[" + m.tr.Review.RateHard + "]", m.theme.Soon.Padding(0, 1)},
+		{3, "[" + m.tr.Review.RateGood + "]", m.theme.TierStyle(2).Padding(0, 1)},
+		{4, "[" + m.tr.Review.RateEasy + "]", m.theme.StatusOK.Padding(0, 1)},
+	}
+	x := layoutLeftPad + 3
+	spans := make([]ratingBtnSpan, 0, len(items))
+	parts := make([]string, 0, len(items)*2)
+	for i, it := range items {
+		if i > 0 {
+			parts = append(parts, " ")
+			x++
+		}
+		rendered := it.st.Render(it.label)
+		w := lipgloss.Width(rendered)
+		spans = append(spans, ratingBtnSpan{rating: it.r, x0: x, x1: x + w, text: rendered})
+		parts = append(parts, rendered)
+		x += w
+	}
+	return spans, lipgloss.JoinHorizontal(lipgloss.Top, parts...)
+}
+
 func (o *reviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	card, _, _, _, _, hasCard := o.currentCard(*m)
 
 	switch msg.String() {
 	case "esc", "q", "E":
 		m.closeOverlay()
+	case "tab":
+		o.browseAll = !o.browseAll
+		o.cardID = 0
+		o.revealed = false
 	case "left", "h":
 		o.stepBrowse(*m, -1)
 	case "right", "l":
 		o.stepBrowse(*m, 1)
 	case "a":
-		return m.openReviewCardForm(nil, "", "", 0, func(m *Model) tea.Cmd { return m.openReviewOverlay() })
+		return m.openReviewCardForm(nil, "", "", reviewSourceRef{}, func(m *Model) tea.Cmd { return m.openReviewOverlay() })
 	case "r":
 		if hasCard {
 			cp := card
 			browse := o.browseAll
-			return m.openReviewCardForm(&cp, "", "", 0, func(m *Model) tea.Cmd {
+			return m.openReviewCardForm(&cp, "", "", reviewSourceRef{}, func(m *Model) tea.Cmd {
 				m.openOverlay(&reviewOverlay{cardID: cp.ID, browseAll: browse})
 				return nil
 			})
@@ -253,19 +326,65 @@ func (o *reviewOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (o *reviewOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd             { return nil }
-func (o *reviewOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
-func (o *reviewOverlay) HandleWheel(*Model, tea.MouseWheelMsg) tea.Cmd { return nil }
-func (o *reviewOverlay) SyncTheme(*Model)                              {}
-func (o *reviewOverlay) Footer(m Model) string                         { return m.tr.Review.Footer }
+func (o *reviewOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
+func (o *reviewOverlay) SyncTheme(*Model)                  {}
+func (o *reviewOverlay) Footer(m Model) string             { return m.tr.Review.Footer }
+
+func (o *reviewOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		o.stepBrowse(*m, -1)
+	case tea.MouseWheelDown:
+		o.stepBrowse(*m, 1)
+	}
+	return nil
+}
+
+func (o *reviewOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if msg.Button != tea.MouseLeft {
+		return nil
+	}
+	card, _, _, dueCnt, totalCnt, hasCard := o.currentCard(*m)
+	if !hasCard {
+		return nil
+	}
+	boxW := m.boxWidth(86)
+	innerW := max(24, boxW-6)
+	header := o.headerBlock(*m, dueCnt, totalCnt, innerW)
+	bodyY := m.overlayBodyStartY(header)
+
+	if !o.revealed {
+		if msg.Y >= bodyY {
+			o.revealed = true
+		}
+		return nil
+	}
+
+	promptBlock := lipgloss.NewStyle().Width(innerW).Render(m.theme.RowNormal.Render(card.Prompt))
+	ans := card.Answer
+	if ans == "" {
+		ans = "—"
+	}
+	ansBlock := lipgloss.NewStyle().Width(innerW).Render(m.theme.StatusOK.Render(ans))
+	// body layout: badge(1) + blank(1) + promptLbl(1) + promptH + blank(1) + ansLbl(1) + ansH + blank(1) = rateRow
+	rateRowY := bodyY + 5 + lipgloss.Height(promptBlock) + lipgloss.Height(ansBlock) + 1
+	if msg.Y == rateRowY {
+		spans, _ := o.ratingButtons(*m)
+		for _, sp := range spans {
+			if msg.X >= sp.x0 && msg.X < sp.x1 {
+				o.rate(m, card.ID, sp.rating)
+				return nil
+			}
+		}
+	}
+	return nil
+}
 
 func (o *reviewOverlay) View(m Model) string {
 	card, idx, listLen, dueCnt, totalCnt, hasCard := o.currentCard(m)
 	boxW := m.boxWidth(86)
 	innerW := max(24, boxW-6)
-
-	header := m.theme.SectionTitle.Render(truncate(m.tr.Review.Modal, innerW)) + "\n" +
-		m.theme.Muted.Render(truncate(fmt.Sprintf(m.tr.Review.HeaderFmt, dueCnt, totalCnt), innerW))
+	header := o.headerBlock(m, dueCnt, totalCnt, innerW)
 
 	if totalCnt == 0 {
 		return m.renderOverlayFrame(boxW, header, m.theme.Muted.Render(truncate(m.tr.Review.Empty, innerW)))
@@ -300,12 +419,8 @@ func (o *reviewOverlay) View(m Model) string {
 		}
 		b.WriteString(lipgloss.NewStyle().Width(innerW).Render(m.theme.StatusOK.Render(ans)))
 		b.WriteString("\n\n")
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.Urgent.Padding(0, 1).Render("["+m.tr.Review.RateAgain+"]"), " ",
-			m.theme.Soon.Padding(0, 1).Render("["+m.tr.Review.RateHard+"]"), " ",
-			m.theme.TierStyle(2).Padding(0, 1).Render("["+m.tr.Review.RateGood+"]"), " ",
-			m.theme.StatusOK.Padding(0, 1).Render("["+m.tr.Review.RateEasy+"]"),
-		))
+		_, btnRow := o.ratingButtons(m)
+		b.WriteString(btnRow)
 	}
 
 	return m.renderOverlayFrame(boxW, header, b.String())

@@ -13,13 +13,14 @@ import (
 )
 
 type calcOverlay struct {
-	cursor    int
-	subject   string
-	filtered  bool
-	scenarios bool
-	remaining int
-	weightIdx int
-	simGrades []domain.SimulatedGrade
+	cursor      int
+	subject     string
+	filtered    bool
+	scenarios   bool
+	remaining   int
+	weightIdx   int
+	categoryIdx int
+	simGrades   []domain.SimulatedGrade
 }
 
 func (m *Model) openCalculatorForSubject(subject string, scenariosMode bool) tea.Cmd {
@@ -70,6 +71,7 @@ func (m *Model) openCalculatorForSubject(subject string, scenariosMode bool) tea
 		remaining: 4,
 	}
 	ov.resetWeightIdx(m)
+	ov.resetCategoryFor(stats[cur])
 	m.openOverlay(ov)
 	return nil
 }
@@ -83,6 +85,36 @@ func (o *calcOverlay) resetWeightIdx(m *Model) {
 			return
 		}
 	}
+}
+
+func (o *calcOverlay) categoryOptions(base domain.SubjectStat) []string {
+	if domain.NormalizeSyllabusMode(base.SyllabusMode) == domain.SyllabusModeCategories && len(base.CategoryWeights) > 0 {
+		opts := make([]string, 0, len(base.CategoryWeights)+1)
+		for _, cat := range domain.AllGradeCategories {
+			if cw, ok := base.CategoryWeights[cat]; ok && cw > 0 {
+				opts = append(opts, cat)
+			}
+		}
+		opts = append(opts, domain.GradeCatNone)
+		return opts
+	}
+	opts := make([]string, 0, len(domain.AllGradeCategories)+1)
+	opts = append(opts, domain.GradeCatNone)
+	opts = append(opts, domain.AllGradeCategories...)
+	return opts
+}
+
+func (o *calcOverlay) resetCategoryFor(base domain.SubjectStat) {
+	o.categoryIdx = 0
+	_ = base
+}
+
+func (o *calcOverlay) currentCategory(base domain.SubjectStat) string {
+	opts := o.categoryOptions(base)
+	if len(opts) == 0 {
+		return domain.GradeCatNone
+	}
+	return opts[o.categoryIdx%len(opts)]
 }
 
 func (o *calcOverlay) currentWeight(m Model) float64 {
@@ -107,6 +139,7 @@ func (o *calcOverlay) reconcileSubject(stats []domain.SubjectStat) int {
 		o.cursor = 0
 		o.subject = ""
 		o.simGrades = nil
+		o.categoryIdx = 0
 		return -1
 	}
 	if o.subject != "" {
@@ -117,6 +150,7 @@ func (o *calcOverlay) reconcileSubject(stats []domain.SubjectStat) int {
 			}
 		}
 		o.simGrades = nil
+		o.categoryIdx = 0
 	}
 	o.cursor = max(0, min(len(stats)-1, o.cursor))
 	o.subject = stats[o.cursor].Subject
@@ -175,6 +209,7 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		m.closeOverlay()
 		return nil
 	}
+	base := stats[idx]
 	yc := m.diary.EffectiveYearConfig(m.periodFilter)
 	spec := yc.ScaleSpec()
 
@@ -185,15 +220,17 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "tab":
 		o.scenarios = !o.scenarios
 
-	case "left", "h", "up", "k":
+	case "left", "h", "up":
 		o.cursor = (o.cursor + len(stats) - 1) % len(stats)
 		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
+		o.resetCategoryFor(stats[o.cursor])
 
-	case "right", "l", "down", "j":
+	case "right", "l", "down":
 		o.cursor = (o.cursor + 1) % len(stats)
 		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
+		o.resetCategoryFor(stats[o.cursor])
 
 	case "w":
 		if presets := m.diary.Settings.WeightPresets(); len(presets) > 0 {
@@ -203,6 +240,14 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "W":
 		m.cycleWeightProfile()
 		o.resetWeightIdx(m)
+
+	case "k":
+		if !o.scenarios {
+			opts := o.categoryOptions(base)
+			if len(opts) > 0 {
+				o.categoryIdx = (o.categoryIdx + 1) % len(opts)
+			}
+		}
 
 	case "+", "=":
 		if o.scenarios && o.remaining < 20 {
@@ -216,19 +261,35 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 
 	case "1":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[0], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{
+				Value100: spec.QuickMarks100[0],
+				Weight:   o.currentWeight(*m),
+				Category: o.currentCategory(base),
+			})
 		}
 	case "2":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[1], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{
+				Value100: spec.QuickMarks100[1],
+				Weight:   o.currentWeight(*m),
+				Category: o.currentCategory(base),
+			})
 		}
 	case "3":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[2], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{
+				Value100: spec.QuickMarks100[2],
+				Weight:   o.currentWeight(*m),
+				Category: o.currentCategory(base),
+			})
 		}
 	case "4":
 		if !o.scenarios {
-			o.simGrades = append(o.simGrades, domain.SimulatedGrade{Value100: spec.QuickMarks100[3], Weight: o.currentWeight(*m)})
+			o.simGrades = append(o.simGrades, domain.SimulatedGrade{
+				Value100: spec.QuickMarks100[3],
+				Weight:   o.currentWeight(*m),
+				Category: o.currentCategory(base),
+			})
 		}
 
 	case "backspace", "u":
@@ -245,7 +306,6 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if o.scenarios {
 			return nil
 		}
-		base := stats[idx]
 		activeYC := m.diary.ActiveYearConfig()
 		if base.Frozen {
 			pLabel := m.tr.PeriodLabel(m.periodFilter, activeYC.PeriodMode)
@@ -277,7 +337,12 @@ func (o *calcOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			}
 			for _, sg := range simCopy {
 				d.AddGrade(domain.GradeInput{
-					Subject: subj, Value100: sg.Value100, Weight: sg.Weight, Period: p, Date: now,
+					Subject:  subj,
+					Value100: sg.Value100,
+					Weight:   sg.Weight,
+					Period:   p,
+					Category: sg.Category,
+					Date:     now,
 				}, now)
 			}
 			return fmt.Sprintf(m.tr.Calc.StatusApplied, count, subj), nil
@@ -354,10 +419,12 @@ func (o *calcOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 		o.cursor = (o.cursor + len(stats) - 1) % len(stats)
 		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
+		o.resetCategoryFor(stats[o.cursor])
 	case tea.MouseWheelDown:
 		o.cursor = (o.cursor + 1) % len(stats)
 		o.subject = stats[o.cursor].Subject
 		o.simGrades = nil
+		o.resetCategoryFor(stats[o.cursor])
 	}
 	return nil
 }
@@ -402,6 +469,10 @@ func (o *calcOverlay) View(m Model) string {
 		float64(base.TotalWeight)/100.0, base.Count,
 		m.theme.TierStyle(base.Tier).Render(Sparkline(base.Trend100, scale)),
 	)
+
+	if sim.UncategorizedCount > 0 {
+		b.WriteString(m.theme.Soon.Render(fmt.Sprintf(m.tr.Calc.UncatWarnFmt, sim.UncategorizedCount)))
+	}
 
 	tiers := yc.TierSpecs()
 
@@ -459,10 +530,14 @@ func (o *calcOverlay) View(m Model) string {
 		for i, sg := range o.simGrades {
 			lbl := domain.FormatGradeValue(sg.Value100, scale)
 			if domain.NormalizeWeight(sg.Weight) != 1.0 {
-				chips[i] = m.theme.SimBadge.Render(fmt.Sprintf("%s×%s", lbl, domain.FormatWeight(sg.Weight)))
-			} else {
-				chips[i] = m.theme.SimBadge.Render(lbl)
+				lbl = fmt.Sprintf("%s×%s", lbl, domain.FormatWeight(sg.Weight))
 			}
+			if sg.Category != "" {
+				if short := m.tr.FormatGradeCategoryShort(sg.Category); short != "" {
+					lbl += "[" + short + "]"
+				}
+			}
+			chips[i] = m.theme.SimBadge.Render(lbl)
 		}
 		b.WriteString(strings.Join(chips, " "))
 		b.WriteByte('\n')
@@ -480,6 +555,12 @@ func (o *calcOverlay) View(m Model) string {
 	}
 
 	fmt.Fprintf(&b, m.tr.Calc.WeightFmt, m.theme.PeriodBadge.Render("×"+wStr))
+	curCat := o.currentCategory(base)
+	if domain.NormalizeSyllabusMode(base.SyllabusMode) == domain.SyllabusModeCategories || curCat != domain.GradeCatNone {
+		catLbl := m.tr.FormatGradeCategory(curCat)
+		fmt.Fprintf(&b, m.tr.Calc.CatFmt, m.theme.FilterBadge.Render(catLbl))
+	}
+	b.WriteByte('\n')
 
 	for _, sp := range tiers {
 		thr100 := yc.ThresholdHundredths(sp.Tier)
