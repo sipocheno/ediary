@@ -290,4 +290,72 @@ func TestBugfixRegressionsWeb(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for target=Inf, got %d", resp.StatusCode)
 	}
+
+	// 5. /api/v1/summary and /api/v1/focus include goal_progress.
+	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/summary", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"goal_progress"`) {
+		t.Fatalf("expected goal_progress in summary, got %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/focus", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"goal_progress"`) {
+		t.Fatalf("expected goal_progress in focus, got %d %s", resp.StatusCode, string(raw))
+	}
+
+	// 6. Clear done homeworks + History + Undo endpoints.
+	resp, _ = doReq(t, http.MethodPost, ts.URL+"/api/v1/homeworks", tok, map[string]any{"subject": "Math", "task": "Done me"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create hw failed: %d", resp.StatusCode)
+	}
+	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/history?limit=10", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"entries"`) {
+		t.Fatalf("GET /api/v1/history failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doReq(t, http.MethodPost, ts.URL+"/api/v1/undo", tok, map[string]any{})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("POST /api/v1/undo failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, _ = doReq(t, http.MethodDelete, ts.URL+"/api/v1/homeworks/done", tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/homeworks/done failed: %d", resp.StatusCode)
+	}
+
+	// 7. v5.3.0: Health endpoint, Settings focus goals, and bulk grade actions.
+	resp, raw = doReq(t, http.MethodGet, ts.URL+"/api/v1/health", tok, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"score"`) || !strings.Contains(string(raw), `"forecasts"`) {
+		t.Fatalf("GET /api/v1/health failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, _ = doReq(t, http.MethodPatch, ts.URL+"/api/v1/settings", tok, map[string]any{
+		"focus_goal_daily_min":  90,
+		"focus_goal_weekly_min": 420,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/settings focus goals failed: %d", resp.StatusCode)
+	}
+	var gID int
+	_, _ = st.Update(func(d *domain.Diary) error {
+		gID = d.AddGrade(domain.GradeInput{Subject: "Math", Value100: 500, Period: 1, Date: now}, now)
+		return nil
+	})
+	resp, raw = doReq(t, http.MethodPost, ts.URL+"/api/v1/grades/bulk", tok, map[string]any{
+		"action":    "toggle_draft",
+		"grade_ids": []int{gID},
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"affected":1`) {
+		t.Fatalf("POST /api/v1/grades/bulk toggle_draft failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doReq(t, http.MethodPost, ts.URL+"/api/v1/grades/bulk", tok, map[string]any{
+		"action":        "move_period",
+		"grade_ids":     []int{gID},
+		"target_period": 2,
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"affected":1`) {
+		t.Fatalf("POST /api/v1/grades/bulk move_period failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doReq(t, http.MethodPost, ts.URL+"/api/v1/grades/bulk", tok, map[string]any{
+		"action":    "delete",
+		"grade_ids": []int{gID},
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"affected":1`) {
+		t.Fatalf("POST /api/v1/grades/bulk delete failed: %d %s", resp.StatusCode, string(raw))
+	}
 }

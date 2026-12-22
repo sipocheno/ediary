@@ -36,6 +36,7 @@
     reviewRevealed: false,
     summaryData: null,
     viewData: null,
+    selGrades: new Set(),
     timer: null,
     timerRemainingSec: null,
     timerAutoFinishing: false,
@@ -475,19 +476,56 @@
   function renderView() {
     const root = $("view-root");
     const activeEl = document.activeElement;
-    const preserveSearch = activeEl && activeEl.id === "view-search";
-    const selStart = preserveSearch ? activeEl.selectionStart : null;
-    const selEnd = preserveSearch ? activeEl.selectionEnd : null;
+    let focusRestore = null;
+    if (activeEl && root.contains(activeEl)) {
+      if (activeEl.id) {
+        focusRestore = {
+          sel: `#${CSS.escape(activeEl.id)}`,
+          val: activeEl.value,
+          s: activeEl.selectionStart,
+          e: activeEl.selectionEnd,
+        };
+      } else if (
+        activeEl.tagName === "INPUT" &&
+        activeEl.closest(".subtask-add-form, .topic-add-form")
+      ) {
+        const form = activeEl.closest("form");
+        const idAttr = form.dataset.id || "";
+        const cls = form.classList.contains("subtask-add-form")
+          ? ".subtask-add-form"
+          : ".topic-add-form";
+        focusRestore = {
+          sel: `${cls}[data-id="${CSS.escape(idAttr)}"] input`,
+          val: activeEl.value,
+          s: activeEl.selectionStart,
+          e: activeEl.selectionEnd,
+        };
+      }
+    }
 
     const renderer = VIEWS[state.view] || VIEWS.overview;
     root.innerHTML = renderer(state);
 
-    if (preserveSearch) {
-      const nextSearch = $("view-search");
-      if (nextSearch) {
-        nextSearch.focus();
-        if (selStart != null && selEnd != null)
-          nextSearch.setSelectionRange(selStart, selEnd);
+    if (focusRestore) {
+      const next = root.querySelector(focusRestore.sel);
+      if (next) {
+        if (
+          typeof focusRestore.val === "string" &&
+          next.id !== "view-search" &&
+          focusRestore.val !== ""
+        ) {
+          next.value = focusRestore.val;
+        }
+        next.focus();
+        if (
+          focusRestore.s != null &&
+          focusRestore.e != null &&
+          typeof next.setSelectionRange === "function"
+        ) {
+          try {
+            next.setSelectionRange(focusRestore.s, focusRestore.e);
+          } catch (_) {}
+        }
       }
     }
   }
@@ -1423,6 +1461,41 @@
           if (l) openLessonModal(l);
           return;
         }
+        case "bulk-clear":
+          state.selGrades.clear();
+          renderView();
+          return;
+        case "bulk-grades": {
+          const bulkAct = el.dataset.bulk;
+          const ids = Array.from(state.selGrades);
+          if (ids.length === 0) return;
+          const body = { action: bulkAct, grade_ids: ids };
+          if (bulkAct === "move_period") {
+            body.target_period = Number(el.dataset.period) || 1;
+          }
+          const res = await api(`/api/v1/grades/bulk${queryParams()}`, {
+            method: "POST",
+            body,
+          });
+          state.selGrades.clear();
+          showToast(
+            getLang() === "ru"
+              ? `Обновлено: ${res.affected || 0}`
+              : `Updated ${res.affected || 0} grades`,
+          );
+          break;
+        }
+        case "clear-done-hw": {
+          const res = await api(`/api/v1/homeworks/done${queryParams()}`, {
+            method: "DELETE",
+          });
+          showToast(
+            getLang() === "ru"
+              ? `Удалено: ${res.removed || 0}`
+              : `Cleared ${res.removed || 0} completed`,
+          );
+          break;
+        }
         case "del-lesson":
           await api(`/api/v1/schedule/${id}`, { method: "DELETE" });
           showToast(t("toast_deleted"));
@@ -1587,13 +1660,152 @@
       refreshAll();
     });
 
-    // Export buttons
+    // Export buttons (fetch + blob download so 401 cleanly shows auth screen)
     document.querySelectorAll("[data-export]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const fmt = btn.dataset.export;
-        window.location.href = `/api/v1/export${queryParams({ format: fmt })}`;
+        const url = `/api/v1/export${queryParams({ format: fmt })}`;
+        try {
+          const resp = await fetch(url, { credentials: "same-origin" });
+          if (resp.status === 401) {
+            showAuthScreen();
+            return;
+          }
+          if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}));
+            throw new Error(err.error || `HTTP ${resp.status}`);
+          }
+          const blob = await resp.blob();
+          const disp = resp.headers.get("Content-Disposition") || "";
+          const m = disp.match(/filename="?([^";]+)"?/i);
+          const filename = m ? m[1] : `ediary-export.${fmt}`;
+          const objURL = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = objURL;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(objURL), 1000);
+        } catch (err) {
+          showToast(err.message, "err");
+        }
       });
     });
+
+    // Undo & History buttons
+    const triggerUndo = async (targetID = 0) => {
+      try {
+        const body = targetID ? { target_id: targetID } : {};
+        const res = await api("/api/v1/undo", { method: "POST", body });
+        const lbl =
+          (res.meta && res.meta.label) ||
+          (getLang() === "ru" ? "действие" : "change");
+        showToast(
+          getLang() === "ru" ? `↶ Отменено: ${lbl}` : `↶ Undone: ${lbl}`,
+        );
+        await refreshAll(true);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    };
+    const settBtn = $("btn-settings");
+    if (settBtn) {
+      settBtn.addEventListener("click", () => {
+        const sd = state.summaryData || {};
+        const ru = getLang() === "ru";
+        const curScale = sd.grading_scale || "5";
+        const curMode = sd.period_mode || "quarters";
+        const curLang = sd.language || getLang();
+        const dailyG = sd.daily_goal_min || 0;
+        const weeklyG = sd.weekly_goal_min || 0;
+        openModal(
+          ru ? "Настройки" : "Settings",
+          `<form class="form-stack">
+            <div class="form-row">
+              <div class="form-field"><label>${esc(ru ? "Язык" : "Language")}</label>
+                <select name="language">
+                  <option value="en"${curLang === "en" ? " selected" : ""}>English</option>
+                  <option value="ru"${curLang === "ru" ? " selected" : ""}>Русский</option>
+                </select>
+              </div>
+              <div class="form-field"><label>${esc(ru ? "Шкала оценок" : "Grading scale")}</label>
+                <select name="grading_scale">
+                  ${["5", "10", "12", "100", "gpa4"].map((sc) => `<option value="${sc}"${curScale === sc ? " selected" : ""}>${sc}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="form-field"><label>${esc(ru ? "Режим периодов" : "Period mode")}</label>
+              <select name="period_mode">
+                <option value="quarters"${curMode === "quarters" ? " selected" : ""}>${esc(ru ? "Четверти (4)" : "Quarters (4)")}</option>
+                <option value="trimesters"${curMode === "trimesters" ? " selected" : ""}>${esc(ru ? "Триместры (3)" : "Trimesters (3)")}</option>
+                <option value="semesters"${curMode === "semesters" ? " selected" : ""}>${esc(ru ? "Семестры (2)" : "Semesters (2)")}</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div class="form-field"><label>${esc(ru ? "Цель дня (мин)" : "Daily focus goal (min)")}</label><input name="focus_goal_daily_min" type="number" min="0" max="1440" value="${dailyG}" /></div>
+              <div class="form-field"><label>${esc(ru ? "Цель недели (мин)" : "Weekly focus goal (min)")}</label><input name="focus_goal_weekly_min" type="number" min="0" max="10080" value="${weeklyG}" /></div>
+            </div>
+            ${modalFoot()}
+          </form>`,
+          async (fd) => {
+            const nextLang = String(fd.get("language") || curLang);
+            await api("/api/v1/settings", {
+              method: "PATCH",
+              body: {
+                language: nextLang,
+                grading_scale: String(fd.get("grading_scale") || curScale),
+                period_mode: String(fd.get("period_mode") || curMode),
+                focus_goal_daily_min: Number(fd.get("focus_goal_daily_min")) || 0,
+                focus_goal_weekly_min: Number(fd.get("focus_goal_weekly_min")) || 0,
+              },
+            });
+            setLang(nextLang);
+            applyStaticI18n();
+            showToast(t("toast_saved"));
+          },
+        );
+      });
+    }
+    const undoBtn = $("btn-undo");
+    if (undoBtn) undoBtn.addEventListener("click", () => triggerUndo(0));
+    const histBtn = $("btn-history");
+    if (histBtn) {
+      histBtn.addEventListener("click", async () => {
+        try {
+          const data = await api("/api/v1/history?limit=25");
+          const entries = data.entries || [];
+          const title =
+            getLang() === "ru" ? "История изменений (Undo)" : "Undo History";
+          const html =
+            entries.length === 0
+              ? `<div class="empty-state">${esc(getLang() === "ru" ? "История пуста" : "History is empty")}</div>`
+              : `<div class="queue-list">${entries
+                  .map(
+                    (en) => `<div class="queue-item">
+                    <div class="queue-main">
+                      <div class="queue-title"><span class="badge badge-accent">${esc(en.origin || "tui")}</span> ${esc(en.label || "change")}</div>
+                      <div class="queue-meta">${esc((en.created_at || "").slice(0, 19).replace("T", " "))}</div>
+                    </div>
+                    <button type="button" class="btn btn-xs btn-ghost" data-undo-id="${en.id}">↶ ${esc(getLang() === "ru" ? "Откатить" : "Restore")}</button>
+                  </div>`,
+                  )
+                  .join("")}</div>`;
+          openModal(title, html, null);
+          $("modal-body")
+            .querySelectorAll("[data-undo-id]")
+            .forEach((b) => {
+              b.addEventListener("click", async () => {
+                const tid = Number(b.dataset.undoId) || 0;
+                closeModal();
+                await triggerUndo(tid);
+              });
+            });
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      });
+    }
 
     // Theme & Language toggles
     $("theme-toggle").addEventListener("click", () => {
@@ -1622,6 +1834,7 @@
     $("year-select").addEventListener("change", (e) => {
       state.year = e.target.value;
       state.period = 0; // Reset period cleanly when switching years with different period counts.
+      state.selGrades.clear();
       state.calc.subject = "";
       state.calc.simulated = [];
       state.calc.category = "";
@@ -1704,15 +1917,80 @@
       refreshAll();
     });
 
+    let pendingG = false;
+    let pendingGTimer = null;
+    const goMap = {
+      d: "overview",
+      g: "grades",
+      h: "homework",
+      e: "exams",
+      s: "schedule",
+      t: "stats",
+      f: "focus",
+      r: "review",
+      a: "attendance",
+    };
     document.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if ($("cmd-backdrop").classList.contains("hidden")) openCmdPalette();
         else closeCmdPalette();
-      } else if (e.key === "Escape") {
+        return;
+      }
+      if (e.key === "Escape") {
         if (!$("cmd-backdrop").classList.contains("hidden")) closeCmdPalette();
         else if (!$("modal-backdrop").classList.contains("hidden"))
           closeModal();
+        pendingG = false;
+        return;
+      }
+      const tag = (e.target && e.target.tagName) || "";
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (e.target && e.target.isContentEditable) ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        !$("cmd-backdrop").classList.contains("hidden") ||
+        !$("modal-backdrop").classList.contains("hidden")
+      ) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (pendingG) {
+        pendingG = false;
+        clearTimeout(pendingGTimer);
+        if (goMap[k]) {
+          e.preventDefault();
+          state.view = goMap[k];
+          state.search = "";
+          refreshAll();
+        }
+        return;
+      }
+      if (k === "g") {
+        pendingG = true;
+        clearTimeout(pendingGTimer);
+        pendingGTimer = setTimeout(() => {
+          pendingG = false;
+        }, 900);
+      } else if (k === "u") {
+        const ub = $("btn-undo");
+        if (ub) ub.click();
+      } else if (e.key === "?") {
+        const ru = getLang() === "ru";
+        openModal(
+          ru ? "Горячие клавиши" : "Keyboard Shortcuts",
+          `<div class="queue-list">
+            <div class="queue-item"><div class="queue-title"><kbd>⌘K / Ctrl+K</kbd></div><div class="muted">${esc(ru ? "Поиск / Быстрое добавление" : "Search / Quick-add")}</div></div>
+            <div class="queue-item"><div class="queue-title"><kbd>u</kbd></div><div class="muted">${esc(ru ? "Отменить последнее изменение" : "Undo last change")}</div></div>
+            <div class="queue-item"><div class="queue-title"><kbd>g d / g g / g h / g e</kbd></div><div class="muted">${esc(ru ? "Обзор / Оценки / ДЗ / Экзамены" : "Overview / Grades / HW / Exams")}</div></div>
+            <div class="queue-item"><div class="queue-title"><kbd>g s / g t / g f / g r / g a</kbd></div><div class="muted">${esc(ru ? "Расписание / Статистика / Фокус / Повторение / Пропуски" : "Schedule / Stats / Focus / Review / Attendance")}</div></div>
+          </div>`,
+          null,
+        );
       }
     });
 
@@ -1739,6 +2017,27 @@
 
     root.addEventListener("change", async (e) => {
       const tEl = e.target;
+      if (tEl.id === "grade-sel-all") {
+        const grades = (state.viewData && state.viewData.grades) || [];
+        const frozenSet = new Set(
+          (state.viewData && state.viewData.frozen_periods) || [],
+        );
+        state.selGrades.clear();
+        if (tEl.checked) {
+          grades.forEach((g) => {
+            if (!frozenSet.has(g.period)) state.selGrades.add(g.id);
+          });
+        }
+        renderView();
+        return;
+      }
+      if (tEl.classList.contains("grade-sel")) {
+        const id = Number(tEl.dataset.id);
+        if (tEl.checked) state.selGrades.add(id);
+        else state.selGrades.delete(id);
+        renderView();
+        return;
+      }
       if (tEl.id === "hw-active-only") {
         state.hwActiveOnly = tEl.checked;
         refreshAll(true);

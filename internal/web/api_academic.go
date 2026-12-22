@@ -34,14 +34,22 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	dailyGoal, weeklyGoal := s.effectiveFocusGoals(d)
+	health := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, s.cfg.AttendanceWarnThreshold, now)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":          sum,
+		"goal_progress":    d.ComputeFocusGoalProgress(now, dailyGoal, weeklyGoal),
+		"health":           health,
 		"buckets":          dash.Buckets,
 		"risk_subjects":    dash.RiskSubjects,
 		"thresholds":       yc.Thresholds,
 		"period_count":     pCount,
 		"frozen_periods":   frozen,
 		"language":         d.Settings.Language,
+		"grading_scale":    yc.GradingScale,
+		"period_mode":      yc.PeriodMode,
+		"daily_goal_min":   dailyGoal,
+		"weekly_goal_min":  weeklyGoal,
 		"operational_year": d.OperationalYear(),
 		"is_archive_year":  !d.IsOperationalYear(),
 		"annual":           d.AnnualMatrix("", includeDrafts),
@@ -342,6 +350,72 @@ func (s *Server) handlePutGrade(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleBulkGrades(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action       string `json:"action"` // toggle_draft, move_period, delete
+		GradeIDs     []int  `json:"grade_ids"`
+		TargetPeriod int    `json:"target_period"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if len(req.GradeIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "grade_ids must not be empty")
+		return
+	}
+	now := s.now()
+	affected := 0
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: bulk "+action+" grades", func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		activeYear := d.ActiveYear()
+		validIDs := make([]int, 0, len(req.GradeIDs))
+		for _, id := range req.GradeIDs {
+			if g, ok := d.GetGradeByID(id); ok && g.AcademicYear == activeYear {
+				validIDs = append(validIDs, id)
+			}
+		}
+		if len(validIDs) == 0 {
+			statusErr = http.StatusNotFound
+			return fmt.Errorf("no matching grades in active year")
+		}
+		var opErr error
+		switch action {
+		case "toggle_draft":
+			affected, opErr = service.ToggleDraftBulk(d, validIDs, now)
+		case "move_period":
+			affected, opErr = service.MoveGradesToPeriod(d, validIDs, nil, req.TargetPeriod, now)
+		case "delete":
+			affected, opErr = service.DeleteGradesBulk(d, validIDs, nil, now)
+		default:
+			statusErr = http.StatusBadRequest
+			return fmt.Errorf("unknown bulk action %q", req.Action)
+		}
+		if opErr != nil {
+			statusErr = serviceErrHTTPStatus(opErr)
+			return opErr
+		}
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	if affected > 0 {
+		s.notifyChange()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "affected": affected})
 }
 
 func (s *Server) handleDeleteGrade(w http.ResponseWriter, r *http.Request) {

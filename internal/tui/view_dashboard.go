@@ -110,7 +110,7 @@ func (m Model) dashboardRowBounds(now time.Time) []dashRowBound {
 }
 
 func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
-	nowLocal := now.In(time.Local)
+	nowLocal := now
 	dash := m.cachedDashboard(now)
 	allItems := m.dashboardInteractiveItems(now)
 	selItem, hasSel := m.selectedDashItem(now)
@@ -150,6 +150,25 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 	top.WriteString("\n\n")
 	fmt.Fprintf(&top, m.tr.Dash.Avg, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode))
 	top.WriteString(m.theme.TierStyle(dash.OverallTier).Render(domain.FormatAverage(dash.OverallAvg, scale)))
+	dailyGoal := m.diary.Settings.FocusDailyGoalMin
+	weeklyGoal := m.diary.Settings.FocusWeeklyGoalMin
+	if dailyGoal == 0 {
+		dailyGoal = m.appCfg.FocusGoalDailyMin
+	}
+	if weeklyGoal == 0 {
+		weeklyGoal = m.appCfg.FocusGoalWeeklyMin
+	}
+	health := m.diary.ComputeAcademicHealth(m.periodFilter, m.includeDrafts, dailyGoal, weeklyGoal, m.appCfg.AttendanceWarnThreshold, now)
+	healthTier := 3
+	if health.Score < 50 {
+		healthTier = 0
+	} else if health.Score < 70 {
+		healthTier = 1
+	} else if health.Score < 85 {
+		healthTier = 2
+	}
+	top.WriteString("  •  ")
+	top.WriteString(m.theme.TierStyle(healthTier).Render(fmt.Sprintf("Health %d/100 (%s)", health.Score, health.Grade)))
 	if dash.CreditGPA.Valid {
 		top.WriteString("  •  ")
 		top.WriteString(m.theme.TierStyle(dash.CreditGPA.Tier).Render(fmt.Sprintf(

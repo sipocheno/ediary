@@ -265,7 +265,11 @@ func (m *Model) openLessonForm(existing *domain.Lesson) tea.Cmd {
 	editID := 0
 	day := m.dayCursor
 	if existing != nil {
-		title = fmt.Sprintf(m.tr.Forms.ModalEditLesson, m.tr.Nav.Weekdays[m.dayCursor])
+		dIdx := existing.Day
+		if dIdx < 0 || dIdx >= len(m.tr.Nav.Weekdays) {
+			dIdx = m.dayCursor
+		}
+		title = fmt.Sprintf(m.tr.Forms.ModalEditLesson, m.tr.Nav.Weekdays[dIdx])
 		editID = existing.ID
 		day = existing.Day
 		start.SetValue(existing.StartTime)
@@ -345,7 +349,7 @@ func (m *Model) openScheduleOverrideFormEx(selected *domain.Lesson, returnToOver
 	w, dark := m.inputWidth(), m.theme.IsDark
 
 	dateIn := newTextInput(m.tr.Forms.PhDate, 10, w, dark)
-	dateIn.SetValue(now.In(time.Local).Format("2006-01-02"))
+	dateIn.SetValue(now.Format("2006-01-02"))
 	cancIn := newTextInput(m.tr.Forms.PhYesNo, 5, w, dark)
 	cancIn.SetValue(m.tr.Nav.NoWord)
 	startIn := newTextInput(m.tr.Forms.PhStartTime, 5, w, dark)

@@ -1172,7 +1172,7 @@ func (m Model) renderFocus() string {
 			gStyle := m.theme.TierStyle(3)
 			row := lipgloss.JoinHorizontal(lipgloss.Top,
 				m.theme.Cell(2, sel, nil).Render(prefix),
-				m.theme.Cell(12, sel, nil).Render(sess.CompletedAt.In(time.Local).Format("01-02 15:04")),
+				m.theme.Cell(12, sel, nil).Render(sess.CompletedAt.In(now.Location()).Format("01-02 15:04")),
 				m.theme.Cell(8, sel, &gStyle).Render(truncate(m.tr.FormatDuration(sess.Minutes), 7)),
 				m.theme.Cell(descW, sel, nil).Render(truncate(desc, max(6, descW-2))),
 			)

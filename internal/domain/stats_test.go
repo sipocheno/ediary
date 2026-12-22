@@ -488,3 +488,63 @@ func TestBugfixRegressionsDomain(t *testing.T) {
 		t.Fatalf("expected Undo to bump MutationSeq past %d, got ok=%v seq=%d", curSeq, ok, restored.MutationSeq())
 	}
 }
+
+func TestFocusGoalProgressAndAnnualOverflowCustomWeights(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 45, CompletedAt: now}, now)
+	d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 30, CompletedAt: now.AddDate(0, 0, -1)}, now)
+	// Older 3-day streak
+	for _, off := range []int{-10, -11, -12} {
+		d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 20, CompletedAt: now.AddDate(0, 0, off)}, now)
+	}
+	prog := d.ComputeFocusGoalProgress(now, 90, 200)
+	if prog.TodayMinutes != 45 || prog.DailyPercent != 50 || prog.DailyRemaining != 45 || prog.DailyMet {
+		t.Fatalf("unexpected daily progress: %+v", prog)
+	}
+	if prog.WeekMinutes != 45+30 || prog.BestStreakDays < 3 {
+		t.Fatalf("unexpected weekly/streak progress: %+v", prog)
+	}
+
+	// AnnualMatrix with custom period weights and an overflow Q3 grade after switching to semesters.
+	d2 := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	d2.AddGrade(GradeInput{Subject: "Math", Value100: 400, Weight: 1, Period: 1, Date: now}, now)
+	d2.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 2, Date: now}, now)
+	// Overflow grade added in Q3 before switching to semesters, with huge raw weight (5.0).
+	d2.AddGrade(GradeInput{Subject: "Math", Value100: 200, Weight: 5, Period: 3, Date: now}, now)
+	d2.UpdateActiveYearConfig(func(yc *YearConfig) {
+		yc.PeriodMode = PeriodModeSemesters
+		yc.PeriodWeights = [4]float64{1, 2, 1, 1}
+	}, now)
+	rows := d2.AnnualMatrix("Math", false)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	// (4.0*1 + 5.0*2 + 2.0*1) / 4 = 16/4 = 4.00
+	if math.Abs(rows[0].YearWeighted-4.0) > 1e-6 {
+		t.Fatalf("expected overflow bucket weighted as 1 period -> 4.00, got %.4f", rows[0].YearWeighted)
+	}
+}
+
+func TestComputeSubjectForecastsAndAcademicHealth(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	d := NewEmptyDiary("Alex", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+	// Declining Math grades: 5, 4, 3, 2
+	for i, val := range []int{500, 400, 300, 200} {
+		d.AddGrade(GradeInput{Subject: "Math", Value100: val, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -10+i*2)}, now)
+	}
+	// Rising Physics grades: 3, 4, 5
+	for i, val := range []int{300, 400, 500} {
+		d.AddGrade(GradeInput{Subject: "Physics", Value100: val, Weight: 1, Period: 1, Date: now.AddDate(0, 0, -6+i*2)}, now)
+	}
+	h := d.ComputeAcademicHealth(1, false, 60, 300, 3, now)
+	if h.Score < 0 || h.Score > 100 || len(h.Forecasts) != 2 {
+		t.Fatalf("unexpected health report: %+v", h)
+	}
+	if h.Forecasts[0].Subject != "Math" || h.Forecasts[0].Trend != "down" || h.Forecasts[0].Risk != "at_risk" {
+		t.Fatalf("expected Math declining at_risk first, got %+v", h.Forecasts[0])
+	}
+	if h.Forecasts[1].Subject != "Physics" || h.Forecasts[1].Trend != "up" {
+		t.Fatalf("expected Physics trending up, got %+v", h.Forecasts[1])
+	}
+}

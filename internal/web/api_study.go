@@ -21,14 +21,16 @@ func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
+	dailyGoal, weeklyGoal := s.effectiveFocusGoals(d)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"analytics":    d.StudyAnalytics(now),
-		"active_timer": d.ActiveTimer,
-		"sessions":     d.RecentStudySessions(r.URL.Query().Get("q")),
-		"heatmap":      d.StudyHeatmap(now, 12, strings.TrimSpace(r.URL.Query().Get("subject"))),
-		"day_plan":     d.PlanStudyDay(now, 0, false),
-		"presets":      service.DefaultPresets(s.cfg.PomodoroPresets),
-		"server_now":   now,
+		"analytics":     d.StudyAnalytics(now),
+		"goal_progress": d.ComputeFocusGoalProgress(now, dailyGoal, weeklyGoal),
+		"active_timer":  d.ActiveTimer,
+		"sessions":      d.RecentStudySessions(r.URL.Query().Get("q")),
+		"heatmap":       d.StudyHeatmap(now, 12, strings.TrimSpace(r.URL.Query().Get("subject"))),
+		"day_plan":      d.PlanStudyDay(now, 0, false),
+		"presets":       service.DefaultPresets(s.cfg.PomodoroPresets),
+		"server_now":    now,
 	})
 }
 

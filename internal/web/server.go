@@ -215,6 +215,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleGetStats))
 	s.mux.HandleFunc("GET /api/v1/grades", s.requireAuth(s.handleGetGrades))
 	s.mux.HandleFunc("POST /api/v1/grades", s.requireAuth(s.handlePostGrade))
+	s.mux.HandleFunc("POST /api/v1/grades/bulk", s.requireAuth(s.handleBulkGrades))
 	s.mux.HandleFunc("PUT /api/v1/grades/{id}", s.requireAuth(s.handlePutGrade))
 	s.mux.HandleFunc("DELETE /api/v1/grades/{id}", s.requireAuth(s.handleDeleteGrade))
 	s.mux.HandleFunc("POST /api/v1/grades/{id}/review-card", s.requireAuth(s.handleGradeToReviewCard))
@@ -233,6 +234,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/homeworks", s.requireAuth(s.handlePostHomework))
 	s.mux.HandleFunc("PUT /api/v1/homeworks/{id}", s.requireAuth(s.handlePutHomework))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/toggle", s.requireAuth(s.handleToggleHomework))
+	s.mux.HandleFunc("DELETE /api/v1/homeworks/done", s.requireAuth(s.handleClearDoneHomeworks))
 	s.mux.HandleFunc("DELETE /api/v1/homeworks/{id}", s.requireAuth(s.handleDeleteHomework))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks", s.requireAuth(s.handlePostSubtask))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks/{sid}/toggle", s.requireAuth(s.handleToggleSubtask))
@@ -280,6 +282,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/calc", s.requireAuth(s.handleCalc))
 	s.mux.HandleFunc("GET /api/v1/gpa-plan", s.requireAuth(s.handleGPAPlan))
 	s.mux.HandleFunc("GET /api/v1/weekly-review", s.requireAuth(s.handleWeeklyReview))
+	s.mux.HandleFunc("GET /api/v1/health", s.requireAuth(s.handleGetHealth))
 
 	s.mux.HandleFunc("GET /api/v1/attendance", s.requireAuth(s.handleGetAttendance))
 	s.mux.HandleFunc("POST /api/v1/attendance", s.requireAuth(s.handlePostAttendance))
@@ -288,9 +291,25 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/attendance/{id}", s.requireAuth(s.handleDeleteAttendance))
 
 	s.mux.HandleFunc("PATCH /api/v1/settings", s.requireAuth(s.handlePatchSettings))
+	s.mux.HandleFunc("GET /api/v1/history", s.requireAuth(s.handleGetHistory))
+	s.mux.HandleFunc("POST /api/v1/undo", s.requireAuth(s.handleUndo))
 
 	s.mux.HandleFunc("GET /api/v1/export", s.requireAuth(s.handleExport))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuthSSE(s.handleSSE))
+}
+
+func (s *Server) effectiveFocusGoals(d *domain.Diary) (daily, weekly int) {
+	daily = s.cfg.FocusGoalDailyMin
+	weekly = s.cfg.FocusGoalWeeklyMin
+	if d != nil {
+		if d.Settings.FocusDailyGoalMin > 0 {
+			daily = d.Settings.FocusDailyGoalMin
+		}
+		if d.Settings.FocusWeeklyGoalMin > 0 {
+			weekly = d.Settings.FocusWeeklyGoalMin
+		}
+	}
+	return daily, weekly
 }
 
 func (s *Server) tokenMatches(cand string) bool {

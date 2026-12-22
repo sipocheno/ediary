@@ -16,7 +16,7 @@ import (
 	"ediary/internal/storage"
 )
 
-func parseSlashCommand(text string) (cmd, args string, isSlash bool) {
+func parseSlashCommandForBot(text, botUsername string) (cmd, args string, isSlash bool) {
 	trimmed := strings.TrimSpace(text)
 	if !strings.HasPrefix(trimmed, "/") {
 		return "", "", false
@@ -27,11 +27,49 @@ func parseSlashCommand(text string) (cmd, args string, isSlash bool) {
 	}
 	head := strings.TrimPrefix(fields[0], "/")
 	if at := strings.IndexByte(head, '@'); at > 0 {
+		target := head[at+1:]
+		if botUsername != "" && !strings.EqualFold(target, botUsername) {
+			return "", "", false
+		}
 		head = head[:at]
 	}
 	cmd = strings.ToLower(strings.TrimSpace(head))
 	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 	return cmd, rest, cmd != ""
+}
+
+func parseSlashCommand(text string) (cmd, args string, isSlash bool) {
+	return parseSlashCommandForBot(text, "")
+}
+
+func undoCmdDesc(lang string) string {
+	if lang == i18n.LangRU {
+		return "Отменить последнее изменение"
+	}
+	return "Undo the last change"
+}
+
+func goalCmdDesc(lang string) string {
+	if lang == i18n.LangRU {
+		return "Прогресс целей фокуса и предметов"
+	}
+	return "Focus & subject goal progress"
+}
+
+func healthCmdDesc(lang string) string {
+	if lang == i18n.LangRU {
+		return "Индекс успеваемости и прогноз"
+	}
+	return "Academic health score & forecast"
+}
+
+func botProgressBar(pct, width int) string {
+	if width <= 0 {
+		width = 10
+	}
+	pct = max(0, min(100, pct))
+	filled := (pct*width + 50) / 100
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
 }
 
 func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
@@ -43,7 +81,10 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	cmd, args, isSlash := parseSlashCommand(text)
+	b.diaryMu.Lock()
+	botUsername := b.botUser.Username
+	b.diaryMu.Unlock()
+	cmd, args, isSlash := parseSlashCommandForBot(text, botUsername)
 
 	if !b.auth.IsAuthorized(msg.From.ID) {
 		if isSlash && cmd == "pair" && b.auth.HasActivePairFlow() {
@@ -52,7 +93,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 		return
 	}
 
-	b.auth.EnsureChatRecorded(*msg.From, msg.Chat.ID)
+	b.auth.EnsureChatRecorded(*msg.From, msg.Chat.ID, msg.Chat.Type)
 	sess := b.getSession(msg.Chat.ID)
 
 	if !isSlash {
@@ -150,6 +191,24 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			useMenu = true
 			forceNew = true
 		}
+
+	case "goal", "goals":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderGoals(d, sess)
+			useMenu = true
+			forceNew = true
+		}
+
+	case "health", "forecast":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderHealth(d, sess)
+			useMenu = true
+			forceNew = true
+		}
+
+	case "undo":
+		b.handleUndoCommand(ctx, msg.Chat.ID, sess)
+		return
 
 	case "review":
 		sess.review = reviewDraft{}

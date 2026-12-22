@@ -314,11 +314,21 @@ func (b *Bot) renderToday(d *domain.Diary, includeDrafts bool) (string, *InlineK
 		}
 	}
 
-	kb := &InlineKeyboardMarkup{
-		InlineKeyboard: [][]InlineKeyboardButton{
-			{btn(tr.Bot.OpenMenuBtn, "nav:home")},
-		},
+	var kbRows [][]InlineKeyboardButton
+	hwBtns := 0
+	for _, it := range dash.SmartQueue {
+		if it.Kind != domain.TargetKindHW || it.ID <= 0 || hwBtns >= 3 {
+			continue
+		}
+		label := fmt.Sprintf("✓ %s: %s", it.Subject, truncateRunes(it.Title, 18))
+		cbData := fmt.Sprintf("td:hw:%d", it.ID)
+		if ValidateCallbackData(cbData) {
+			kbRows = append(kbRows, []InlineKeyboardButton{btn(label, cbData)})
+			hwBtns++
+		}
 	}
+	kbRows = append(kbRows, []InlineKeyboardButton{btn(tr.Bot.OpenMenuBtn, "nav:home")})
+	kb := &InlineKeyboardMarkup{InlineKeyboard: kbRows}
 	return sb.String(), kb
 }
 

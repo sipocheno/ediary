@@ -282,6 +282,7 @@ func StartTimer(
 		Running:      true,
 		OnBreak:      false,
 		PresetIdx:    idx,
+		PlannedMin:   p.Work,
 		RemainingSec: remSec,
 		Deadline:     now.Add(time.Duration(remSec) * time.Second),
 		SubjectID:    subjID,
@@ -338,8 +339,11 @@ func FinishTimer(d *domain.Diary, presets []config.PomodoroPreset, notes string,
 		return false, true, 0, ts.Subject
 	}
 
-	p, _ := presetAt(presets, ts.PresetIdx)
-	minutes = p.Work
+	minutes = ts.PlannedMin
+	if minutes <= 0 {
+		p, _ := presetAt(presets, ts.PresetIdx)
+		minutes = p.Work
+	}
 	if strings.TrimSpace(notes) == "" {
 		notes = "Pomodoro"
 	}

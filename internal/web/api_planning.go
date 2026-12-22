@@ -204,6 +204,31 @@ func (s *Server) handleToggleHomework(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) handleClearDoneHomeworks(w http.ResponseWriter, r *http.Request) {
+	removed := 0
+	var statusErr int
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: clear completed homework", func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		removed = d.ClearDoneHomeworks(s.now())
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	if removed > 0 {
+		s.notifyChange()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
 func (s *Server) handleDeleteHomework(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil || id <= 0 {

@@ -23,7 +23,7 @@ func shiftMonth(d time.Time, deltaMonths int) time.Time {
 }
 
 func (m *Model) openCalendarOverlay() tea.Cmd {
-	now := m.now().In(time.Local)
+	now := m.now()
 	d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	m.openOverlay(&calendarOverlay{date: d})
 	return nil
@@ -62,7 +62,7 @@ func (o *calendarOverlay) weekdayHeader(m Model, cellW int) string {
 func (o *calendarOverlay) gridOrigin(m Model, now time.Time) (gridX, gridY int) {
 	sel := o.date
 	if sel.IsZero() {
-		sel = now.In(time.Local)
+		sel = now
 	}
 	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
 	innerW := max(24, m.boxWidth(88)-6)
@@ -76,7 +76,7 @@ func (o *calendarOverlay) gridOrigin(m Model, now time.Time) (gridX, gridY int) 
 func (o *calendarOverlay) selectedDay(m Model, now time.Time) (domain.CalendarDay, bool) {
 	sel := o.date
 	if sel.IsZero() {
-		sel = now.In(time.Local)
+		sel = now
 	}
 	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)
 	selKey := sel.Format("2006-01-02")
@@ -130,7 +130,7 @@ func (o *calendarOverlay) formatAgendaText(m Model, day domain.CalendarDay) stri
 
 func (o *calendarOverlay) ensureDate(m *Model) {
 	if o.date.IsZero() {
-		now := m.now().In(time.Local)
+		now := m.now()
 		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	}
 }
@@ -154,7 +154,7 @@ func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case "]", "pgdown":
 		o.date = shiftMonth(o.date, 1)
 	case "0":
-		now := m.now().In(time.Local)
+		now := m.now()
 		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 	case "y":
 		day, ok := o.selectedDay(*m, m.now())
@@ -216,7 +216,7 @@ func (o *calendarOverlay) View(m Model) string {
 	now := m.now()
 	sel := o.date
 	if sel.IsZero() {
-		sel = now.In(time.Local)
+		sel = now
 	}
 	selKey := sel.Format("2006-01-02")
 	cal := m.cachedMonthCalendar(sel.Year(), sel.Month(), now)

@@ -29,7 +29,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 	}
 	chatID := cq.Message.Chat.ID
 	msgID := cq.Message.MessageID
-	b.auth.EnsureChatRecorded(cq.From, chatID)
+	b.auth.EnsureChatRecorded(cq.From, chatID, cq.Message.Chat.Type)
 
 	sess := b.getSession(chatID)
 	sess.menuMessageID = msgID
@@ -1243,6 +1243,36 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			outText, outKB = b.renderCalc(d, sess)
 		}
 
+	case "td":
+		if len(parts) >= 3 && parts[1] == "hw" {
+			hwID, err := strconv.Atoi(parts[2])
+			if err != nil || hwID <= 0 {
+				return
+			}
+			now := b.now()
+			found := false
+			updated, mutErr := b.mutateDiary("Complete homework", func(d *domain.Diary) error {
+				hw, ok := d.GetHomeworkByID(hwID)
+				if !ok || hw.AcademicYear != d.ActiveYear() {
+					return nil
+				}
+				found = true
+				_, _, _ = d.ToggleHomeworkByID(hwID, now)
+				return nil
+			})
+			if mutErr != nil {
+				failSave(mutErr)
+				return
+			}
+			tr := i18n.Get(updated.Settings.Language)
+			if !found {
+				toast = tr.Bot.ErrNotFound
+			} else {
+				toast = tr.Homework.StatusToggled
+			}
+			outText, outKB = b.renderToday(updated, sess.includeDrafts)
+		}
+
 	case "fo":
 		if len(parts) < 2 {
 			return
@@ -1254,6 +1284,17 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		case "start":
 			updated, mutErr = b.mutateDiary("Pomodoro start", func(d *domain.Diary) error {
 				service.StartTimer(d, b.cfg.PomodoroPresets, -1, "", "", 0, "", now)
+				return nil
+			})
+		case "p":
+			pIdx := 0
+			if len(parts) >= 3 {
+				if idx, err := strconv.Atoi(parts[2]); err == nil && idx >= 0 {
+					pIdx = idx
+				}
+			}
+			updated, mutErr = b.mutateDiary("Pomodoro start preset", func(d *domain.Diary) error {
+				service.StartTimer(d, b.cfg.PomodoroPresets, pIdx, "", "", 0, "", now)
 				return nil
 			})
 		case "pause":

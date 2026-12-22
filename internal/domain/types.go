@@ -649,6 +649,7 @@ type TimerState struct {
 	Running      bool      `json:"running"`
 	OnBreak      bool      `json:"on_break"`
 	PresetIdx    int       `json:"preset_idx"`
+	PlannedMin   int       `json:"planned_min,omitempty"`
 	RemainingSec int       `json:"remaining_sec"`
 	Deadline     time.Time `json:"deadline,omitzero"`
 	SubjectID    int       `json:"subject_id,omitempty"`
@@ -657,6 +658,22 @@ type TimerState struct {
 	TargetID     int       `json:"target_id,omitempty"`
 	TargetTitle  string    `json:"target_title,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+}
+
+// FocusGoalProgress summarizes daily and weekly focus progress against user-configured goals.
+type FocusGoalProgress struct {
+	TodayMinutes   int  `json:"today_minutes"`
+	DailyGoalMin   int  `json:"daily_goal_min"`
+	DailyPercent   int  `json:"daily_percent"`
+	DailyRemaining int  `json:"daily_remaining_min"`
+	DailyMet       bool `json:"daily_met"`
+	WeekMinutes    int  `json:"week_minutes"`
+	WeeklyGoalMin  int  `json:"weekly_goal_min"`
+	WeeklyPercent  int  `json:"weekly_percent"`
+	WeekRemaining  int  `json:"weekly_remaining_min"`
+	WeeklyMet      bool `json:"weekly_met"`
+	StreakDays     int  `json:"streak_days"`
+	BestStreakDays int  `json:"best_streak_days"`
 }
 
 // YearConfig owns the grading scale, period mode, thresholds, and period weights for one academic year.

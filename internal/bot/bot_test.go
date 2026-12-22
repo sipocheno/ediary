@@ -759,4 +759,12 @@ func TestBugfixRegressionsBot(t *testing.T) {
 	if utf16Len(clipped) > 10 {
 		t.Fatalf("expected UTF-16 length <= 10, got %d (%q)", utf16Len(clipped), clipped)
 	}
+
+	// 4. parseSlashCommandForBot ignores commands directed to another bot in groups.
+	if _, _, ok := parseSlashCommandForBot("/stats@other_bot", "my_ediary_bot"); ok {
+		t.Fatalf("expected command addressed to @other_bot to be ignored")
+	}
+	if cmd, _, ok := parseSlashCommandForBot("/stats@my_ediary_bot", "my_ediary_bot"); !ok || cmd != "stats" {
+		t.Fatalf("expected command addressed to @my_ediary_bot to match, got cmd=%q ok=%v", cmd, ok)
+	}
 }

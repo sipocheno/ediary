@@ -412,7 +412,7 @@ func (m Model) statsMatrixColWidths() (compact bool, subjW, pW, yrW, annW, goalW
 			return false, min(32, avail-fixed), pW, yrW, annW, goalW
 		}
 		yrW, annW, goalW = 8, 7, 8
-		pW = max(10, (avail-2-14-yrW-annW-goalW)/max(1, pCount))
+		pW = max(7, (avail-2-14-yrW-annW-goalW)/max(1, pCount))
 		return false, 14, pW, yrW, annW, goalW
 	}
 	if avail >= 61 {

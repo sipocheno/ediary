@@ -615,6 +615,89 @@ func (d *Diary) StudyAnalytics(now time.Time) StudySummary {
 	return summary
 }
 
+// ComputeFocusGoalProgress calculates daily/weekly goal percentages, remaining minutes, and current/best study streaks.
+func (d *Diary) ComputeFocusGoalProgress(now time.Time, dailyGoalMin, weeklyGoalMin int) FocusGoalProgress {
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
+	year := d.ActiveYear()
+	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, loc)
+	st := d.StudyAnalytics(localNow)
+
+	activeDays := make(map[string]struct{})
+	for _, s := range d.StudySessions {
+		if s.AcademicYear != year || s.Minutes <= 0 {
+			continue
+		}
+		t := s.CompletedAt.In(loc)
+		if t.After(endOfToday) {
+			continue
+		}
+		activeDays[t.Format("2006-01-02")] = struct{}{}
+	}
+	dayKeys := make([]string, 0, len(activeDays))
+	for k := range activeDays {
+		dayKeys = append(dayKeys, k)
+	}
+	slices.Sort(dayKeys)
+
+	bestStreak := 0
+	run := 0
+	var prevDay time.Time
+	for _, k := range dayKeys {
+		curDay, err := time.ParseInLocation("2006-01-02", k, loc)
+		if err != nil {
+			continue
+		}
+		if prevDay.IsZero() {
+			run = 1
+		} else if prevDay.AddDate(0, 0, 1).Format("2006-01-02") == k {
+			run++
+		} else {
+			// Treat contiguous holidays/rest days between two active days as non-breaking.
+			bridged := true
+			for step := prevDay.AddDate(0, 0, 1); step.Before(curDay); step = step.AddDate(0, 0, 1) {
+				sk := step.Format("2006-01-02")
+				if _, isHol := d.IsHolidayDate(year, sk); !isHol && !d.IsRestDay(step) {
+					bridged = false
+					break
+				}
+			}
+			if bridged {
+				run++
+			} else {
+				run = 1
+			}
+		}
+		if run > bestStreak {
+			bestStreak = run
+		}
+		prevDay = curDay
+	}
+	if st.StreakDays > bestStreak {
+		bestStreak = st.StreakDays
+	}
+
+	p := FocusGoalProgress{
+		TodayMinutes:   st.TodayMinutes,
+		DailyGoalMin:   max(0, dailyGoalMin),
+		WeekMinutes:    st.WeekMinutes,
+		WeeklyGoalMin:  max(0, weeklyGoalMin),
+		StreakDays:     st.StreakDays,
+		BestStreakDays: bestStreak,
+	}
+	if p.DailyGoalMin > 0 {
+		p.DailyPercent = min(100, (p.TodayMinutes*100)/p.DailyGoalMin)
+		p.DailyRemaining = max(0, p.DailyGoalMin-p.TodayMinutes)
+		p.DailyMet = p.TodayMinutes >= p.DailyGoalMin
+	}
+	if p.WeeklyGoalMin > 0 {
+		p.WeeklyPercent = min(100, (p.WeekMinutes*100)/p.WeeklyGoalMin)
+		p.WeekRemaining = max(0, p.WeeklyGoalMin-p.WeekMinutes)
+		p.WeeklyMet = p.WeekMinutes >= p.WeeklyGoalMin
+	}
+	return p
+}
+
 func (d *Diary) SmartQueue(period int, includeDrafts bool, now time.Time) []ActionItem {
 	stats := d.SubjectStats(period, "", includeDrafts, now)
 	return d.smartQueueWithStats(stats, d.EffectiveYearConfig(period), now)

@@ -226,7 +226,7 @@ func (c *viewCache) ensureFreshLocked(d *domain.Diary) {
 }
 
 func cacheMinuteKey(now time.Time) string {
-	return now.In(time.Local).Format("2006-01-02 15:04")
+	return now.Format("2006-01-02 15:04")
 }
 
 func (c *viewCache) Metrics() (hits, misses uint64) {
@@ -467,7 +467,7 @@ func (c *viewCache) MonthCalendar(d *domain.Diary, year int, month time.Month, n
 	if c == nil {
 		return d.MonthCalendar(year, month, now)
 	}
-	todayKey := now.In(time.Local).Format("2006-01-02")
+	todayKey := now.Format("2006-01-02")
 	key := calendarCacheKey{year: year, month: month, todayKey: todayKey}
 	c.mu.Lock()
 	c.ensureFreshLocked(d)

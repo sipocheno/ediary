@@ -758,7 +758,7 @@ func hwRecurrenceRRULE(rec string) string {
 func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
-	localNow := now.In(time.Local)
+	localNow := now
 	wd := int(localNow.Weekday())
 	if wd == 0 {
 		wd = 7

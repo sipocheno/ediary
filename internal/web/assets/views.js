@@ -55,6 +55,11 @@
         <div class="kpi-label">${esc(t("kpi_focus"))}</div>
         <div class="kpi-val">${esc(formatDuration(sum.focus_today_min || 0))}</div>
         <div class="kpi-sub">${esc(t("kpi_streak", { w: formatDuration(sum.focus_week_min || 0), d: sum.streak_days || 0 }))}</div>
+        ${
+          data.goal_progress && data.goal_progress.daily_goal_min > 0
+            ? `<div class="progress-track" style="margin-top:8px" title="${data.goal_progress.daily_percent}% (${esc(formatDuration(data.goal_progress.today_minutes))} / ${esc(formatDuration(data.goal_progress.daily_goal_min))})"><div class="progress-fill" style="width:${data.goal_progress.daily_percent}%"></div></div>`
+            : ""
+        }
       </div>
       <div class="kpi-card" style="--kpi-accent:${sum.due_reviews > 0 ? "var(--warn)" : "var(--ok)"}">
         <div class="kpi-label">${esc(t("kpi_review"))}</div>
@@ -184,6 +189,85 @@
       </section>
     </div>`;
 
+    // Academic Health Score & Grade Forecast
+    const health = data.health;
+    if (health) {
+      const ru = getLang() === "ru";
+      const hAccent =
+        health.score >= 85
+          ? "var(--ok)"
+          : health.score >= 70
+            ? "var(--info)"
+            : health.score >= 50
+              ? "var(--warn)"
+              : "var(--err)";
+      const bars = [
+        [ru ? "Средний балл" : "GPA", health.gpa_score, 35],
+        [ru ? "ДЗ в срок" : "HW", health.hw_score, 25],
+        [ru ? "Фокус" : "Focus", health.focus_score, 20],
+        [ru ? "Посещаемость" : "Attendance", health.attendance_score, 10],
+        [ru ? "Повторение" : "Review", health.review_score, 10],
+      ];
+      html += `<section class="card">
+        <div class="card-head">
+          <h2 class="card-title">🩺 ${esc(ru ? "Индекс успеваемости" : "Academic Health")}</h2>
+          <span class="badge" style="background:${hAccent};color:#fff;font-weight:700">${health.score}/100 · ${esc(health.grade)}</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px">
+          ${bars
+            .map(
+              ([lbl, val, maxV]) => `<div>
+              <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-bottom:4px">
+                <span>${esc(lbl)}</span><strong>${val}/${maxV}</strong>
+              </div>
+              <div class="progress-track"><div class="progress-fill" style="width:${Math.round((val * 100) / maxV)}%"></div></div>
+            </div>`,
+            )
+            .join("")}
+        </div>
+      </section>`;
+      const fc = (health.forecasts || []).slice(0, 6);
+      if (fc.length > 0) {
+        const trendIcon = (tr) =>
+          tr === "up" ? "↑" : tr === "down" ? "↓" : "→";
+        const riskCls = (r) =>
+          r === "at_risk"
+            ? "badge-err"
+            : r === "borderline"
+              ? "badge-warn"
+              : r === "strong"
+                ? "badge-ok"
+                : "badge-accent";
+        html += `<section class="card">
+          <div class="card-head"><h2 class="card-title">📈 ${esc(ru ? "Прогноз оценок" : "Grade Forecast")}</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>${esc(t("col_subject"))}</th>
+                <th class="num">${esc(ru ? "Сейчас" : "Now")}</th>
+                <th class="num">${esc(ru ? "Прогноз" : "Projected")}</th>
+                <th class="num">${esc(ru ? "Тренд" : "Trend")}</th>
+                <th>${esc(ru ? "Статус" : "Status")}</th>
+              </tr></thead>
+              <tbody>
+                ${fc
+                  .map(
+                    (f) => `<tr>
+                  <td><button type="button" class="link-btn" data-action="open-whatif" data-subject="${esc(f.subject)}">${esc(f.subject)}</button></td>
+                  <td class="num">${esc(formatAvg(f.current_avg, scale))}</td>
+                  <td class="num"><strong>${esc(formatAvg(f.projected_avg, scale))}</strong></td>
+                  <td class="num ${f.trend === "up" ? "ok" : f.trend === "down" ? "err" : "muted"}">${trendIcon(f.trend)}</td>
+                  <td><span class="badge ${riskCls(f.risk)}">${esc(f.risk.replace("_", " "))}</span></td>
+                </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>`;
+      }
+    }
+
     // Subjects to Watch
     const riskSubjects = data.risk_subjects || sum.risk_subjects || [];
     if (riskSubjects.length > 0) {
@@ -235,6 +319,30 @@
       </div>
     </div>`;
 
+    const selSet = state.selGrades || new Set();
+    const selCount = grades.filter((g) => selSet.has(g.id)).length;
+    const pCount =
+      (state.summaryData && state.summaryData.period_count) || 4;
+    if (selCount > 0 && !state.isArchive) {
+      const ru = getLang() === "ru";
+      const moveBtns = Array.from({ length: pCount }, (_, i) => i + 1)
+        .filter((p) => !frozenSet.has(p))
+        .map(
+          (p) =>
+            `<button type="button" class="btn btn-xs btn-ghost" data-action="bulk-grades" data-bulk="move_period" data-period="${p}">→ P${p}</button>`,
+        )
+        .join("");
+      html += `<div class="toolbar" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:10px">
+        <div class="toolbar-group"><strong>${selCount}</strong> ${esc(ru ? "выбрано" : "selected")}</div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-xs btn-ghost" data-action="bulk-grades" data-bulk="toggle_draft">${esc(ru ? "Черновик" : "Draft")}</button>
+          ${moveBtns}
+          <button type="button" class="btn btn-xs btn-danger" data-action="bulk-grades" data-bulk="delete">${esc(t("btn_delete"))}</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-action="bulk-clear">✕</button>
+        </div>
+      </div>`;
+    }
+
     html += `<section class="card">
       <div class="table-wrap">
         ${
@@ -243,6 +351,7 @@
             : `<table>
               <thead>
                 <tr>
+                  <th style="width:28px"><input type="checkbox" id="grade-sel-all"${grades.length > 0 && selCount === grades.length ? " checked" : ""}${roDisabled(state)} /></th>
                   <th>${esc(t("col_date"))}</th>
                   <th>${esc(t("col_period"))}</th>
                   <th>${esc(t("col_subject"))}</th>
@@ -260,6 +369,7 @@
                     const isLocked = frozenSet.has(g.period);
                     const dateStr = (g.date || "").slice(0, 10);
                     return `<tr class="${isDropped ? "row-muted" : ""}">
+                    <td><input type="checkbox" class="grade-sel" data-id="${g.id}"${selSet.has(g.id) ? " checked" : ""}${isLocked || state.isArchive ? " disabled" : ""} /></td>
                     <td><code>${esc(dateStr)}</code></td>
                     <td>P${g.period}${isLocked ? " 🔒" : ""}</td>
                     <td><button type="button" class="link-btn" data-action="modal-subject-by-name" data-subject="${esc(g.subject)}"${roDisabled(state)}>${esc(g.subject)}</button></td>
@@ -329,6 +439,11 @@
         </label>
       </div>
       <div class="toolbar-group">
+        ${
+          hws.some((h) => h.done)
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-action="clear-done-hw"${roDisabled(state)}>🧹 ${esc(getLang() === "ru" ? "Очистить выполненные" : "Clear done")}</button>`
+            : ""
+        }
         <button type="button" class="btn btn-primary btn-sm" data-action="modal-hw"${roDisabled(state)}>${esc(t("btn_add_hw"))}</button>
       </div>
     </div>`;
@@ -1103,7 +1218,42 @@
           <div class="muted" style="margin-top:12px;font-size:12.5px">
             ${esc(t("kpi_focus"))}: <strong>${esc(formatDuration(analytics.today_minutes))}</strong> •
             ${esc(t("kpi_streak", { w: formatDuration(analytics.week_minutes), d: analytics.streak_days || 0 }))}
+            ${
+              data.goal_progress && data.goal_progress.best_streak_days > 0
+                ? ` • ${esc(getLang() === "ru" ? "рекорд" : "best")} ${data.goal_progress.best_streak_days}d`
+                : ""
+            }
           </div>
+          ${
+            data.goal_progress &&
+            (data.goal_progress.daily_goal_min > 0 ||
+              data.goal_progress.weekly_goal_min > 0)
+              ? `<div style="margin-top:12px;text-align:left;display:grid;gap:8px;max-width:320px;margin-left:auto;margin-right:auto">
+                  ${
+                    data.goal_progress.daily_goal_min > 0
+                      ? `<div>
+                          <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-bottom:4px">
+                            <span>${esc(getLang() === "ru" ? "Цель дня" : "Daily goal")}</span>
+                            <span>${esc(formatDuration(data.goal_progress.today_minutes))} / ${esc(formatDuration(data.goal_progress.daily_goal_min))} (${data.goal_progress.daily_percent}%)</span>
+                          </div>
+                          <div class="progress-track"><div class="progress-fill" style="width:${data.goal_progress.daily_percent}%"></div></div>
+                        </div>`
+                      : ""
+                  }
+                  ${
+                    data.goal_progress.weekly_goal_min > 0
+                      ? `<div>
+                          <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-bottom:4px">
+                            <span>${esc(getLang() === "ru" ? "Цель недели" : "Weekly goal")}</span>
+                            <span>${esc(formatDuration(data.goal_progress.week_minutes))} / ${esc(formatDuration(data.goal_progress.weekly_goal_min))} (${data.goal_progress.weekly_percent}%)</span>
+                          </div>
+                          <div class="progress-track"><div class="progress-fill" style="width:${data.goal_progress.weekly_percent}%"></div></div>
+                        </div>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
         </div>
       </section>
 

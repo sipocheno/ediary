@@ -13,6 +13,7 @@ import (
 	"ediary/internal/i18n"
 	"ediary/internal/quickcmd"
 	"ediary/internal/service"
+	"ediary/internal/storage"
 )
 
 // ── Global Search & Quick-Add Command Palette ────────────────────────────────
@@ -56,6 +57,14 @@ func (s *Server) handleQuickCmd(w http.ResponseWriter, r *http.Request) {
 		d, _, _, err := s.loadOperationalDiary(r)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      false,
+				"preview": "",
+				"hint":    wErr.Error(),
+			})
 			return
 		}
 		tr := i18n.Get(d.Settings.Language)
@@ -455,10 +464,12 @@ func (s *Server) handleDeleteAttendance(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Language        *string `json:"language"`
-		OperationalYear *string `json:"operational_year"`
-		GradingScale    *string `json:"grading_scale"`
-		PeriodMode      *string `json:"period_mode"`
+		Language           *string `json:"language"`
+		OperationalYear    *string `json:"operational_year"`
+		GradingScale       *string `json:"grading_scale"`
+		PeriodMode         *string `json:"period_mode"`
+		FocusGoalDailyMin  *int    `json:"focus_goal_daily_min"`
+		FocusGoalWeeklyMin *int    `json:"focus_goal_weekly_min"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -494,6 +505,22 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 				yc.PeriodMode = domain.NormalizePeriodMode(*req.PeriodMode)
 			}, now)
 		}
+		if req.FocusGoalDailyMin != nil {
+			v := *req.FocusGoalDailyMin
+			if v < 0 || v > 1440 {
+				status = http.StatusBadRequest
+				return fmt.Errorf("focus_goal_daily_min must be 0..1440")
+			}
+			d.Settings.FocusDailyGoalMin = v
+		}
+		if req.FocusGoalWeeklyMin != nil {
+			v := *req.FocusGoalWeeklyMin
+			if v < 0 || v > 10080 {
+				status = http.StatusBadRequest
+				return fmt.Errorf("focus_goal_weekly_min must be 0..10080")
+			}
+			d.Settings.FocusWeeklyGoalMin = v
+		}
 		outLang = d.Settings.Language
 		outYear = d.OperationalYear()
 		return nil
@@ -510,4 +537,75 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		"language":         outLang,
 		"operational_year": outYear,
 	})
+}
+
+// ── Persistent Undo History (SQLite UndoStore) ───────────────────────────────
+
+func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
+	us, ok := s.store.(storage.UndoStore)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"supported": false, "entries": []domain.UndoMeta{}})
+		return
+	}
+	limit := 20
+	if lStr := strings.TrimSpace(r.URL.Query().Get("limit")); lStr != "" {
+		if v, err := strconv.Atoi(lStr); err == nil && v >= 1 && v <= 100 {
+			limit = v
+		}
+	}
+	entries, err := us.ListUndoMeta(limit)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if entries == nil {
+		entries = []domain.UndoMeta{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"supported": true,
+		"entries":   entries,
+	})
+}
+
+func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
+	us, ok := s.store.(storage.UndoStore)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "undo history requires SQLite storage")
+		return
+	}
+	var req struct {
+		TargetID int64 `json:"target_id"`
+	}
+	_ = decodeJSONBody(r, &req)
+	res, err := us.RestoreUndo(storage.RestoreUndoOptions{
+		TargetID: req.TargetID,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrUndoEmpty):
+			writeJSONError(w, http.StatusConflict, "undo log is empty")
+		case errors.Is(err, storage.ErrUndoNotFound):
+			writeJSONError(w, http.StatusNotFound, "undo entry not found")
+		default:
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"popped": res.Popped,
+		"meta":   res.Meta,
+	})
+}
+
+func (s *Server) handleGetHealth(w http.ResponseWriter, r *http.Request) {
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dailyGoal, weeklyGoal := s.effectiveFocusGoals(d)
+	report := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, s.cfg.AttendanceWarnThreshold, s.now())
+	writeJSON(w, http.StatusOK, report)
 }

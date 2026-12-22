@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,8 +106,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 				text := b.buildMorningDigest(d, anchor, tr)
 				if text == "" {
 					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
-				} else if b.broadcastAll(ctx, users, text, openKB) {
+				} else if b.broadcastAllTracked(ctx, stateKeyMorningDate+":"+winKey, users, text, openKB) {
 					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
+					_ = b.store.SetBotState(stateKeyMorningDate+":"+winKey, "")
 				}
 			}
 		}
@@ -125,8 +127,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 				text := b.buildEveningDigest(d, anchor, tr)
 				if text == "" {
 					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
-				} else if b.broadcastAll(ctx, users, text, openKB) {
+				} else if b.broadcastAllTracked(ctx, stateKeyEveningDate+":"+winKey, users, text, openKB) {
 					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
+					_ = b.store.SetBotState(stateKeyEveningDate+":"+winKey, "")
 				}
 			}
 		}
@@ -156,8 +159,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 					esc(live.NextLesson.StartTime),
 					esc(roomSuffix),
 				)
-				if b.broadcastAll(ctx, users, text, openKB) {
+				if b.broadcastAllTracked(ctx, stateKeyLessonAlert+":"+alertKey, users, text, openKB) {
 					_ = b.store.SetBotState(stateKeyLessonAlert, alertKey)
+					_ = b.store.SetBotState(stateKeyLessonAlert+":"+alertKey, "")
 				}
 			}
 		}
@@ -196,6 +200,48 @@ func (b *Bot) checkPomodoroCompletion(ctx context.Context, users []storage.BotUs
 		}
 		b.broadcast(ctx, users, alertText, kb)
 	}
+}
+
+func (b *Bot) broadcastAllTracked(ctx context.Context, trackKey string, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) bool {
+	sentSet := make(map[string]bool)
+	if raw, err := b.store.GetBotState(trackKey); err == nil && raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				sentSet[p] = true
+			}
+		}
+	}
+	attempted := 0
+	delivered := 0
+	changed := false
+	for _, u := range users {
+		if u.ChatID == 0 {
+			continue
+		}
+		idKey := strconv.FormatInt(u.ChatID, 10)
+		attempted++
+		if sentSet[idKey] {
+			delivered++
+			continue
+		}
+		if _, err := b.client.SendMessage(ctx, u.ChatID, text, kb); err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(b.stderr, "Reminder send error (chat %d): %v\n", u.ChatID, err)
+			}
+		} else {
+			sentSet[idKey] = true
+			delivered++
+			changed = true
+		}
+	}
+	if changed && delivered < attempted {
+		keys := make([]string, 0, len(sentSet))
+		for k := range sentSet {
+			keys = append(keys, k)
+		}
+		_ = b.store.SetBotState(trackKey, strings.Join(keys, ","))
+	}
+	return attempted > 0 && delivered == attempted
 }
 
 func (b *Bot) broadcastAll(ctx context.Context, users []storage.BotUser, text string, kb *InlineKeyboardMarkup) bool {

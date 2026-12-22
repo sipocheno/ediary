@@ -173,3 +173,19 @@ func TestCalcWhatIfPlanGPAAndApplyImportFrozenGuard(t *testing.T) {
 		t.Fatalf("expected 1 added grade, 1 skipped frozen grade, 1 remark; got %+v", res)
 	}
 }
+
+func TestFinishTimerUsesPlannedMinutesAfterPresetChange(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d := domain.NewEmptyDiary("Alex", domain.DefaultSettings(now), domain.DefaultYearConfig("2026/2027"), now)
+	initialPresets := []config.PomodoroPreset{{Work: 50, Break: 10}, {Work: 25, Break: 5}}
+	ts := StartTimer(d, initialPresets, 0, "Math", "", 0, "", now)
+	if ts == nil || ts.PlannedMin != 50 {
+		t.Fatalf("expected PlannedMin=50, got %+v", ts)
+	}
+	// User reorders/changes presets while timer is running.
+	newPresets := []config.PomodoroPreset{{Work: 15, Break: 3}}
+	logged, wasBreak, mins, subj := FinishTimer(d, newPresets, "Pomodoro", now.Add(50*time.Minute))
+	if !logged || wasBreak || mins != 50 || subj != "Math" {
+		t.Fatalf("expected FinishTimer to log original 50m, got logged=%v break=%v mins=%d subj=%q", logged, wasBreak, mins, subj)
+	}
+}

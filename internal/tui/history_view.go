@@ -228,7 +228,7 @@ func (o *historyOverlay) View(m Model) string {
 	cur := max(0, min(len(entries)-1, o.cursor))
 	start, end := visibleWindow(len(entries), cur, o.maxRows(m))
 
-	origW := 7
+	origW := 10
 	labelW := max(14, (innerW-16-origW)*55/100)
 	diffW := max(10, innerW-16-origW-labelW)
 

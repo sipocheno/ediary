@@ -388,7 +388,11 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 		row.Credits = NormalizeCredits(meta.Credits)
 
 		var pWeightedSum, pWeightTotal int64
-		ySum, yTotal := acc.extraSum, acc.extraTotal
+		var ySum, yTotal int64
+		customPW := yc.HasCustomPeriodWeights()
+		if !customPW {
+			ySum, yTotal = acc.extraSum, acc.extraTotal
+		}
 
 		for i := range pCount {
 			pa := acc.periods[i]
@@ -444,6 +448,12 @@ func (d *Diary) AnnualMatrix(query string, includeDrafts bool) []AnnualSubjectRo
 					yTotal += pa.wTotal
 				}
 			}
+		}
+
+		if customPW && acc.extraTotal > 0 {
+			extraAvg100 := (2*acc.extraSum + acc.extraTotal) / (2 * acc.extraTotal)
+			ySum += extraAvg100 * 100
+			yTotal += 100
 		}
 
 		if yTotal > 0 {

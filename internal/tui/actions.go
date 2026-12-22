@@ -241,6 +241,15 @@ func (m *Model) yankCurrentContext() tea.Cmd {
 				return nil
 			}
 			r := rows[m.statCursor]
+			if m.statsCompareYears {
+				if yA, yB, ok := m.compareYearPair(); ok {
+					sA := m.diary.YearConfigFor(yA).GradingScale
+					sB := m.diary.YearConfigFor(yB).GradingScale
+					if sA != sB {
+						return m.yankText(r.Subject, fmt.Sprintf("%s: %s → %s", r.Subject, domain.FormatAverage(r.AvgA, sA), domain.FormatAverage(r.AvgB, sB)))
+					}
+				}
+			}
 			return m.yankText(r.Subject, fmt.Sprintf("%s: %.2f → %.2f (%+.2f)", r.Subject, r.AvgA, r.AvgB, r.Delta))
 		}
 		if m.statsMatrix {

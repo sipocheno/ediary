@@ -207,9 +207,13 @@ func (a *authorizer) VerifyAndPair(user User, chatID int64, candidate string) (p
 	return pairResultOK, 0, nil
 }
 
-// EnsureChatRecorded records chatID for a statically allowed user so scheduled reminders can reach them.
-func (a *authorizer) EnsureChatRecorded(user User, chatID int64) {
+// EnsureChatRecorded records chatID for a statically allowed user in a private chat
+// so scheduled reminders are never routed into group chats.
+func (a *authorizer) EnsureChatRecorded(user User, chatID int64, chatType string) {
 	if user.ID <= 0 || chatID == 0 {
+		return
+	}
+	if chatType != "" && !strings.EqualFold(chatType, "private") {
 		return
 	}
 	a.mu.Lock()

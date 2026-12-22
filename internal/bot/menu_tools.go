@@ -1,11 +1,15 @@
 package bot
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/service"
+	"ediary/internal/storage"
 )
 
 // ── 4. Homework & Subtasks ───────────────────────────────────────────────────
@@ -547,14 +551,198 @@ func (b *Bot) renderFocus(d *domain.Diary) (string, *InlineKeyboardMarkup) {
 
 	default:
 		fmt.Fprintf(&sb, tr.Bot.FocusIdleFmt+"\n", esc(tr.FormatDuration(study.TodayMinutes)), study.StreakDays)
-		rows = append(rows, []InlineKeyboardButton{
-			btn(tr.Bot.BtnFocusStart, "fo:start"),
-			btn(tr.Bot.BtnRefresh, "nav:fo"),
-		})
+		presets := service.DefaultPresets(b.cfg.PomodoroPresets)
+		if len(presets) > 0 {
+			var pRow []InlineKeyboardButton
+			for i, p := range presets {
+				if i >= 3 {
+					break
+				}
+				pRow = append(pRow, btn(fmt.Sprintf("▶ %dm", p.Work), fmt.Sprintf("fo:p:%d", i)))
+			}
+			rows = append(rows, pRow)
+		} else {
+			rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnFocusStart, "fo:start")})
+		}
+		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnRefresh, "nav:fo")})
+	}
+
+	prog := d.ComputeFocusGoalProgress(now, b.cfg.FocusGoalDailyMin, b.cfg.FocusGoalWeeklyMin)
+	if prog.DailyGoalMin > 0 || prog.WeeklyGoalMin > 0 {
+		sb.WriteByte('\n')
+		if prog.DailyGoalMin > 0 {
+			fmt.Fprintf(&sb, "🎯 %s / %s <code>%s</code> %d%%\n",
+				esc(tr.FormatDuration(prog.TodayMinutes)),
+				esc(tr.FormatDuration(prog.DailyGoalMin)),
+				botProgressBar(prog.DailyPercent, 10),
+				prog.DailyPercent,
+			)
+		}
+		if prog.WeeklyGoalMin > 0 {
+			fmt.Fprintf(&sb, "📅 %s / %s <code>%s</code> %d%%\n",
+				esc(tr.FormatDuration(prog.WeekMinutes)),
+				esc(tr.FormatDuration(prog.WeeklyGoalMin)),
+				botProgressBar(prog.WeeklyPercent, 10),
+				prog.WeeklyPercent,
+			)
+		}
+		if prog.BestStreakDays > prog.StreakDays {
+			fmt.Fprintf(&sb, "🔥 %dd (best %dd)\n", prog.StreakDays, prog.BestStreakDays)
+		}
 	}
 
 	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	tr := i18n.Get(d.Settings.Language)
+	lang := i18n.NormalizeLang(d.Settings.Language)
+	prog := d.ComputeFocusGoalProgress(now, b.cfg.FocusGoalDailyMin, b.cfg.FocusGoalWeeklyMin)
+
+	var sb strings.Builder
+	if lang == i18n.LangRU {
+		sb.WriteString("🎯 <b>Цели фокуса и предметов</b>\n\n")
+		if prog.DailyGoalMin > 0 {
+			fmt.Fprintf(&sb, "Сегодня: <code>%s</code> %d%% (%s / %s)\n", botProgressBar(prog.DailyPercent, 10), prog.DailyPercent, esc(tr.FormatDuration(prog.TodayMinutes)), esc(tr.FormatDuration(prog.DailyGoalMin)))
+		}
+		if prog.WeeklyGoalMin > 0 {
+			fmt.Fprintf(&sb, "Неделя:  <code>%s</code> %d%% (%s / %s)\n", botProgressBar(prog.WeeklyPercent, 10), prog.WeeklyPercent, esc(tr.FormatDuration(prog.WeekMinutes)), esc(tr.FormatDuration(prog.WeeklyGoalMin)))
+		}
+		fmt.Fprintf(&sb, "Серия: <b>%d дн.</b> (рекорд: %d дн.)\n", prog.StreakDays, prog.BestStreakDays)
+	} else {
+		sb.WriteString("🎯 <b>Focus & Subject Goals</b>\n\n")
+		if prog.DailyGoalMin > 0 {
+			fmt.Fprintf(&sb, "Today: <code>%s</code> %d%% (%s / %s)\n", botProgressBar(prog.DailyPercent, 10), prog.DailyPercent, esc(tr.FormatDuration(prog.TodayMinutes)), esc(tr.FormatDuration(prog.DailyGoalMin)))
+		}
+		if prog.WeeklyGoalMin > 0 {
+			fmt.Fprintf(&sb, "Week:  <code>%s</code> %d%% (%s / %s)\n", botProgressBar(prog.WeeklyPercent, 10), prog.WeeklyPercent, esc(tr.FormatDuration(prog.WeekMinutes)), esc(tr.FormatDuration(prog.WeeklyGoalMin)))
+		}
+		fmt.Fprintf(&sb, "Streak: <b>%dd</b> (best: %dd)\n", prog.StreakDays, prog.BestStreakDays)
+	}
+
+	period := clampSessionPeriod(d, sess)
+	yc := d.EffectiveYearConfig(period)
+	scale := yc.GradingScale
+	stats := d.SubjectStats(period, "", sess.includeDrafts, now)
+	hasSubjGoal := false
+	for _, st := range stats {
+		if st.PersonalGoal100 <= 0 {
+			continue
+		}
+		if !hasSubjGoal {
+			sb.WriteByte('\n')
+			if lang == i18n.LangRU {
+				sb.WriteString("<b>Цели по предметам</b>\n")
+			} else {
+				sb.WriteString("<b>Subject Goals</b>\n")
+			}
+			hasSubjGoal = true
+		}
+		mark := "⏳"
+		if st.GoalMet {
+			mark = "✅"
+		}
+		fmt.Fprintf(&sb, "%s <b>%s</b>: %s → %s\n", mark, esc(st.Subject), esc(domain.FormatAverage(st.Average, scale)), esc(domain.FormatGradeValue(st.PersonalGoal100, scale)))
+	}
+
+	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+		{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")},
+	}}
+	return sb.String(), kb
+}
+
+func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	lang := i18n.NormalizeLang(d.Settings.Language)
+	tr := i18n.Get(lang)
+	period := clampSessionPeriod(d, sess)
+	dailyGoal := b.cfg.FocusGoalDailyMin
+	weeklyGoal := b.cfg.FocusGoalWeeklyMin
+	if d.Settings.FocusDailyGoalMin > 0 {
+		dailyGoal = d.Settings.FocusDailyGoalMin
+	}
+	if d.Settings.FocusWeeklyGoalMin > 0 {
+		weeklyGoal = d.Settings.FocusWeeklyGoalMin
+	}
+	h := d.ComputeAcademicHealth(period, sess.includeDrafts, dailyGoal, weeklyGoal, b.cfg.AttendanceWarnThreshold, now)
+
+	var sb strings.Builder
+	if lang == i18n.LangRU {
+		fmt.Fprintf(&sb, "🩺 <b>Индекс успеваемости: %d/100 (%s)</b>\n\n", h.Score, esc(h.Grade))
+		fmt.Fprintf(&sb, "Баллы:    <code>%s</code> %d/35\n", botProgressBar(h.GPAScore*100/35, 10), h.GPAScore)
+		fmt.Fprintf(&sb, "ДЗ:       <code>%s</code> %d/25\n", botProgressBar(h.HWScore*100/25, 10), h.HWScore)
+		fmt.Fprintf(&sb, "Фокус:    <code>%s</code> %d/20\n", botProgressBar(h.FocusScore*100/20, 10), h.FocusScore)
+		fmt.Fprintf(&sb, "Пропуски: <code>%s</code> %d/10\n", botProgressBar(h.AttendanceScore*10, 10), h.AttendanceScore)
+		fmt.Fprintf(&sb, "Повтор:   <code>%s</code> %d/10\n", botProgressBar(h.ReviewScore*10, 10), h.ReviewScore)
+	} else {
+		fmt.Fprintf(&sb, "🩺 <b>Academic Health: %d/100 (%s)</b>\n\n", h.Score, esc(h.Grade))
+		fmt.Fprintf(&sb, "GPA:      <code>%s</code> %d/35\n", botProgressBar(h.GPAScore*100/35, 10), h.GPAScore)
+		fmt.Fprintf(&sb, "HW:       <code>%s</code> %d/25\n", botProgressBar(h.HWScore*100/25, 10), h.HWScore)
+		fmt.Fprintf(&sb, "Focus:    <code>%s</code> %d/20\n", botProgressBar(h.FocusScore*100/20, 10), h.FocusScore)
+		fmt.Fprintf(&sb, "Attend.:  <code>%s</code> %d/10\n", botProgressBar(h.AttendanceScore*10, 10), h.AttendanceScore)
+		fmt.Fprintf(&sb, "Reviews:  <code>%s</code> %d/10\n", botProgressBar(h.ReviewScore*10, 10), h.ReviewScore)
+	}
+	if len(h.Forecasts) > 0 {
+		sb.WriteByte('\n')
+		if lang == i18n.LangRU {
+			sb.WriteString("<b>Прогноз по предметам</b>\n")
+		} else {
+			sb.WriteString("<b>Subject Forecast</b>\n")
+		}
+		limit := min(5, len(h.Forecasts))
+		for _, fc := range h.Forecasts[:limit] {
+			arrow := "→"
+			if fc.Trend == "up" {
+				arrow = "↑"
+			} else if fc.Trend == "down" {
+				arrow = "↓"
+			}
+			fmt.Fprintf(&sb, "%s <b>%s</b>: %s → %s\n",
+				arrow,
+				esc(fc.Subject),
+				esc(domain.FormatAverage(fc.CurrentAvg, h.GradingScale)),
+				esc(domain.FormatAverage(fc.ProjectedAvg, h.GradingScale)),
+			)
+		}
+	}
+	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+		{btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnHome, "nav:home")},
+	}}
+	return sb.String(), kb
+}
+
+func (b *Bot) handleUndoCommand(ctx context.Context, chatID int64, sess *chatSession) {
+	lang := b.diaryLang()
+	tr := i18n.Get(lang)
+	res, err := b.store.RestoreUndo(storage.RestoreUndoOptions{})
+	if err != nil {
+		var msg string
+		if errors.Is(err, storage.ErrUndoEmpty) {
+			msg = tr.Status.UndoEmpty
+		} else {
+			msg = tr.Bot.ErrSaveFailed
+		}
+		_, _ = b.client.SendMessage(ctx, chatID, "ℹ️ "+esc(msg), nil)
+		return
+	}
+	b.diaryMu.Lock()
+	b.cachedDiary = res.Restored.Clone()
+	b.cachedRev = 0
+	b.diaryMu.Unlock()
+	lbl := strings.TrimSpace(res.Meta.Label)
+	if lbl == "" {
+		lbl = tr.History.DefaultLbl
+	}
+	var text string
+	if lang == i18n.LangRU {
+		text = fmt.Sprintf("↶ <b>Отменено:</b> %s", esc(lbl))
+	} else {
+		text = fmt.Sprintf("↶ <b>Undone:</b> %s", esc(lbl))
+	}
+	kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.OpenMenuBtn, "nav:home")}}}
+	_ = b.sendOrEditMenu(ctx, chatID, sess, text, kb, true)
 }
 
 func (b *Bot) renderReview(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {

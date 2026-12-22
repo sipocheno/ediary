@@ -41,7 +41,7 @@ const (
 
 	defaultRetryInitial  = time.Second
 	defaultRetryMax      = 30 * time.Second
-	defaultMaxRetryAfter = 5 * time.Minute
+	defaultMaxRetryAfter = 15 * time.Second
 )
 
 // Client is a zero-dependency HTTP client for the Telegram Bot API.
