@@ -63,6 +63,13 @@ func healthCmdDesc(lang string) string {
 	return "Academic health score & forecast"
 }
 
+func planCmdDesc(lang string) string {
+	if lang == i18n.LangRU {
+		return "Адаптивный план учёбы на 7 дней"
+	}
+	return "7-day adaptive study plan"
+}
+
 func botProgressBar(pct, width int) string {
 	if width <= 0 {
 		width = 10
@@ -202,6 +209,13 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	case "health", "forecast":
 		if d, err := b.readDiary(); err == nil {
 			outText, outKB = b.renderHealth(d, sess)
+			useMenu = true
+			forceNew = true
+		}
+
+	case "plan", "planner":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderWeekPlan(d, sess)
 			useMenu = true
 			forceNew = true
 		}

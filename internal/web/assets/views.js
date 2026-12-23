@@ -1450,6 +1450,176 @@
     return html;
   }
 
+  function renderPlanner(state) {
+    const data = state.viewData || {};
+    const plan = data.plan || {};
+    const days = plan.days || [];
+    const ru = getLang() === "ru";
+    const opts = plan.options || {};
+    const curBudget = Number(state.planBudget) || 0;
+    const respectRest = state.planRespectRest !== false;
+    const wdNames = ru
+      ? ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+      : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+    const budgetOpts = [
+      { v: 0, lbl: ru ? "Авто" : "Auto" },
+      { v: 60, lbl: "60m" },
+      { v: 90, lbl: "90m" },
+      { v: 120, lbl: "2h" },
+      { v: 180, lbl: "3h" },
+    ];
+
+    let html = `<section class="card planner-toolbar-card">
+      <div class="card-head">
+        <h2>${esc(ru ? "Адаптивный план на 7 дней" : "7-Day Adaptive Study Plan")}</h2>
+        <div class="card-actions">
+          <div class="chip-row">
+            ${budgetOpts
+              .map(
+                (o) =>
+                  `<button type="button" class="chip ${curBudget === o.v ? "active" : ""}" data-action="plan-budget" data-val="${o.v}">${esc(o.lbl)}</button>`,
+              )
+              .join("")}
+          </div>
+          <button type="button" class="chip ${respectRest ? "active" : ""}" data-action="plan-rest">${esc(ru ? "Беречь выходные" : "Respect rest days")}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="plan-copy">📋 ${esc(ru ? "Копировать MD" : "Copy MD")}</button>
+        </div>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(ru ? "Запланировано" : "Planned")}</div>
+          <div class="kpi-val">${esc(formatDuration(plan.total_planned_min || 0))}</div>
+          <div class="kpi-sub">${esc(ru ? "бюджет" : "budget")} ${esc(formatDuration(plan.daily_budget_min || opts.daily_budget_min || 90))}/${esc(ru ? "дн" : "d")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(ru ? "Свободная ёмкость" : "Free Capacity")}</div>
+          <div class="kpi-val">${esc(formatDuration(plan.total_capacity_min || 0))}</div>
+          <div class="kpi-sub">${esc(plan.start_date || "")} → ${esc(plan.end_date || "")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(ru ? "Перегруз" : "Overloaded Days")}</div>
+          <div class="kpi-val ${plan.overloaded_days > 0 ? "t0" : "t3"}">${plan.overloaded_days || 0}</div>
+          <div class="kpi-sub">${esc(ru ? "дней с 3+ дедлайнами" : "days with 3+ deadlines")}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(ru ? "Не поместилось" : "Unscheduled")}</div>
+          <div class="kpi-val ${plan.unscheduled_count > 0 ? "t1" : "t3"}">${plan.unscheduled_count || 0}</div>
+          <div class="kpi-sub">${esc(formatDuration(plan.unscheduled_min || 0))}</div>
+        </div>
+      </div>
+      ${
+        (plan.tips || []).length > 0
+          ? `<div class="planner-tips">${plan.tips.map((tp) => `<div class="planner-tip">💡 ${esc(tp)}</div>`).join("")}</div>`
+          : ""
+      }
+    </section>`;
+
+    if (days.length > 0) {
+      html += `<div class="planner-grid">`;
+      days.forEach((day) => {
+        const wd = wdNames[day.weekday] || "";
+        const load = Math.min(100, day.load_percent || 0);
+        let stateCls = "ok";
+        let stateBadge = "";
+        if (day.is_holiday) {
+          stateCls = "muted";
+          stateBadge = `<span class="badge badge-info">${esc(day.holiday_name || (ru ? "Каникулы" : "Holiday"))}</span>`;
+        } else if (day.is_rest_day && plan.respect_rest_days) {
+          stateCls = "muted";
+          stateBadge = `<span class="badge badge-muted">${esc(ru ? "Выходной" : "Rest")}</span>`;
+        } else if (day.overloaded) {
+          stateCls = "err";
+          stateBadge = `<span class="badge badge-err">${esc(ru ? "Перегруз" : "Overload")}</span>`;
+        } else if (load >= 85) {
+          stateCls = "warn";
+        }
+        const metaParts = [];
+        if (day.lessons_count > 0) {
+          metaParts.push(
+            ru ? `${day.lessons_count} ур.` : `${day.lessons_count} lessons`,
+          );
+        }
+        if (day.window_start && day.window_end && day.capacity_min > 0) {
+          metaParts.push(`${day.window_start}–${day.window_end}`);
+        }
+        const blocks = day.blocks || [];
+        html += `<section class="card planner-day ${day.is_today ? "is-today" : ""} ${day.overloaded ? "is-overloaded" : ""}">
+          <div class="planner-day-head">
+            <div>
+              <div class="planner-day-title">${esc(wd)} · ${esc((day.date || "").slice(5))} ${day.is_today ? `<span class="badge badge-accent">${esc(ru ? "Сегодня" : "Today")}</span>` : ""} ${stateBadge}</div>
+              <div class="muted xs">${esc(metaParts.join(" • ") || (ru ? "Нет уроков" : "No lessons"))}</div>
+            </div>
+            <div class="planner-day-cap mono">${esc(formatDuration(day.planned_min || 0))} / ${esc(formatDuration(day.capacity_min || 0))}</div>
+          </div>
+          <div class="progress-track"><div class="progress-fill prog-${stateCls}" style="width:${load}%"></div></div>
+          ${
+            blocks.length === 0
+              ? `<div class="muted xs planner-free">${esc(day.is_holiday || (day.is_rest_day && plan.respect_rest_days) ? (ru ? "Отдых" : "Rest day") : ru ? "Свободно" : "Free")}</div>`
+              : `<div class="planner-blocks">${blocks
+                  .map((b) => {
+                    const encPayload = esc(JSON.stringify(b));
+                    const kindCls =
+                      b.kind === "exam"
+                        ? "badge-err"
+                        : b.kind === "review"
+                          ? "badge-info"
+                          : "badge-accent";
+                    const kindLbl =
+                      b.kind === "exam"
+                        ? ru
+                          ? "ЭКЗ"
+                          : "EXAM"
+                        : b.kind === "review"
+                          ? "SM-2"
+                          : ru
+                            ? "ДЗ"
+                            : "HW";
+                    return `<div class="planner-block">
+                      <div class="planner-block-main">
+                        <div class="planner-block-top">
+                          <span class="mono xs">${esc(b.start_time)}–${esc(b.end_time)}</span>
+                          <span class="badge ${kindCls}">${esc(kindLbl)}</span>
+                          <span class="muted xs">${esc(formatDuration(b.minutes))}</span>
+                          ${b.overdue ? `<span class="badge badge-err">${esc(ru ? "Просрочено" : "Overdue")}</span>` : ""}
+                        </div>
+                        <div class="planner-block-title"><strong>${esc(b.subject)}</strong>: ${esc(b.title)}</div>
+                      </div>
+                      <div class="planner-block-actions">
+                        <button type="button" class="btn btn-xs btn-primary" data-action="plan-start" data-block="${encPayload}"${roDisabled(state)} title="${esc(ru ? "Запустить фокус" : "Start Focus")}">▶</button>
+                        ${b.kind === "hw" && b.target_id > 0 ? `<button type="button" class="btn btn-xs btn-ghost" data-action="plan-done-hw" data-id="${b.target_id}"${roDisabled(state)} title="${esc(ru ? "Готово" : "Mark done")}">✓</button>` : ""}
+                      </div>
+                    </div>`;
+                  })
+                  .join("")}</div>`
+          }
+        </section>`;
+      });
+      html += `</div>`;
+    }
+
+    const unsch = plan.unscheduled || [];
+    if (unsch.length > 0) {
+      html += `<section class="card"><div class="card-head"><h2>${esc(ru ? "Не поместилось на эту неделю" : "Unscheduled This Week")}</h2></div>
+        <div class="table-wrap"><table><thead><tr>
+          <th>${esc(t("th_subject"))}</th><th>${esc(ru ? "Задача" : "Task")}</th><th>${esc(t("th_due"))}</th><th class="num">${esc(ru ? "Оценка" : "Est.")}</th><th></th>
+        </tr></thead><tbody>
+          ${unsch
+            .map(
+              (b) => `<tr>
+                <td><strong>${esc(b.subject)}</strong></td>
+                <td>${esc(b.title)}</td>
+                <td class="mono">${esc(b.due_date || "—")}</td>
+                <td class="num">${esc(formatDuration(b.minutes))}</td>
+                <td class="row-actions"><button type="button" class="btn btn-xs btn-primary" data-action="plan-start" data-block="${esc(JSON.stringify(b))}"${roDisabled(state)}>▶</button></td>
+              </tr>`,
+            )
+            .join("")}
+        </tbody></table></div></section>`;
+    }
+    return html;
+  }
+
   window.ED_VIEWS = {
     overview: renderOverview,
     grades: renderGrades,
@@ -1458,6 +1628,7 @@
     stats: renderStats,
     schedule: renderSchedule,
     attendance: renderAttendance,
+    planner: renderPlanner,
     focus: renderFocus,
     review: renderReview,
   };

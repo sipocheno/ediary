@@ -170,15 +170,24 @@ func (s *Server) handleCalc(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var req service.CalcWhatIfRequest
-	if err := decodeJSONBody(r, &req); err != nil {
+	var raw struct {
+		service.CalcWhatIfRequest
+		PeriodSet        *int  `json:"period"`
+		IncludeDraftsSet *bool `json:"include_drafts"`
+	}
+	if err := decodeJSONBody(r, &raw); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if req.Period == 0 {
+	req := raw.CalcWhatIfRequest
+	if raw.PeriodSet != nil {
+		req.Period = *raw.PeriodSet
+	} else {
 		req.Period = period
 	}
-	if !req.IncludeDrafts {
+	if raw.IncludeDraftsSet != nil {
+		req.IncludeDrafts = *raw.IncludeDraftsSet
+	} else {
 		req.IncludeDrafts = includeDrafts
 	}
 

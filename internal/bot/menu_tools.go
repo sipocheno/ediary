@@ -679,6 +679,96 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+func (b *Bot) renderWeekPlan(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
+	now := b.now()
+	lang := i18n.NormalizeLang(d.Settings.Language)
+	tr := i18n.Get(lang)
+	period := clampSessionPeriod(d, sess)
+	opts := domain.DefaultWeekPlanOptions()
+	plan := service.BuildWeekPlan(d, opts, period, sess.includeDrafts, now)
+
+	var sb strings.Builder
+	if lang == i18n.LangRU {
+		fmt.Fprintf(&sb, "🗓 <b>План учёбы (%s → %s)</b>\n", esc(plan.StartDate[5:]), esc(plan.EndDate[5:]))
+		fmt.Fprintf(&sb, "Запланировано: <b>%s</b> / %s • бюджет %s/дн\n\n",
+			esc(tr.FormatDuration(plan.TotalPlannedMin)),
+			esc(tr.FormatDuration(plan.TotalCapacityMin)),
+			esc(tr.FormatDuration(plan.DailyBudgetMin)),
+		)
+	} else {
+		fmt.Fprintf(&sb, "🗓 <b>Study Plan (%s → %s)</b>\n", esc(plan.StartDate[5:]), esc(plan.EndDate[5:]))
+		fmt.Fprintf(&sb, "Planned: <b>%s</b> / %s • budget %s/d\n\n",
+			esc(tr.FormatDuration(plan.TotalPlannedMin)),
+			esc(tr.FormatDuration(plan.TotalCapacityMin)),
+			esc(tr.FormatDuration(plan.DailyBudgetMin)),
+		)
+	}
+
+	var firstBlk *domain.PlannedBlock
+	for _, day := range plan.Days {
+		wd := tr.Nav.CalWeekdays[day.Weekday%len(tr.Nav.CalWeekdays)]
+		switch {
+		case day.IsHoliday:
+			fmt.Fprintf(&sb, "🌴 <b>%s %s</b> — %s\n", esc(wd), esc(day.Date[5:]), esc(day.HolidayName))
+		case day.IsRestDay && plan.RespectRestDays:
+			lbl := "rest day"
+			if lang == i18n.LangRU {
+				lbl = "выходной"
+			}
+			fmt.Fprintf(&sb, "😴 <b>%s %s</b> — %s\n", esc(wd), esc(day.Date[5:]), lbl)
+		default:
+			mark := ""
+			if day.Overloaded {
+				mark = " ⚠️"
+			} else if day.IsToday {
+				mark = " •"
+			}
+			fmt.Fprintf(&sb, "%s %s <code>%s</code> %s/%s%s\n",
+				esc(wd), esc(day.Date[5:]),
+				botProgressBar(min(100, day.LoadPercent), 8),
+				esc(tr.FormatDuration(day.PlannedMin)),
+				esc(tr.FormatDuration(day.CapacityMin)),
+				mark,
+			)
+		}
+		if day.IsToday && len(day.Blocks) > 0 {
+			limit := min(3, len(day.Blocks))
+			for i := range limit {
+				blk := day.Blocks[i]
+				if firstBlk == nil {
+					cp := blk
+					firstBlk = &cp
+				}
+				fmt.Fprintf(&sb, "  <code>%s–%s</code> %s: %s\n",
+					esc(blk.StartTime), esc(blk.EndTime), esc(blk.Subject), esc(truncateRunes(blk.Title, 28)))
+			}
+		} else if firstBlk == nil && len(day.Blocks) > 0 {
+			cp := day.Blocks[0]
+			firstBlk = &cp
+		}
+	}
+
+	if len(plan.Tips) > 0 {
+		fmt.Fprintf(&sb, "\n💡 %s\n", esc(plan.Tips[0]))
+	}
+
+	var rows [][]InlineKeyboardButton
+	if firstBlk != nil && firstBlk.Kind != domain.TargetKindReview {
+		if sm, ok := d.GetSubject(firstBlk.Subject); ok && sm.ID > 0 {
+			cb := fmt.Sprintf("fo:s:%d", sm.ID)
+			if ValidateCallbackData(cb) {
+				lbl := fmt.Sprintf("▶ Focus %s", truncateRunes(sm.Name, 18))
+				if lang == i18n.LangRU {
+					lbl = fmt.Sprintf("▶ Фокус: %s", truncateRunes(sm.Name, 18))
+				}
+				rows = append(rows, []InlineKeyboardButton{btn(lbl, cb)})
+			}
+		}
+	}
+	rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnRefresh, "nav:pl"), btn(tr.Bot.BtnHome, "nav:home")})
+	return sb.String(), &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
 func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
 	lang := i18n.NormalizeLang(d.Settings.Language)

@@ -33,26 +33,32 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 	case inputGradeSubj:
 		sess.grade.subject = text
 		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			sess.grade.subject = quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())
-			outText, outKB = b.renderGradeValStep(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			break
 		}
+		sess.grade.subject = quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())
+		outText, outKB = b.renderGradeValStep(d, sess)
 
 	case inputGradeVal:
-		if d, err := b.readDiary(); err == nil {
-			tr := i18n.Get(d.Settings.Language)
-			scale := d.ActiveYearConfig().GradingScale
-			val100, ok := domain.ParseGradeValue(text, scale)
-			if !ok {
-				outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(fmt.Sprintf(tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale))))
-				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "ga:start")}}}
-				break
-			}
-			sess.grade.value100 = val100
-			sess.grade.hasValue = true
-			sess.clearInput()
-			outText, outKB = b.renderGradeOptsStep(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			break
 		}
+		tr := i18n.Get(d.Settings.Language)
+		scale := d.ActiveYearConfig().GradingScale
+		val100, ok := domain.ParseGradeValue(text, scale)
+		if !ok {
+			outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(fmt.Sprintf(tr.Errors.GradeRangeFmt, domain.FormatScaleRange(scale))))
+			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, "ga:start")}}}
+			break
+		}
+		sess.grade.value100 = val100
+		sess.grade.hasValue = true
+		sess.clearInput()
+		outText, outKB = b.renderGradeOptsStep(d, sess)
 
 	case inputGradeComment:
 		if text == "-" {
@@ -61,18 +67,24 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			sess.grade.comment = text
 		}
 		sess.clearInput()
-		if d, err := b.readDiary(); err == nil {
-			outText, outKB = b.renderGradeOptsStep(d, sess)
+		d, err := b.readDiary()
+		if err != nil {
+			failSave(err)
+			break
 		}
+		outText, outKB = b.renderGradeOptsStep(d, sess)
 
 	case inputLessonTime:
 		parsed, err := time.Parse("15:04", text)
 		if err != nil {
-			if d, rErr := b.readDiary(); rErr == nil {
-				tr := i18n.Get(d.Settings.Language)
-				outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.TimeFormat))
-				outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))}}}
+			d, rErr := b.readDiary()
+			if rErr != nil {
+				failSave(rErr)
+				break
 			}
+			tr := i18n.Get(d.Settings.Language)
+			outText = fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(tr.Errors.TimeFormat))
+			outKB = &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnCancel, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))}}}
 			break
 		}
 		hhmm := parsed.Format("15:04")
@@ -82,7 +94,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			var found bool
 			updated, err := b.mutateDiary("Update lesson time", func(d *domain.Diary) error {
 				l, ok := d.GetLessonByID(editID)
-				if !ok {
+				if !ok || l.AcademicYear != d.ActiveYear() {
 					return nil
 				}
 				found = true
@@ -100,9 +112,12 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			}
 		} else {
 			sess.lesson.startTime = hhmm
-			if d, rErr := b.readDiary(); rErr == nil {
-				outText, outKB = b.renderLessonSubjPicker(d, sess, 0, 0)
+			d, rErr := b.readDiary()
+			if rErr != nil {
+				failSave(rErr)
+				break
 			}
+			outText, outKB = b.renderLessonSubjPicker(d, sess, 0, 0)
 		}
 
 	case inputLessonSubj:
@@ -112,7 +127,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			var found bool
 			updated, err := b.mutateDiary("Update lesson subject", func(d *domain.Diary) error {
 				l, ok := d.GetLessonByID(editID)
-				if !ok {
+				if !ok || l.AcademicYear != d.ActiveYear() {
 					return nil
 				}
 				found = true
@@ -129,7 +144,12 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			} else {
 				outText, outKB, _ = b.renderLessonCard(updated, sess, editID)
 			}
-		} else if d, err := b.readDiary(); err == nil {
+		} else {
+			d, err := b.readDiary()
+			if err != nil {
+				failSave(err)
+				break
+			}
 			sess.lesson.subject = quickcmd.ResolveSubjectCasing(text, d.UniqueSubjects())
 			sess.awaiting = inputLessonRoom
 			outText, outKB = b.renderLessonRoomStep(d, sess)
@@ -146,7 +166,7 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 			var found bool
 			updated, err := b.mutateDiary("Update lesson room", func(d *domain.Diary) error {
 				l, ok := d.GetLessonByID(editID)
-				if !ok {
+				if !ok || l.AcademicYear != d.ActiveYear() {
 					return nil
 				}
 				found = true

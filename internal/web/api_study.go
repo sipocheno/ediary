@@ -15,7 +15,7 @@ import (
 // ── Focus Sessions & Synchronized Pomodoro Timer ─────────────────────────────
 
 func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
-	d, _, _, err := s.loadOperationalDiary(r)
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -25,13 +25,88 @@ func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"analytics":     d.StudyAnalytics(now),
 		"goal_progress": d.ComputeFocusGoalProgress(now, dailyGoal, weeklyGoal),
-		"insights":      d.ComputeStudyInsights(now, 0, false),
+		"insights":      d.ComputeStudyInsights(now, period, includeDrafts),
 		"active_timer":  d.ActiveTimer,
 		"sessions":      d.RecentStudySessions(r.URL.Query().Get("q")),
 		"heatmap":       d.StudyHeatmap(now, 12, strings.TrimSpace(r.URL.Query().Get("subject"))),
-		"day_plan":      d.PlanStudyDay(now, 0, false),
+		"day_plan":      d.PlanStudyDay(now, period, includeDrafts),
 		"presets":       service.DefaultPresets(s.cfg.PomodoroPresets),
 		"server_now":    now,
+	})
+}
+
+func (s *Server) handleGetWeekPlan(w http.ResponseWriter, r *http.Request) {
+	d, period, includeDrafts, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	opts := domain.DefaultWeekPlanOptions()
+	q := r.URL.Query()
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("days"))); err == nil && v > 0 {
+		opts.Days = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("budget"))); err == nil && v >= 0 {
+		opts.DailyBudgetMin = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("start_hour"))); err == nil && v > 0 {
+		opts.StartHour = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("end_hour"))); err == nil && v > 0 {
+		opts.EndHour = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("break_min"))); err == nil && v >= 0 {
+		opts.BreakMin = v
+	}
+	if raw := strings.TrimSpace(q.Get("respect_rest")); raw != "" {
+		opts.RespectRestDays = raw != "0" && !strings.EqualFold(raw, "false")
+	}
+	plan := service.BuildWeekPlan(d, opts, period, includeDrafts, s.now())
+	tr := i18n.Get(d.Settings.Language)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plan":     plan,
+		"markdown": service.FormatWeekPlanMarkdown(plan, tr),
+	})
+}
+
+func (s *Server) handlePostPlanStart(w http.ResponseWriter, r *http.Request) {
+	var blk domain.PlannedBlock
+	if err := decodeJSONBody(r, &blk); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	now := s.now()
+	var (
+		timerOut  *domain.TimerState
+		statusErr int
+	)
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: start planned focus "+strings.TrimSpace(blk.Subject), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		if err := service.StartPlannedBlockTimer(d, s.cfg.PomodoroPresets, blk, now); err != nil {
+			statusErr = serviceErrHTTPStatus(err)
+			return err
+		}
+		if d.ActiveTimer != nil {
+			cp := *d.ActiveTimer
+			timerOut = &cp
+		}
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_timer": timerOut,
+		"server_now":   now,
 	})
 }
 

@@ -120,6 +120,8 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			outText, outKB = b.renderCalcSubjPicker(d, 0)
 		case "fo":
 			outText, outKB = b.renderFocus(d)
+		case "pl":
+			outText, outKB = b.renderWeekPlan(d, sess)
 		case "rv":
 			sess.review = reviewDraft{}
 			outText, outKB = b.renderReview(d, sess)

@@ -20,6 +20,8 @@ type diaryStamp struct {
 	lessonDurMin    int
 	focusDailyGoal  int
 	focusWeeklyGoal int
+	restMask        uint8
+	language        string
 	grades          int
 	remarks         int
 	attendance      int
@@ -41,6 +43,12 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 	if d == nil {
 		return diaryStamp{rev: rev}
 	}
+	var restMask uint8
+	for _, wd := range d.Settings.RestWeekdays {
+		if wd >= 0 && wd < 7 {
+			restMask |= 1 << uint(wd)
+		}
+	}
 	return diaryStamp{
 		ptr:             d,
 		rev:             rev,
@@ -52,6 +60,8 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		lessonDurMin:    d.Settings.LessonDurationMin,
 		focusDailyGoal:  d.Settings.FocusDailyGoalMin,
 		focusWeeklyGoal: d.Settings.FocusWeeklyGoalMin,
+		restMask:        restMask,
+		language:        d.Settings.Language,
 		grades:          len(d.Grades),
 		remarks:         len(d.Remarks),
 		attendance:      len(d.Attendance),

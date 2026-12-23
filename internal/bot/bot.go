@@ -309,6 +309,7 @@ func (b *Bot) syncCommands(ctx context.Context, lang string) {
 		{Command: "stats", Description: tr.Bot.CmdStats},
 		{Command: "calc", Description: tr.Bot.CmdCalc},
 		{Command: "focus", Description: tr.Bot.CmdFocus},
+		{Command: "plan", Description: planCmdDesc(lang)},
 		{Command: "goal", Description: goalCmdDesc(lang)},
 		{Command: "health", Description: healthCmdDesc(lang)},
 		{Command: "review", Description: tr.Bot.CmdReview},

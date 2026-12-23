@@ -295,6 +295,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/undo", s.requireAuth(s.handleUndo))
 
 	s.mux.HandleFunc("GET /api/v1/export", s.requireAuth(s.handleExport))
+	s.mux.HandleFunc("GET /api/v1/plan/week", s.requireAuth(s.handleGetWeekPlan))
+	s.mux.HandleFunc("POST /api/v1/plan/start", s.requireAuth(s.handlePostPlanStart))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuthSSE(s.handleSSE))
 }
 

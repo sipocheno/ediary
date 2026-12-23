@@ -10,17 +10,37 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/i18n"
+	"ediary/internal/service"
 )
 
-// ── 1. Daily Study Auto-Planner Overlay ──────────────────────────────────────
+// ── 1. Daily & 7-Day Adaptive Study Planner Overlay ─────────────────────────
 
 type dayPlanOverlay struct {
-	cursor int
+	cursor      int
+	weekMode    bool
+	budgetMin   int  // 0 = auto
+	respectRest bool // default true (initialized on open)
 }
 
 func (m *Model) openDayPlanOverlay() tea.Cmd {
-	m.openOverlay(&dayPlanOverlay{})
+	m.openOverlay(&dayPlanOverlay{respectRest: true})
 	return nil
+}
+
+func (o *dayPlanOverlay) weekPlan(m Model) domain.WeekStudyPlan {
+	opts := domain.DefaultWeekPlanOptions()
+	opts.DailyBudgetMin = o.budgetMin
+	opts.RespectRestDays = o.respectRest
+	return service.BuildWeekPlan(m.diary, opts, m.periodFilter, m.includeDrafts, m.now())
+}
+
+func (o *dayPlanOverlay) weekBlocks(plan domain.WeekStudyPlan) []domain.PlannedBlock {
+	var out []domain.PlannedBlock
+	for _, day := range plan.Days {
+		out = append(out, day.Blocks...)
+	}
+	return out
 }
 
 func (o *dayPlanOverlay) headerBlock(m Model, plan domain.DayStudyPlan, innerW int) string {
@@ -31,6 +51,35 @@ func (o *dayPlanOverlay) headerBlock(m Model, plan domain.DayStudyPlan, innerW i
 		m.tr.FormatDuration(plan.TargetMinutes),
 	)
 	return m.theme.SectionTitle.Render(truncate(m.tr.DayPlan.Modal, innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(sub, innerW))
+}
+
+func (o *dayPlanOverlay) weekHeaderBlock(m Model, plan domain.WeekStudyPlan, innerW int) string {
+	ru := m.diary.Settings.Language == i18n.LangRU
+	title := "7-Day Adaptive Study Plan"
+	sub := fmt.Sprintf("%s → %s  •  %s / %s  •  budget %s/d",
+		plan.StartDate, plan.EndDate,
+		m.tr.FormatDuration(plan.TotalPlannedMin),
+		m.tr.FormatDuration(plan.TotalCapacityMin),
+		m.tr.FormatDuration(plan.DailyBudgetMin),
+	)
+	if ru {
+		title = "Адаптивный план на 7 дней"
+		sub = fmt.Sprintf("%s → %s  •  %s / %s  •  бюджет %s/дн",
+			plan.StartDate, plan.EndDate,
+			m.tr.FormatDuration(plan.TotalPlannedMin),
+			m.tr.FormatDuration(plan.TotalCapacityMin),
+			m.tr.FormatDuration(plan.DailyBudgetMin),
+		)
+	}
+	if plan.UnscheduledCount > 0 {
+		if ru {
+			sub += fmt.Sprintf("  •  +%d вне плана", plan.UnscheduledCount)
+		} else {
+			sub += fmt.Sprintf("  •  +%d unscheduled", plan.UnscheduledCount)
+		}
+	}
+	return m.theme.SectionTitle.Render(truncate(title, innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(sub, innerW))
 }
 
@@ -47,7 +96,85 @@ func (o *dayPlanOverlay) launchBlock(m *Model, blk domain.StudyBlock) tea.Cmd {
 	return nil
 }
 
+func (o *dayPlanOverlay) launchPlannedBlock(m *Model, blk domain.PlannedBlock) tea.Cmd {
+	m.closeOverlay()
+	if blk.Kind == domain.TargetKindReview {
+		m.openReviewOverlay()
+		return nil
+	}
+	m.focusOnTarget(blk.Kind, blk.TargetID, blk.Subject, blk.Title)
+	if !m.focus.running {
+		cmd := m.toggleFocusTimer()
+		if cmd != nil {
+			m.setStatus(fmt.Sprintf(m.tr.DayPlan.StatusStart, truncate(blk.Title, 32)), false)
+		}
+		return cmd
+	}
+	return nil
+}
+
 func (o *dayPlanOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	if msg.String() == "w" {
+		o.weekMode = !o.weekMode
+		o.cursor = 0
+		return nil
+	}
+	if msg.String() == "y" {
+		wp := o.weekPlan(*m)
+		md := service.FormatWeekPlanMarkdown(wp, m.tr)
+		return m.yankText(wp.StartDate+".."+wp.EndDate, md)
+	}
+	if o.weekMode {
+		wp := o.weekPlan(*m)
+		blks := o.weekBlocks(wp)
+		if len(blks) > 0 && o.cursor >= len(blks) {
+			o.cursor = len(blks) - 1
+		}
+		switch msg.String() {
+		case "esc", "q", "D":
+			m.closeOverlay()
+		case "up", "k":
+			if o.cursor > 0 {
+				o.cursor--
+			}
+		case "down", "j":
+			if o.cursor < len(blks)-1 {
+				o.cursor++
+			}
+		case "+", "=":
+			base := o.budgetMin
+			if base == 0 {
+				base = wp.DailyBudgetMin
+			}
+			o.budgetMin = min(360, base+30)
+		case "-":
+			base := o.budgetMin
+			if base == 0 {
+				base = wp.DailyBudgetMin
+			}
+			o.budgetMin = max(30, base-30)
+		case "r":
+			o.respectRest = !o.respectRest
+			o.cursor = 0
+		case " ":
+			if len(blks) > 0 && blks[o.cursor].Kind == domain.TargetKindHW && blks[o.cursor].TargetID > 0 {
+				hwID := blks[o.cursor].TargetID
+				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					ok, _, _ := d.ToggleHomeworkByID(hwID, m.now())
+					if !ok {
+						return "", errRecordNotFound
+					}
+					return m.tr.Homework.StatusToggled, nil
+				})
+			}
+		case "enter", "F":
+			if len(blks) > 0 {
+				return o.launchPlannedBlock(m, blks[o.cursor])
+			}
+		}
+		return nil
+	}
+
 	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
 	if len(plan.Blocks) > 0 && o.cursor >= len(plan.Blocks) {
 		o.cursor = len(plan.Blocks) - 1
@@ -74,9 +201,24 @@ func (o *dayPlanOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 
 func (o *dayPlanOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
 func (o *dayPlanOverlay) SyncTheme(*Model)                  {}
-func (o *dayPlanOverlay) Footer(m Model) string             { return m.tr.DayPlan.Footer }
+func (o *dayPlanOverlay) Footer(m Model) string {
+	ru := m.diary.Settings.Language == i18n.LangRU
+	if o.weekMode {
+		if ru {
+			return "j/k выбор • Enter фокус • Space готово • +/- бюджет • r выходные • y MD • w день • Esc закрыть"
+		}
+		return "j/k move • Enter focus • Space done • +/- budget • r rest • y MD • w day • Esc close"
+	}
+	if ru {
+		return m.tr.DayPlan.Footer + " • w неделя • y MD"
+	}
+	return m.tr.DayPlan.Footer + " • w week • y MD"
+}
 
 func (o *dayPlanOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
+	if o.weekMode {
+		return nil
+	}
 	if msg.Button != tea.MouseLeft && msg.Button != tea.MouseRight {
 		return nil
 	}
@@ -98,14 +240,19 @@ func (o *dayPlanOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 }
 
 func (o *dayPlanOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
-	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
+	var total int
+	if o.weekMode {
+		total = len(o.weekBlocks(o.weekPlan(*m)))
+	} else {
+		total = len(m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts).Blocks)
+	}
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		if o.cursor > 0 {
 			o.cursor--
 		}
 	case tea.MouseWheelDown:
-		if o.cursor < len(plan.Blocks)-1 {
+		if o.cursor < total-1 {
 			o.cursor++
 		}
 	}
@@ -113,6 +260,9 @@ func (o *dayPlanOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 }
 
 func (o *dayPlanOverlay) View(m Model) string {
+	if o.weekMode {
+		return o.viewWeek(m)
+	}
 	plan := m.diary.PlanStudyDay(m.now(), m.periodFilter, m.includeDrafts)
 	boxW := m.boxWidth(88)
 	innerW := max(24, boxW-6)
@@ -145,6 +295,85 @@ func (o *dayPlanOverlay) View(m Model) string {
 		)
 		body.WriteString(row)
 		body.WriteByte('\n')
+	}
+	return m.renderOverlayFrame(boxW, header, body.String())
+}
+
+func (o *dayPlanOverlay) viewWeek(m Model) string {
+	wp := o.weekPlan(m)
+	boxW := m.boxWidth(92)
+	innerW := max(28, boxW-6)
+	header := o.weekHeaderBlock(m, wp, innerW)
+	ru := m.diary.Settings.Language == i18n.LangRU
+
+	var body strings.Builder
+	blockIdx := 0
+	cur := o.cursor
+	totalBlks := len(o.weekBlocks(wp))
+	if totalBlks > 0 && cur >= totalBlks {
+		cur = totalBlks - 1
+	}
+	for _, day := range wp.Days {
+		wd := m.tr.Nav.CalWeekdays[day.Weekday%len(m.tr.Nav.CalWeekdays)]
+		loadBar := tuiBar(min(100, day.LoadPercent), 8)
+		dayTag := fmt.Sprintf("%s %s", wd, day.Date[5:])
+		meta := fmt.Sprintf("%s %s/%s", loadBar, m.tr.FormatDuration(day.PlannedMin), m.tr.FormatDuration(day.CapacityMin))
+		titleStyle := m.theme.SectionTitle
+		switch {
+		case day.IsHoliday:
+			meta = day.HolidayName
+			titleStyle = m.theme.Muted
+		case day.IsRestDay && wp.RespectRestDays:
+			if ru {
+				meta = "выходной"
+			} else {
+				meta = "rest day"
+			}
+			titleStyle = m.theme.Muted
+		case day.Overloaded:
+			titleStyle = m.theme.Urgent
+		}
+		if day.IsToday {
+			dayTag += " *"
+		}
+		body.WriteString(titleStyle.Render(truncate(fmt.Sprintf("%s  %s", dayTag, meta), innerW)))
+		body.WriteByte('\n')
+
+		if len(day.Blocks) == 0 {
+			free := "Free"
+			if ru {
+				free = "Свободно"
+			}
+			body.WriteString(m.theme.Muted.Render("  " + free))
+			body.WriteByte('\n')
+			continue
+		}
+		for _, blk := range day.Blocks {
+			sel := blockIdx == cur
+			prefix := "  "
+			if sel {
+				prefix = "▸ "
+			}
+			tag := m.tr.Dash.QueueTagHW
+			if blk.Kind == domain.TargetKindExam {
+				tag = m.tr.Dash.QueueTagExam
+			} else if blk.Kind == domain.TargetKindReview {
+				tag = "SM2"
+			}
+			line := fmt.Sprintf("%s–%s (%s) [%s] %s: %s",
+				blk.StartTime, blk.EndTime, m.tr.FormatDuration(blk.Minutes), tag, blk.Subject, blk.Title)
+			row := lipgloss.JoinHorizontal(lipgloss.Top,
+				m.theme.Cell(2, sel, nil).Render(prefix),
+				m.theme.Cell(max(16, innerW-2), sel, nil).Render(truncate(line, max(14, innerW-4))),
+			)
+			body.WriteString(row)
+			body.WriteByte('\n')
+			blockIdx++
+		}
+	}
+	if len(wp.Tips) > 0 {
+		body.WriteByte('\n')
+		body.WriteString(m.theme.Muted.Render(truncate("💡 "+wp.Tips[0], innerW)))
 	}
 	return m.renderOverlayFrame(boxW, header, body.String())
 }

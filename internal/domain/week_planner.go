@@ -1,0 +1,504 @@
+package domain
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	// TargetKindReview marks a grouped SM-2 spaced repetition block in WeekStudyPlan.
+	TargetKindReview = "review"
+)
+
+// WeekPlanOptions configures the multi-day adaptive study scheduler.
+type WeekPlanOptions struct {
+	Days            int  `json:"days"`              // 1..14, default 7
+	DailyBudgetMin  int  `json:"daily_budget_min"`  // 0 = auto (Settings.FocusDailyGoalMin or 90)
+	StartHour       int  `json:"start_hour"`        // 5..20, default 9
+	EndHour         int  `json:"end_hour"`          // StartHour+1..24, default 22
+	BreakMin        int  `json:"break_min"`         // 0..60, default 10
+	RespectRestDays bool `json:"respect_rest_days"` // skip Settings.RestWeekdays
+}
+
+// DefaultWeekPlanOptions returns sensible defaults for a 7-day plan.
+func DefaultWeekPlanOptions() WeekPlanOptions {
+	return WeekPlanOptions{
+		Days:            7,
+		DailyBudgetMin:  0,
+		StartHour:       9,
+		EndHour:         22,
+		BreakMin:        10,
+		RespectRestDays: true,
+	}
+}
+
+// Normalize clamps option fields into safe bounds.
+func (o *WeekPlanOptions) Normalize() {
+	if o.Days <= 0 {
+		o.Days = 7
+	} else if o.Days > 14 {
+		o.Days = 14
+	}
+	if o.StartHour < 5 || o.StartHour > 20 {
+		o.StartHour = 9
+	}
+	if o.EndHour <= o.StartHour || o.EndHour > 24 {
+		o.EndHour = 22
+		if o.EndHour <= o.StartHour {
+			o.EndHour = min(24, o.StartHour+2)
+		}
+	}
+	if o.BreakMin < 0 {
+		o.BreakMin = 0
+	} else if o.BreakMin > 60 {
+		o.BreakMin = 60
+	}
+	if o.DailyBudgetMin < 0 {
+		o.DailyBudgetMin = 0
+	} else if o.DailyBudgetMin > 600 {
+		o.DailyBudgetMin = 600
+	}
+}
+
+// PlannedBlock is a single scheduled (or unscheduled) focus block inside a WeekStudyPlan.
+type PlannedBlock struct {
+	Date      string `json:"date"`       // YYYY-MM-DD (empty if unscheduled)
+	StartTime string `json:"start_time"` // HH:MM
+	EndTime   string `json:"end_time"`   // HH:MM
+	Minutes   int    `json:"minutes"`
+	Kind      string `json:"kind"`      // "hw", "exam", "review"
+	TargetID  int    `json:"target_id"` // HW or Exam ID (0 for grouped review)
+	Subject   string `json:"subject"`
+	Title     string `json:"title"`
+	DueDate   string `json:"due_date"`
+	Priority  bool   `json:"priority"`
+	Overdue   bool   `json:"overdue"`
+	AtRisk    bool   `json:"at_risk"`
+}
+
+// DayPlanSlot represents one calendar day's capacity, lesson load, and assigned study blocks.
+type DayPlanSlot struct {
+	Date          string         `json:"date"`
+	Weekday       int            `json:"weekday"` // 0=Mon..6=Sun
+	IsToday       bool           `json:"is_today"`
+	IsRestDay     bool           `json:"is_rest_day"`
+	IsHoliday     bool           `json:"is_holiday"`
+	HolidayName   string         `json:"holiday_name,omitempty"`
+	LessonsCount  int            `json:"lessons_count"`
+	LastLessonEnd string         `json:"last_lesson_end,omitempty"`
+	WindowStart   string         `json:"window_start"`
+	WindowEnd     string         `json:"window_end"`
+	CapacityMin   int            `json:"capacity_min"`
+	PlannedMin    int            `json:"planned_min"`
+	LoadPercent   int            `json:"load_percent"`
+	Overloaded    bool           `json:"overloaded"`
+	ExamsDue      int            `json:"exams_due"`
+	HWDue         int            `json:"hw_due"`
+	Blocks        []PlannedBlock `json:"blocks"`
+}
+
+// WeekStudyPlan holds a deadline-aware multi-day workload & focus schedule.
+type WeekStudyPlan struct {
+	StartDate        string          `json:"start_date"`
+	EndDate          string          `json:"end_date"`
+	DailyBudgetMin   int             `json:"daily_budget_min"`
+	RespectRestDays  bool            `json:"respect_rest_days"`
+	TotalCapacityMin int             `json:"total_capacity_min"`
+	TotalPlannedMin  int             `json:"total_planned_min"`
+	TodayMinutesDone int             `json:"today_minutes_done"`
+	OverloadedDays   int             `json:"overloaded_days"`
+	UnscheduledCount int             `json:"unscheduled_count"`
+	UnscheduledMin   int             `json:"unscheduled_min"`
+	Days             []DayPlanSlot   `json:"days"`
+	Unscheduled      []PlannedBlock  `json:"unscheduled,omitempty"`
+	Tips             []string        `json:"tips,omitempty"`
+	Options          WeekPlanOptions `json:"options"`
+}
+
+// ComputeWeekPlan builds a balanced multi-day study schedule across real free post-class windows,
+// respecting bi-weekly schedules, overrides, holidays, rest days, exam prep tracks, and SM-2 reviews.
+func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts bool, now time.Time) WeekStudyPlan {
+	opts.Normalize()
+	if d == nil {
+		return WeekStudyPlan{Options: opts}
+	}
+
+	localNow := resolveNow(now)
+	loc := resolveLocation(localNow)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	todayStr := today.Format("2006-01-02")
+	year := d.ActiveYear()
+
+	budget := opts.DailyBudgetMin
+	if budget <= 0 {
+		if d.Settings.FocusDailyGoalMin > 0 {
+			budget = d.Settings.FocusDailyGoalMin
+		} else {
+			budget = 90
+		}
+	}
+
+	study := d.StudyAnalytics(localNow)
+	endLimit := opts.EndHour * 60
+	nowMin := ((localNow.Hour()*60 + localNow.Minute() + 4) / 5) * 5
+
+	// Prepare per-day slots with real free windows.
+	days := make([]DayPlanSlot, opts.Days)
+	cursors := make([]int, opts.Days)
+	hwDueByDate := make(map[string]int)
+	examDueByDate := make(map[string]int)
+
+	for _, h := range d.Homeworks {
+		if h.AcademicYear == year && !h.Done && h.DueDate != "" {
+			hwDueByDate[h.DueDate]++
+		}
+	}
+	for _, ex := range d.Exams {
+		if ex.AcademicYear == year && !ex.Prepared && ex.Date != "" {
+			examDueByDate[ex.Date]++
+		}
+	}
+
+	totalCap := 0
+	for i := range opts.Days {
+		dayDate := today.AddDate(0, 0, i)
+		dateStr := dayDate.Format("2006-01-02")
+		wd := (int(dayDate.Weekday()) + 6) % 7 // Mon=0..Sun=6
+		hol, isHol := d.IsHoliday(year, dayDate)
+		isRest := d.IsRestDay(dayDate)
+
+		effLessons := d.EffectiveLessonsForDateInYear(year, dayDate)
+		lastEnd := 0
+		lastEndStr := ""
+		for _, el := range effLessons {
+			if endStr := d.LessonEndTimeForYear(year, el.StartTime); endStr != "" {
+				if endM, ok := parseClockMinutes(endStr); ok && endM > lastEnd {
+					lastEnd = endM
+					lastEndStr = endStr
+				}
+			}
+		}
+
+		startMin := opts.StartHour * 60
+		if lastEnd > 0 && lastEnd+30 > startMin {
+			startMin = lastEnd + 30
+		}
+		if i == 0 && nowMin > startMin {
+			startMin = nowMin
+		}
+		if startMin > endLimit {
+			startMin = endLimit
+		}
+
+		avail := max(0, endLimit-startMin)
+		capMin := min(budget, avail)
+		if i == 0 {
+			capMin = max(0, min(budget-study.TodayMinutes, avail))
+		}
+		if isHol || (opts.RespectRestDays && isRest) {
+			capMin = 0
+		}
+		totalCap += capMin
+
+		cursors[i] = startMin
+		days[i] = DayPlanSlot{
+			Date:          dateStr,
+			Weekday:       wd,
+			IsToday:       i == 0,
+			IsRestDay:     isRest,
+			IsHoliday:     isHol,
+			HolidayName:   hol.Name,
+			LessonsCount:  len(effLessons),
+			LastLessonEnd: lastEndStr,
+			WindowStart:   formatClockMinutes(startMin),
+			WindowEnd:     formatClockMinutes(endLimit),
+			CapacityMin:   capMin,
+			ExamsDue:      examDueByDate[dateStr],
+			HWDue:         hwDueByDate[dateStr],
+			Blocks:        []PlannedBlock{},
+		}
+	}
+
+	// Build risk-subject set so struggling subjects get priority.
+	atRisk := make(map[string]bool)
+	for _, st := range d.SubjectStats(period, "", includeDrafts, localNow) {
+		if st.Tier <= 1 || (st.PersonalGoal100 > 0 && !st.GoalMet) {
+			atRisk[strings.ToLower(strings.TrimSpace(st.Subject))] = true
+		}
+	}
+
+	// Build exam prep topic remaining minutes lookup by subject.
+	prepRemBySubj := make(map[string]int)
+	for _, trk := range d.ExamPrepTracks {
+		if trk.AcademicYear != year {
+			continue
+		}
+		mastered, _, total, _ := trk.MasteryStats()
+		remTopics := total - mastered
+		if remTopics > 0 {
+			key := strings.ToLower(strings.TrimSpace(trk.Subject))
+			prepRemBySubj[key] += remTopics * 20
+		}
+	}
+
+	focusByTarget := d.StudyMinutesByTarget()
+	horizonEnd := today.AddDate(0, 0, opts.Days+7).Format("2006-01-02")
+
+	var work []PlannedBlock
+
+	// 1. Active Homeworks.
+	for _, h := range d.Homeworks {
+		if h.AcademicYear != year || h.Done {
+			continue
+		}
+		est := h.EstMinutes
+		if est <= 0 {
+			est = 30
+		}
+		spent := focusByTarget[StudyTargetKey{Kind: TargetKindHW, ID: h.ID}]
+		rem := est - spent
+		if rem < 15 {
+			rem = 15
+		}
+		rem = min(rem, 180)
+		risk := atRisk[strings.ToLower(strings.TrimSpace(h.Subject))]
+		overdue := h.DueDate != "" && h.DueDate < todayStr
+
+		for rem > 0 {
+			chunk := rem
+			if rem > 75 {
+				chunk = 60
+			}
+			work = append(work, PlannedBlock{
+				Minutes:  chunk,
+				Kind:     TargetKindHW,
+				TargetID: h.ID,
+				Subject:  h.Subject,
+				Title:    h.Task,
+				DueDate:  h.DueDate,
+				Priority: h.Priority,
+				Overdue:  overdue,
+				AtRisk:   risk,
+			})
+			rem -= chunk
+		}
+	}
+
+	// 2. Upcoming unprepared Exams within horizon.
+	for _, ex := range d.Exams {
+		if ex.AcademicYear != year || ex.Prepared {
+			continue
+		}
+		if ex.Date != "" && ex.Date > horizonEnd {
+			continue
+		}
+		subjKey := strings.ToLower(strings.TrimSpace(ex.Subject))
+		est := 45
+		if pRem := prepRemBySubj[subjKey]; pRem > 0 {
+			est = min(180, max(45, pRem))
+		}
+		spent := focusByTarget[StudyTargetKey{Kind: TargetKindExam, ID: ex.ID}]
+		rem := est - spent
+		if rem < 20 {
+			rem = 20
+		}
+		risk := atRisk[subjKey]
+		overdue := ex.Date != "" && ex.Date < todayStr
+
+		for rem > 0 {
+			chunk := rem
+			if rem > 75 {
+				chunk = 60
+			}
+			work = append(work, PlannedBlock{
+				Minutes:  chunk,
+				Kind:     TargetKindExam,
+				TargetID: ex.ID,
+				Subject:  ex.Subject,
+				Title:    ex.Title,
+				DueDate:  ex.Date,
+				Priority: true,
+				Overdue:  overdue,
+				AtRisk:   risk,
+			})
+			rem -= chunk
+		}
+	}
+
+	// 3. Grouped SM-2 Review block when cards are due.
+	if dueCount := d.DueReviewCount(localNow); dueCount > 0 {
+		title := fmt.Sprintf("SM-2 Review (%d cards)", dueCount)
+		if d.Settings.Language == "ru" {
+			title = fmt.Sprintf("Повторение SM-2 (%d карт.)", dueCount)
+		}
+		work = append(work, PlannedBlock{
+			Minutes:  min(30, max(15, dueCount*2)),
+			Kind:     TargetKindReview,
+			TargetID: 0,
+			Subject:  "SM-2",
+			Title:    title,
+			DueDate:  todayStr,
+			Priority: false,
+			Overdue:  false,
+			AtRisk:   false,
+		})
+	}
+
+	// Sort work pool: overdue first, then earliest due date, then risk/priority, then longer blocks.
+	slices.SortStableFunc(work, func(a, b PlannedBlock) int {
+		if a.Overdue != b.Overdue {
+			if a.Overdue {
+				return -1
+			}
+			return 1
+		}
+		aDue := a.DueDate
+		if aDue == "" {
+			aDue = "9999-12-31"
+		}
+		bDue := b.DueDate
+		if bDue == "" {
+			bDue = "9999-12-31"
+		}
+		if c := cmp.Compare(aDue, bDue); c != 0 {
+			return c
+		}
+		if a.AtRisk != b.AtRisk {
+			if a.AtRisk {
+				return -1
+			}
+			return 1
+		}
+		if a.Priority != b.Priority {
+			if a.Priority {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.Minutes, a.Minutes)
+	})
+
+	// Schedule greedily onto earliest eligible day on/before deadline (preserving chronological gap).
+	var unscheduled []PlannedBlock
+	unschedMin := 0
+	totalPlanned := 0
+
+	canFit := func(dayIdx, dur int) bool {
+		slot := days[dayIdx]
+		if slot.CapacityMin <= 0 {
+			return false
+		}
+		gap := 0
+		if len(slot.Blocks) > 0 {
+			gap = opts.BreakMin
+		}
+		if cursors[dayIdx]+gap+dur > endLimit {
+			return false
+		}
+		return slot.PlannedMin+dur <= slot.CapacityMin
+	}
+
+	placeBlock := func(dayIdx int, blk PlannedBlock) {
+		gap := 0
+		if len(days[dayIdx].Blocks) > 0 {
+			gap = opts.BreakMin
+		}
+		start := cursors[dayIdx] + gap
+		blk.Date = days[dayIdx].Date
+		blk.StartTime = formatClockMinutes(start)
+		blk.EndTime = formatClockMinutes(start + blk.Minutes)
+		cursors[dayIdx] = start + blk.Minutes
+		days[dayIdx].Blocks = append(days[dayIdx].Blocks, blk)
+		days[dayIdx].PlannedMin += blk.Minutes
+		totalPlanned += blk.Minutes
+	}
+
+	for _, blk := range work {
+		placed := false
+		// Pass 1: fit on or before deadline (or any day if overdue/no deadline).
+		for i := range days {
+			if !blk.Overdue && blk.DueDate != "" && days[i].Date > blk.DueDate {
+				break
+			}
+			if canFit(i, blk.Minutes) {
+				placeBlock(i, blk)
+				placed = true
+				break
+			}
+		}
+		// Pass 2: if due soon and earlier days are full, spill to earliest available day in the week.
+		if !placed && blk.DueDate != "" {
+			for i := range days {
+				if canFit(i, blk.Minutes) {
+					placeBlock(i, blk)
+					placed = true
+					break
+				}
+			}
+		}
+		if !placed {
+			unscheduled = append(unscheduled, blk)
+			unschedMin += blk.Minutes
+		}
+	}
+
+	overloadedDays := 0
+	for i := range days {
+		if days[i].CapacityMin > 0 {
+			days[i].LoadPercent = min(200, (days[i].PlannedMin*100)/days[i].CapacityMin)
+		} else if days[i].PlannedMin > 0 {
+			days[i].LoadPercent = 100
+		}
+		if days[i].ExamsDue+days[i].HWDue >= 3 || (days[i].CapacityMin > 0 && days[i].PlannedMin > days[i].CapacityMin) {
+			days[i].Overloaded = true
+			overloadedDays++
+		}
+	}
+
+	plan := WeekStudyPlan{
+		StartDate:        days[0].Date,
+		EndDate:          days[len(days)-1].Date,
+		DailyBudgetMin:   budget,
+		RespectRestDays:  opts.RespectRestDays,
+		TotalCapacityMin: totalCap,
+		TotalPlannedMin:  totalPlanned,
+		TodayMinutesDone: study.TodayMinutes,
+		OverloadedDays:   overloadedDays,
+		UnscheduledCount: len(unscheduled),
+		UnscheduledMin:   unschedMin,
+		Days:             days,
+		Unscheduled:      unscheduled,
+		Options:          opts,
+	}
+	plan.Tips = buildWeekPlanTips(plan, d.Settings.Language == "ru")
+	return plan
+}
+
+func buildWeekPlanTips(p WeekStudyPlan, ru bool) []string {
+	var tips []string
+	if p.UnscheduledCount > 0 {
+		if ru {
+			tips = append(tips, fmt.Sprintf("Не поместилось задач: %d (%d мин). Увеличьте дневной бюджет или отключите пропуск выходных.", p.UnscheduledCount, p.UnscheduledMin))
+		} else {
+			tips = append(tips, fmt.Sprintf("%d task block(s) (%dm) did not fit this week. Raise daily budget or include rest days.", p.UnscheduledCount, p.UnscheduledMin))
+		}
+	}
+	if p.OverloadedDays > 0 {
+		if ru {
+			tips = append(tips, fmt.Sprintf("Перегруженных дней по дедлайнам: %d. Попробуйте перенести часть подготовки заранее.", p.OverloadedDays))
+		} else {
+			tips = append(tips, fmt.Sprintf("%d day(s) have heavy deadline clusters (3+ items). Start prep blocks earlier.", p.OverloadedDays))
+		}
+	}
+	if len(tips) == 0 && p.TotalPlannedMin > 0 {
+		if ru {
+			tips = append(tips, "Отличный баланс: все задачи распределены по свободным окнам без перегрузки.")
+		} else {
+			tips = append(tips, "Balanced week: every active task fits inside your free post-class windows.")
+		}
+	}
+	return tips
+}

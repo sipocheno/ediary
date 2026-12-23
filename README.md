@@ -1,130 +1,111 @@
-# ediary v5.0.0
+<div align="center">
 
-**ediary** is a fast, local-first academic diary and study planner written in **pure Go** (`CGO_ENABLED=0`). It combines a full-featured Bubble Tea v2 terminal UI, a scriptable headless CLI, a local Telegram Bot v2, and an embedded localhost Web Dashboard & JSON REST API — all backed by a single SQLite WAL database (`schema v12`) or human-readable JSON file.
+# ediary
 
-> No cloud accounts, no telemetry, no CGO toolchain required. Your grades, schedule, tasks, and focus logs stay on your machine.
+**Fast, local-first academic diary & adaptive study planner in pure Go.**
 
----
+**English** · [Русский](README.ru.md) · [User Guide (RU)](USER_GUIDE.md)
 
-## Key Features
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
+[![CGO](https://img.shields.io/badge/CGO-disabled-16a34a)](Makefile)
+[![Schema](https://img.shields.io/badge/SQLite-schema%20v13-003B57?logo=sqlite&logoColor=white)](internal/storage/)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-### Academic Tracking & Exact Grading Math
+*One binary. Four synchronized interfaces: Bubble Tea v2 TUI, localhost Web Dashboard, Telegram Bot, and scriptable CLI.*
 
-- **Exact 64-bit Hundredths Arithmetic:** Grades are stored in integer hundredths (`Value100`) to eliminate floating-point rounding drift.
-- **Fractional & `+/-` Marks:** Full support for `4.5`, `4+`, `5-`, `A-`, `B+`, `87.5%`, and integer marks across **5 grading scales**: `5-point (1–5)`, `10-point (1–10)`, `12-point (1–12)`, `100-point (0–100%)`, and `4.0 GPA / ECTS (F–A+)`.
-- **Syllabus Category Rubrics & Drop Lowest N:** Configure per-subject grading modes (`points` or `categories`, e.g., `hw:20, quiz:30, test:50`) and automatically drop the lowest `N` marks (`0–10`) with `[drop]` indicators in the journal.
-- **Period Snapshots & Annual Matrix:** Freeze closed quarters/trimesters/semesters (`Z`) so retroactive edits never alter archived finals. Inspect both **Finals Average** and **Weighted Year Average**, plus **Period Delta Comparisons (`x`)**.
-- **Analytics & Forecasting:**
-  - **What-If Calculator & Scenarios Solver (`c`):** Simulate hypothetical grades, compute safety margins, or find exact mark combinations across remaining works.
-  - **Global GPA Planner (`G`):** Ranks subjects by single-grade GPA lift (overall or credit/ECTS-weighted) and computes the shortest path to a target GPA.
-  - **30-Day Drift & Outlier Detection:** Flags negative 30-day trends and high-impact outlier grades automatically.
-- **Remarks (`!`) & Attendance (`A`):** Track teacher remarks and absences/tardiness separately without affecting grade averages.
-
-### Planning, Schedule & Study Tools
-
-- **Academic Calendar (`Y` → `h`):** Define exact period date ranges and school **Holidays** — holidays automatically silence live class indicators and Telegram alerts while protecting study streaks.
-- **Schedule & Weekly Grid (`7`):** Bi-weekly parity (`All / Odd / Even`), customizable **Bell Schedule (`g`)**, **Weekly Matrix Grid (`v`)**, free window ("gap") detection, conflict alerts, and **Single-Date Lesson Overrides / Substitutions (`o`)**.
-- **Homework & Subtasks (`3`):** Priority flags, recurring tasks (`weekly`, `biweekly`, `weekdays`), estimated duration (`~30m`), `#tags`, material links (`O` to open in OS), and reorderable checklists (`s`).
-- **Exam Prep Tracker (`4` → `P`):** Dedicated preparation tracker for SAT / ЕГЭ / ОГЭ / university finals with syllabus topic mastery (`[ ]` → `[~]` → `[✓]`) and mock test score sparklines.
-- **Error Journal & SM-2 Spaced Repetition (`E`):** Flashcard-style mistake review scheduled with the SM-2 algorithm (`Again / Hard / Good / Easy`).
-- **Pomodoro Focus & Daily Auto-Planner (`6`, `1` → `D`):** Persistent Pomodoro timer synchronized across TUI, Telegram, and Web; 12-week GitHub-style activity heatmap; workload/burnout monitor; and automatic post-class study block scheduling.
-
-### Multi-Interface & Live Sync
-
-- **Interactive TUI:** 8 tabs, full mouse support, Vim navigation (`gg`, `G`, `Ctrl+D`, `Ctrl+U`), multi-select bulk actions (`v` / `V`), **Global Full-Text Search (`Ctrl+F`)**, fuzzy **Command Palette & Quick-Add (`:` / `Ctrl+P`)**, 8 built-in themes + `~/.config/ediary/themes.json`, EN/RU localization, and **Persistent Cross-Process Undo (`U`)** tagged by origin (`[TUI]`, `[TG]`, `[CLI]`, `[WEB]`).
-- **Local Telegram Bot v2 (`-bot`):** Configure your `@BotFather` token directly inside TUI (`8. Settings` → `T`) with automatic `chmod 0600` saving to `config.json` and live `getMe` verification. Includes inline menus, slash quick-add, `/calc`, `/focus`, `/review`, `/export` (uploads files via `sendDocument`), `/mute`, scheduled digests, and instant runtime revocation via `-bot-unpair`.
-- **Local Web UI & JSON REST API (`-web` / `-daemon`):** Embedded single-page dashboard on `127.0.0.1:8765`, Bearer-authenticated `/api/v1/*` endpoints, and live SSE (`/api/v1/events`).
-- **Import, Export & Encrypted Backups:** JSON, Markdown, **Obsidian Markdown (`.obsidian.md`)**, standalone HTML (zero-JS SVG charts), CSV (UTF-8 / Windows-1251 for Dnevnik.ru, MESH, ElJur, NetCity, Google Sheets + interactive **CSV Column Mapper**), RFC 5545 iCalendar (`.ics` with Windows TZID mapping), 5-file ZIP bundle, and **AES-256-GCM encrypted backups (`.ediary.enc`)**.
+</div>
 
 ---
 
-## Installation
+No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v13`) or JSON file.
 
-### Requirements
+## Highlights
 
-- Go **1.24+** (no C compiler needed; builds cleanly with `CGO_ENABLED=0`).
+### Exact Academics & Analytics
+- **Exact hundredths arithmetic:** Grades are stored and aggregated as integer hundredths (`Value100`) to prevent floating-point drift.
+- **5 grading scales & flexible input:** `5-point (1–5)`, `10-point (1–10)`, `12-point (1–12)`, `100-point (0–100%)`, and `4.0 GPA / ECTS (F–A+)` with fractional and `+/-` marks (`4.5`, `4+`, `A-`, `87.5%`).
+- **Syllabus rubrics & period freezing:** Per-subject category weights (`points` or `categories`), **Drop Lowest N**, **Annual Matrix**, credit/ECTS-weighted GPA, period delta comparisons, and frozen period snapshots (`Z`).
+- **Academic Health & Forecast:** Composite **0–100 (A–D)** score combining GPA, homework timeliness, focus habits, attendance, and SM-2 reviews — plus per-subject damped linear regression forecasts (frozen-period safe) and peak productivity **Study Insights**.
+- **What-If Calculator & GPA Planner:** Simulate hypothetical marks, compute safety margins, solve target combinations across remaining works, and rank subjects by single-grade GPA lift.
+- **Remarks & Attendance:** Tracked separately from grade averages with configurable unexcused absence warnings.
 
-### Build from Source
+### Adaptive Planning & Study Tools
+- **7-Day Adaptive Study Planner (`WeekStudyPlan`):** Automatically schedules active homework, upcoming exam prep (`ExamPrepTrack`), and grouped **SM-2** reviews into real free post-class windows across the week — respecting bi-weekly parity, bell schedules, lesson overrides, holidays, and protected `rest_weekdays`. Available across **Web (`Planner` tab / `g p`)**, **TUI (`D` → `w`)**, and **Telegram (`/plan`)** with one-click Focus launch and Markdown export.
+- **Schedule & Academic Calendar:** Bi-weekly parity (`All / Odd / Even`), custom bell schedule, weekly grid, conflict detection, single-date overrides/substitutions, period date ranges, and holidays.
+- **Homework & Exam Prep Tracks:** Priority flags, recurrence (`weekly`, `biweekly`, `weekdays`), duration estimates, `#tags`, links, reorderable subtasks, SAT/ЕГЭ/ОГЭ/finals topic mastery checklists, and mock score sparklines.
+- **Synchronized Pomodoro & SM-2:** Persistent timer synced across TUI, Web UI, and Telegram; 12-week study heatmap; daily/weekly goals (`0 = disabled`); and spaced repetition mistake journal (`Again / Hard / Good / Easy`).
 
-```bash
-git clone <your-repo-url> ediary
-cd ediary
-
-# Build pure-Go binary
-make build
-
-# Or install into $GOPATH/bin
-make install
-```
-
-Cross-compile binaries for macOS (Apple Silicon / Intel), Linux (amd64 / arm64), and Windows:
-
-```bash
-make dist
-```
+### Four Synchronized Interfaces
+- **Bubble Tea v2 TUI (`./ediary`):** 8 tabs, full mouse support, Vim navigation, bulk selection, global search (`Ctrl+F`), fuzzy command palette & quick-add (`:` / `Ctrl+P`), **16 built-in themes** + `~/.config/ediary/themes.json`, EN/RU localization, persistent cross-process undo (`U`), and interactive first-run **Onboarding** & **Recovery** flows.
+- **Zero-Build Web UI & REST API (`./ediary -web`):** Embedded vanilla HTML/CSS/JS dashboard on `127.0.0.1:8765` with Bearer/cookie/CSRF-protected `/api/v1/*` endpoints, live SSE updates, **15 color themes**, dedicated **Planner** view, bulk grade actions, and Undo history.
+- **Telegram Bot (`./ediary -bot`):** Inline menus, wizards, slash commands (`/plan`, `/goal`, `/health`, `/undo`, `/today`, `/focus`, `/calc`, `/stats`, `/review`, `/export`), optional SOCKS5 proxy, tracked reminder scheduler, and runtime pairing/unpairing.
+- **Headless CLI & Daemon (`-daemon`):** Read-only status outputs (`-summary -format json` for tmux/SketchyBar/Waybar), quick-add flags, imports (JSON, CSV UTF-8/CP1251, ICS), exports (HTML with inline SVG charts, Markdown, Obsidian, CSV, ICS, ZIP), and AES-256-GCM encrypted backups (`.ediary.enc`).
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Launch interactive TUI (starts a 3-step setup wizard if diary.db does not exist)
+# Requires Go 1.27.5+ (no C compiler needed)
+make build
+
+# 1. Launch interactive TUI (opens setup wizard if diary.db doesn't exist)
 ./ediary
 
-# 2. Configure Telegram bot inside TUI:
-#    Press 8 (Settings) -> T (Telegram Bot Settings) -> Enter (add token) -> c (test getMe)
-
-# 3. Start local services
-./ediary -bot      # Telegram bot + daily reminders
+# 2. Or start local services
 ./ediary -web      # Local Web Dashboard & REST API (127.0.0.1:8765)
-./ediary -daemon   # Run Telegram bot + Web UI concurrently in one process
+./ediary -bot      # Telegram bot + daily reminders
+./ediary -daemon   # Run Web UI and Telegram bot together
+```
+
+Cross-platform builds and checks:
+
+```bash
+make fmt           # Format Go code (gofmt -s -w .)
+make check         # check-fmt + vet + check-js + test-race + build
+make bench         # Domain & storage benchmarks
+./ediary -version  # Print version and schema
 ```
 
 ---
 
-## CLI Reference
+## CLI Cheat Sheet
 
-| Flag                      | Description                                                                                 |
-| :------------------------ | :------------------------------------------------------------------------------------------ |
-| `-db <path>`              | Path to SQLite (`.db`) or JSON (`.json`) diary file (default: `diary.db` or `config.json`)  |
-| `-lang <en\|ru>`          | Session language override (does not overwrite saved DB setting unless toggled in TUI)       |
-| `-year <YYYY/YYYY>`       | Academic year scope for this session                                                        |
-| `-period <0..N>`          | Period filter (`0` = all periods, `1..N` = specific period)                                 |
-| `-drafts`                 | Include draft/forecast grades in stats, summary, and export                                 |
-| `-summary`                | Print daily summary to stdout (strictly read-only; never creates a DB)                      |
-| `-format <text\|json>`    | Output format for `-summary` (`json` is ideal for tmux / SketchyBar / Waybar)               |
-| `-export <file>`          | Export `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, or `.zip`                   |
-| `-import <file>`          | Import `.json` diary, portal `.csv` (UTF-8/CP1251), or `.ics` calendar                      |
-| `-quick-grade <spec>`     | Add grade/remark: `"Subject:Value[:Weight[:[@cat ]Comment[:draft]]]"` or `"Subject:!:Text"` |
-| `-add-hw <spec>`          | Add homework: `"Subject:[DueDate\|+Nd\|today\|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task"`  |
-| `-add-exam <spec>`        | Add exam: `"Subject:[Date\|+Nd\|today\|tomorrow]:[Kind]:[room:Room ]Title"`                 |
-| `-log-study <spec>`       | Log focus minutes: `"Subject:Minutes[:Notes]"`                                              |
-| `-log-attendance <spec>`  | Log absence/lateness: `"Subject:absent\|excused\|sick\|late[:Lessons[:Reason]]"`            |
-| `-backup`                 | Create a consistent timestamped backup in `.ediary_backups/`                                |
-| `-encrypt` + `-pass <pw>` | Encrypt backup with AES-256-GCM (`.ediary.enc`); also reads `EDIARY_BACKUP_PASS`            |
-| `-restore <file>`         | Restore from `.db`, `.json`, or `.ediary.enc` backup (creates safety backup first)          |
-| `-bot` / `-bot-pair`      | Start Telegram bot (`-bot-pair` forces a fresh 6-digit pairing code)                        |
-| `-bot-unpair`             | Immediately revoke all paired Telegram accounts in SQLite                                   |
-| `-web` / `-web-addr`      | Start local Web UI & REST API (default `127.0.0.1:8765`)                                    |
-| `-daemon`                 | Run both Telegram Bot and local Web UI concurrently                                         |
-| `-version`                | Print version and exit                                                                      |
-
-### CLI Examples
+| Flag | Description |
+| :--- | :--- |
+| `-db <path>` | Path to SQLite (`.db`) or JSON (`.json`) diary file |
+| `-lang <en\|ru>` | Session language override |
+| `-year <YYYY/YYYY>` | Academic year scope |
+| `-period <0..N>` | Period filter (`0` = full year, `1..N` = specific period) |
+| `-drafts` | Include draft/forecast grades in stats, summary, and exports |
+| `-summary [-format text\|json]` | Strictly read-only summary (never creates a DB) |
+| `-export <file>` | Export `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, or `.zip` |
+| `-import <file>` | Import `.json`, portal `.csv` (UTF-8/CP1251), or `.ics` |
+| `-quick-grade <spec>` | `"Subject:Value[:Weight[:[@cat ]Comment[:draft]]]"` or `"Subject:!:Text"` |
+| `-add-hw <spec>` | `"Subject:[DueDate\|+Nd\|today\|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task"` |
+| `-add-exam <spec>` | `"Subject:[Date\|+Nd\|today\|tomorrow]:[Kind]:[room:Room ]Title"` |
+| `-log-study <spec>` | `"Subject:Minutes[:Notes]"` |
+| `-log-attendance <spec>` | `"Subject:absent\|excused\|sick\|late[:Lessons[:Reason]]"` |
+| `-backup [-encrypt -pass <pw>]` | Timestamped backup (or AES-256-GCM `.ediary.enc`) |
+| `-restore <file>` | Restore from `.db`, `.json`, or `.ediary.enc` |
+| `-bot` / `-bot-pair` / `-bot-unpair` | Run Telegram bot, force fresh pairing code, or revoke paired chats |
+| `-web [-web-addr <host:port>]` | Run local Web UI & REST API (default `127.0.0.1:8765`) |
+| `-daemon` | Run both Telegram Bot and Web UI in one process |
+| `-version` | Print version and schema version |
 
 ```bash
 ./ediary -summary -format json
 ./ediary -quick-grade "Mathematics:4.5:2:@test Calculus midterm"
-./ediary -quick-grade "Physics:!:Forgot lab notebook"
-./ediary -add-hw "Computer Science:+3d:! @weekly ~45m #algo Solve DP sheet"
-./ediary -export ~/Obsidian/School/study.obsidian.md
+./ediary -add-hw "Computer Science:+3d:! @weekly ~45m #algo DP problem set"
+./ediary -export ~/Obsidian/study.obsidian.md
 ./ediary -backup -encrypt -pass "strong-passphrase"
 ```
 
 ---
 
-## Configuration & Environment Variables
+## Configuration
 
-User settings live in **`~/.config/ediary/config.json`** (written atomically with `0600` permissions on Unix). Secrets such as Telegram or Web tokens are **never** stored inside `diary.db`.
+Settings live in **`~/.config/ediary/config.json`** (atomic write, `0600` permissions). Secrets are **never** stored inside `diary.db`.
 
 ```json
 {
@@ -149,7 +130,7 @@ User settings live in **`~/.config/ediary/config.json`** (written atomically wit
   "on_event_hook": "",
   "telegram": {
     "token": "",
-    "api_base_url": "[https://api.telegram.org](https://api.telegram.org)",
+    "api_base_url": "https://api.telegram.org",
     "proxy_url": "",
     "allowed_user_ids": [],
     "poll_timeout_sec": 30,
@@ -167,60 +148,55 @@ User settings live in **`~/.config/ediary/config.json`** (written atomically wit
 }
 ```
 
-### Environment Overrides
-
-- `EDIARY_TG_TOKEN` — overrides `telegram.token` from `config.json`.
-- `EDIARY_WEB_TOKEN` — overrides `web.token` from `config.json` (if unset, a random 32-byte Bearer token is generated per run).
-- `EDIARY_BACKUP_PASS` — passphrase for `-backup -encrypt` and `-restore` of `.ediary.enc` files.
-
-### Event Hooks (`on_event_hook`)
-
-When configured, `ediary` invokes the command on grade additions and completed Pomodoro blocks with safe environment variables: `EDIARY_EVENT`, `EDIARY_SUBJECT`, and `EDIARY_DETAIL`.
+Environment overrides:
+- `EDIARY_TG_TOKEN` — overrides `telegram.token`
+- `EDIARY_WEB_TOKEN` — overrides `web.token` (otherwise a random 32-byte token is generated per run)
+- `EDIARY_BACKUP_PASS` — passphrase for encrypted `.ediary.enc` backups
 
 ---
 
-## Essential TUI Keybindings
+## Themes
 
-| Shortcut                    | Action                                                                                   |
-| :-------------------------- | :--------------------------------------------------------------------------------------- |
-| `1`–`8`, `Tab`, `Shift+Tab` | Switch tabs (Overview, Grades, HW, Exams, Stats, Focus, Schedule, Settings)              |
-| `Ctrl+F`                    | Global Full-Text Search across all collections                                           |
-| `:` or `Ctrl+P`             | Fuzzy Command Palette & Quick-Add (`add`, `hw`, `exam`, `lesson`, `rem`, `att`, `study`) |
-| `a` / `r` / `d`             | Add / Edit / Delete item in the active view                                              |
-| `v` / `V`                   | Multi-select rows / Select all (Grades, HW, Exams)                                       |
-| `c` / `G` / `I`             | What-If & Scenarios Calculator / Global GPA Planner / Subject Card                       |
-| `E` / `D` / `P`             | SM-2 Review (`E`) / Daily Auto-Planner (`1`→`D`) / Exam Prep Tracker (`4`→`P`)           |
-| `K` / `A` / `M`             | Monthly Calendar / Attendance Tracker / Remarks (`!`) window                             |
-| `Y` / `Z` / `S` / `W`       | Academic Years & Holidays / Period Snapshots / Grading Scale / Weight Profile            |
-| `8` → `T`                   | Telegram Bot Settings (save token to `config.json` & test `getMe`)                       |
-| `u` / `Ctrl+R` / `U`        | Undo / Redo / Persistent Undo History Log (`[TUI]`/`[TG]`/`[CLI]`/`[WEB]`)               |
-| `e` / `i` / `b` / `B`       | Export / Import / Instant Backup / Backup Manager                                        |
-| `t` / `L` / `y` / `?` / `q` | Cycle Theme / Toggle EN↔RU / Copy to Clipboard / Help / Quit                             |
+- **TUI (16 built-in + custom `themes.json`):** `auto`, `light`, `dark`, `gruvbox-dark`, `gruvbox-light`, `catppuccin-latte`, `catppuccin-mocha`, `nord`, `tokyo-night`, `dracula`, `solarized-dark`, `solarized-light`, `rose-pine`, `rose-pine-dawn`, `everforest-dark`, `kanagawa`. Press `t` to cycle.
+- **Web UI (15 built-in):** Same palettes (except `auto`) selectable from the sidebar dropdown and persisted in `localStorage`.
 
 ---
 
-## Development & Architecture
+## Key Shortcuts
+
+| TUI | Web UI | Action |
+| :--- | :--- | :--- |
+| `1`–`8`, `Tab` | `g d / g g / g h / g e / g s / g t / g f / g r / g a` | Switch views |
+| `D` → `w` | `g p` | Day / **7-Day Adaptive Planner** |
+| `Ctrl+F` | `Cmd/Ctrl+K` | Global search / quick-add palette |
+| `:` / `Ctrl+P` | `Cmd/Ctrl+K` | Command palette |
+| `u` / `Ctrl+R` / `U` | `u` / Undo button | Undo / redo / persistent history |
+| `c` / `G` / `I` | Stats tabs | What-If calc / GPA planner / subject card |
+| `E` / `K` / `A` / `M` | Nav tabs | SM-2 review / calendar / attendance / remarks |
+| `t` / `L` / `?` | Sidebar controls / `?` | Cycle theme / toggle EN↔RU / help |
+
+---
+
+## Architecture
 
 ```text
-cmd/ediary/           # Entry point, CLI flags, TUI / Bot / Web / Daemon launcher
-internal/domain/      # Pure domain models, exact Value100 math, SM-2, planner, analytics
-internal/storage/     # SQLite v12 WAL store, JSON store, AES-256-GCM backups, CSV/ICS/HTML/Obsidian
-internal/bot/         # Zero-dependency Telegram Bot API client, auth, FSM, reminders
-internal/web/         # Embedded SPA dashboard, authenticated /api/v1 REST API, SSE stream
-internal/tui/         # Bubble Tea v2 views, forms, overlays, themes, viewCache
-internal/quickcmd/    # Unified parser for TUI palette, CLI flags, and Telegram slash commands
-internal/config/      # Atomic 0600 config.json loader/saver
-internal/i18n/        # EN/RU catalogs + custom locale registry
-internal/clipboard/   # Native OS clipboard (pbcopy, wl-copy -> xclip/xsel, PowerShell)
-internal/notify/      # Native OS notifications, event hooks, URL opener
+cmd/ediary/            # CLI entry point, flags, onboarding & recovery startup
+internal/domain/       # Core Diary aggregate (schema v13), Value100 math, SM-2, health, WeekStudyPlan
+internal/service/      # Shared client-agnostic operations (grades, timer, undo, planner)
+internal/storage/      # SQLite WAL store, JSON store, AES-256-GCM backups, CSV/ICS/HTML/Obsidian/ZIP
+internal/tui/          # Bubble Tea v2 TUI, overlays, 16+ themes, viewCache
+internal/web/          # Embedded localhost HTTP server, /api/v1/* REST API, SSE live updates
+internal/web/assets/   # Zero-build vanilla HTML/CSS/JS SPA (15 themes, Planner view)
+internal/bot/          # Zero-dependency Telegram Bot client, pairing, wizards, /plan /goal /health /undo
+internal/quickcmd/     # Unified quick-add parser shared across CLI, TUI, Web, and Bot
+internal/config/       # Atomic 0600 config.json loader/saver
+internal/i18n/         # EN/RU localization catalogs
+internal/clipboard/    # Cross-platform clipboard helpers
+internal/notify/       # OS notifications, event hooks, URL opener
 ```
 
-Run the full verification suite:
+See **[README.ru.md](README.ru.md)** for the Russian overview and **[USER_GUIDE.md](USER_GUIDE.md)** for the full manual.
 
-```bash
-make check        # gofmt check + go vet + go test -race + pure-Go build
-make bench        # Domain performance benchmarks
-make context      # Pack full source tree into ediary_context.txt
-```
+## License
 
-See **[USER_GUIDE.md](USER_GUIDE.md)** for a comprehensive Russian-language user manual covering every screen, workflow, and configuration option.
+MIT — see [LICENSE](LICENSE).

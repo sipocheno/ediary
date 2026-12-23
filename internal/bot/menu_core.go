@@ -142,14 +142,18 @@ func (b *Bot) renderHome(d *domain.Diary, sess *chatSession) (string, *InlineKey
 	}
 	fmt.Fprintf(&sb, tr.Bot.FocusTodayFmt+"\n", esc(tr.FormatDuration(dash.Study.TodayMinutes)))
 
+	planLbl := "🗓 Plan"
+	if i18n.NormalizeLang(d.Settings.Language) == i18n.LangRU {
+		planLbl = "🗓 План"
+	}
 	kb := &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{btn(tr.Bot.BtnAddGrade, "ga:start"), btn(tr.Bot.BtnGrades, "nav:gr:0")},
 			{btn(fmt.Sprintf(tr.Bot.BtnHWFmt, dash.ActiveHW), "nav:hw:0"), btn(tr.Bot.BtnSchedule, fmt.Sprintf("nav:sc:%d:%d", sess.schedDay, sess.schedParity))},
 			{btn(tr.Bot.BtnStats, fmt.Sprintf("nav:st:%d", period)), btn(tr.Bot.BtnExams, "nav:ex:0")},
 			{btn(tr.Bot.BtnCalc, "nav:calc"), btn(tr.Bot.BtnFocus, "nav:fo"), btn(tr.Bot.BtnReview, "nav:rv")},
-			{btn(tr.Bot.BtnWeekReview, "nav:wk"), btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnNow, "nav:now")},
-			{btn(tr.Bot.BtnSettings, "nav:cfg"), btn(tr.Bot.BtnRefresh, "nav:home")},
+			{btn(tr.Bot.BtnWeekReview, "nav:wk"), btn(planLbl, "nav:pl"), btn(tr.Bot.BtnNow, "nav:now")},
+			{btn(tr.Bot.BtnRemAtt, "nav:ra"), btn(tr.Bot.BtnSettings, "nav:cfg"), btn(tr.Bot.BtnRefresh, "nav:home")},
 		},
 	}
 	return sb.String(), kb

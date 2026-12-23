@@ -34,6 +34,8 @@
     reviewMode: "due",
     reviewCardID: 0,
     reviewRevealed: false,
+    planBudget: Number(localStorage.getItem("ediary_plan_budget")) || 0,
+    planRespectRest: localStorage.getItem("ediary_plan_rest") !== "0",
     summaryData: null,
     viewData: null,
     selGrades: new Set(),
@@ -371,6 +373,7 @@
       stats: "nav_stats",
       schedule: "nav_schedule",
       attendance: "nav_attendance",
+      planner: "nav_planner",
       focus: "nav_focus",
       review: "nav_review",
     };
@@ -433,6 +436,15 @@
       case "attendance":
         state.viewData = await api(
           `/api/v1/attendance${queryParams({ q: state.search })}`,
+        );
+        break;
+      case "planner":
+        state.viewData = await api(
+          `/api/v1/plan/week${queryParams({
+            days: 7,
+            budget: state.planBudget || 0,
+            respect_rest: state.planRespectRest ? 1 : 0,
+          })}`,
         );
         break;
       case "focus":
@@ -1634,6 +1646,49 @@
           state.reviewCardID = 0;
           state.reviewRevealed = false;
           break;
+        case "plan-budget":
+          state.planBudget = Number(el.dataset.val) || 0;
+          localStorage.setItem("ediary_plan_budget", String(state.planBudget));
+          break;
+        case "plan-rest":
+          state.planRespectRest = !state.planRespectRest;
+          localStorage.setItem(
+            "ediary_plan_rest",
+            state.planRespectRest ? "1" : "0",
+          );
+          break;
+        case "plan-copy": {
+          const md = (state.viewData && state.viewData.markdown) || "";
+          if (md && navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(md);
+            showToast(
+              getLang() === "ru"
+                ? "План скопирован в Markdown"
+                : "Study plan copied as Markdown",
+              "ok",
+            );
+          }
+          return;
+        }
+        case "plan-start": {
+          const blk = JSON.parse(el.dataset.block || "{}");
+          const res = await api("/api/v1/plan/start", {
+            method: "POST",
+            body: blk,
+          });
+          syncTimerFromServer(res.active_timer, res.server_now);
+          state.view = "focus";
+          showToast(
+            getLang() === "ru"
+              ? `Фокус запущен: ${blk.subject || ""}`
+              : `Focus started: ${blk.subject || ""}`,
+            "ok",
+          );
+          break;
+        }
+        case "plan-done-hw":
+          await api(`/api/v1/homeworks/${id}/toggle`, { method: "POST" });
+          break;
       }
       await refreshAll(true);
     } catch (err) {
@@ -1958,6 +2013,7 @@
       h: "homework",
       e: "exams",
       s: "schedule",
+      p: "planner",
       t: "stats",
       f: "focus",
       r: "review",
@@ -2021,7 +2077,7 @@
             <div class="queue-item"><div class="queue-title"><kbd>⌘K / Ctrl+K</kbd></div><div class="muted">${esc(ru ? "Поиск / Быстрое добавление" : "Search / Quick-add")}</div></div>
             <div class="queue-item"><div class="queue-title"><kbd>u</kbd></div><div class="muted">${esc(ru ? "Отменить последнее изменение" : "Undo last change")}</div></div>
             <div class="queue-item"><div class="queue-title"><kbd>g d / g g / g h / g e</kbd></div><div class="muted">${esc(ru ? "Обзор / Оценки / ДЗ / Экзамены" : "Overview / Grades / HW / Exams")}</div></div>
-            <div class="queue-item"><div class="queue-title"><kbd>g s / g t / g f / g r / g a</kbd></div><div class="muted">${esc(ru ? "Расписание / Статистика / Фокус / Повторение / Пропуски" : "Schedule / Stats / Focus / Review / Attendance")}</div></div>
+            <div class="queue-item"><div class="queue-title"><kbd>g s / g t / g f / g r / g a / g p</kbd></div><div class="muted">${esc(ru ? "Расписание / Статистика / Фокус / Повторение / Пропуски / План" : "Schedule / Stats / Focus / Review / Attendance / Planner")}</div></div>
           </div>`,
           null,
         );
