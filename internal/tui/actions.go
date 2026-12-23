@@ -86,13 +86,16 @@ func (m *Model) cycleTheme() {
 
 func (m *Model) toggleLanguage() {
 	next := i18n.NextLang(m.diary.Settings.Language)
+	prevOverride := m.overrideLanguage
+	m.overrideLanguage = false
 	if m.commitUpdate(false, func(d *domain.Diary) (string, error) {
 		d.Settings.Language = next
 		return fmt.Sprintf(i18n.Get(next).Status.LangSet, i18n.Get(next).LangName), nil
 	}) {
-		m.overrideLanguage = false
 		m.diary.Settings.Language = next
 		m.syncPreferences()
+	} else {
+		m.overrideLanguage = prevOverride
 	}
 }
 

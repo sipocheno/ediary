@@ -64,7 +64,7 @@ func (m *Model) openPaletteOverlay() tea.Cmd {
 	ti := textinput.New()
 	ti.Placeholder = m.tr.Palette.Ph
 	ti.CharLimit = 140
-	ti.SetWidth(max(20, m.boxWidth(84)-10))
+	ti.SetWidth(max(20, m.boxWidth(86)-10))
 	ti.SetStyles(textinput.DefaultStyles(m.theme.IsDark))
 	cmd := ti.Focus()
 	m.openOverlay(&paletteOverlay{input: ti})
@@ -151,12 +151,14 @@ func (m *Model) executeQuickCmd(cmd quickcmd.Command, now time.Time) tea.Cmd {
 	case quickcmd.KindStudy:
 		m.switchTab(tabFocus)
 		m.focus.sessionCursor = 0
+	case quickcmd.KindAttendance:
+		return m.openAttendanceOverlay(res.ID)
 	}
 	return nil
 }
 
 func (o *paletteOverlay) Resize(m *Model) {
-	o.input.SetWidth(max(20, m.boxWidth(84)-10))
+	o.input.SetWidth(max(20, m.boxWidth(86)-10))
 }
 
 func isWordBoundaryRune(r rune) bool {

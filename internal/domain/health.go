@@ -62,16 +62,19 @@ func (d *Diary) ComputeSubjectForecasts(period int, includeDrafts bool, now time
 	if len(stats) == 0 {
 		return nil
 	}
+	periodFrozen := period > 0 && d.IsPeriodFrozenForYear(year, period)
 
 	gradesBySubj := make(map[string][]Grade, len(stats))
-	for _, g := range d.Grades {
-		if g.AcademicYear != year || (g.Draft && !includeDrafts) {
-			continue
+	if !periodFrozen {
+		for _, g := range d.Grades {
+			if g.AcademicYear != year || (g.Draft && !includeDrafts) {
+				continue
+			}
+			if period > 0 && g.Period != period {
+				continue
+			}
+			gradesBySubj[g.Subject] = append(gradesBySubj[g.Subject], g)
 		}
-		if period > 0 && g.Period != period {
-			continue
-		}
-		gradesBySubj[g.Subject] = append(gradesBySubj[g.Subject], g)
 	}
 
 	out := make([]SubjectForecast, 0, len(stats))
@@ -90,7 +93,7 @@ func (d *Diary) ComputeSubjectForecasts(period int, includeDrafts bool, now time
 
 		slope := 0.0
 		proj := st.Average
-		if len(gs) >= 3 {
+		if !periodFrozen && len(gs) >= 3 {
 			n := float64(len(gs))
 			var sumX, sumY, sumXY, sumXX float64
 			for i, g := range gs {
@@ -188,7 +191,7 @@ func (d *Diary) ComputeAcademicHealth(period int, includeDrafts bool, dailyGoalM
 
 	// 1. GPA component (0..35)
 	gpaScore := 25
-	if dash.TotalGrades > 0 {
+	if dash.TotalGrades > 0 && !math.IsNaN(dash.OverallAvg) && !math.IsInf(dash.OverallAvg, 0) {
 		spec := yc.ScaleSpec()
 		norm := (dash.OverallAvg - float64(spec.Min100)/100.0) / max(0.01, float64(spec.Max100-spec.Min100)/100.0)
 		gpaScore = int(math.Round(max(0, min(1, norm)) * 35))
@@ -311,6 +314,8 @@ func (d *Diary) ComputeStudyInsights(now time.Time, period int, includeDrafts bo
 	}
 	now = resolveNow(now)
 	loc := resolveLocation(now)
+	localNow := now.In(loc)
+	endOfToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 23, 59, 59, 999999999, loc)
 	year := d.ActiveYear()
 
 	var hourMins [24]int
@@ -324,6 +329,9 @@ func (d *Diary) ComputeStudyInsights(now time.Time, period int, includeDrafts bo
 			continue
 		}
 		t := s.CompletedAt.In(loc)
+		if t.After(endOfToday) {
+			continue
+		}
 		totalMin += s.Minutes
 		totalCnt++
 		hourMins[t.Hour()] += s.Minutes

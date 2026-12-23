@@ -105,6 +105,7 @@ func (m *Model) openConfigEditorOverlay() tea.Cmd {
 			// Wrap runtime clock with the newly chosen timezone if it changed.
 			if tz != prevTZ {
 				m.nowFn = nextCfg.NowFunc(m.nowFn)
+				m.cache.Invalidate()
 			}
 
 			// Sync RestWeekdays into Diary.Settings so streak analytics reflect it immediately.

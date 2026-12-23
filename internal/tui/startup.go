@@ -128,14 +128,14 @@ func (m OnboardingModel) boxInnerWidth() (boxW, innerW int) {
 
 func (m OnboardingModel) step0OptionStartY() int {
 	_, innerW := m.boxInnerWidth()
-	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
+	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), max(12, innerW-4))))
 	promptH := lipgloss.Height(m.theme.RowNormal.Render(truncate(fmt.Sprintf(m.tr.Startup.WizStep1Prompt, m.targetPath), innerW)))
 	return 3 + titleH + 1 + promptH + 1
 }
 
 func (m OnboardingModel) step1RowStartY() int {
 	_, innerW := m.boxInnerWidth()
-	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
+	titleH := lipgloss.Height(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), max(12, innerW-4))))
 	subH := lipgloss.Height(m.theme.SectionTitle.Render(truncate(m.tr.Startup.WizStep2Title, innerW)))
 	return 3 + titleH + 1 + subH + 1
 }
@@ -316,7 +316,7 @@ func (m OnboardingModel) View() tea.View {
 	boxW, innerW := m.boxInnerWidth()
 
 	var b strings.Builder
-	b.WriteString(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), innerW)))
+	b.WriteString(m.theme.AppTitle.Render(truncate(fmt.Sprintf(m.tr.Startup.WizTitle, Version), max(12, innerW-4))))
 	b.WriteString("\n\n")
 
 	var footer string
@@ -442,7 +442,10 @@ func NewRecoveryModel(dbPath string, openErr error, lang string, reg *ThemeRegis
 	if backups, err := storage.ListBackups(dbPath); err == nil {
 		for _, bk := range backups {
 			c := recoveryCandidate{info: bk, valid: true}
-			if valErr := storage.ValidateBackup(bk.Path); valErr != nil {
+			if strings.HasSuffix(strings.ToLower(bk.Path), ".enc") {
+				c.valid = false
+				c.err = "encrypted — use CLI -restore -pass"
+			} else if valErr := storage.ValidateBackup(bk.Path); valErr != nil {
 				c.valid = false
 				c.err = valErr.Error()
 			}

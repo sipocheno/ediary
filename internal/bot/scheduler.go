@@ -107,8 +107,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 				if text == "" {
 					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
 				} else if b.broadcastAllTracked(ctx, stateKeyMorningDate+":"+winKey, users, text, openKB) {
-					_ = b.store.SetBotState(stateKeyMorningDate, winKey)
-					_ = b.store.SetBotState(stateKeyMorningDate+":"+winKey, "")
+					if err := b.store.SetBotState(stateKeyMorningDate, winKey); err == nil {
+						_ = b.store.SetBotState(stateKeyMorningDate+":"+winKey, "")
+					}
 				}
 			}
 		}
@@ -128,8 +129,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 				if text == "" {
 					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
 				} else if b.broadcastAllTracked(ctx, stateKeyEveningDate+":"+winKey, users, text, openKB) {
-					_ = b.store.SetBotState(stateKeyEveningDate, winKey)
-					_ = b.store.SetBotState(stateKeyEveningDate+":"+winKey, "")
+					if err := b.store.SetBotState(stateKeyEveningDate, winKey); err == nil {
+						_ = b.store.SetBotState(stateKeyEveningDate+":"+winKey, "")
+					}
 				}
 			}
 		}
@@ -160,8 +162,9 @@ func (b *Bot) checkReminders(ctx context.Context) {
 					esc(roomSuffix),
 				)
 				if b.broadcastAllTracked(ctx, stateKeyLessonAlert+":"+alertKey, users, text, openKB) {
-					_ = b.store.SetBotState(stateKeyLessonAlert, alertKey)
-					_ = b.store.SetBotState(stateKeyLessonAlert+":"+alertKey, "")
+					if err := b.store.SetBotState(stateKeyLessonAlert, alertKey); err == nil {
+						_ = b.store.SetBotState(stateKeyLessonAlert+":"+alertKey, "")
+					}
 				}
 			}
 		}
@@ -234,7 +237,7 @@ func (b *Bot) broadcastAllTracked(ctx context.Context, trackKey string, users []
 			changed = true
 		}
 	}
-	if changed && delivered < attempted {
+	if changed {
 		keys := make([]string, 0, len(sentSet))
 		for k := range sentSet {
 			keys = append(keys, k)

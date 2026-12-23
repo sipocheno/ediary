@@ -227,6 +227,9 @@ func (b *Bot) mutateDiary(label string, fn func(*domain.Diary) error) (*domain.D
 	b.cachedDiary = updated
 	if rev, revErr := b.store.DiaryRevision(); revErr == nil {
 		b.cachedRev = rev
+	} else {
+		b.cachedDiary = nil
+		b.cachedRev = 0
 	}
 	cp := updated.Clone()
 	cp.SetViewYear(cp.OperationalYear())

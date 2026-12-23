@@ -97,6 +97,24 @@
 
   // ── Theme ────────────────────────────────────────────────────────────────
 
+  const VALID_THEMES = new Set([
+    "light",
+    "dark",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "catppuccin-latte",
+    "catppuccin-mocha",
+    "nord",
+    "tokyo-night",
+    "dracula",
+    "solarized-dark",
+    "solarized-light",
+    "rose-pine",
+    "rose-pine-dawn",
+    "everforest-dark",
+    "kanagawa",
+  ]);
+
   function initTheme() {
     const saved =
       localStorage.getItem("ediary_theme") ||
@@ -108,11 +126,11 @@
   }
 
   function applyTheme(mode) {
-    const dark = mode === "dark";
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-    localStorage.setItem("ediary_theme", dark ? "dark" : "light");
-    const btn = $("theme-toggle");
-    if (btn) btn.textContent = dark ? t("theme_light") : t("theme_dark");
+    const theme = VALID_THEMES.has(mode) ? mode : "light";
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("ediary_theme", theme);
+    const sel = $("theme-select");
+    if (sel && sel.value !== theme) sel.value = theme;
   }
 
   // ── API Client ───────────────────────────────────────────────────────────
@@ -644,7 +662,7 @@
     body.innerHTML = bodyHTML;
     $("modal-backdrop").classList.remove("hidden");
     const form = body.querySelector("form");
-    if (form) {
+    if (form && typeof onSubmit === "function") {
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         try {
@@ -1667,6 +1685,7 @@
       if (!btn) return;
       state.view = btn.dataset.view;
       state.search = "";
+      state.selGrades.clear();
       closeMobileNav();
       refreshAll();
     });
@@ -1818,12 +1837,13 @@
       });
     }
 
-    // Theme & Language toggles
-    $("theme-toggle").addEventListener("click", () => {
-      const next =
-        document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      applyTheme(next);
-    });
+    // Theme selector & Language toggle
+    const themeSel = $("theme-select");
+    if (themeSel) {
+      themeSel.addEventListener("change", (e) => {
+        applyTheme(e.target.value);
+      });
+    }
 
     $("lang-toggle").addEventListener("click", async () => {
       const next = getLang() === "en" ? "ru" : "en";
@@ -1863,11 +1883,13 @@
 
     $("period-select").addEventListener("change", (e) => {
       state.period = Number(e.target.value) || 0;
+      state.selGrades.clear();
       refreshAll();
     });
 
     $("drafts-toggle").addEventListener("change", (e) => {
       state.drafts = e.target.checked;
+      state.selGrades.clear();
       refreshAll();
     });
 
@@ -1977,6 +1999,7 @@
           e.preventDefault();
           state.view = goMap[k];
           state.search = "";
+          state.selGrades.clear();
           refreshAll();
         }
         return;
@@ -2011,6 +2034,7 @@
       const navBtn = e.target.closest("[data-nav]");
       if (navBtn) {
         state.view = navBtn.dataset.nav;
+        state.selGrades.clear();
         refreshAll();
         return;
       }

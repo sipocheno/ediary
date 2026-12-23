@@ -351,7 +351,7 @@ func FinishTimer(d *domain.Diary, presets []config.PomodoroPreset, notes string,
 	if !ts.Deadline.IsZero() && ts.Deadline.Before(now) {
 		completedAt = ts.Deadline
 	}
-	d.AddStudySession(domain.StudySessionInput{
+	id := d.AddStudySession(domain.StudySessionInput{
 		AcademicYear: d.OperationalYear(),
 		Subject:      ts.Subject,
 		Minutes:      minutes,
@@ -361,6 +361,9 @@ func FinishTimer(d *domain.Diary, presets []config.PomodoroPreset, notes string,
 		TargetTitle:  ts.TargetTitle,
 		CompletedAt:  completedAt,
 	}, now)
+	if id == 0 {
+		return false, false, 0, ts.Subject
+	}
 	return true, false, minutes, ts.Subject
 }
 

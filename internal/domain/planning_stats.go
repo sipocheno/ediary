@@ -687,7 +687,6 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 	localNow := resolveNow(now)
 	loc := resolveLocation(localNow)
 	year := d.ActiveYear()
-	yc := d.ActiveYearConfig()
 	hits := make([]SearchHit, 0, 32)
 	match := func(fields ...string) bool {
 		for _, f := range fields {
@@ -710,7 +709,7 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 		}
 	}
 	for _, g := range d.FilterGrades(0, "", SortByDateDesc) {
-		valStr := FormatGradeValue(g.Value100, yc.GradingScale)
+		valStr := FormatGradeValue(g.Value100, d.EffectiveYearConfig(g.Period).GradingScale)
 		if match(g.Subject, g.Comment, g.Category, valStr) {
 			hits = append(hits, SearchHit{
 				Kind:    HitGrade,

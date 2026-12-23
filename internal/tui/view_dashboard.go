@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/i18n"
 )
 
 // truncate clips s so its rendered terminal cell width never exceeds maxWidth.
@@ -150,15 +151,7 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 	top.WriteString("\n\n")
 	fmt.Fprintf(&top, m.tr.Dash.Avg, m.tr.PeriodLabel(m.periodFilter, yc.PeriodMode))
 	top.WriteString(m.theme.TierStyle(dash.OverallTier).Render(domain.FormatAverage(dash.OverallAvg, scale)))
-	dailyGoal := m.diary.Settings.FocusDailyGoalMin
-	weeklyGoal := m.diary.Settings.FocusWeeklyGoalMin
-	if dailyGoal == 0 {
-		dailyGoal = m.appCfg.FocusGoalDailyMin
-	}
-	if weeklyGoal == 0 {
-		weeklyGoal = m.appCfg.FocusGoalWeeklyMin
-	}
-	health := m.diary.ComputeAcademicHealth(m.periodFilter, m.includeDrafts, dailyGoal, weeklyGoal, m.appCfg.AttendanceWarnThreshold, now)
+	health := m.diary.ComputeAcademicHealth(m.periodFilter, m.includeDrafts, m.diary.Settings.FocusDailyGoalMin, m.diary.Settings.FocusWeeklyGoalMin, m.appCfg.AttendanceWarnThreshold, now)
 	healthTier := 3
 	if health.Score < 50 {
 		healthTier = 0
@@ -167,8 +160,12 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 	} else if health.Score < 85 {
 		healthTier = 2
 	}
+	healthLbl := fmt.Sprintf("Health %d/100 (%s)", health.Score, health.Grade)
+	if m.diary.Settings.Language == i18n.LangRU {
+		healthLbl = fmt.Sprintf("Индекс %d/100 (%s)", health.Score, health.Grade)
+	}
 	top.WriteString("  •  ")
-	top.WriteString(m.theme.TierStyle(healthTier).Render(fmt.Sprintf("Health %d/100 (%s)", health.Score, health.Grade)))
+	top.WriteString(m.theme.TierStyle(healthTier).Render(healthLbl))
 	if dash.CreditGPA.Valid {
 		top.WriteString("  •  ")
 		top.WriteString(m.theme.TierStyle(dash.CreditGPA.Tier).Render(fmt.Sprintf(
@@ -303,7 +300,8 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 			filled := (pct * barLen) / 100
 			bar := strings.Repeat("█", filled) + strings.Repeat("░", barLen-filled)
 			st := m.theme.TierStyle(bk.Tier)
-			leftLines = append(leftLines, "  "+st.Render(fmt.Sprintf("%-6s ", truncate(bk.Label, 6)))+st.Render(bar)+m.theme.Muted.Render(fmt.Sprintf(" %2d (%2d%%)", bk.Count, pct)))
+			lblCell := lipgloss.NewStyle().Width(7).Render(truncate(bk.Label, 6))
+			leftLines = append(leftLines, "  "+st.Render(lblCell)+st.Render(bar)+m.theme.Muted.Render(fmt.Sprintf(" %2d (%2d%%)", bk.Count, pct)))
 		}
 	}
 	leftLines = append(leftLines, "")
@@ -361,7 +359,8 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 				if l.Overridden {
 					subjDisp += " " + m.tr.Schedule.OverrideTag
 				}
-				line := fmt.Sprintf("%s%d. %s %-*s %s %s", marker, lessonNum, timeStr, subjSlotW, truncate(subjDisp, max(8, subjSlotW-1)), m.tr.Dash.RoomShort, room)
+				subjCell := lipgloss.NewStyle().Width(subjSlotW).Render(truncate(subjDisp, max(8, subjSlotW-1)))
+				line := fmt.Sprintf("%s%d. %s %s %s %s", marker, lessonNum, timeStr, subjCell, m.tr.Dash.RoomShort, room)
 				if idx := itemIdxOf(dashItemTodayLesson, l.ID, ""); idx >= 0 {
 					leftBounds = append(leftBounds, relBound{itemIdx: idx, relY: len(leftLines)})
 				}
@@ -393,7 +392,7 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 				tagStyle = m.theme.StatusErr
 			}
 			leftLines = append(leftLines, "  "+m.theme.Urgent.Render("! ")+
-				m.theme.RowNormal.Render(fmt.Sprintf("%-*s ", subjW, truncate(st.Subject, subjW-1)))+
+				m.theme.RowNormal.Render(lipgloss.NewStyle().Width(subjW+1).Render(truncate(st.Subject, subjW-1)))+
 				tagStyle.Render(tagsText))
 		}
 	}
@@ -452,8 +451,8 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 					bodyStyle = m.theme.RowSelected
 				}
 				prefixNum := fmt.Sprintf("%s%d. ", lead, i+1)
-				scoreStr := fmt.Sprintf("%-4s", fmt.Sprintf(m.tr.Dash.QueueScoreFmt, it.Score))
-				tagStr := fmt.Sprintf("[%-4s]", truncate(tag, 4))
+				scoreStr := lipgloss.NewStyle().Width(4).Render(fmt.Sprintf(m.tr.Dash.QueueScoreFmt, it.Score))
+				tagStr := "[" + lipgloss.NewStyle().Width(4).Render(truncate(tag, 4)) + "]"
 				usedW := lipgloss.Width(prefixNum) + lipgloss.Width(scoreStr) + 1 + lipgloss.Width(tagStr) + 1
 				remW := max(8, rightW-usedW)
 
@@ -497,7 +496,7 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 			for i := range limit {
 				ex := dash.UpcomingExams[i]
 				cdText, cdStyle := m.theme.ExamCountdownStyle(ex.Date, ex.Prepared, now, m.tr)
-				cdCell := fmt.Sprintf("%-12s", truncate(cdText, 12))
+				cdCell := lipgloss.NewStyle().Width(12).Render(truncate(cdText, 12))
 				remW := max(8, rightW-6-lipgloss.Width(cdCell)-1)
 				subjMax := min(20, max(6, remW/3))
 				examLine := truncate(fmt.Sprintf("%s — %s", truncate(ex.Subject, subjMax), ex.Title), remW)
@@ -535,12 +534,13 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 			remW := max(0, rightW-usedW)
 
 			var lineB strings.Builder
+			subjCell := lipgloss.NewStyle().Width(subjW).Render(truncate(st.Subject, subjW-1))
 			if isSel {
 				lineB.WriteString(m.theme.RowSelected.Render("▸ • "))
-				lineB.WriteString(m.theme.RowSelected.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
+				lineB.WriteString(m.theme.RowSelected.Render(subjCell))
 			} else {
 				lineB.WriteString("  • ")
-				lineB.WriteString(m.theme.RowNormal.Render(fmt.Sprintf("%-*s", subjW, truncate(st.Subject, subjW-1))))
+				lineB.WriteString(m.theme.RowNormal.Render(subjCell))
 			}
 			lineB.WriteByte(' ')
 			lineB.WriteString(m.theme.TierStyle(st.Tier).Render(avgPart))

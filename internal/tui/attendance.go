@@ -161,7 +161,7 @@ func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 			}
 			attDate := now
 			if ds := strings.TrimSpace(f.value("date")); ds != "" {
-				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
 				if err != nil {
 					m.setStatus(m.tr.Errors.DateFormat, true)
 					return f.focusByID("date")
@@ -190,7 +190,7 @@ func (m *Model) openAttendanceForm(existing *domain.Attendance) tea.Cmd {
 				return fmt.Sprintf(m.tr.Attendance.StatusAdded, m.tr.FormatAttendanceKind(kindVal), lessonsVal, subject), nil
 			})
 			if !ok {
-				return m.openAttendanceOverlay(0)
+				return nil
 			}
 			return m.openAttendanceOverlay(targetID)
 		},
@@ -342,8 +342,8 @@ func (o *attendanceOverlay) View(m Model) string {
 	cur := max(0, min(len(items)-1, o.cursor))
 	start, end := visibleWindow(len(items), cur, o.maxRows(m))
 
-	subjW := 16
-	reasonW := max(10, innerW-2-11-5-7-5-subjW)
+	subjW := min(16, max(8, innerW-36))
+	reasonW := max(4, innerW-2-11-5-7-5-subjW)
 
 	var body strings.Builder
 	for i := start; i < end; i++ {

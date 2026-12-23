@@ -728,6 +728,10 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 		action, restored, note := recDone.Result()
 		switch action {
 		case tui.RecoveryRestored:
+			if restored == nil {
+				fmt.Fprintln(stderr, "Recovery error: restored diary is empty")
+				return 1
+			}
 			qPath, qErr := storage.QuarantineCorrupted(dbPath)
 			if qErr != nil {
 				fmt.Fprintf(stderr, "Quarantine error: %v\n", qErr)
@@ -755,8 +759,12 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 				return 1
 			}
 			obDone, ok2 := fm2.(tui.OnboardingModel)
+			if !ok2 {
+				_ = storage.RestoreQuarantined(dbPath, quarantined)
+				return 0
+			}
 			res, completed := obDone.Result()
-			if !ok2 || !completed || res == nil {
+			if !completed || res == nil {
 				_ = storage.RestoreQuarantined(dbPath, quarantined)
 				return 0
 			}
@@ -791,6 +799,10 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 
 	d, err := store.Load()
 	if err != nil {
+		if quarantined != "" {
+			_ = store.Close()
+			_ = storage.RestoreQuarantined(dbPath, quarantined)
+		}
 		fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
 		return 1
 	}

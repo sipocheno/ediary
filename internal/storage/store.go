@@ -393,8 +393,8 @@ func ValidateBackup(backupPath string) error {
 	return err
 }
 
-// QuarantineCorrupted moves a corrupted storage file to a unique <path>.corrupt.<timestamp> path
-// and removes stale SQLite -wal, -shm, and -journal sidecar files.
+// QuarantineCorrupted moves a corrupted storage file and any SQLite -wal, -shm, and -journal
+// sidecar files to a unique <path>.corrupt.<timestamp> prefix.
 func QuarantineCorrupted(path string) (string, error) {
 	path = ExpandUserPath(path)
 	if path == "" || path == ":memory:" {
@@ -413,13 +413,18 @@ func QuarantineCorrupted(path string) (string, error) {
 			return "", fmt.Errorf("quarantine corrupted file: %w", err)
 		}
 	}
-	_ = os.Remove(path + "-wal")
-	_ = os.Remove(path + "-shm")
-	_ = os.Remove(path + "-journal")
+	for _, sfx := range []string{"-wal", "-shm", "-journal"} {
+		src := path + sfx
+		if _, err := os.Stat(src); err == nil {
+			if err := os.Rename(src, quarantined+sfx); err != nil {
+				_ = os.Remove(src)
+			}
+		}
+	}
 	return quarantined, nil
 }
 
-// RestoreQuarantined moves a previously quarantined file back to origPath if recovery failed.
+// RestoreQuarantined moves a previously quarantined file and its sidecars back to origPath if recovery failed.
 func RestoreQuarantined(origPath, quarantinedPath string) error {
 	origPath = ExpandUserPath(origPath)
 	quarantinedPath = ExpandUserPath(quarantinedPath)
@@ -433,7 +438,15 @@ func RestoreQuarantined(origPath, quarantinedPath string) error {
 	_ = os.Remove(origPath + "-wal")
 	_ = os.Remove(origPath + "-shm")
 	_ = os.Remove(origPath + "-journal")
-	return os.Rename(quarantinedPath, origPath)
+	if err := os.Rename(quarantinedPath, origPath); err != nil {
+		return err
+	}
+	for _, sfx := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Stat(quarantinedPath + sfx); err == nil {
+			_ = os.Rename(quarantinedPath+sfx, origPath+sfx)
+		}
+	}
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

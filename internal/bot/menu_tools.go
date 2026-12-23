@@ -523,9 +523,14 @@ func (b *Bot) renderFocus(d *domain.Diary) (string, *InlineKeyboardMarkup) {
 	var rows [][]InlineKeyboardButton
 	ts := d.ActiveTimer
 	switch {
-	case ts != nil && ts.Running && !ts.Deadline.IsZero():
-		rem := max(0, ts.Deadline.Sub(now))
-		clock := fmt.Sprintf("%02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60)
+	case ts != nil && ts.Running:
+		clock := "--:--"
+		if !ts.Deadline.IsZero() {
+			rem := max(0, ts.Deadline.Sub(now))
+			clock = fmt.Sprintf("%02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60)
+		} else if ts.RemainingSec > 0 {
+			clock = fmt.Sprintf("%02d:%02d", ts.RemainingSec/60, ts.RemainingSec%60)
+		}
 		phase := tr.Focus.PhaseWork
 		if ts.OnBreak {
 			phase = tr.Focus.PhaseBreak
@@ -567,7 +572,7 @@ func (b *Bot) renderFocus(d *domain.Diary) (string, *InlineKeyboardMarkup) {
 		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnRefresh, "nav:fo")})
 	}
 
-	prog := d.ComputeFocusGoalProgress(now, b.cfg.FocusGoalDailyMin, b.cfg.FocusGoalWeeklyMin)
+	prog := d.ComputeFocusGoalProgress(now, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin)
 	if prog.DailyGoalMin > 0 || prog.WeeklyGoalMin > 0 {
 		sb.WriteByte('\n')
 		if prog.DailyGoalMin > 0 {
@@ -599,7 +604,7 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
 	lang := i18n.NormalizeLang(d.Settings.Language)
-	prog := d.ComputeFocusGoalProgress(now, b.cfg.FocusGoalDailyMin, b.cfg.FocusGoalWeeklyMin)
+	prog := d.ComputeFocusGoalProgress(now, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin)
 
 	var sb strings.Builder
 	if lang == i18n.LangRU {
@@ -657,8 +662,8 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
 		}
 	}
-	if len(ins.UnderStudiedAtRisk) > 0 {
-		if sm, ok := d.GetSubject(ins.UnderStudiedAtRisk[0]); ok && sm.ID > 0 {
+	for _, name := range ins.UnderStudiedAtRisk {
+		if sm, ok := d.GetSubject(name); ok && sm.ID > 0 {
 			cb := fmt.Sprintf("fo:s:%d", sm.ID)
 			if ValidateCallbackData(cb) {
 				lbl := fmt.Sprintf("▶ Focus %s", truncateRunes(sm.Name, 18))
@@ -666,6 +671,7 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 					lbl = fmt.Sprintf("▶ Фокус: %s", truncateRunes(sm.Name, 18))
 				}
 				rows = append(rows, []InlineKeyboardButton{btn(lbl, cb)})
+				break
 			}
 		}
 	}
@@ -678,15 +684,7 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 	lang := i18n.NormalizeLang(d.Settings.Language)
 	tr := i18n.Get(lang)
 	period := clampSessionPeriod(d, sess)
-	dailyGoal := b.cfg.FocusGoalDailyMin
-	weeklyGoal := b.cfg.FocusGoalWeeklyMin
-	if d.Settings.FocusDailyGoalMin > 0 {
-		dailyGoal = d.Settings.FocusDailyGoalMin
-	}
-	if d.Settings.FocusWeeklyGoalMin > 0 {
-		weeklyGoal = d.Settings.FocusWeeklyGoalMin
-	}
-	h := d.ComputeAcademicHealth(period, sess.includeDrafts, dailyGoal, weeklyGoal, b.cfg.AttendanceWarnThreshold, now)
+	h := d.ComputeAcademicHealth(period, sess.includeDrafts, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin, b.cfg.AttendanceWarnThreshold, now)
 
 	var sb strings.Builder
 	if lang == i18n.LangRU {
@@ -737,8 +735,8 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
 		}
 	}
-	if len(ins.UnderStudiedAtRisk) > 0 {
-		if sm, ok := d.GetSubject(ins.UnderStudiedAtRisk[0]); ok && sm.ID > 0 {
+	for _, name := range ins.UnderStudiedAtRisk {
+		if sm, ok := d.GetSubject(name); ok && sm.ID > 0 {
 			cb := fmt.Sprintf("fo:s:%d", sm.ID)
 			if ValidateCallbackData(cb) {
 				lbl := fmt.Sprintf("▶ Focus %s", truncateRunes(sm.Name, 18))
@@ -746,6 +744,7 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 					lbl = fmt.Sprintf("▶ Фокус: %s", truncateRunes(sm.Name, 18))
 				}
 				rows = append(rows, []InlineKeyboardButton{btn(lbl, cb)})
+				break
 			}
 		}
 	}
@@ -754,10 +753,23 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 }
 
 func (b *Bot) handleUndoCommand(ctx context.Context, chatID int64, sess *chatSession) {
-	lang := b.diaryLang()
-	tr := i18n.Get(lang)
-	res, err := b.store.RestoreUndo(storage.RestoreUndoOptions{})
+	b.diaryMu.Lock()
+	var opts storage.RestoreUndoOptions
+	if cur, err := b.store.Load(); err == nil && cur != nil {
+		opts.PreserveTimer = true
+		if cur.ActiveTimer != nil {
+			cp := *cur.ActiveTimer
+			opts.TimerOverride = &cp
+		}
+	}
+	res, err := b.store.RestoreUndo(opts)
 	if err != nil {
+		lang := i18n.LangEN
+		if b.cachedDiary != nil {
+			lang = b.cachedDiary.Settings.Language
+		}
+		b.diaryMu.Unlock()
+		tr := i18n.Get(lang)
 		var msg string
 		if errors.Is(err, storage.ErrUndoEmpty) {
 			msg = tr.Status.UndoEmpty
@@ -767,10 +779,17 @@ func (b *Bot) handleUndoCommand(ctx context.Context, chatID int64, sess *chatSes
 		_, _ = b.client.SendMessage(ctx, chatID, "ℹ️ "+esc(msg), nil)
 		return
 	}
-	b.diaryMu.Lock()
-	b.cachedDiary = res.Restored.Clone()
-	b.cachedRev = 0
+	res.Restored.SetViewYear(res.Restored.OperationalYear())
+	if rev, revErr := b.store.DiaryRevision(); revErr == nil {
+		b.cachedDiary = res.Restored.Clone()
+		b.cachedRev = rev
+	} else {
+		b.cachedDiary = nil
+		b.cachedRev = 0
+	}
 	b.diaryMu.Unlock()
+	lang := i18n.NormalizeLang(res.Restored.Settings.Language)
+	tr := i18n.Get(lang)
 	lbl := strings.TrimSpace(res.Meta.Label)
 	if lbl == "" {
 		lbl = tr.History.DefaultLbl

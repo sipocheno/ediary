@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"ediary/internal/domain"
+	"ediary/internal/i18n"
 	"ediary/internal/quickcmd"
 	"ediary/internal/storage"
 )
@@ -241,9 +242,10 @@ func (m *Model) openExamForm(existing *domain.Exam) tea.Cmd {
 				targetID = d.AddExam(in, now)
 				return fmt.Sprintf(m.tr.Status.ExamAdded, exTitle, dateStr), nil
 			})
-			if ok {
-				m.selectExamByID(targetID)
+			if !ok {
+				return nil
 			}
+			m.selectExamByID(targetID)
 			m.closeOverlay()
 			return nil
 		},
@@ -402,6 +404,14 @@ func (m *Model) openScheduleOverrideFormEx(selected *domain.Lesson, returnToOver
 			}
 			subject := quickcmd.ResolveSubjectCasing(f.value("subject"), m.diary.UniqueSubjects())
 			if lessonID == 0 {
+				if canceled {
+					msg := "A new extra lesson cannot be marked canceled"
+					if m.diary.Settings.Language == i18n.LangRU {
+						msg = "Новый дополнительный урок нельзя пометить отменённым"
+					}
+					m.setStatus(msg, true)
+					return f.focusByID("canceled")
+				}
 				if startStr == "" {
 					m.setStatus(m.tr.Errors.TimeFormat, true)
 					return f.focusByID("start")
@@ -410,12 +420,8 @@ func (m *Model) openScheduleOverrideFormEx(selected *domain.Lesson, returnToOver
 					m.setStatus(m.tr.Errors.SubjectEmpty, true)
 					return f.focusByID("subject")
 				}
-				if canceled {
-					m.setStatus(m.tr.Errors.TimeFormat, true)
-					return f.focusByID("canceled")
-				}
 			}
-			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				id := d.AddScheduleOverride(domain.ScheduleOverrideInput{
 					Date:      dateStr,
 					LessonID:  lessonID,
@@ -429,7 +435,9 @@ func (m *Model) openScheduleOverrideFormEx(selected *domain.Lesson, returnToOver
 					return "", errNoOpMutation
 				}
 				return fmt.Sprintf(m.tr.Schedule.StatusOvSaved, dateStr), nil
-			})
+			}) {
+				return nil
+			}
 			if returnToOverrides {
 				return m.openOverridesOverlay()
 			}
@@ -472,8 +480,8 @@ func (m *Model) openCopyDayForm(fromDay int) tea.Cmd {
 			if !updated {
 				if noOp {
 					m.setStatus(fmt.Sprintf(m.tr.Schedule.StatusDayCopyNone, m.tr.Nav.Weekdays[toDay]), false)
+					m.closeOverlay()
 				}
-				m.closeOverlay()
 				return nil
 			}
 			m.dayCursor = toDay
@@ -556,12 +564,13 @@ func (m *Model) openStudyForm(existing *domain.StudySession) tea.Cmd {
 				}, now)
 				return fmt.Sprintf(m.tr.Focus.StatusLogged, minsVal, m.tr.FormatStudySubject(subject)), nil
 			})
-			if ok {
-				if editID > 0 {
-					m.selectSessionByID(editID)
-				} else {
-					m.focus.sessionCursor = 0
-				}
+			if !ok {
+				return nil
+			}
+			if editID > 0 {
+				m.selectSessionByID(editID)
+			} else {
+				m.focus.sessionCursor = 0
 			}
 			m.closeOverlay()
 			return nil
@@ -656,7 +665,7 @@ func (m *Model) openSettingsForm() tea.Cmd {
 				return f.focusByID("focus_weekly")
 			}
 
-			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+			if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 				d.Owner = ownerVal
 				d.Settings.LessonDurationMin = durVal
 				d.Settings.FocusDailyGoalMin = dailyVal
@@ -666,7 +675,9 @@ func (m *Model) openSettingsForm() tea.Cmd {
 					yc.PeriodWeights = pWeights
 				}, now)
 				return m.tr.Settings.StatusSaved, nil
-			})
+			}) {
+				return nil
+			}
 			m.closeOverlay()
 			return nil
 		},

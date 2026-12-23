@@ -367,6 +367,9 @@ func ScaleTierForValue(val100 int, yc YearConfig) int {
 
 // ScaleNormRatio normalizes a numeric value (in natural scale units, e.g. 4.5 or 87.5) into [0.0, 1.0].
 func ScaleNormRatio(val float64, scale string) float64 {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0
+	}
 	spec := GetScaleSpec(scale)
 	span := float64(spec.Max - spec.Min)
 	if span <= 0 {

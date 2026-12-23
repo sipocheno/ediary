@@ -1303,11 +1303,22 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					updated, mutErr = b.mutateDiary("Pomodoro start subject", func(d *domain.Diary) error {
 						sm, ok := d.GetSubjectByID(subjID)
 						if !ok || sm.AcademicYear != d.ActiveYear() {
+							return service.ErrNotFound
+						}
+						if d.ActiveTimer != nil && d.ActiveTimer.Running && d.ActiveTimer.Subject != sm.Name {
 							return nil
 						}
-						service.StartTimer(d, b.cfg.PomodoroPresets, 0, sm.Name, "", 0, "", now)
+						presetIdx := 0
+						if d.ActiveTimer != nil && !d.ActiveTimer.Running && d.ActiveTimer.RemainingSec > 0 && d.ActiveTimer.Subject == sm.Name {
+							presetIdx = -1
+						}
+						service.StartTimer(d, b.cfg.PomodoroPresets, presetIdx, sm.Name, "", 0, "", now)
 						return nil
 					})
+					if errors.Is(mutErr, service.ErrNotFound) {
+						toast = i18n.Get(b.diaryLang()).Bot.ErrNotFound
+						mutErr = nil
+					}
 				}
 			}
 		case "pause":

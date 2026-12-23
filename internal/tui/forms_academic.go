@@ -153,7 +153,7 @@ func (m *Model) openGradeFormFor(existing *domain.Grade, prefillSubj string, ret
 			}
 			gradeDate := now
 			if ds := strings.TrimSpace(f.value("date")); ds != "" {
-				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
 				if err != nil {
 					m.setStatus(m.tr.Errors.DateFormat, true)
 					return f.focusByID("date")
@@ -321,7 +321,7 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 			}
 			remDate := now
 			if ds := strings.TrimSpace(f.value("date")); ds != "" {
-				parsed, err := time.ParseInLocation("2006-01-02", ds, time.Local)
+				parsed, err := time.ParseInLocation("2006-01-02", ds, now.Location())
 				if err != nil {
 					m.setStatus(m.tr.Errors.DateFormat, true)
 					return f.focusByID("date")
@@ -355,18 +355,14 @@ func (m *Model) openRemarkFormFor(existing *domain.Remark, prefillSubj string, r
 			})
 
 			switch {
+			case !ok:
+				return nil
 			case returnToCard:
 				return m.openSubjectCardOverlay(subject)
 			case returnToRemarks:
-				if ok {
-					m.openRemarksOverlay(targetID)
-				} else {
-					m.openRemarksOverlay(0)
-				}
+				m.openRemarksOverlay(targetID)
 			default:
-				if ok {
-					m.selectEntryByID(true, targetID)
-				}
+				m.selectEntryByID(true, targetID)
 				m.closeOverlay()
 			}
 			return nil
@@ -417,12 +413,17 @@ func (m *Model) openBulkMovePeriodForm(gradeIDs, remarkIDs []int) tea.Cmd {
 				}
 				return fmt.Sprintf(m.tr.Bulk.StatusMovedPeriod, moved, m.tr.PeriodLabel(pVal, d.ActiveYearConfig().PeriodMode)), nil
 			})
-			if !ok && frozenLbl != "" {
-				m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
-				return f.focusByID("period")
-			}
-			if !ok && noOp {
-				m.setStatus(m.tr.Bulk.StatusNoChange, false)
+			if !ok {
+				if frozenLbl != "" {
+					m.setStatus(fmt.Sprintf(m.tr.Grades.ErrFrozenPeriod, frozenLbl), true)
+					return f.focusByID("period")
+				}
+				if noOp {
+					m.setStatus(m.tr.Bulk.StatusNoChange, false)
+					m.clearSelections()
+					m.closeOverlay()
+				}
+				return nil
 			}
 			m.clearSelections()
 			m.closeOverlay()
@@ -578,10 +579,15 @@ func (m *Model) openRenameSubjectForm(oldName string) tea.Cmd {
 				}
 				return fmt.Sprintf(m.tr.Status.SubjRenamed, oldName, newName, count), nil
 			})
-			if ok && m.focus.subject == oldName && m.diary.IsOperationalYear() {
+			if !ok {
+				if noOp {
+					m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
+					m.closeOverlay()
+				}
+				return nil
+			}
+			if m.focus.subject == oldName && m.diary.IsOperationalYear() {
 				m.focus.subject = newName
-			} else if !ok && noOp {
-				m.setStatus(fmt.Sprintf(m.tr.Status.SubjRenameNone, oldName), false)
 			}
 			m.closeOverlay()
 			return nil

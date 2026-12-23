@@ -16,15 +16,16 @@ type calendarOverlay struct {
 }
 
 func shiftMonth(d time.Time, deltaMonths int) time.Time {
-	firstOfTarget := time.Date(d.Year(), d.Month()+time.Month(deltaMonths), 1, 0, 0, 0, 0, time.Local)
+	loc := d.Location()
+	firstOfTarget := time.Date(d.Year(), d.Month()+time.Month(deltaMonths), 1, 0, 0, 0, 0, loc)
 	lastDay := firstOfTarget.AddDate(0, 1, -1).Day()
 	day := min(d.Day(), lastDay)
-	return time.Date(firstOfTarget.Year(), firstOfTarget.Month(), day, 0, 0, 0, 0, time.Local)
+	return time.Date(firstOfTarget.Year(), firstOfTarget.Month(), day, 0, 0, 0, 0, loc)
 }
 
 func (m *Model) openCalendarOverlay() tea.Cmd {
 	now := m.now()
-	d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	d := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	m.openOverlay(&calendarOverlay{date: d})
 	return nil
 }
@@ -131,7 +132,7 @@ func (o *calendarOverlay) formatAgendaText(m Model, day domain.CalendarDay) stri
 func (o *calendarOverlay) ensureDate(m *Model) {
 	if o.date.IsZero() {
 		now := m.now()
-		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	}
 }
 
@@ -155,7 +156,7 @@ func (o *calendarOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		o.date = shiftMonth(o.date, 1)
 	case "0":
 		now := m.now()
-		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+		o.date = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	case "y":
 		day, ok := o.selectedDay(*m, m.now())
 		if !ok {
@@ -206,7 +207,7 @@ func (o *calendarOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
 	}
 
 	target := cal.Weeks[weekIdx][dayIdx]
-	if parsed, err := time.ParseInLocation("2006-01-02", target.Date, time.Local); err == nil {
+	if parsed, err := time.ParseInLocation("2006-01-02", target.Date, now.Location()); err == nil {
 		o.date = parsed
 	}
 	return nil

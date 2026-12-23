@@ -76,7 +76,7 @@ func buildSubjectAvgSVG(stats []domain.SubjectStat, yc domain.YearConfig) string
 		fmt.Fprintf(&b, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1" stroke-dasharray="3,3" opacity="0.65"/>`,
 			x, topPad-4, x, height-botPad+4, th.color)
 		fmt.Fprintf(&b, `<text x="%d" y="%d" font-size="10" fill="%s" text-anchor="middle">%s</text>`,
-			x, topPad-8, th.color, th.label)
+			x, topPad-8, th.color, html.EscapeString(th.label))
 	}
 
 	for i, s := range stats {
@@ -608,7 +608,7 @@ ul.alerts li{margin-bottom:6px}
 	}
 
 	// Academic Health Score & Grade Forecast
-	health := d.ComputeAcademicHealth(period, includeDrafts, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin, 3, now)
+	health := d.ComputeAcademicHealth(period, includeDrafts, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin, attWarnThreshold, now)
 	if len(health.Forecasts) > 0 || study.TotalCount > 0 {
 		b.WriteString("<section>")
 		hColor := "#059669"
@@ -619,13 +619,42 @@ ul.alerts li{margin-bottom:6px}
 		} else if health.Score < 85 {
 			hColor = "#0284c7"
 		}
-		fmt.Fprintf(&b, "<h2>Academic Health &amp; Forecast <span class=\"badge\" style=\"background:%s;color:#fff;margin-left:6px\">%d/100 (%s)</span></h2>\n",
-			hColor, health.Score, html.EscapeString(health.Grade))
-		fmt.Fprintf(&b, `<div class="meta" style="margin-bottom:10px">GPA %d/35 • HW %d/25 • Focus %d/20 • Attendance %d/10 • Review %d/10</div>`+"\n",
+		hTitle := "Academic Health & Forecast"
+		hBreakdownFmt := "GPA %d/35 • HW %d/25 • Focus %d/20 • Attendance %d/10 • Review %d/10"
+		colCurrent, colProjected, colTrend, colStatus := "Current", "Projected", "Trend", "Status"
+		riskLabel := func(r string) string {
+			return strings.ReplaceAll(r, "_", " ")
+		}
+		if tr.LangCode == "ru" {
+			hTitle = "Индекс успеваемости и прогноз"
+			hBreakdownFmt = "Средний балл %d/35 • ДЗ %d/25 • Фокус %d/20 • Посещаемость %d/10 • Повторение %d/10"
+			colCurrent, colProjected, colTrend, colStatus = "Текущий", "Прогноз", "Тренд", "Статус"
+			riskLabel = func(r string) string {
+				switch r {
+				case "strong":
+					return "отлично"
+				case "on_track":
+					return "в норме"
+				case "borderline":
+					return "на грани"
+				case "at_risk":
+					return "риск"
+				default:
+					return strings.ReplaceAll(r, "_", " ")
+				}
+			}
+		}
+		fmt.Fprintf(&b, "<h2>%s <span class=\"badge\" style=\"background:%s;color:#fff;margin-left:6px\">%d/100 (%s)</span></h2>\n",
+			html.EscapeString(hTitle), hColor, health.Score, html.EscapeString(health.Grade))
+		fmt.Fprintf(&b, `<div class="meta" style="margin-bottom:10px">`+hBreakdownFmt+`</div>`+"\n",
 			health.GPAScore, health.HWScore, health.FocusScore, health.AttendanceScore, health.ReviewScore)
 		if len(health.Forecasts) > 0 {
-			fmt.Fprintf(&b, "<table><thead><tr><th>%s</th><th class=\"num\">Current</th><th class=\"num\">Projected</th><th class=\"num\">Trend</th><th>Status</th></tr></thead><tbody>\n",
-				html.EscapeString(tr.Cols.Subject))
+			fmt.Fprintf(&b, "<table><thead><tr><th>%s</th><th class=\"num\">%s</th><th class=\"num\">%s</th><th class=\"num\">%s</th><th>%s</th></tr></thead><tbody>\n",
+				html.EscapeString(tr.Cols.Subject),
+				html.EscapeString(colCurrent),
+				html.EscapeString(colProjected),
+				html.EscapeString(colTrend),
+				html.EscapeString(colStatus))
 			for _, fc := range health.Forecasts {
 				arrow := "→"
 				if fc.Trend == "up" {
@@ -638,7 +667,7 @@ ul.alerts li{margin-bottom:6px}
 					html.EscapeString(domain.FormatAverage(fc.CurrentAvg, health.GradingScale)),
 					html.EscapeString(domain.FormatAverage(fc.ProjectedAvg, health.GradingScale)),
 					arrow,
-					html.EscapeString(strings.ReplaceAll(fc.Risk, "_", " ")),
+					html.EscapeString(riskLabel(fc.Risk)),
 				)
 			}
 			b.WriteString("</tbody></table>")

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"ediary/internal/bot"
 	"ediary/internal/config"
@@ -302,12 +303,14 @@ func (o *tgSettingsOverlay) View(m Model) string {
 		beforeStr = m.tr.FormatDuration(tg.Reminders.BeforeLessonMin)
 	}
 
-	fmt.Fprintf(&b, "  %-22s %s\n", m.tr.TGSettings.TokenLabel, tokVal)
-	fmt.Fprintf(&b, "  %-22s %s\n", m.tr.TGSettings.ProxyLabel, truncate(proxyVal, max(12, innerW-26)))
-	fmt.Fprintf(&b, "  %-22s %s\n", m.tr.TGSettings.APIBaseLabel, truncate(baseVal, max(12, innerW-26)))
-	fmt.Fprintf(&b, "  %-22s %s\n", m.tr.TGSettings.AllowedIDsLabel, truncate(allowedVal, max(12, innerW-26)))
-	fmt.Fprintf(&b, "  %-22s %s (%s / %s)\n", m.tr.TGSettings.RemindersLabel, remState, morn, eve)
-	fmt.Fprintf(&b, "  %-22s %s\n", m.tr.TGSettings.BeforeLessonLabel, beforeStr)
+	lblW := 22
+	padLbl := func(s string) string { return lipgloss.NewStyle().Width(lblW).Render(s) }
+	fmt.Fprintf(&b, "  %s %s\n", padLbl(m.tr.TGSettings.TokenLabel), tokVal)
+	fmt.Fprintf(&b, "  %s %s\n", padLbl(m.tr.TGSettings.ProxyLabel), truncate(proxyVal, max(12, innerW-26)))
+	fmt.Fprintf(&b, "  %s %s\n", padLbl(m.tr.TGSettings.APIBaseLabel), truncate(baseVal, max(12, innerW-26)))
+	fmt.Fprintf(&b, "  %s %s\n", padLbl(m.tr.TGSettings.AllowedIDsLabel), truncate(allowedVal, max(12, innerW-26)))
+	fmt.Fprintf(&b, "  %s %s (%s / %s)\n", padLbl(m.tr.TGSettings.RemindersLabel), remState, morn, eve)
+	fmt.Fprintf(&b, "  %s %s\n", padLbl(m.tr.TGSettings.BeforeLessonLabel), beforeStr)
 
 	if o.testing {
 		b.WriteByte('\n')

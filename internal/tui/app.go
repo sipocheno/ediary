@@ -18,7 +18,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "5.4.0"
+const Version = "5.4.1"
 
 const (
 	layoutLeftPad = 2
@@ -631,6 +631,7 @@ func (m *Model) commitUpdateInternal(recordHistory bool, origin string, preserve
 		preSnap := m.diary.Clone()
 		msg, err := fn(m.diary)
 		if err != nil {
+			m.diary = preSnap
 			if errors.Is(err, errRecordNotFound) {
 				m.setStatus(m.tr.Errors.RecordNotFound, true)
 			} else if !errors.Is(err, errNoOpMutation) {

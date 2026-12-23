@@ -299,17 +299,10 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) effectiveFocusGoals(d *domain.Diary) (daily, weekly int) {
-	daily = s.cfg.FocusGoalDailyMin
-	weekly = s.cfg.FocusGoalWeeklyMin
 	if d != nil {
-		if d.Settings.FocusDailyGoalMin > 0 {
-			daily = d.Settings.FocusDailyGoalMin
-		}
-		if d.Settings.FocusWeeklyGoalMin > 0 {
-			weekly = d.Settings.FocusWeeklyGoalMin
-		}
+		return d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin
 	}
-	return daily, weekly
+	return s.cfg.FocusGoalDailyMin, s.cfg.FocusGoalWeeklyMin
 }
 
 func (s *Server) tokenMatches(cand string) bool {

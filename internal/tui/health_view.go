@@ -28,15 +28,7 @@ func (o *healthOverlay) Title(m Model) string {
 }
 
 func (o *healthOverlay) effectiveGoals(m Model) (int, int) {
-	daily := m.diary.Settings.FocusDailyGoalMin
-	weekly := m.diary.Settings.FocusWeeklyGoalMin
-	if daily == 0 {
-		daily = m.appCfg.FocusGoalDailyMin
-	}
-	if weekly == 0 {
-		weekly = m.appCfg.FocusGoalWeeklyMin
-	}
-	return daily, weekly
+	return m.diary.Settings.FocusDailyGoalMin, m.diary.Settings.FocusWeeklyGoalMin
 }
 
 func (o *healthOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
@@ -142,7 +134,8 @@ func (o *healthOverlay) View(m Model) string {
 	}
 	for _, r := range rows {
 		pct := (r.val * 100) / max(1, r.maxV)
-		line := fmt.Sprintf("%-8s %s %2d/%-2d", r.lbl, tuiBar(pct, barW), r.val, r.maxV)
+		lbl := lipgloss.NewStyle().Width(9).Render(r.lbl)
+		line := fmt.Sprintf("%s %s %2d/%-2d", lbl, tuiBar(pct, barW), r.val, r.maxV)
 		body.WriteString(truncate(line, innerW))
 		body.WriteByte('\n')
 	}
@@ -190,14 +183,27 @@ func (o *healthOverlay) View(m Model) string {
 			} else if fc.Trend == "down" {
 				arrow = "↓"
 			}
-			line := fmt.Sprintf("%s%-*s  %s→%s  %s  %s",
+			riskLbl := strings.ReplaceAll(fc.Risk, "_", " ")
+			if ru {
+				switch fc.Risk {
+				case "strong":
+					riskLbl = "отлично"
+				case "on_track":
+					riskLbl = "в норме"
+				case "borderline":
+					riskLbl = "на грани"
+				case "at_risk":
+					riskLbl = "риск"
+				}
+			}
+			subjCell := lipgloss.NewStyle().Width(subjW).Render(truncate(fc.Subject, subjW))
+			line := fmt.Sprintf("%s%s  %s→%s  %s  %s",
 				prefix,
-				subjW,
-				truncate(fc.Subject, subjW),
+				subjCell,
 				domain.FormatAverage(fc.CurrentAvg, h.GradingScale),
 				domain.FormatAverage(fc.ProjectedAvg, h.GradingScale),
 				arrow,
-				strings.ReplaceAll(fc.Risk, "_", " "),
+				riskLbl,
 			)
 			st := m.theme.TierStyle(fc.Tier)
 			if sel {

@@ -94,12 +94,14 @@ func (m *Model) openBellForm(existing *domain.BellSlot) tea.Cmd {
 				m.setStatus(m.tr.Bells.ErrOrder, true)
 				return f.focusByID("end")
 			}
-			m.commitMutation(func() {
+			if !m.commitMutation(func() {
 				if oldNum > 0 && oldNum != num {
 					m.diary.DeleteBellSlot(oldNum, now)
 				}
 				m.diary.UpsertBellSlot(num, tStart.Format("15:04"), tEnd.Format("15:04"), now)
-			}, fmt.Sprintf(m.tr.Bells.StatusSaved, num, tStart.Format("15:04"), tEnd.Format("15:04")))
+			}, fmt.Sprintf(m.tr.Bells.StatusSaved, num, tStart.Format("15:04"), tEnd.Format("15:04"))) {
+				return nil
+			}
 			return m.openBellsOverlay(num)
 		},
 	}
@@ -211,10 +213,12 @@ func (o *bellsOverlay) View(m Model) string {
 		}
 		numStyle := m.theme.PeriodBadge
 		timeRange := fmt.Sprintf("%s – %s", slot.StartTime, slot.EndTime)
+		numW := min(12, max(6, innerW-12))
+		timeW := max(10, innerW-2-numW)
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
-			m.theme.Cell(12, sel, &numStyle).Render(fmt.Sprintf("%s #%d", m.tr.Bells.ColNum, slot.LessonNumber)),
-			m.theme.Cell(max(16, innerW-16), sel, nil).Render(timeRange),
+			m.theme.Cell(numW, sel, &numStyle).Render(truncate(fmt.Sprintf("%s #%d", m.tr.Bells.ColNum, slot.LessonNumber), max(4, numW-1))),
+			m.theme.Cell(timeW, sel, nil).Render(truncate(timeRange, timeW)),
 		)
 		body.WriteString(row)
 		body.WriteByte('\n')

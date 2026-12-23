@@ -215,7 +215,7 @@ type remarkDupKey struct {
 
 func makeGradeDupKey(g domain.Grade) gradeDupKey {
 	return gradeDupKey{
-		date:      g.Date.In(time.Local).Format("2006-01-02"),
+		date:      g.Date.Format("2006-01-02"),
 		period:    g.Period,
 		subject:   strings.ToLower(strings.TrimSpace(g.Subject)),
 		value100:  g.Value100,
@@ -228,7 +228,7 @@ func makeGradeDupKey(g domain.Grade) gradeDupKey {
 
 func makeRemarkDupKey(r domain.Remark) remarkDupKey {
 	return remarkDupKey{
-		date:    r.Date.In(time.Local).Format("2006-01-02"),
+		date:    r.Date.Format("2006-01-02"),
 		period:  r.Period,
 		subject: strings.ToLower(strings.TrimSpace(r.Subject)),
 		text:    strings.TrimSpace(r.Text),

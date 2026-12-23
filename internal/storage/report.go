@@ -758,12 +758,16 @@ func hwRecurrenceRRULE(rec string) string {
 func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	dtStamp := now.UTC().Format("20060102T150405Z")
 
-	localNow := now
+	loc := now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	localNow := now.In(loc)
 	wd := int(localNow.Weekday())
 	if wd == 0 {
 		wd = 7
 	}
-	weekMonday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.Local).AddDate(0, 0, -(wd - 1))
+	weekMonday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -(wd - 1))
 	curParity := domain.CurrentWeekParity(weekMonday)
 
 	var b strings.Builder
@@ -793,11 +797,11 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 				summary = fmt.Sprintf("%s (%s)", l.Subject, tr.Schedule.WeekParityShort[l.WeekParity])
 			}
 
-			start := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedStart.Hour(), parsedStart.Minute(), 0, 0, time.Local)
+			start := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedStart.Hour(), parsedStart.Minute(), 0, 0, loc)
 			end := start.Add(time.Duration(d.Settings.LessonDurationMin) * time.Minute)
 			if endStr := d.LessonEndTime(l.StartTime); endStr != "" {
 				if parsedEnd, err := time.Parse("15:04", endStr); err == nil {
-					cand := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedEnd.Hour(), parsedEnd.Minute(), 0, 0, time.Local)
+					cand := time.Date(lessonDate.Year(), lessonDate.Month(), lessonDate.Day(), parsedEnd.Hour(), parsedEnd.Minute(), 0, 0, loc)
 					if cand.After(start) {
 						end = cand
 					}

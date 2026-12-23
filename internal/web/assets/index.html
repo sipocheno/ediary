@@ -3,7 +3,7 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
-        <title>ediary v5.4.0 — Academic Diary</title>
+        <title>ediary v5.4.1 — Academic Diary</title>
         <link rel="stylesheet" href="/assets/styles.css" />
     </head>
     <body>
@@ -27,7 +27,7 @@
                         </svg>
                     </span>
                     <span class="brand-name">ediary</span>
-                    <span class="ver-pill">v5.4.0</span>
+                    <span class="ver-pill">v5.4.1</span>
                 </div>
                 <h2 class="auth-title" data-i18n="auth_title">
                     Connect to Local Diary
@@ -77,7 +77,7 @@
                             </svg>
                         </span>
                         <span class="brand-name">ediary</span>
-                        <span class="ver-pill">v5.4.0</span>
+                        <span class="ver-pill">v5.4.1</span>
                     </div>
                     <button
                         type="button"
@@ -304,6 +304,30 @@
                             ZIP
                         </button>
                     </div>
+                    <div class="theme-row">
+                        <select
+                            id="theme-select"
+                            class="select select-sm theme-select"
+                            aria-label="Color theme"
+                            title="Color theme"
+                        >
+                            <option value="light">Light</option>
+                            <option value="dark">Dark</option>
+                            <option value="gruvbox-dark">Gruvbox Dark</option>
+                            <option value="gruvbox-light">Gruvbox Light</option>
+                            <option value="catppuccin-latte">Catppuccin Latte</option>
+                            <option value="catppuccin-mocha">Catppuccin Mocha</option>
+                            <option value="nord">Nord</option>
+                            <option value="tokyo-night">Tokyo Night</option>
+                            <option value="dracula">Dracula</option>
+                            <option value="solarized-dark">Solarized Dark</option>
+                            <option value="solarized-light">Solarized Light</option>
+                            <option value="rose-pine">Rosé Pine</option>
+                            <option value="rose-pine-dawn">Rosé Pine Dawn</option>
+                            <option value="everforest-dark">Everforest Dark</option>
+                            <option value="kanagawa">Kanagawa</option>
+                        </select>
+                    </div>
                     <div class="foot-actions">
                         <button
                             type="button"
@@ -312,14 +336,6 @@
                             title="Switch EN/RU"
                         >
                             EN
-                        </button>
-                        <button
-                            type="button"
-                            id="theme-toggle"
-                            class="btn btn-ghost btn-sm"
-                            title="Toggle theme"
-                        >
-                            Dark
                         </button>
                         <button
                             type="button"

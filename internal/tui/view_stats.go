@@ -420,14 +420,14 @@ func (m Model) statsMatrixColWidths() (compact bool, subjW, pW, yrW, annW, goalW
 		if yc.GradingScale == domain.Scale100 {
 			pW = 7
 		}
-		subjW = max(10, min(15, avail-2-pCount*pW-7-6-7))
+		subjW = max(6, min(15, avail-2-pCount*pW-7-6-7))
 		return true, subjW, pW, 7, 6, 7
 	}
 	pW = 5
 	if yc.GradingScale == domain.Scale100 {
 		pW = 6
 	}
-	subjW = max(8, min(11, avail-2-pCount*pW-6-5))
+	subjW = max(6, min(11, avail-2-pCount*pW-6-5))
 	return true, subjW, pW, 6, 5, 0
 }
 

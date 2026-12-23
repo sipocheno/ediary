@@ -155,7 +155,7 @@ func (o *overridesOverlay) View(m Model) string {
 			desc.WriteString(" — " + ov.Notes)
 		}
 
-		descW := max(12, innerW-2-11-12)
+		descW := max(6, innerW-2-11-12)
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
 			m.theme.Cell(2, sel, nil).Render(prefix),
 			m.theme.Cell(11, sel, nil).Render(ov.Date),

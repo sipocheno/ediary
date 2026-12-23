@@ -282,6 +282,7 @@ func (m *Model) persistFocusTimer(silent bool) bool {
 			m.diary = updated
 			if !m.hasPersistentUndo() {
 				m.history.Clear()
+				m.redoStack = nil
 			}
 			m.clearSelections()
 			m.syncPreferences()
@@ -646,13 +647,14 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 		mins := p.Work
 		tKind, tID, tTitle := m.focus.targetKind, m.focus.targetID, m.focus.targetTitle
 
+		prevFocus := m.focus
 		m.focus.onBreak = true
 		m.focus.total = time.Duration(p.Break) * time.Minute
 		m.focus.remaining = m.focus.total
 		m.focus.timerUpdatedAt = now
 		nextTimer := m.buildTimerState()
 
-		m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+		if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
 			d.ActiveTimer = nextTimer
 			d.AddStudySession(domain.StudySessionInput{
 				Subject:     storedSubj,
@@ -664,7 +666,10 @@ func (m *Model) handleFocusTick(msg focusTickMsg) tea.Cmd {
 				CompletedAt: now,
 			}, now)
 			return fmt.Sprintf(m.tr.Focus.StatusDone, mins, displaySubj), nil
-		})
+		}) {
+			m.focus = prevFocus
+			return nil
+		}
 		m.syncFocusTarget()
 
 		label := displaySubj
@@ -1073,7 +1078,8 @@ func (m Model) renderStudyHeatmap(now time.Time, maxW int) string {
 	for day := range 7 {
 		switch day {
 		case 0, 2, 4:
-			b.WriteString(m.theme.Muted.Render(fmt.Sprintf("%-3s ", m.tr.Nav.ShortWeekdays[day])))
+			wdLbl := lipgloss.NewStyle().Width(4).Render(m.tr.Nav.ShortWeekdays[day])
+			b.WriteString(m.theme.Muted.Render(wdLbl))
 		default:
 			b.WriteString("    ")
 		}
