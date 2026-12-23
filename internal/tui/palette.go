@@ -319,6 +319,7 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 		id, title, hint string
 	}{
 		{"weekly_review", m.tr.Palette.ActWeeklyReview, "W"},
+		{"wrapped", m.tr.Palette.ActWrapped, "5 + w"},
 		{"health_forecast", func() string {
 			if m.diary.Settings.Language == i18n.LangRU {
 				return "Индекс успеваемости и прогноз"
@@ -517,6 +518,8 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 		switch it.actionID {
 		case "weekly_review":
 			return m.openWeeklyReviewOverlay()
+		case "wrapped":
+			return m.openWrappedOverlay()
 		case "health_forecast":
 			return m.openHealthOverlay()
 		case "config_editor":

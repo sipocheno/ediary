@@ -3,7 +3,8 @@ package bot
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -280,8 +281,8 @@ func (c *Client) retryLoop(ctx context.Context, attemptFn func() error) error {
 			continue
 		}
 
-		var jsonSyntax *json.SyntaxError
-		var jsonType *json.UnmarshalTypeError
+		var jsonSyntax *jsontext.SyntacticError
+		var jsonType *json.SemanticError
 		if errors.As(err, &jsonSyntax) || errors.As(err, &jsonType) || attempt == c.maxRetries {
 			return err
 		}
@@ -311,7 +312,7 @@ func (c *Client) GetMe(ctx context.Context) (User, error) {
 // GetUpdates performs one long-polling request for message and callback_query updates.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int) ([]Update, error) {
 	req := struct {
-		Offset         int64    `json:"offset,omitempty"`
+		Offset         int64    `json:"offset,omitzero"`
 		Timeout        int      `json:"timeout"`
 		AllowedUpdates []string `json:"allowed_updates"`
 	}{
@@ -433,7 +434,7 @@ func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackID, toastText 
 	req := struct {
 		CallbackQueryID string `json:"callback_query_id"`
 		Text            string `json:"text,omitempty"`
-		ShowAlert       bool   `json:"show_alert,omitempty"`
+		ShowAlert       bool   `json:"show_alert,omitzero"`
 	}{
 		CallbackQueryID: callbackID,
 		Text:            truncateUTF16(toastText, 190),

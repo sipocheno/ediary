@@ -3,7 +3,7 @@ package i18n
 import (
 	"bytes"
 	"embed"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"path"
 )
@@ -32,9 +32,7 @@ func loadEmbeddedCatalog(lang string) (Catalog, error) {
 		if err != nil {
 			return Catalog{}, fmt.Errorf("read locale file %s: %w", p, err)
 		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&cat); err != nil {
+		if err := json.UnmarshalRead(bytes.NewReader(raw), &cat, json.RejectUnknownMembers(true)); err != nil {
 			return Catalog{}, fmt.Errorf("decode locale file %s: %w", p, err)
 		}
 	}

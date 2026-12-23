@@ -34,8 +34,10 @@ type diaryStamp struct {
 	holidays        int
 	prepTracks      int
 	reviewCards     int
+	hardCards       int
 	sessions        int
 	snapshots       int
+	weeklyReviews   int
 	years           int
 }
 
@@ -74,8 +76,10 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		holidays:        len(d.Holidays),
 		prepTracks:      len(d.ExamPrepTracks),
 		reviewCards:     len(d.ReviewCards),
+		hardCards:       d.HardReviewCount(),
 		sessions:        len(d.StudySessions),
 		snapshots:       len(d.PeriodSnapshots),
+		weeklyReviews:   len(d.WeeklyReviews),
 		years:           len(d.Years),
 	}
 }

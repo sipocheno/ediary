@@ -2,7 +2,8 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func TestCLIWeekSummaryAndStrictYearValidation(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = run([]string{"-db", dbPath, "-week", "-lang", "ru"}, &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), "ИТОГИ НЕДЕЛИ") {
+	if code != 0 || !strings.Contains(out.String(), "ЕЖЕНЕДЕЛЬНЫЙ ОБЗОР") {
 		t.Fatalf("-week -lang ru unexpected output (code=%d): %q err=%q", code, out.String(), errBuf.String())
 	}
 
@@ -119,7 +120,7 @@ func TestCLIRestoreCorruptedSQLiteAndCombinedJSON(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("-summary -week -format json failed: code=%d err=%q", code, errBuf.String())
 	}
-	var combined map[string]json.RawMessage
+	var combined map[string]jsontext.Value
 	if err := json.Unmarshal(out.Bytes(), &combined); err != nil || len(combined["summary"]) == 0 || len(combined["week"]) == 0 {
 		t.Fatalf("expected valid combined JSON object, got %q err=%v", out.String(), err)
 	}

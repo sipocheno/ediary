@@ -215,6 +215,10 @@ func (m Model) buildDashboard(now time.Time) (string, []dashRowBound) {
 		top.WriteByte('\n')
 		top.WriteString(wlStyle.Render(truncate("~ "+wlText, innerW)))
 	}
+	if !dash.IsArchiveYear && m.diary != nil && !m.diary.HasWeeklyReviewForWeek(nowLocal) {
+		top.WriteByte('\n')
+		top.WriteString(m.theme.Soon.Render(truncate("◎ "+m.tr.WeeklyReview.DashBanner, innerW)))
+	}
 
 	if m.diary.Settings.FocusDailyGoalMin > 0 || m.diary.Settings.FocusWeeklyGoalMin > 0 {
 		barW := 10

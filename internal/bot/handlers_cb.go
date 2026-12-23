@@ -140,6 +140,23 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			}
 		}
 
+	case "wkw":
+		var wErr error
+		outText, outKB, toast, wErr = b.handleWeeklyCallback(ctx, sess, parts)
+		if wErr != nil {
+			failSave(wErr)
+			return
+		}
+
+	case "wrp":
+		if len(parts) >= 3 && parts[1] == "dl" {
+			period, _ := strconv.Atoi(parts[2])
+			if err := b.handleWrappedDownload(ctx, chatID, period); err != nil {
+				failSave(err)
+			}
+			return
+		}
+
 	case "ga":
 		if len(parts) < 2 {
 			return
@@ -476,7 +493,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					var found bool
 					updated, err := b.mutateDiary("Update lesson time", func(d *domain.Diary) error {
 						l, ok := d.GetLessonByID(lessonID)
-						if !ok {
+						if !ok || l.AcademicYear != d.ActiveYear() {
 							return nil
 						}
 						startTime := ""
@@ -560,7 +577,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					)
 					updated, err := b.mutateDiary("Update lesson subject", func(d *domain.Diary) error {
 						l, ok := d.GetLessonByID(lessonID)
-						if !ok {
+						if !ok || l.AcademicYear != d.ActiveYear() {
 							return nil
 						}
 						lessonFound = true
@@ -607,6 +624,10 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		case "delok":
 			var deleted bool
 			updated, err := b.mutateDiary("Delete lesson", func(d *domain.Diary) error {
+				l, ok := d.GetLessonByID(lessonID)
+				if !ok || l.AcademicYear != d.ActiveYear() {
+					return nil
+				}
 				deleted = d.DeleteLessonByID(lessonID, b.now())
 				return nil
 			})
@@ -1357,9 +1378,46 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 		}
 		switch parts[1] {
 		case "rev":
-			sess.review = reviewDraft{cardID: cardID, revealed: true}
+			sess.review.cardID = cardID
+			sess.review.revealed = true
 			if d, err := b.readDiary(); err == nil {
 				outText, outKB = b.renderReview(d, sess)
+			}
+		case "ca": // Cram Again: move card to tail of non-destructive queue (SM-2 schedule untouched).
+			if sess.review.cram && len(sess.review.cramQueue) > 0 {
+				var rest []int
+				found := false
+				for _, id := range sess.review.cramQueue {
+					if id == cardID && !found {
+						found = true
+						continue
+					}
+					rest = append(rest, id)
+				}
+				if found {
+					sess.review.cramQueue = append(rest, cardID)
+				}
+				sess.review.cardID = 0
+				sess.review.revealed = false
+				if d, err := b.readDiary(); err == nil {
+					toast = i18n.Get(d.Settings.Language).Bot.ReviewCramRequeued
+					outText, outKB = b.renderReview(d, sess)
+				}
+			}
+		case "cg": // Cram Got It: remove card from queue (SM-2 schedule untouched).
+			if sess.review.cram && len(sess.review.cramQueue) > 0 {
+				var rest []int
+				for _, id := range sess.review.cramQueue {
+					if id != cardID {
+						rest = append(rest, id)
+					}
+				}
+				sess.review.cramQueue = rest
+				sess.review.cardID = 0
+				sess.review.revealed = false
+				if d, err := b.readDiary(); err == nil {
+					outText, outKB = b.renderReview(d, sess)
+				}
 			}
 		case "r":
 			if len(parts) >= 4 {
@@ -1367,6 +1425,10 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 					var ratedCard domain.ReviewCard
 					var okRate bool
 					updated, err := b.mutateDiary("SM-2 review", func(d *domain.Diary) error {
+						c, ok := d.GetReviewCardByID(cardID)
+						if !ok || c.AcademicYear != d.ActiveYear() {
+							return nil
+						}
 						ratedCard, okRate = d.ReviewCardGradeSM2(cardID, rating, b.now())
 						return nil
 					})
@@ -1404,6 +1466,10 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 				if remID, err := strconv.Atoi(parts[2]); err == nil {
 					var okRes bool
 					updated, err := b.mutateDiary("Resolve remark", func(d *domain.Diary) error {
+						rm, ok := d.GetRemarkByID(remID)
+						if !ok || rm.AcademicYear != d.ActiveYear() {
+							return nil
+						}
 						okRes = d.ToggleRemarkResolvedByID(remID, b.now())
 						return nil
 					})

@@ -4,7 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/csv"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -94,8 +95,16 @@ func ExportBytes(d *domain.Diary, format string, opts ExportOptions, tr i18n.Cat
 	case "zip":
 		data, err = buildZIPBundleBytes(d, opts.Period, opts.IncludeDrafts, attWarn, now, tr)
 		return data, fmt.Sprintf("ediary_bundle_%s.zip", stamp), "application/zip", err
+	case "wrapped", "wrapped.html":
+		wr := domain.BuildWrappedReport(d, d.ActiveYear(), opts.Period, now)
+		data, err = BuildWrappedHTMLBytes(wr, tr)
+		return data, fmt.Sprintf("ediary_wrapped_%s.html", stamp), "text/html; charset=utf-8", err
+	case "wrapped.md":
+		wr := domain.BuildWrappedReport(d, d.ActiveYear(), opts.Period, now)
+		data = BuildWrappedMarkdownBytes(wr, tr)
+		return data, fmt.Sprintf("ediary_wrapped_%s.md", stamp), "text/markdown; charset=utf-8", nil
 	default:
-		return nil, "", "", fmt.Errorf("unsupported export format %q (available: json, md, obsidian, html, csv, ics, zip)", format)
+		return nil, "", "", fmt.Errorf("unsupported export format %q (available: json, md, obsidian, html, csv, ics, zip, wrapped, wrapped.md)", format)
 	}
 }
 
@@ -116,6 +125,10 @@ func Export(d *domain.Diary, opts ExportOptions, tr i18n.Catalog) (string, error
 	switch {
 	case strings.HasSuffix(low, ".obsidian.md"):
 		fmtKey = "obsidian"
+	case strings.HasSuffix(low, ".wrapped.html"):
+		fmtKey = "wrapped"
+	case strings.HasSuffix(low, ".wrapped.md"):
+		fmtKey = "wrapped.md"
 	default:
 		ext := strings.ToLower(filepath.Ext(filename))
 		if ext == "" {
@@ -212,7 +225,7 @@ func buildJSONBytes(d *domain.Diary, period int, includeDrafts bool, attWarn int
 	if cg.Valid {
 		payload.CreditGPA = &cg
 	}
-	return json.MarshalIndent(payload, "", "  ")
+	return json.Marshal(payload, jsontext.WithIndent("  "))
 }
 
 var mdCellEscaper = strings.NewReplacer(
@@ -936,7 +949,7 @@ func BuildConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, include
 // FormatConsoleSummaryJSON renders a machine-readable JSON summary for `-summary -format json`.
 func FormatConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ([]byte, error) {
 	out := BuildConsoleSummaryJSON(d, period, now, includeDrafts, attWarnThreshold, tr)
-	raw, err := json.MarshalIndent(out, "", "  ")
+	raw, err := json.Marshal(out, jsontext.WithIndent("  "))
 	if err != nil {
 		return nil, err
 	}

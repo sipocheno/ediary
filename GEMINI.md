@@ -4,8 +4,8 @@ Project instructions and architecture guide for working on **ediary** (pure-Go l
 
 ## Core Constraints
 
-- **Go toolchain:** Go `1.27.5`, built with `CGO_ENABLED=0` (`modernc.org/sqlite`, Bubble Tea v2, Bubbles v2, Lip Gloss v2).
-- **No new third-party dependencies:** Keep `go.mod` and `go.sum` untouched unless explicitly requested. Prefer the Go standard library and existing packages.
+- **Go toolchain:** Go `1.27.5`, built with `CGO_ENABLED=0` (`modernc.org/sqlite`, Bubble Tea v2, Bubbles v2, Lip Gloss v2, `encoding/json/v2` + `encoding/json/jsontext`).
+- **Dependencies:** Prefer the Go standard library (including `encoding/json/v2`) and existing packages. New well-maintained pure-Go dependencies may be added to `go.mod`/`go.sum` when they meaningfully simplify or harden the codebase (e.g., Web UI, Telegram Bot, MCP) and preserve `CGO_ENABLED=0`.
 - **No build step for Web UI:** `internal/web/assets/` is embedded vanilla HTML/CSS/JS. Keep it zero-build.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or the built `./ediary` binary.
 - **Architecture & compatibility:** You may refactor the architecture and break backward compatibility when needed for a cleaner, simpler, or more capable design (just keep tests, docs, and verification passing).
@@ -15,16 +15,17 @@ Project instructions and architecture guide for working on **ediary** (pure-Go l
 | Path | Responsibility |
 | :--- | :--- |
 | `cmd/ediary/` | CLI entry point, flags, read-only modes, onboarding (`OnboardingModel`) and recovery (`RecoveryModel`) startup flow. |
-| `internal/domain/` | Core `Diary` aggregate (`schema v13`), exact integer hundredths grading (`Value100`), scales, periods/snapshots, schedule/parity/overrides/holidays, SM-2 review, focus analytics, `AcademicHealthReport`, `ComputeStudyInsights`, and `WeekStudyPlan` (`week_planner.go`). |
-| `internal/service/` | Shared client-agnostic operations used by TUI, Web UI, and Bot (e.g., grades/timer/undo helpers, `planner.go`: `BuildWeekPlan`, `StartPlannedBlockTimer`, `FormatWeekPlanMarkdown`). |
-| `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 13`, WAL mode, `BEGIN IMMEDIATE` writes, `undo_log`), JSON store, AES-256-GCM backups, CSV/ICS import, HTML/Markdown/Obsidian/ICS/ZIP export, and `QuarantineCorrupted`/`RestoreQuarantined`. |
-| `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (including `day_plan.go` Day/7-Day Week Planner, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json` (`theme.go`), and `viewCache` (`cache.go`). |
+| `internal/domain/` | Core `Diary` aggregate (`schema v14`), exact integer hundredths grading (`Value100`), scales, periods/snapshots, schedule/parity/overrides/holidays, SM-2 v2 (`cloze.go`, `cram.go`), focus analytics, `AcademicHealthReport`, `ComputeStudyInsights`, `WeekStudyPlan` (`week_planner.go`), `WeeklyReview` (`weekly_review.go`), and `WrappedReport` (`wrapped.go`). |
+| `internal/service/` | Shared client-agnostic operations used by TUI, Web UI, Bot, and CLI (e.g., grades/timer/undo helpers, `planner.go`, `weekly_review.go`: `NextLessonDateForSubject`/`TriageHomework`/`CompleteWeeklyReview`, `mock_pipeline.go`: `CompleteMockRun`, `cards_io.go`: Anki TSV & Markdown deck import/export). |
+| `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 14`, WAL mode, automatic `v13`→`v14` migration, RO compatibility with `v13`, `BEGIN IMMEDIATE` writes, `undo_log`, `weekly_reviews`), JSON store, AES-256-GCM backups, CSV/ICS import, HTML/Markdown/Obsidian/ICS/ZIP/Wrapped (`wrapped_html.go`) export, and `QuarantineCorrupted`/`RestoreQuarantined`. |
+| `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (including `day_plan.go` Day/7-Day Week Planner, `weekly_review.go` 4-step Guided Weekly Review, `wrapped.go` Academic Wrapped, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json` (`theme.go`), and `viewCache` (`cache.go`). |
 | `internal/web/` | Localhost HTTP server (`server.go`), Bearer/cookie/CSRF-protected `/api/v1/*` handlers (`api_academic.go`, `api_planning.go`, `api_study.go`, `api_tools.go`), and SSE live updates (`sse.go`). |
 | `internal/web/assets/` | Vanilla JS modules loaded on `window`: `i18n.js` (`ED_I18N`), `charts.js` (`ED_CHARTS`), `views.js` (`ED_VIEWS`), `app.js`, `styles.css`, `index.html` (15 themes, including `planner` view). |
 | `internal/bot/` | Telegram Bot client (with optional SOCKS5 proxy), auth/pairing, inline menus, wizards (`handlers_input.go`, `handlers_cb.go`), slash commands (`commands.go`), `/plan`/`/goal`/`/health`/`/undo` (`menu_tools.go`), and tracked reminder scheduler (`scheduler.go`). |
+| `internal/mcp/` | Local stdio MCP server using `encoding/json/v2` + `encoding/json/jsontext` (JSON-RPC 2.0, `protocol.go`, `server.go`, `tools_read.go`, `tools_write.go`, `resources.go`, `prompts.go`), read-only by default, `-mcp-write` opts into `[MCP]` undo-logged mutations. |
 | `internal/config/` | Config file loading/saving (`chmod 0600`), Pomodoro presets, timezone `NowFunc`, category weights. |
 | `internal/i18n/` | EN/RU localization catalogs (`internal/i18n/locales/{en,ru}/*.json`). |
-| `internal/quickcmd/` | Parser and applier for quick-add commands shared across CLI, TUI palette, Web palette, and Bot. |
+| `internal/quickcmd/` | Parser and applier for quick-add commands shared across CLI, TUI palette, Web palette, Bot, and MCP. |
 | `internal/clipboard/`, `internal/notify/` | Cross-platform clipboard and OS notification helpers. |
 
 ## Important Invariants & Gotchas
@@ -40,6 +41,7 @@ Project instructions and architecture guide for working on **ediary** (pure-Go l
 - **TUI forms:** Do not close a form overlay when `commitUpdate` / `commitMutation` returns `false` on a real save error (only close on success or explicit no-op).
 - **Web UI vanilla JS modules:** Every helper referenced in `views.js`, `charts.js`, or `app.js` from `window.ED_I18N` / `window.ED_CHARTS` must be destructured locally (avoid `ReferenceError` like missing `getLang`).
 - **Web JSON partial overrides:** When an endpoint accepts both query params and JSON body (e.g., `handleCalc`), use pointer fields (`*int`, `*bool`) so explicit `0` or `false` in the body is not overwritten by query defaults.
+- **JSON v2 (`encoding/json/v2`):** Use `encoding/json/v2` and `encoding/json/jsontext` across the entire repo (never import v1 `encoding/json`). Use `omitzero` (not `omitempty`) on `bool`/numeric/`time.Time`/array struct fields when omitting zero values, `jsontext.Value` instead of `json.RawMessage`, `json.Marshal(v, jsontext.WithIndent("  "))`, `json.MarshalWrite`/`json.UnmarshalRead`, and `json.RejectUnknownMembers(true)` for strict config/locale decoding.
 - **Theme parity:** Keep the 15 Web themes strictly in sync across:
   - `internal/web/assets/index.html` (`#theme-select` `<option>` list)
   - `internal/web/assets/styles.css` (`:root` for `light` + `html[data-theme="..."]` blocks)
@@ -70,7 +72,7 @@ Note: `make check` runs `node --check` on the 4 JS files, which only catches syn
 
 ## Versioning & Releases
 
-When bumping a release version (e.g., `5.4.1`), update all hardcoded references:
+When bumping a release version (e.g., `5.5.0`), update all hardcoded references:
 - `Makefile` (`VERSION := ...`)
 - `internal/tui/app.go` (`const Version = "..."`)
 - `internal/web/assets/index.html` (`<title>` and `.ver-pill` spans)

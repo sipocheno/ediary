@@ -894,9 +894,81 @@ func (b *Bot) handleUndoCommand(ctx context.Context, chatID int64, sess *chatSes
 	_ = b.sendOrEditMenu(ctx, chatID, sess, text, kb, true)
 }
 
+func formatBotClozePrompt(prompt string, revealed bool) string {
+	segs := domain.ParseCloze(prompt)
+	if len(segs) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, seg := range segs {
+		if !seg.IsCloze {
+			sb.WriteString(esc(seg.Text))
+			continue
+		}
+		if !revealed {
+			if seg.Hint != "" {
+				sb.WriteString("<code>[" + esc(seg.Hint) + "]</code>")
+			} else {
+				sb.WriteString("<code>[...]</code>")
+			}
+		} else {
+			sb.WriteString("<b>" + esc(seg.Answer) + "</b>")
+		}
+	}
+	return sb.String()
+}
+
 func (b *Bot) renderReview(d *domain.Diary, sess *chatSession) (string, *InlineKeyboardMarkup) {
 	now := b.now()
 	tr := i18n.Get(d.Settings.Language)
+
+	if sess.review.cram {
+		// Drop any cards deleted externally while preserving queue order.
+		var liveQueue []int
+		var curCard domain.ReviewCard
+		found := false
+		for _, id := range sess.review.cramQueue {
+			if c, ok := d.GetReviewCardByID(id); ok && c.AcademicYear == d.ActiveYear() {
+				if !found {
+					curCard = c
+					found = true
+				}
+				liveQueue = append(liveQueue, id)
+			}
+		}
+		sess.review.cramQueue = liveQueue
+		if !found {
+			sess.review = reviewDraft{}
+			kb := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{{btn(tr.Bot.BtnHome, "nav:home")}}}
+			return esc(tr.Bot.ReviewCramDone), kb
+		}
+		if sess.review.cardID != curCard.ID {
+			sess.review.cardID = curCard.ID
+			sess.review.revealed = false
+		}
+		promptHTML := formatBotClozePrompt(curCard.Prompt, sess.review.revealed)
+		text := fmt.Sprintf(tr.Bot.ReviewCramTitleFmt, len(liveQueue), esc(curCard.Subject), promptHTML)
+		var rows [][]InlineKeyboardButton
+		if !sess.review.revealed {
+			rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnReveal, fmt.Sprintf("rv:rev:%d", curCard.ID))})
+		} else {
+			ans := curCard.Answer
+			if ans == "" && domain.HasCloze(curCard.Prompt) {
+				ans = strings.Join(domain.ExtractClozeAnswers(curCard.Prompt), " • ")
+			}
+			if ans == "" {
+				ans = "—"
+			}
+			text += "\n\n💡 <b>" + esc(tr.Review.AnswerLabel) + "</b>\n" + esc(ans)
+			rows = append(rows, []InlineKeyboardButton{
+				btn(tr.Bot.BtnCramAgain, fmt.Sprintf("rv:ca:%d", curCard.ID)),
+				btn(tr.Bot.BtnCramGotIt, fmt.Sprintf("rv:cg:%d", curCard.ID)),
+			})
+		}
+		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnHome, "nav:home")})
+		return text, &InlineKeyboardMarkup{InlineKeyboard: rows}
+	}
+
 	due := d.FilterReviewCards("", true, now)
 	if len(due) == 0 {
 		sess.review = reviewDraft{}
@@ -909,12 +981,16 @@ func (b *Bot) renderReview(d *domain.Diary, sess *chatSession) (string, *InlineK
 		sess.review = reviewDraft{cardID: card.ID, revealed: false}
 	}
 
-	text := fmt.Sprintf(tr.Bot.ReviewTitleFmt, len(due), esc(card.Subject), esc(card.Prompt))
+	promptHTML := formatBotClozePrompt(card.Prompt, sess.review.revealed)
+	text := fmt.Sprintf(tr.Bot.ReviewTitleFmt, len(due), esc(card.Subject), promptHTML)
 	var rows [][]InlineKeyboardButton
 	if !sess.review.revealed {
 		rows = append(rows, []InlineKeyboardButton{btn(tr.Bot.BtnReveal, fmt.Sprintf("rv:rev:%d", card.ID))})
 	} else {
 		ans := card.Answer
+		if ans == "" && domain.HasCloze(card.Prompt) {
+			ans = strings.Join(domain.ExtractClozeAnswers(card.Prompt), " • ")
+		}
 		if ans == "" {
 			ans = "—"
 		}

@@ -2,7 +2,8 @@ package storage
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"sync"
@@ -111,7 +112,7 @@ func (s *JSONStore) saveLocked(d *domain.Diary) error {
 	}
 	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
-	data, err := json.MarshalIndent(d, "", "  ")
+	data, err := json.Marshal(d, jsontext.WithIndent("  "))
 	if err != nil {
 		return err
 	}
@@ -185,12 +186,12 @@ func ImportJSON(filename string) (*domain.Diary, error) {
 	return decodeDiaryJSON(raw)
 }
 
-func hasDiaryObjectKeys(obj map[string]json.RawMessage) bool {
+func hasDiaryObjectKeys(obj map[string]jsontext.Value) bool {
 	for _, key := range []string{
 		"owner", "settings", "years", "subjects", "period_ranges", "holidays",
 		"grades", "remarks", "attendance", "homeworks", "schedule",
 		"schedule_overrides", "bell_schedule", "exams", "exam_prep_tracks",
-		"review_cards", "study_sessions", "period_snapshots",
+		"review_cards", "study_sessions", "period_snapshots", "weekly_reviews",
 	} {
 		if _, ok := obj[key]; ok {
 			return true
@@ -205,7 +206,7 @@ func decodeDiaryJSON(raw []byte) (*domain.Diary, error) {
 		return nil, fmt.Errorf("%w: JSON file is empty", ErrDatabaseCorrupted)
 	}
 
-	var probe map[string]json.RawMessage
+	var probe map[string]jsontext.Value
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return nil, fmt.Errorf("%w: invalid JSON: %v", ErrDatabaseCorrupted, err)
 	}
@@ -219,7 +220,7 @@ func decodeDiaryJSON(raw []byte) (*domain.Diary, error) {
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 			return nil, fmt.Errorf("%w: nested diary payload is null", ErrDatabaseCorrupted)
 		}
-		var innerProbe map[string]json.RawMessage
+		var innerProbe map[string]jsontext.Value
 		if err := json.Unmarshal(trimmed, &innerProbe); err != nil || !hasDiaryObjectKeys(innerProbe) {
 			return nil, fmt.Errorf("%w: nested diary payload is invalid", ErrDatabaseCorrupted)
 		}

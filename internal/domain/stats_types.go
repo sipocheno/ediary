@@ -15,16 +15,16 @@ const (
 // LiveLessonInfo describes real-time class/break status relative to BellSchedule, Holidays, and ScheduleOverrides.
 type LiveLessonInfo struct {
 	State               string  `json:"state"`
-	OnHoliday           bool    `json:"on_holiday,omitempty"`
+	OnHoliday           bool    `json:"on_holiday,omitzero"`
 	HolidayName         string  `json:"holiday_name,omitempty"`
 	CurrentLesson       *Lesson `json:"current_lesson,omitempty"`
-	CurrentLessonNumber int     `json:"current_lesson_number,omitempty"`
+	CurrentLessonNumber int     `json:"current_lesson_number,omitzero"`
 	CurrentEndTime      string  `json:"current_end_time,omitempty"`
 	NextLesson          *Lesson `json:"next_lesson,omitempty"`
-	NextLessonNumber    int     `json:"next_lesson_number,omitempty"`
+	NextLessonNumber    int     `json:"next_lesson_number,omitzero"`
 	NextEndTime         string  `json:"next_end_time,omitempty"`
 	MinutesLeft         int     `json:"minutes_left"`
-	NextStartsIn        int     `json:"next_starts_in,omitempty"`
+	NextStartsIn        int     `json:"next_starts_in,omitzero"`
 }
 
 // ScheduleGap represents a free window between two consecutive lessons on the same day.
@@ -52,7 +52,7 @@ type GPAImpactItem struct {
 	Subject       string  `json:"subject"`
 	CurrentAvg    float64 `json:"current_avg"`
 	NewSubjectAvg float64 `json:"new_subject_avg"`
-	Credits       float64 `json:"credits,omitempty"`
+	Credits       float64 `json:"credits,omitzero"`
 	TotalWeight   float64 `json:"total_weight"`
 	MetricBefore  float64 `json:"metric_before"`
 	MetricAfter   float64 `json:"metric_after"`
@@ -151,7 +151,7 @@ type SubjectAttendanceStat struct {
 	SickLessons    int    `json:"sick_lessons"`
 	LateCount      int    `json:"late_count"`
 	TotalLessons   int    `json:"total_lessons"`
-	Warning        bool   `json:"warning,omitempty"`
+	Warning        bool   `json:"warning,omitzero"`
 }
 
 // AttendanceSummary aggregates attendance metrics across subjects.
@@ -244,7 +244,7 @@ type ActionItem struct {
 	DaysLeft     int      `json:"days_left"`
 	HasDate      bool     `json:"has_date"`
 	Priority     bool     `json:"priority"`
-	EstMinutes   int      `json:"est_minutes,omitempty"`
+	EstMinutes   int      `json:"est_minutes,omitzero"`
 	Score        int      `json:"score"`
 	Reasons      []string `json:"reasons"`
 	FocusMinutes int      `json:"focus_minutes"`
@@ -263,13 +263,13 @@ type LinkedStudyStat struct {
 // SubjectStat aggregates weighted grades (exact 64-bit hundredths), syllabus rubric weights,
 // dropped lowest grades, uncategorized rubric grades, 30-day drift, anomalies, goal progress, credits, and targets.
 type SubjectStat struct {
-	SubjectID          int                 `json:"subject_id,omitempty"`
+	SubjectID          int                 `json:"subject_id,omitzero"`
 	Subject            string              `json:"subject"`
 	Count              int                 `json:"count"`
-	DroppedCount       int                 `json:"dropped_count,omitempty"`
-	UncategorizedCount int                 `json:"uncategorized_count,omitempty"`
+	DroppedCount       int                 `json:"dropped_count,omitzero"`
+	UncategorizedCount int                 `json:"uncategorized_count,omitzero"`
 	SyllabusMode       string              `json:"syllabus_mode,omitempty"`
-	RubricApplied      bool                `json:"rubric_applied,omitempty"`
+	RubricApplied      bool                `json:"rubric_applied,omitzero"`
 	CategoryWeights    map[string]float64  `json:"category_weights,omitempty"`
 	RubricCats         []CategoryStat      `json:"rubric_cats,omitempty"`
 	WeightedSum        int64               `json:"weighted_sum_10000"`
@@ -279,7 +279,7 @@ type SubjectStat struct {
 	HeavyWeightPct     int                 `json:"heavy_weight_pct"`
 	PeriodGrade100     int                 `json:"period_grade_100"`
 	Tier               int                 `json:"tier"`
-	PersonalGoal100    int                 `json:"personal_goal_100,omitempty"`
+	PersonalGoal100    int                 `json:"personal_goal_100,omitzero"`
 	Credits            float64             `json:"credits,omitempty"`
 	GoalMet            bool                `json:"goal_met,omitempty"`
 	GoalNeedTop        int                 `json:"goal_need_top,omitempty"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable

@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"image/color"
 	"os"
 	"path/filepath"

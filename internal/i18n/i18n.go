@@ -583,21 +583,72 @@ type DayPlanStrings struct {
 }
 
 type WeeklyReviewStrings struct {
-	Modal         string
-	HeaderFmt     string
-	GradesLineFmt string
-	DeltaFmt      string
-	HWLineFmt     string
-	FocusLineFmt  string
-	ReviewLineFmt string
-	SecSubjects   string
-	SecFocus      string
-	SecPriority   string
-	PriorityFmt   string
-	NoGrades      string
-	NoFocus       string
-	NoPriority    string
-	Footer        string
+	Modal           string
+	HeaderFmt       string
+	GradesLineFmt   string
+	DeltaFmt        string
+	HWLineFmt       string
+	FocusLineFmt    string
+	ReviewLineFmt   string
+	SecSubjects     string
+	SecFocus        string
+	SecPriority     string
+	PriorityFmt     string
+	NoGrades        string
+	NoFocus         string
+	NoPriority      string
+	Footer          string
+	StepFmt         string
+	Step1Title      string
+	Step2Title      string
+	Step3Title      string
+	Step4Title      string
+	StreakFmt       string
+	DoneBadge       string
+	PendingBadge    string
+	HealthFmt       string
+	HealthDeltaFmt  string
+	FocusGoalFmt    string
+	FocusGoalOff    string
+	AbsRemFmt       string
+	TriageEmpty     string
+	TriageRowFmt    string
+	TriageHint      string
+	RiskEmpty       string
+	RiskExamsSec    string
+	RiskAttSec      string
+	RiskDueCardsFmt string
+	PlanBudgetFmt   string
+	PlanRestOn      string
+	PlanRestOff     string
+	WinNoteLbl      string
+	FocusNoteLbl    string
+	SavedStatus     string
+	DashBanner      string
+	WizFooter       string
+	TriageFooter    string
+	SaveFooter      string
+}
+
+type WrappedStrings struct {
+	Modal          string
+	SubtitleFmt    string
+	FrozenBanner   string
+	OverallFmt     string
+	CreditGPAFmt   string
+	FocusFmt       string
+	StreakFmt      string
+	HWFmt          string
+	BestSubjFmt    string
+	BreakthroughF  string
+	PeakFmt        string
+	MocksFmt       string
+	ReviewFmt      string
+	AttFmt         string
+	SecSubjects    string
+	NoData         string
+	ExportedStatus string
+	Footer         string
 }
 
 type ConfigEditorStrings struct {
@@ -629,6 +680,8 @@ type ExamPrepStrings struct {
 	ModalEditTopic     string
 	ModalAddMock       string
 	ModalEditMock      string
+	ModalMockRun       string
+	ModalMockMistake   string
 	Empty              string
 	HeaderFmt          string
 	TopicsSec          string
@@ -644,10 +697,19 @@ type ExamPrepStrings struct {
 	LblRawScore        string
 	LblScaledScore     string
 	LblDuration        string
+	LblMistakeTopic    string
+	LblMistakeNote     string
+	LblCreateCards     string
+	LblLogFocus        string
 	PhTrackTitle       string
 	PhExamType         string
 	PhScore            string
 	PhTopicTitle       string
+	PhMistakeNote      string
+	TimerRunning       string
+	TimerPaused        string
+	TimerFooter        string
+	MistakesCountFmt   string
 	StatusAdded        string
 	StatusTrackUpd     string
 	StatusDeleted      string
@@ -657,39 +719,62 @@ type ExamPrepStrings struct {
 	StatusMockAdd      string
 	StatusMockUpd      string
 	StatusMockDel      string
+	StatusMockRunSaved string
 	StatusCardFromMock string
 	ErrScore           string
 	Footer             string
 }
 
 type ReviewStrings struct {
-	Modal           string
-	ModalAddCard    string
-	ModalEditCard   string
-	HeaderFmt       string
-	BrowseCardFmt   string
-	ModeDue         string
-	ModeAll         string
-	Empty           string
-	AllCaughtUp     string
-	PromptLabel     string
-	AnswerLabel     string
-	RevealHint      string
-	RateAgain       string
-	RateHard        string
-	RateGood        string
-	RateEasy        string
-	LblPrompt       string
-	LblAnswer       string
-	PhPrompt        string
-	PhAnswer        string
-	ErrPromptEmpty  string
-	StatusAdded     string
-	StatusUpdated   string
-	StatusFromEntry string
-	StatusDeleted   string
-	StatusRatedFmt  string
-	Footer          string
+	Modal              string
+	ModalAddCard       string
+	ModalEditCard      string
+	ModalExportCards   string
+	ModalImportCards   string
+	HeaderFmt          string
+	BrowseCardFmt      string
+	ModeDue            string
+	ModeAll            string
+	ModeCram           string
+	CramBadge          string
+	CramFilterAll      string
+	CramFilterHard     string
+	CramFilterSubjFmt  string
+	CramFilterTrackFmt string
+	CramDone           string
+	CramRequeued       string
+	LeechBadgeFmt      string
+	Empty              string
+	AllCaughtUp        string
+	PromptLabel        string
+	AnswerLabel        string
+	RevealHint         string
+	RateAgain          string
+	RateHard           string
+	RateGood           string
+	RateEasy           string
+	RateCramAgain      string
+	RateCramGotIt      string
+	LblPrompt          string
+	LblAnswer          string
+	LblDeck            string
+	LblTags            string
+	LblFilePath        string
+	PhPrompt           string
+	PhAnswer           string
+	PhDeck             string
+	PhTags             string
+	PhFilePath         string
+	ErrPromptEmpty     string
+	StatusAdded        string
+	StatusUpdated      string
+	StatusFromEntry    string
+	StatusDeleted      string
+	StatusRatedFmt     string
+	StatusExportedFmt  string
+	StatusImportedFmt  string
+	Footer             string
+	FooterCram         string
 }
 
 type SearchStrings struct {
@@ -902,6 +987,7 @@ type PaletteStrings struct {
 	ActSubjectCard  string
 	ActGPAPlanner   string
 	ActWeeklyReview string
+	ActWrapped      string
 	ActConfigEditor string
 	ActDayPlan      string
 	ActGlobalFind   string
@@ -1448,26 +1534,31 @@ type BotStrings struct {
 	SearchTitleFmt      string
 	SearchEmpty         string
 
-	CalcTitleFmt   string
-	CalcSimFmt     string
-	CalcResetBtn   string
-	FocusTitle     string
-	FocusIdleFmt   string
-	FocusRunFmt    string
-	FocusPauseFmt  string
-	BtnFocusStart  string
-	BtnFocusPause  string
-	BtnFocusReset  string
-	BtnFocusFinish string
-	ReviewTitleFmt string
-	ReviewEmpty    string
-	BtnReveal      string
-	ExportUsage    string
-	ExportSentFmt  string
-	MuteSetFmt     string
-	MuteOff        string
-	MuteUsage      string
-	MutedUntilFmt  string
+	CalcTitleFmt       string
+	CalcSimFmt         string
+	CalcResetBtn       string
+	FocusTitle         string
+	FocusIdleFmt       string
+	FocusRunFmt        string
+	FocusPauseFmt      string
+	BtnFocusStart      string
+	BtnFocusPause      string
+	BtnFocusReset      string
+	BtnFocusFinish     string
+	ReviewTitleFmt     string
+	ReviewCramTitleFmt string
+	ReviewCramDone     string
+	ReviewCramRequeued string
+	ReviewEmpty        string
+	BtnReveal          string
+	BtnCramAgain       string
+	BtnCramGotIt       string
+	ExportUsage        string
+	ExportSentFmt      string
+	MuteSetFmt         string
+	MuteOff            string
+	MuteUsage          string
+	MutedUntilFmt      string
 
 	RemAttTitleFmt    string
 	BtnAddRemark      string
@@ -1530,6 +1621,7 @@ type Catalog struct {
 	Planner      PlannerStrings
 	DayPlan      DayPlanStrings
 	WeeklyReview WeeklyReviewStrings
+	Wrapped      WrappedStrings
 	ConfigEditor ConfigEditorStrings
 	ExamPrep     ExamPrepStrings
 	Review       ReviewStrings

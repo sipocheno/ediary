@@ -8,7 +8,7 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CGO](https://img.shields.io/badge/CGO-disabled-16a34a)](Makefile)
-[![Schema](https://img.shields.io/badge/SQLite-schema%20v13-003B57?logo=sqlite&logoColor=white)](internal/storage/)
+[![Schema](https://img.shields.io/badge/SQLite-schema%20v14-003B57?logo=sqlite&logoColor=white)](internal/storage/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 *Один бинарник. Четыре синхронизированных интерфейса: TUI (Bubble Tea v2), локальный Web-дашборд, Telegram-бот и CLI.*
@@ -17,7 +17,7 @@
 
 ---
 
-Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2 и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v13`) или в JSON-файле.
+Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2 и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v14`) или в JSON-файле.
 
 ## Возможности
 
@@ -31,6 +31,7 @@
 
 ### Адаптивное планирование и учёба
 - **Адаптивный план на 7 дней (`WeekStudyPlan`):** автоматически раскладывает активные ДЗ, подготовку к ближайшим экзаменам (`ExamPrepTrack`) и сгруппированный блок повторения **SM-2** по реальным свободным окнам после уроков — с учётом чётности недель, расписания звонков, замен, каникул и выходных `rest_weekdays`. Работает в **Web (`Planner` / `g p`)**, **TUI (`D` → `w`)** и **Telegram (`/plan`)** с запуском фокуса в один клик и экспортом в Markdown.
+- **Управляемый еженедельный обзор и Academic Wrapped:** 4-шаговый мастер разбора недели (`W` в TUI, `g w` в Web UI, `/weekly` в Telegram + напоминание в выходной вечером) с триажем просроченных ДЗ (`Готово`, `На след. урок`, `Завтра`, `+3д`, `Удалить`), зонами риска, предпросмотром плана и серией обзоров. **Итоги периода / года (Wrapped)** (`w` на вкладке Статистики, окно в Web UI, `/wrapped [период]`, CLI `-wrapped <file.html|file.md>`, `-export *.wrapped.html`) формируют стиль учёбы и автономную zero-JS HTML/SVG-карточку (для замороженного периода — строго по шкале его архивного снимка).
 - **Расписание и учебный календарь:** чётность недель (`Все / Нечётная / Чётная`), настраиваемые звонки, недельная сетка, поиск конфликтов, разовые отмены/замены, даты периодов и каникулы.
 - **ДЗ и трекер экзаменов:** приоритеты, повторение (`weekly`, `biweekly`, `weekdays`), оценка времени, `#теги`, ссылки, подзадачи, матрица освоения тем для ЕГЭ/ОГЭ/SAT/сессии и спарклайн пробников.
 - **Синхронизированный Pomodoro и SM-2:** общий таймер между TUI, Web UI и Telegram; 12-недельная тепловая карта активности; цели дня/недели (`0` — выключено); журнал ошибок с интервальным повторением (`Again / Hard / Good / Easy`).
@@ -140,14 +141,15 @@ make bench         # Бенчмарки домена и хранилища
 
 ```text
 cmd/ediary/            # Точка входа CLI, флаги, онбординг и восстановление БД
-internal/domain/       # Агрегат Diary (schema v13), математика Value100, SM-2, health, WeekStudyPlan
+internal/domain/       # Агрегат Diary (schema v14), математика Value100, Cloze/Cram SM-2 v2, health, WeekStudyPlan
 internal/service/      # Общие клиент-независимые операции (оценки, таймер, undo, planner)
 internal/storage/      # SQLite WAL, JSON, AES-256-GCM бэкапы, CSV/ICS/HTML/Obsidian/ZIP
 internal/tui/          # TUI на Bubble Tea v2, оверлеи, 16+ тем, viewCache
 internal/web/          # Встроенный HTTP-сервер, REST API /api/v1/*, SSE
 internal/web/assets/   # Vanilla HTML/CSS/JS SPA без сборки (15 тем, вкладка Planner)
-internal/bot/          # Telegram-бот без сторонних библиотек, привязка, мастера, /plan /goal /health /undo
-internal/quickcmd/     # Единый парсер команд быстрого ввода (CLI, TUI, Web, Bot)
+internal/bot/           # Telegram-бот без сторонних библиотек, привязка, мастера, /plan /goal /health /undo
+internal/mcp/          # Локальный MCP-сервер поверх stdio (JSON-RPC 2.0, read-only по умолчанию, -mcp-write)
+internal/quickcmd/     # Единый парсер команд быстрого ввода (CLI, TUI, Web, Bot, MCP)
 internal/config/       # Загрузка и сохранение config.json (0600)
 internal/i18n/         # Словари локализации EN/RU
 internal/clipboard/    # Системный буфер обмена
@@ -155,6 +157,26 @@ internal/notify/       # OS-уведомления, хуки событий, о�
 ```
 
 Подробное руководство по всем экранам, формулам и сценариям работы — в **[USER_GUIDE.md](USER_GUIDE.md)**.
+
+## Локальный MCP-сервер (`-mcp`)
+
+Подключайте локальный дневник к Claude Desktop, Cursor, Gemini CLI и любым MCP-клиентам поверх `stdio` (JSON-RPC 2.0) без облака и сторонних библиотек:
+
+```bash
+# Сгенерировать готовый JSON-сниппет mcpServers
+./ediary -mcp-config
+
+# Строго read-only режим (по умолчанию, не создаёт отсутствующую БД)
+./ediary -mcp -db /path/to/diary.db
+
+# Явное разрешение инструментов записи (метки [MCP] в undo_log)
+./ediary -mcp -mcp-write -db /path/to/diary.db
+```
+
+- **10 read-only инструментов:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards`, `search_diary`.
+- **7 инструментов записи (`-mcp-write`):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `undo_last`.
+- **5 ресурсов:** `ediary://summary`, `ediary://schedule/today`, `ediary://plan/week`, `ediary://review/due`, `ediary://exams/tracks`.
+- **3 промпта:** `weekly_study_coach`, `exam_prep_audit`, `flashcards_from_notes`.
 
 ## Лицензия
 

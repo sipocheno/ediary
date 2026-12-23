@@ -2,7 +2,7 @@ package storage
 
 import (
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,6 +29,30 @@ var allDiaryTableNames = []string{
 	"review_cards",
 	"study_sessions",
 	"period_snapshots",
+	"weekly_reviews",
+}
+
+func tableColumnsTx(tx *connTx, table string) (map[string]bool, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notNull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notNull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	return cols, rows.Err()
 }
 
 func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm *domain.Diary, rev int64, found bool, err error) {
@@ -354,27 +378,62 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// review_cards
-	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
+	// review_cards (backward-compatible with unmigrated v13 read-only databases)
+	rcCols, err := tableColumnsTx(tx, "review_cards")
+	if err != nil {
 		return nil, nil, 0, false, err
-	} else {
-		defer rows.Close()
-		for rows.Next() {
-			var rc domain.ReviewCard
-			var lastStr, createdStr string
-			if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.NextReview, &lastStr, &createdStr); err != nil {
+	}
+	hasV14RC := rcCols["deck"] && rcCols["tags"] && rcCols["exam_track_id"] && rcCols["topic_id"] && rcCols["lapses"] && rcCols["total_reviews"]
+	if hasV14RC {
+		if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
+			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var rc domain.ReviewCard
+				var tagsJSON, lastStr, createdStr string
+				if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr); err != nil {
+					return nil, nil, 0, false, err
+				}
+				if tagsJSON != "" && tagsJSON != "[]" {
+					if err := json.Unmarshal([]byte(tagsJSON), &rc.Tags); err != nil {
+						return nil, nil, 0, false, fmt.Errorf("%w: decode review card #%d tags: %v", ErrDatabaseCorrupted, rc.ID, err)
+					}
+				}
+				if t, err := parseStoredTime(lastStr); err == nil {
+					rc.LastReview = t
+				}
+				if t, err := parseStoredTime(createdStr); err == nil {
+					rc.CreatedAt = t
+				}
+				d.ReviewCards = append(d.ReviewCards, rc)
+			}
+			if err := rows.Err(); err != nil {
 				return nil, nil, 0, false, err
 			}
-			if t, err := parseStoredTime(lastStr); err == nil {
-				rc.LastReview = t
-			}
-			if t, err := parseStoredTime(createdStr); err == nil {
-				rc.CreatedAt = t
-			}
-			d.ReviewCards = append(d.ReviewCards, rc)
 		}
-		if err := rows.Err(); err != nil {
+	} else {
+		if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
 			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var rc domain.ReviewCard
+				var lastStr, createdStr string
+				if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.NextReview, &lastStr, &createdStr); err != nil {
+					return nil, nil, 0, false, err
+				}
+				if t, err := parseStoredTime(lastStr); err == nil {
+					rc.LastReview = t
+				}
+				if t, err := parseStoredTime(createdStr); err == nil {
+					rc.CreatedAt = t
+				}
+				d.ReviewCards = append(d.ReviewCards, rc)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, nil, 0, false, err
+			}
 		}
 	}
 
@@ -431,6 +490,35 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 		if err := rows.Err(); err != nil {
 			return nil, nil, 0, false, err
+		}
+	}
+
+	// weekly_reviews (backward-compatible with unmigrated v13 read-only databases)
+	var wrTable string
+	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'weekly_reviews'`).Scan(&wrTable)
+	if wrTable == "weekly_reviews" {
+		if rows, err := tx.Query(`SELECT id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note FROM weekly_reviews ORDER BY week_start DESC, id DESC`); err != nil {
+			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var wr domain.WeeklyReview
+				var compStr string
+				if err := rows.Scan(
+					&wr.ID, &wr.AcademicYear, &wr.WeekStart, &compStr,
+					&wr.HealthScore, &wr.FocusMinutes, &wr.GradesCount,
+					&wr.DoneHomeworks, &wr.OverdueResolved, &wr.WinNote, &wr.FocusNote,
+				); err != nil {
+					return nil, nil, 0, false, err
+				}
+				if t, err := parseStoredTime(compStr); err == nil {
+					wr.CompletedAt = t
+				}
+				d.WeeklyReviews = append(d.WeeklyReviews, wr)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, nil, 0, false, err
+			}
 		}
 	}
 
@@ -976,7 +1064,8 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				m1, m2 := a.Mocks[i], b.Mocks[i]
 				if m1.ID != m2.ID || m1.Date != m2.Date || m1.RawScore != m2.RawScore ||
 					m1.ScaledScore != m2.ScaledScore || m1.DurationMin != m2.DurationMin ||
-					m1.Notes != m2.Notes || !m1.RecordedAt.Equal(m2.RecordedAt) {
+					m1.DurationSec != m2.DurationSec || m1.Notes != m2.Notes ||
+					!slices.Equal(m1.Mistakes, m2.Mistakes) || !m1.RecordedAt.Equal(m2.RecordedAt) {
 					return false
 				}
 			}
@@ -1031,43 +1120,60 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		equal: func(a, b domain.ReviewCard) bool {
 			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
+				a.Deck == b.Deck && slices.Equal(a.Tags, b.Tags) &&
 				a.Prompt == b.Prompt && a.Answer == b.Answer &&
 				a.SourceGradeID == b.SourceGradeID && a.SourceExamID == b.SourceExamID &&
 				a.SourcePrepTrackID == b.SourcePrepTrackID && a.SourceMockID == b.SourceMockID &&
+				a.ExamTrackID == b.ExamTrackID && a.TopicID == b.TopicID &&
 				a.IntervalDays == b.IntervalDays && a.EaseFactor == b.EaseFactor &&
-				a.Repetitions == b.Repetitions && a.NextReview == b.NextReview &&
+				a.Repetitions == b.Repetitions && a.Lapses == b.Lapses &&
+				a.TotalReviews == b.TotalReviews && a.NextReview == b.NextReview &&
 				a.LastReview.Equal(b.LastReview) && a.CreatedAt.Equal(b.CreatedAt)
 		},
 		deleteSQL:  `DELETE FROM review_cards WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				academic_year        = excluded.academic_year,
 				subject_id           = excluded.subject_id,
 				subject              = excluded.subject,
+				deck                 = excluded.deck,
+				tags                 = excluded.tags,
 				prompt               = excluded.prompt,
 				answer               = excluded.answer,
 				source_grade_id      = excluded.source_grade_id,
 				source_exam_id       = excluded.source_exam_id,
 				source_prep_track_id = excluded.source_prep_track_id,
 				source_mock_id       = excluded.source_mock_id,
+				exam_track_id        = excluded.exam_track_id,
+				topic_id             = excluded.topic_id,
 				interval_days        = excluded.interval_days,
 				ease_factor          = excluded.ease_factor,
 				repetitions          = excluded.repetitions,
+				lapses               = excluded.lapses,
+				total_reviews        = excluded.total_reviews,
 				next_review          = excluded.next_review,
 				last_review          = excluded.last_review,
 				created_at           = excluded.created_at`,
 		upsertArgs: func(rc domain.ReviewCard) ([]any, error) {
+			tagsJSON := "[]"
+			if len(rc.Tags) > 0 {
+				raw, err := json.Marshal(rc.Tags)
+				if err != nil {
+					return nil, err
+				}
+				tagsJSON = string(raw)
+			}
 			lastStr := ""
 			if !rc.LastReview.IsZero() {
 				lastStr = rc.LastReview.Format(time.RFC3339Nano)
 			}
 			return []any{
-				rc.ID, rc.AcademicYear, rc.SubjectID, rc.Subject, rc.Prompt, rc.Answer,
+				rc.ID, rc.AcademicYear, rc.SubjectID, rc.Subject, rc.Deck, tagsJSON, rc.Prompt, rc.Answer,
 				rc.SourceGradeID, rc.SourceExamID, rc.SourcePrepTrackID, rc.SourceMockID,
-				rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
-				rc.NextReview, lastStr, rc.CreatedAt.Format(time.RFC3339Nano),
+				rc.ExamTrackID, rc.TopicID, rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
+				rc.Lapses, rc.TotalReviews, rc.NextReview, lastStr, rc.CreatedAt.Format(time.RFC3339Nano),
 			}, nil
 		},
 	}); err != nil {
@@ -1104,7 +1210,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		return err
 	}
 
-	return syncTableTx(tx, prev.PeriodSnapshots, cur.PeriodSnapshots, tableSyncSpec[domain.PeriodSnapshot, yearPeriodKey]{
+	if err := syncTableTx(tx, prev.PeriodSnapshots, cur.PeriodSnapshots, tableSyncSpec[domain.PeriodSnapshot, yearPeriodKey]{
 		key: func(snap domain.PeriodSnapshot) yearPeriodKey {
 			return yearPeriodKey{year: snap.AcademicYear, period: snap.Period}
 		},
@@ -1144,6 +1250,42 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				snap.AcademicYear, snap.Period, snap.GradingScale,
 				snap.Thresholds[0], snap.Thresholds[1], snap.Thresholds[2],
 				snap.FrozenAt.Format(time.RFC3339Nano), snap.OverallAvg, string(rawSubj), bucketsJSON,
+			}, nil
+		},
+	}); err != nil {
+		return err
+	}
+
+	return syncTableTx(tx, prev.WeeklyReviews, cur.WeeklyReviews, tableSyncSpec[domain.WeeklyReview, int]{
+		key: func(wr domain.WeeklyReview) int { return wr.ID },
+		equal: func(a, b domain.WeeklyReview) bool {
+			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+				a.WeekStart == b.WeekStart && a.CompletedAt.Equal(b.CompletedAt) &&
+				a.HealthScore == b.HealthScore && a.FocusMinutes == b.FocusMinutes &&
+				a.GradesCount == b.GradesCount && a.DoneHomeworks == b.DoneHomeworks &&
+				a.OverdueResolved == b.OverdueResolved && a.WinNote == b.WinNote &&
+				a.FocusNote == b.FocusNote
+		},
+		deleteSQL:  `DELETE FROM weekly_reviews WHERE id = ?`,
+		deleteArgs: func(k int) []any { return []any{k} },
+		upsertSQL: `INSERT INTO weekly_reviews(id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				academic_year    = excluded.academic_year,
+				week_start       = excluded.week_start,
+				completed_at     = excluded.completed_at,
+				health_score     = excluded.health_score,
+				focus_minutes    = excluded.focus_minutes,
+				grades_count     = excluded.grades_count,
+				done_homeworks   = excluded.done_homeworks,
+				overdue_resolved = excluded.overdue_resolved,
+				win_note         = excluded.win_note,
+				focus_note       = excluded.focus_note`,
+		upsertArgs: func(wr domain.WeeklyReview) ([]any, error) {
+			return []any{
+				wr.ID, wr.AcademicYear, wr.WeekStart, wr.CompletedAt.Format(time.RFC3339Nano),
+				wr.HealthScore, wr.FocusMinutes, wr.GradesCount, wr.DoneHomeworks,
+				wr.OverdueResolved, wr.WinNote, wr.FocusNote,
 			}, nil
 		},
 	})

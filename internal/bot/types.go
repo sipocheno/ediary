@@ -1,7 +1,7 @@
 package bot
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 )
@@ -63,13 +63,13 @@ type BotCommand struct {
 
 // ResponseParameters contains extra error metadata such as 429 retry_after.
 type ResponseParameters struct {
-	RetryAfter int `json:"retry_after,omitempty"`
+	RetryAfter int `json:"retry_after,omitzero"`
 }
 
 type apiResponse struct {
 	OK          bool                `json:"ok"`
-	Result      json.RawMessage     `json:"result,omitempty"`
-	ErrorCode   int                 `json:"error_code,omitempty"`
+	Result      jsontext.Value      `json:"result,omitempty"`
+	ErrorCode   int                 `json:"error_code,omitzero"`
 	Description string              `json:"description,omitempty"`
 	Parameters  *ResponseParameters `json:"parameters,omitempty"`
 }

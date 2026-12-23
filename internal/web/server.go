@@ -6,7 +6,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -257,6 +257,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/prep-tracks/{id}/mocks/{mid}", s.requireAuth(s.handlePutPrepMock))
 	s.mux.HandleFunc("DELETE /api/v1/prep-tracks/{id}/mocks/{mid}", s.requireAuth(s.handleDeletePrepMock))
 	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/mocks/{mid}/review-card", s.requireAuth(s.handleMockToReviewCard))
+	s.mux.HandleFunc("POST /api/v1/prep-tracks/{id}/mock-run", s.requireAuth(s.handlePostMockRun))
+	s.mux.HandleFunc("POST /api/v1/exams/tracks/{id}/mock-run", s.requireAuth(s.handlePostMockRun))
 
 	s.mux.HandleFunc("GET /api/v1/schedule", s.requireAuth(s.handleGetSchedule))
 	s.mux.HandleFunc("POST /api/v1/schedule", s.requireAuth(s.handlePostLesson))
@@ -272,6 +274,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/focus/timer", s.requireAuth(s.handleFocusTimer))
 
 	s.mux.HandleFunc("GET /api/v1/review", s.requireAuth(s.handleGetReview))
+	s.mux.HandleFunc("GET /api/v1/review/cram", s.requireAuth(s.handleGetReviewCram))
+	s.mux.HandleFunc("POST /api/v1/review/import", s.requireAuth(s.handleImportReview))
+	s.mux.HandleFunc("GET /api/v1/review/export", s.requireAuth(s.handleExportReview))
 	s.mux.HandleFunc("POST /api/v1/review", s.requireAuth(s.handlePostReview))
 	s.mux.HandleFunc("PUT /api/v1/review/{id}", s.requireAuth(s.handlePutReview))
 	s.mux.HandleFunc("POST /api/v1/review/{id}/rate", s.requireAuth(s.handleRateReview))
@@ -282,6 +287,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/calc", s.requireAuth(s.handleCalc))
 	s.mux.HandleFunc("GET /api/v1/gpa-plan", s.requireAuth(s.handleGPAPlan))
 	s.mux.HandleFunc("GET /api/v1/weekly-review", s.requireAuth(s.handleWeeklyReview))
+	s.mux.HandleFunc("GET /api/v1/review/weekly", s.requireAuth(s.handleGetGuidedWeeklyReview))
+	s.mux.HandleFunc("POST /api/v1/review/weekly/triage", s.requireAuth(s.handlePostWeeklyTriage))
+	s.mux.HandleFunc("POST /api/v1/review/weekly/complete", s.requireAuth(s.handlePostWeeklyComplete))
+	s.mux.HandleFunc("GET /api/v1/wrapped", s.requireAuth(s.handleGetWrapped))
 	s.mux.HandleFunc("GET /api/v1/health", s.requireAuth(s.handleGetHealth))
 
 	s.mux.HandleFunc("GET /api/v1/attendance", s.requireAuth(s.handleGetAttendance))
@@ -492,7 +501,8 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_ = json.MarshalWrite(w, payload)
+	_, _ = w.Write([]byte("\n"))
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
@@ -501,6 +511,5 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 
 func decodeJSONBody(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	return dec.Decode(dst)
+	return json.UnmarshalRead(io.LimitReader(r.Body, 1<<20), dst)
 }

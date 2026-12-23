@@ -77,7 +77,11 @@
       html += `<section class="card">
         <div class="card-head">
           <h2 class="card-title">${esc(t("sec_weekly_review"))}</h2>
-          <span class="badge">${esc(wr.start_date)} – ${esc(wr.end_date)}</span>
+          <div class="card-actions">
+            <span class="badge">${esc(wr.start_date)} – ${esc(wr.end_date)}</span>
+            <button type="button" class="btn btn-xs btn-primary" data-action="open-weekly-wizard">${esc(t("btn_weekly_wizard"))}</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-action="open-wrapped">${esc(t("btn_wrapped"))}</button>
+          </div>
         </div>
         <div class="week-strip">
           <div class="week-metric">
@@ -536,6 +540,40 @@
 
   // ── 4. Exams & Exam Prep Tracker ─────────────────────────────────────────
 
+  function renderClozeHTML(prompt, revealed) {
+    const raw = String(prompt || "");
+    if (!raw.includes("{{")) return esc(raw);
+    const re = /\{\{([^{}]+)\}\}/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      out += esc(raw.slice(last, m.index));
+      const inner = m[1].replace(/^c\d+::/, "");
+      const sep = inner.indexOf("::");
+      const ans = (sep >= 0 ? inner.slice(0, sep) : inner).trim();
+      const hint = sep >= 0 ? inner.slice(sep + 2).trim() : "";
+      if (!ans) {
+        out += esc(m[0]);
+      } else if (!revealed) {
+        out += `<span class="cloze-blank">${esc(hint ? `[${hint}]` : "[...]")}</span>`;
+      } else {
+        out += `<span class="cloze-ans">${esc(ans)}</span>`;
+      }
+      last = m.index + m[0].length;
+    }
+    out += esc(raw.slice(last));
+    return out;
+  }
+
+  function formatMockClock(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = String(Math.floor(s / 3600)).padStart(2, "0");
+    const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${h}:${m}:${ss}`;
+  }
+
   function renderExams(state) {
     const data = state.viewData || {};
     const exams = data.exams || [];
@@ -620,11 +658,42 @@
                   <span class="muted" style="margin-left:6px;font-size:12px">${esc(tr.subject)} • ${tr.target_score}/${tr.max_score}${tr.exam_date ? ` • ${esc(tr.exam_date)}` : ""}</span>
                 </div>
                 <div class="card-actions">
+                  <button type="button" class="btn btn-xs btn-primary" data-action="mock-timer-start" data-track-id="${tr.id}"${roDisabled(state)}>▶ ${esc(t("btn_mock_timer"))}</button>
                   <button type="button" class="btn btn-xs btn-ghost" data-action="modal-mock" data-track-id="${tr.id}"${roDisabled(state)}>+ Mock</button>
                   <button type="button" class="btn btn-xs btn-ghost" data-action="edit-track" data-id="${tr.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
                   <button type="button" class="btn btn-xs btn-danger" data-action="del-track" data-id="${tr.id}"${roDisabled(state)}>${esc(t("btn_delete"))}</button>
                 </div>
               </div>
+              ${
+                state.mockRun && state.mockRun.trackID === tr.id
+                  ? `<div class="mock-timer-panel">
+                      <div class="mock-timer-head">
+                        <div>
+                          <span id="mock-timer-clock" class="mock-timer-clock">${formatMockClock(state.mockRun.elapsedSec)}</span>
+                          <span class="badge ${state.mockRun.running ? "badge-ok" : "badge-warn"}" style="margin-left:8px">${esc(state.mockRun.running ? t("mock_timer_running") : t("mock_timer_paused"))}</span>
+                        </div>
+                        <div class="card-actions">
+                          <button type="button" class="btn btn-xs btn-ghost" data-action="mock-timer-toggle">${state.mockRun.running ? "⏸" : "▶"}</button>
+                          <button type="button" class="btn btn-xs btn-primary" data-action="mock-timer-finish">${esc(t("mock_finish_save"))}</button>
+                          <button type="button" class="btn btn-xs btn-danger" data-action="mock-timer-cancel">✕</button>
+                        </div>
+                      </div>
+                      <form class="mock-mistake-form" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                        <select name="topic_id" class="ctrl-select" style="font-size:12px">
+                          <option value="0">—</option>
+                          ${topics.map((tp) => `<option value="${tp.id}">${esc(tp.title)}</option>`).join("")}
+                        </select>
+                        <input type="text" name="note" placeholder="${esc(t("mock_add_mistake"))}..." style="flex:1;min-width:160px;padding:5px 8px;font-size:12px" />
+                        <button type="submit" class="btn btn-xs btn-ghost">+ ${esc(t("mock_add_mistake"))}</button>
+                      </form>
+                      ${(state.mockRun.mistakes || [])
+                        .map(
+                          (ms, idx) => `<div class="topic-row"><span>${ms.topic_title ? `<span class="badge">${esc(ms.topic_title)}</span> ` : ""}${esc(ms.note)}</span><button type="button" class="btn btn-xs btn-danger" data-action="mock-mistake-del" data-idx="${idx}">×</button></div>`,
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
               <div class="muted" style="font-size:12px">${mastered}/${topics.length} (${pct}%)</div>
               <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
               <div class="grid-2" style="margin-bottom:0">
@@ -678,6 +747,8 @@
                             <code>${esc(mk.date)}</code>
                             <strong class="${mk.scaled_score >= tr.target_score ? "ok" : "warn"}">${mk.scaled_score}/${tr.max_score}</strong>
                             ${mk.raw_score ? `<span class="muted">(raw ${mk.raw_score})</span>` : ""}
+                            ${mk.duration_min ? `<span class="muted">[${mk.duration_min}m]</span>` : ""}
+                            ${(mk.mistakes || []).length ? `<span class="badge badge-warn">err:${mk.mistakes.length}</span>` : ""}
                             ${mk.notes ? `<span class="muted">— ${esc(mk.notes)}</span>` : ""}
                           </span>
                           <span class="card-actions">
@@ -714,6 +785,9 @@
         <button type="button" class="seg-btn ${subTab === "whatif" ? "active" : ""}" data-action="stats-tab" data-tab="whatif">${esc(t("tab_whatif"))}</button>
         <button type="button" class="seg-btn ${subTab === "gpa" ? "active" : ""}" data-action="stats-tab" data-tab="gpa">${esc(t("tab_gpa"))}</button>
         <button type="button" class="seg-btn ${subTab === "compare" ? "active" : ""}" data-action="stats-tab" data-tab="compare">${esc(t("tab_compare"))}</button>
+      </div>
+      <div class="card-actions">
+        <button type="button" class="btn btn-sm btn-ghost" data-action="open-wrapped">✨ ${esc(t("btn_wrapped"))}</button>
       </div>
     </div>`;
 
@@ -1390,52 +1464,104 @@
     const data = state.viewData || {};
     const due = data.due || [];
     const all = data.all || [];
+    const tracks = data.tracks || [];
+    const subjects = [...new Set(all.map((c) => c.subject).filter(Boolean))].sort();
     const mode = state.reviewMode || "due";
-    const list = mode === "all" ? all : due;
-    const card = list.find((c) => c.id === state.reviewCardID) || list[0];
+    const cramList = state.cramQueue || [];
+    const list = mode === "cram" ? cramList : mode === "all" ? all : due;
+    const card =
+      mode === "cram"
+        ? list[0]
+        : list.find((c) => c.id === state.reviewCardID) || list[0];
+    const cf = state.cramFilter || { subject: "", trackID: 0, hardOnly: false };
 
     let html = `<div class="toolbar">
       <div class="segmented">
         <button type="button" class="seg-btn ${mode === "due" ? "active" : ""}" data-action="review-mode" data-mode="due">${esc(t("mode_due"))} (${due.length})</button>
         <button type="button" class="seg-btn ${mode === "all" ? "active" : ""}" data-action="review-mode" data-mode="all">${esc(t("mode_all"))} (${all.length})</button>
+        <button type="button" class="seg-btn ${mode === "cram" ? "active" : ""}" data-action="review-mode" data-mode="cram">⚡ ${esc(t("mode_cram"))}</button>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" data-action="modal-card"${roDisabled(state)}>${esc(t("btn_add_card"))}</button>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="review-export" data-format="tsv">↓ ${esc(t("btn_export_tsv"))}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="review-export" data-format="md">↓ ${esc(t("btn_export_md"))}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="modal-import-cards"${roDisabled(state)}>↑ ${esc(t("btn_import_cards"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="modal-card"${roDisabled(state)}>${esc(t("btn_add_card"))}</button>
+      </div>
     </div>`;
 
+    if (mode === "cram") {
+      html += `<div class="cram-banner">
+        <span>⚡ ${esc(t("cram_badge"))} (${cramList.length})</span>
+        <div class="cram-filters">
+          <select id="cram-subj" class="ctrl-select" style="font-size:12px">
+            <option value="">${esc(t("cram_all_subj"))}</option>
+            ${subjects.map((s) => `<option value="${esc(s)}"${cf.subject === s ? " selected" : ""}>${esc(s)}</option>`).join("")}
+          </select>
+          <select id="cram-track" class="ctrl-select" style="font-size:12px">
+            <option value="0">${esc(t("cram_all_tracks"))}</option>
+            ${tracks.map((tr) => `<option value="${tr.id}"${Number(cf.trackID) === tr.id ? " selected" : ""}>${esc(tr.title)}</option>`).join("")}
+          </select>
+          <label class="ctrl-check" style="font-size:12px">
+            <input type="checkbox" id="cram-hard"${cf.hardOnly ? " checked" : ""} />
+            <span>${esc(t("cram_hard_only"))}</span>
+          </label>
+        </div>
+      </div>`;
+    }
+
     if (!card) {
-      html += `<section class="card"><div class="empty-state">✓ ${esc(t("empty_review"))}</div></section>`;
+      const emptyMsg = mode === "cram" ? t("cram_done") : t("empty_review");
+      html += `<section class="card"><div class="empty-state">✓ ${esc(emptyMsg)}</div></section>`;
     } else {
+      const tagsHtml = (card.tags || [])
+        .map((tg) => `<span class="badge">#${esc(tg)}</span>`)
+        .join(" ");
+      const leechHtml =
+        (card.lapses || 0) >= 2
+          ? `<span class="badge badge-leech">!L${card.lapses}</span>`
+          : "";
+      const deckHtml = card.deck
+        ? `<span class="badge">${esc(card.deck)}</span>`
+        : "";
       html += `<section class="card">
         <div class="flashcard">
-          <div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-accent">${esc(card.subject)}</span>
-            <span class="muted" style="margin-left:8px;font-size:12px">EF ${Number(card.ease_factor || 2.5).toFixed(2)} • rep ${card.repetitions || 0} • ${esc(t("next_review"))}: ${esc(card.next_review)}</span>
+            ${deckHtml}${leechHtml}${tagsHtml}
+            <span class="muted" style="font-size:12px">${mode === "cram" ? `${cramList.length} left` : `EF ${Number(card.ease_factor || 2.5).toFixed(2)} • rep ${card.repetitions || 0} • ${esc(t("next_review"))}: ${esc(card.next_review)}`}</span>
           </div>
-          <div class="flashcard-prompt">${esc(card.prompt)}</div>
+          <div class="flashcard-prompt">${renderClozeHTML(card.prompt, state.reviewRevealed)}</div>
           ${
             !state.reviewRevealed
               ? `<button type="button" class="btn btn-primary" data-action="review-reveal">${esc(t("btn_reveal"))}</button>`
               : `<div class="flashcard-answer">${esc(card.answer || "—")}</div>
-               <div class="rate-grid">
-                 <button type="button" class="btn btn-danger" data-action="review-rate" data-id="${card.id}" data-rating="1"${roDisabled(state)}>${esc(t("rate_1"))}</button>
-                 <button type="button" class="btn btn-ghost" data-action="review-rate" data-id="${card.id}" data-rating="2"${roDisabled(state)}>${esc(t("rate_2"))}</button>
-                 <button type="button" class="btn btn-primary" data-action="review-rate" data-id="${card.id}" data-rating="3"${roDisabled(state)}>${esc(t("rate_3"))}</button>
-                 <button type="button" class="btn btn-ok" data-action="review-rate" data-id="${card.id}" data-rating="4"${roDisabled(state)}>${esc(t("rate_4"))}</button>
-               </div>`
+               ${
+                 mode === "cram"
+                   ? `<div class="rate-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+                        <button type="button" class="btn btn-danger" data-action="cram-again" data-id="${card.id}">${esc(t("cram_again"))}</button>
+                        <button type="button" class="btn btn-ok" data-action="cram-got-it" data-id="${card.id}">${esc(t("cram_got_it"))}</button>
+                      </div>`
+                   : `<div class="rate-grid">
+                        <button type="button" class="btn btn-danger" data-action="review-rate" data-id="${card.id}" data-rating="1"${roDisabled(state)}>${esc(t("rate_1"))}</button>
+                        <button type="button" class="btn btn-ghost" data-action="review-rate" data-id="${card.id}" data-rating="2"${roDisabled(state)}>${esc(t("rate_2"))}</button>
+                        <button type="button" class="btn btn-primary" data-action="review-rate" data-id="${card.id}" data-rating="3"${roDisabled(state)}>${esc(t("rate_3"))}</button>
+                        <button type="button" class="btn btn-ok" data-action="review-rate" data-id="${card.id}" data-rating="4"${roDisabled(state)}>${esc(t("rate_4"))}</button>
+                      </div>`
+               }`
           }
         </div>
       </section>`;
     }
 
-    if (all.length > 0) {
+    if (all.length > 0 && mode !== "cram") {
       html += `<section class="card"><div class="table-wrap"><table>
         <thead><tr><th>${esc(t("col_subject"))}</th><th>${esc(t("lbl_prompt"))}</th><th>${esc(t("next_review"))}</th><th class="actions"></th></tr></thead>
         <tbody>
           ${all
             .map(
               (c) => `<tr>
-            <td><strong>${esc(c.subject)}</strong></td>
-            <td><button type="button" class="link-btn" data-action="review-select" data-id="${c.id}">${esc(c.prompt)}</button></td>
+            <td><strong>${esc(c.subject)}</strong>${c.deck ? `<div class="muted" style="font-size:11px">${esc(c.deck)}</div>` : ""}</td>
+            <td><button type="button" class="link-btn" data-action="review-select" data-id="${c.id}">${renderClozeHTML(c.prompt, false)}</button>${(c.lapses || 0) >= 2 ? ` <span class="badge badge-leech">!L${c.lapses}</span>` : ""}</td>
             <td><code>${esc(c.next_review)}</code></td>
             <td class="actions">
               <button type="button" class="btn btn-xs btn-ghost" data-action="edit-card" data-id="${c.id}"${roDisabled(state)}>${esc(t("btn_edit"))}</button>
@@ -1483,6 +1609,7 @@
               .join("")}
           </div>
           <button type="button" class="chip ${respectRest ? "active" : ""}" data-action="plan-rest">${esc(ru ? "Беречь выходные" : "Respect rest days")}</button>
+          <button type="button" class="btn btn-sm btn-primary" data-action="open-weekly-wizard">${esc(t("btn_weekly_wizard"))}</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="plan-copy">📋 ${esc(ru ? "Копировать MD" : "Copy MD")}</button>
         </div>
       </div>

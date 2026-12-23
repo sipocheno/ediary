@@ -3,7 +3,7 @@ package storage
 import (
 	"archive/zip"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"

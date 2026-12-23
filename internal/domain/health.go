@@ -19,7 +19,7 @@ type SubjectForecast struct {
 	Risk            string  `json:"risk"`  // "strong", "on_track", "borderline", "at_risk"
 	Tier            int     `json:"tier"`
 	ProjectedTier   int     `json:"projected_tier"`
-	PersonalGoal100 int     `json:"personal_goal_100,omitempty"`
+	PersonalGoal100 int     `json:"personal_goal_100,omitzero"`
 	GoalMet         bool    `json:"goal_met"`
 }
 
@@ -302,8 +302,8 @@ type StudyInsights struct {
 	BestWeekday        int      `json:"best_weekday"` // 0=Mon..6=Sun
 	HasBestWeekday     bool     `json:"has_best_weekday"`
 	TopSubject         string   `json:"top_subject,omitempty"`
-	TopSubjectMinutes  int      `json:"top_subject_minutes,omitempty"`
-	TopSubjectSharePct int      `json:"top_subject_share_pct,omitempty"`
+	TopSubjectMinutes  int      `json:"top_subject_minutes,omitzero"`
+	TopSubjectSharePct int      `json:"top_subject_share_pct,omitzero"`
 	UnderStudiedAtRisk []string `json:"under_studied_at_risk,omitempty"`
 }
 

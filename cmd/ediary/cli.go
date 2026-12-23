@@ -2,13 +2,15 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +22,7 @@ import (
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/mcp"
 	"ediary/internal/quickcmd"
 	"ediary/internal/service"
 	"ediary/internal/storage"
@@ -28,31 +31,38 @@ import (
 )
 
 type cliOptions struct {
-	dbPath     string
-	configPath string
-	lang       string
-	year       string
-	period     int
-	drafts     bool
-	format     string
-	summary    bool
-	week       bool
-	quickAdd   string
-	exportPath string
-	importPath string
-	backup     bool
-	encrypt    bool
-	passphrase string
-	restore    string
-	runBot     bool
-	botPair    bool
-	botStatus  bool
-	botUnpair  bool
-	runWeb     bool
-	webAddr    string
-	webToken   string
-	daemon     bool
-	version    bool
+	dbPath      string
+	configPath  string
+	lang        string
+	year        string
+	period      int
+	drafts      bool
+	format      string
+	summary     bool
+	week        bool
+	quickAdd    string
+	exportPath  string
+	wrappedPath string
+	importPath  string
+	exportCards string
+	importCards string
+	subject     string
+	backup      bool
+	encrypt     bool
+	passphrase  string
+	restore     string
+	runBot      bool
+	botPair     bool
+	botStatus   bool
+	botUnpair   bool
+	runWeb      bool
+	webAddr     string
+	webToken    string
+	daemon      bool
+	runMCP      bool
+	mcpWrite    bool
+	mcpConfig   bool
+	version     bool
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -70,8 +80,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.summary, "summary", false, "print daily dashboard summary and exit")
 	fs.BoolVar(&opts.week, "week", false, "print 7-day weekly review and exit")
 	fs.StringVar(&opts.quickAdd, "add", "", "execute one quick-add command (e.g. 'add Math 5 x2')")
-	fs.StringVar(&opts.exportPath, "export", "", "export report to file (.json/.md/.obsidian.md/.html/.csv/.ics/.zip)")
+	fs.StringVar(&opts.exportPath, "export", "", "export report to file (.json/.md/.obsidian.md/.html/.csv/.ics/.zip/.wrapped.html/.wrapped.md)")
+	fs.StringVar(&opts.wrappedPath, "wrapped", "", "export Academic Wrapped card to file (.html or .md, read-only)")
 	fs.StringVar(&opts.importPath, "import", "", "import diary (.json), portal CSV (.csv), or calendar (.ics)")
+	fs.StringVar(&opts.exportCards, "export-cards", "", "export SM-2 flashcards to file (.tsv or .md, read-only)")
+	fs.StringVar(&opts.importCards, "import-cards", "", "import SM-2 flashcards from Anki TSV (.tsv) or Markdown (.md)")
+	fs.StringVar(&opts.subject, "subject", "", "default/filter subject for -import-cards / -export-cards")
 	fs.BoolVar(&opts.backup, "backup", false, "create a timestamped backup snapshot")
 	fs.BoolVar(&opts.encrypt, "encrypt", false, "encrypt -backup output using AES-256-GCM (.ediary.enc)")
 	fs.StringVar(&opts.passphrase, "pass", "", "passphrase for -backup -encrypt or -restore (or env EDIARY_BACKUP_PASS)")
@@ -84,6 +98,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.webAddr, "web-addr", "", "listen address for -web / -daemon (default 127.0.0.1:8765)")
 	fs.StringVar(&opts.webToken, "web-token", "", "Bearer token for -web / -daemon")
 	fs.BoolVar(&opts.daemon, "daemon", false, "run Telegram bot and Web UI concurrently")
+	fs.BoolVar(&opts.runMCP, "mcp", false, "run local MCP server over stdio (read-only by default)")
+	fs.BoolVar(&opts.mcpWrite, "mcp-write", false, "enable mutating MCP tools (requires -mcp)")
+	fs.BoolVar(&opts.mcpConfig, "mcp-config", false, "print mcpServers JSON configuration snippet and exit")
 	fs.BoolVar(&opts.version, "version", false, "print ediary version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -96,6 +113,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if opts.version {
 		fmt.Fprintf(stdout, "ediary v%s (schema v%d)\n", tui.Version, domain.CurrentSchemaVersion)
 		return 0
+	}
+
+	if opts.mcpWrite && !opts.runMCP {
+		fmt.Fprintln(stderr, "Error: -mcp-write requires -mcp")
+		return 2
+	}
+	if opts.runMCP {
+		hasConflict := opts.runWeb || opts.runBot || opts.daemon || opts.botPair || opts.botStatus || opts.botUnpair ||
+			opts.summary || opts.week || opts.exportPath != "" || opts.wrappedPath != "" || opts.exportCards != "" ||
+			opts.importPath != "" || opts.importCards != "" || opts.quickAdd != "" ||
+			opts.backup || opts.restore != "" || opts.mcpConfig
+		if hasConflict {
+			fmt.Fprintln(stderr, "Error: -mcp cannot be combined with other service or CLI action flags")
+			return 2
+		}
 	}
 
 	var (
@@ -125,13 +157,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dbPath = storage.ExpandUserPath(dbPath)
 	nowFn := appCfg.NowFunc(time.Now)
 
+	if opts.mcpConfig {
+		return runMCPConfigCLI(opts, dbPath, stdout, stderr)
+	}
+	if opts.runMCP {
+		return runMCPServerCLI(opts, dbPath, appCfg, nowFn, os.Stdin, stdout, stderr)
+	}
 	if opts.botStatus || opts.botUnpair {
 		return runBotAdminCLI(opts, dbPath, appCfg, cfgStatus, stdout, stderr)
 	}
-	if opts.summary || opts.week || opts.exportPath != "" {
+	if opts.summary || opts.week || opts.exportPath != "" || opts.wrappedPath != "" || opts.exportCards != "" {
 		return runReadOnlyCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
 	}
-	if opts.quickAdd != "" || opts.importPath != "" || opts.backup || opts.restore != "" {
+	if opts.quickAdd != "" || opts.importPath != "" || opts.importCards != "" || opts.backup || opts.restore != "" {
 		return runWriteCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
 	}
 	if opts.daemon || opts.runBot || opts.runWeb || opts.botPair {
@@ -139,6 +177,88 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runTUI(opts, dbPath, appCfg, cfgStatus, nowFn, stderr)
+}
+
+func runMCPConfigCLI(opts cliOptions, dbPath string, stdout, stderr io.Writer) int {
+	binPath, err := os.Executable()
+	if err != nil || strings.TrimSpace(binPath) == "" {
+		binPath = "ediary"
+	} else if abs, absErr := filepath.Abs(binPath); absErr == nil {
+		binPath = abs
+	}
+	absDB := dbPath
+	if abs, absErr := filepath.Abs(dbPath); absErr == nil {
+		absDB = abs
+	}
+	args := []string{"-mcp", "-db", absDB}
+	if strings.TrimSpace(opts.year) != "" {
+		args = append(args, "-year", strings.TrimSpace(opts.year))
+	}
+	if strings.TrimSpace(opts.lang) != "" {
+		args = append(args, "-lang", strings.TrimSpace(opts.lang))
+	}
+	payload := map[string]any{
+		"mcpServers": map[string]any{
+			"ediary": map[string]any{
+				"command": binPath,
+				"args":    args,
+			},
+		},
+	}
+	raw, err := json.Marshal(payload, jsontext.WithIndent("  "))
+	if err != nil {
+		fmt.Fprintf(stderr, "Error encoding MCP config: %v\n", err)
+		return 1
+	}
+	_, _ = stdout.Write(append(raw, '\n'))
+	fmt.Fprintln(stderr, "Tip: add \"-mcp-write\" to args to enable mutating tools (add_grade, add_homework, add_review_card, etc.).")
+	return 0
+}
+
+func runMCPServerCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn func() time.Time, stdin io.Reader, stdout, stderr io.Writer) int {
+	var (
+		store storage.Store
+		err   error
+	)
+	if opts.mcpWrite {
+		defaultLang := i18n.LangEN
+		if opts.lang != "" {
+			defaultLang = i18n.NormalizeLang(opts.lang)
+		}
+		store, err = storage.Open(dbPath, defaultLang)
+	} else {
+		// Strict read-only mode: never creates or modifies the database file.
+		store, err = storage.OpenReadOnly(dbPath)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error opening storage for MCP: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	srv, err := mcp.New(mcp.Options{
+		Store:        store,
+		Config:       appCfg,
+		Version:      tui.Version,
+		WriteEnabled: opts.mcpWrite,
+		ViewYear:     opts.year,
+		Lang:         opts.lang,
+		NowFn:        nowFn,
+		Stderr:       stderr,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "Error initializing MCP server: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := srv.Run(ctx, stdin, stdout); err != nil {
+		fmt.Fprintf(stderr, "MCP server error: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func resolveViewYearStrict(d *domain.Diary, rawYear string) error {
@@ -235,6 +355,52 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 	tr := i18n.Get(lang)
 	now := nowFn()
 
+	if opts.exportCards != "" {
+		outPath := storage.ExpandUserPath(opts.exportCards)
+		fmtKey := service.DetectCardFormat(outPath)
+		if fmtKey == "" {
+			fmt.Fprintf(stderr, "Export cards error: unsupported extension for %q (use .tsv or .md)\n", outPath)
+			return 1
+		}
+		data, _, _, err := service.ExportCardsByFormat(d, fmtKey, opts.subject, "", now)
+		if err != nil {
+			fmt.Fprintf(stderr, "Export cards error: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(outPath, data, 0o600); err != nil {
+			fmt.Fprintf(stderr, "Export cards write error: %v\n", err)
+			return 1
+		}
+		count := len(d.BuildCramQueue(domain.CramFilter{Subject: opts.subject}))
+		fmt.Fprintf(stdout, "Exported %d card(s) to %s\n", count, outPath)
+	}
+
+	if opts.wrappedPath != "" {
+		outPath := storage.ExpandUserPath(opts.wrappedPath)
+		low := strings.ToLower(outPath)
+		rep := domain.BuildWrappedReport(d, d.ActiveYear(), opts.period, now)
+		var data []byte
+		var wErr error
+		switch {
+		case strings.HasSuffix(low, ".md"):
+			data = storage.BuildWrappedMarkdownBytes(rep, tr)
+		default:
+			if !strings.HasSuffix(low, ".html") && !strings.HasSuffix(low, ".htm") {
+				outPath += ".html"
+			}
+			data, wErr = storage.BuildWrappedHTMLBytes(rep, tr)
+		}
+		if wErr != nil {
+			fmt.Fprintf(stderr, "Wrapped export error: %v\n", wErr)
+			return 1
+		}
+		if err := os.WriteFile(outPath, data, 0o600); err != nil {
+			fmt.Fprintf(stderr, "Wrapped write error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Exported Academic Wrapped to %s\n", outPath)
+	}
+
 	if opts.exportPath != "" {
 		outPath, err := storage.Export(d, storage.ExportOptions{
 			Filename:                opts.exportPath,
@@ -253,10 +419,10 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 	if opts.summary && opts.week && strings.EqualFold(strings.TrimSpace(opts.format), "json") {
 		wr := service.WeeklyReview(d, now, opts.period, opts.drafts)
 		sum := storage.BuildConsoleSummaryJSON(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr)
-		raw, err := json.MarshalIndent(struct {
+		raw, err := json.Marshal(struct {
 			Summary storage.ConsoleSummaryJSON `json:"summary"`
 			Week    domain.WeeklyReviewReport  `json:"week"`
-		}{Summary: sum, Week: wr}, "", "  ")
+		}{Summary: sum, Week: wr}, jsontext.WithIndent("  "))
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
@@ -269,7 +435,7 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 		wr := service.WeeklyReview(d, now, opts.period, opts.drafts)
 		switch strings.ToLower(strings.TrimSpace(opts.format)) {
 		case "json":
-			raw, err := json.MarshalIndent(wr, "", "  ")
+			raw, err := json.Marshal(wr, jsontext.WithIndent("  "))
 			if err != nil {
 				fmt.Fprintf(stderr, "Error: %v\n", err)
 				return 1
@@ -409,6 +575,36 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 			}
 			fmt.Fprintf(stdout, "Backup created: %s\n", out)
 		}
+		if opts.quickAdd == "" && opts.importPath == "" {
+			return 0
+		}
+	}
+
+	if opts.importCards != "" {
+		inPath := storage.ExpandUserPath(opts.importCards)
+		raw, err := os.ReadFile(inPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "Import cards error: %v\n", err)
+			return 1
+		}
+		var rep service.CardImportReport
+		_, err = store.UpdateWithMeta(domain.OriginCLI, "CLI: import cards "+inPath, func(d *domain.Diary) error {
+			if err := resolveViewYearStrict(d, opts.year); err != nil {
+				return err
+			}
+			r, iErr := service.ImportCards(d, inPath, raw, opts.subject, now)
+			if iErr != nil {
+				return iErr
+			}
+			rep = r
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "Import cards error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Imported cards (%s): Added %d, Skipped %d, Errors %d\n",
+			rep.Format, rep.Added, rep.Skipped, rep.Errors)
 		if opts.quickAdd == "" && opts.importPath == "" {
 			return 0
 		}

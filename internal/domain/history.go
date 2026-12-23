@@ -10,7 +10,7 @@ import (
 // UndoRecord represents one persisted entry in SQLite undo_log (including full decompressed Snapshot).
 type UndoRecord struct {
 	ID        int64
-	Origin    string // OriginTUI, OriginTG, OriginCLI, OriginWeb
+	Origin    string // OriginTUI, OriginTG, OriginCLI, OriginWeb, OriginMCP
 	Label     string
 	CreatedAt time.Time
 	Diff      DiaryDiff
@@ -35,24 +35,25 @@ type historyEntry struct {
 
 // DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
 type DiaryDiff struct {
-	GradesDelta      int  `json:"grades,omitempty"`
-	RemarksDelta     int  `json:"remarks,omitempty"`
-	AttendanceDelta  int  `json:"attendance,omitempty"`
-	HWDelta          int  `json:"hw,omitempty"`
-	ExamsDelta       int  `json:"exams,omitempty"`
-	LessonsDelta     int  `json:"lessons,omitempty"`
-	OverridesDelta   int  `json:"overrides,omitempty"`
-	BellsDelta       int  `json:"bells,omitempty"`
-	SubjectsDelta    int  `json:"subjects,omitempty"`
-	HolidaysDelta    int  `json:"holidays,omitempty"`
-	RangesDelta      int  `json:"ranges,omitempty"`
-	PrepTracksDelta  int  `json:"prep_tracks,omitempty"`
-	ReviewCardsDelta int  `json:"review_cards,omitempty"`
-	SessionsDelta    int  `json:"sessions,omitempty"`
-	SnapshotsDelta   int  `json:"snapshots,omitempty"`
-	YearsDelta       int  `json:"years,omitempty"`
-	SettingsChanged  bool `json:"settings_changed,omitempty"`
-	ContentEdited    bool `json:"content_edited,omitempty"`
+	GradesDelta        int  `json:"grades,omitzero"`
+	RemarksDelta       int  `json:"remarks,omitzero"`
+	AttendanceDelta    int  `json:"attendance,omitzero"`
+	HWDelta            int  `json:"hw,omitzero"`
+	ExamsDelta         int  `json:"exams,omitzero"`
+	LessonsDelta       int  `json:"lessons,omitzero"`
+	OverridesDelta     int  `json:"overrides,omitzero"`
+	BellsDelta         int  `json:"bells,omitzero"`
+	SubjectsDelta      int  `json:"subjects,omitzero"`
+	HolidaysDelta      int  `json:"holidays,omitzero"`
+	RangesDelta        int  `json:"ranges,omitzero"`
+	PrepTracksDelta    int  `json:"prep_tracks,omitzero"`
+	ReviewCardsDelta   int  `json:"review_cards,omitzero"`
+	SessionsDelta      int  `json:"sessions,omitzero"`
+	SnapshotsDelta     int  `json:"snapshots,omitzero"`
+	WeeklyReviewsDelta int  `json:"weekly_reviews,omitzero"`
+	YearsDelta         int  `json:"years,omitzero"`
+	SettingsChanged    bool `json:"settings_changed,omitzero"`
+	ContentEdited      bool `json:"content_edited,omitzero"`
 }
 
 func (d DiaryDiff) HasCountDeltas() bool {
@@ -60,7 +61,7 @@ func (d DiaryDiff) HasCountDeltas() bool {
 		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
 		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
 		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
-		d.SnapshotsDelta != 0 || d.YearsDelta != 0
+		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.YearsDelta != 0
 }
 
 func (d DiaryDiff) IsEmpty() bool {
@@ -186,7 +187,8 @@ func prepTracksEqual(a, b []ExamPrepTrack) bool {
 			m1, m2 := a[i].Mocks[j], b[i].Mocks[j]
 			if m1.ID != m2.ID || m1.Date != m2.Date || m1.RawScore != m2.RawScore ||
 				m1.ScaledScore != m2.ScaledScore || m1.DurationMin != m2.DurationMin ||
-				m1.Notes != m2.Notes || !m1.RecordedAt.Equal(m2.RecordedAt) {
+				m1.DurationSec != m2.DurationSec || m1.Notes != m2.Notes ||
+				!slices.Equal(m1.Mistakes, m2.Mistakes) || !m1.RecordedAt.Equal(m2.RecordedAt) {
 				return false
 			}
 		}
@@ -201,11 +203,14 @@ func reviewCardsEqual(a, b []ReviewCard) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Deck != b[i].Deck || !slices.Equal(a[i].Tags, b[i].Tags) ||
 			a[i].Prompt != b[i].Prompt || a[i].Answer != b[i].Answer ||
 			a[i].SourceGradeID != b[i].SourceGradeID || a[i].SourceExamID != b[i].SourceExamID ||
 			a[i].SourcePrepTrackID != b[i].SourcePrepTrackID || a[i].SourceMockID != b[i].SourceMockID ||
+			a[i].ExamTrackID != b[i].ExamTrackID || a[i].TopicID != b[i].TopicID ||
 			a[i].IntervalDays != b[i].IntervalDays || a[i].EaseFactor != b[i].EaseFactor ||
-			a[i].Repetitions != b[i].Repetitions || a[i].NextReview != b[i].NextReview ||
+			a[i].Repetitions != b[i].Repetitions || a[i].Lapses != b[i].Lapses ||
+			a[i].TotalReviews != b[i].TotalReviews || a[i].NextReview != b[i].NextReview ||
 			!a[i].LastReview.Equal(b[i].LastReview) || !a[i].CreatedAt.Equal(b[i].CreatedAt) {
 			return false
 		}
@@ -246,6 +251,23 @@ func snapshotsEqual(a, b []PeriodSnapshot) bool {
 	return true
 }
 
+func weeklyReviewsEqual(a, b []WeeklyReview) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].WeekStart != b[i].WeekStart || !a[i].CompletedAt.Equal(b[i].CompletedAt) ||
+			a[i].HealthScore != b[i].HealthScore || a[i].FocusMinutes != b[i].FocusMinutes ||
+			a[i].GradesCount != b[i].GradesCount || a[i].DoneHomeworks != b[i].DoneHomeworks ||
+			a[i].OverdueResolved != b[i].OverdueResolved || a[i].WinNote != b[i].WinNote ||
+			a[i].FocusNote != b[i].FocusNote {
+			return false
+		}
+	}
+	return true
+}
+
 // DiffDiaries computes the delta of moving from snapshot base to snapshot target.
 func DiffDiaries(base, target *Diary) DiaryDiff {
 	if base == nil || target == nil {
@@ -255,23 +277,24 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	yearConfigEdited := len(base.Years) == len(target.Years) && !slices.Equal(base.Years, target.Years)
 
 	diff := DiaryDiff{
-		GradesDelta:      len(target.Grades) - len(base.Grades),
-		RemarksDelta:     len(target.Remarks) - len(base.Remarks),
-		AttendanceDelta:  len(target.Attendance) - len(base.Attendance),
-		HWDelta:          len(target.Homeworks) - len(base.Homeworks),
-		ExamsDelta:       len(target.Exams) - len(base.Exams),
-		LessonsDelta:     len(target.Schedule) - len(base.Schedule),
-		OverridesDelta:   len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
-		BellsDelta:       len(target.BellSchedule) - len(base.BellSchedule),
-		SubjectsDelta:    len(target.Subjects) - len(base.Subjects),
-		HolidaysDelta:    len(target.Holidays) - len(base.Holidays),
-		RangesDelta:      len(target.PeriodRanges) - len(base.PeriodRanges),
-		PrepTracksDelta:  len(target.ExamPrepTracks) - len(base.ExamPrepTracks),
-		ReviewCardsDelta: len(target.ReviewCards) - len(base.ReviewCards),
-		SessionsDelta:    len(target.StudySessions) - len(base.StudySessions),
-		SnapshotsDelta:   len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
-		YearsDelta:       len(target.Years) - len(base.Years),
-		SettingsChanged:  base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
+		GradesDelta:        len(target.Grades) - len(base.Grades),
+		RemarksDelta:       len(target.Remarks) - len(base.Remarks),
+		AttendanceDelta:    len(target.Attendance) - len(base.Attendance),
+		HWDelta:            len(target.Homeworks) - len(base.Homeworks),
+		ExamsDelta:         len(target.Exams) - len(base.Exams),
+		LessonsDelta:       len(target.Schedule) - len(base.Schedule),
+		OverridesDelta:     len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
+		BellsDelta:         len(target.BellSchedule) - len(base.BellSchedule),
+		SubjectsDelta:      len(target.Subjects) - len(base.Subjects),
+		HolidaysDelta:      len(target.Holidays) - len(base.Holidays),
+		RangesDelta:        len(target.PeriodRanges) - len(base.PeriodRanges),
+		PrepTracksDelta:    len(target.ExamPrepTracks) - len(base.ExamPrepTracks),
+		ReviewCardsDelta:   len(target.ReviewCards) - len(base.ReviewCards),
+		SessionsDelta:      len(target.StudySessions) - len(base.StudySessions),
+		SnapshotsDelta:     len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
+		WeeklyReviewsDelta: len(target.WeeklyReviews) - len(base.WeeklyReviews),
+		YearsDelta:         len(target.Years) - len(base.Years),
+		SettingsChanged:    base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
@@ -289,7 +312,8 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 			!prepTracksEqual(base.ExamPrepTracks, target.ExamPrepTracks) ||
 			!reviewCardsEqual(base.ReviewCards, target.ReviewCards) ||
 			!sessionsEqual(base.StudySessions, target.StudySessions) ||
-			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots)
+			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots) ||
+			!weeklyReviewsEqual(base.WeeklyReviews, target.WeeklyReviews)
 	}
 	return diff
 }

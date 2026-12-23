@@ -65,18 +65,20 @@ func (o *WeekPlanOptions) Normalize() {
 
 // PlannedBlock is a single scheduled (or unscheduled) focus block inside a WeekStudyPlan.
 type PlannedBlock struct {
-	Date      string `json:"date"`       // YYYY-MM-DD (empty if unscheduled)
-	StartTime string `json:"start_time"` // HH:MM
-	EndTime   string `json:"end_time"`   // HH:MM
-	Minutes   int    `json:"minutes"`
-	Kind      string `json:"kind"`      // "hw", "exam", "review"
-	TargetID  int    `json:"target_id"` // HW or Exam ID (0 for grouped review)
-	Subject   string `json:"subject"`
-	Title     string `json:"title"`
-	DueDate   string `json:"due_date"`
-	Priority  bool   `json:"priority"`
-	Overdue   bool   `json:"overdue"`
-	AtRisk    bool   `json:"at_risk"`
+	Date          string `json:"date"`       // YYYY-MM-DD (empty if unscheduled)
+	StartTime     string `json:"start_time"` // HH:MM
+	EndTime       string `json:"end_time"`   // HH:MM
+	Minutes       int    `json:"minutes"`
+	Kind          string `json:"kind"`      // "hw", "exam", "review"
+	TargetID      int    `json:"target_id"` // HW or Exam ID (0 for grouped review)
+	Subject       string `json:"subject"`
+	Title         string `json:"title"`
+	DueDate       string `json:"due_date"`
+	Priority      bool   `json:"priority"`
+	Overdue       bool   `json:"overdue"`
+	AtRisk        bool   `json:"at_risk"`
+	ErrorPriority bool   `json:"error_priority,omitzero"`
+	ErrorCount    int    `json:"error_count,omitzero"`
 }
 
 // DayPlanSlot represents one calendar day's capacity, lesson load, and assigned study blocks.
@@ -230,22 +232,58 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		}
 	}
 
-	// Build exam prep topic remaining minutes lookup by subject.
+	// Build exam prep topic remaining minutes & recent mock mistake counts by subject/track.
 	prepRemBySubj := make(map[string]int)
+	mockErrBySubj := make(map[string]int)
+	mockErrByTrack := make(map[int]int)
+	recentCutoff := today.AddDate(0, 0, -30).Format("2006-01-02")
 	for _, trk := range d.ExamPrepTracks {
 		if trk.AcademicYear != year {
 			continue
 		}
+		key := strings.ToLower(strings.TrimSpace(trk.Subject))
 		mastered, _, total, _ := trk.MasteryStats()
 		remTopics := total - mastered
 		if remTopics > 0 {
-			key := strings.ToLower(strings.TrimSpace(trk.Subject))
 			prepRemBySubj[key] += remTopics * 20
+		}
+		errCount := 0
+		for _, mk := range trk.Mocks {
+			if mk.Date >= recentCutoff && len(mk.Mistakes) > 0 {
+				errCount += len(mk.Mistakes)
+			}
+		}
+		if errCount > 0 {
+			mockErrByTrack[trk.ID] += errCount
+			mockErrBySubj[key] += errCount
+			prepRemBySubj[key] += errCount * 15
+		}
+	}
+
+	// Count leech SM-2 review cards (Lapses >= 2) per subject and exam track.
+	leechBySubj := make(map[string]int)
+	leechByTrack := make(map[int]int)
+	totalLeeches := 0
+	for _, rc := range d.ReviewCards {
+		if rc.AcademicYear != year || rc.Lapses < LeechLapseThreshold {
+			continue
+		}
+		totalLeeches++
+		key := strings.ToLower(strings.TrimSpace(rc.Subject))
+		leechBySubj[key]++
+		trID := rc.ExamTrackID
+		if trID == 0 {
+			trID = rc.SourcePrepTrackID
+		}
+		if trID > 0 {
+			leechByTrack[trID]++
 		}
 	}
 
 	focusByTarget := d.StudyMinutesByTarget()
 	horizonEnd := today.AddDate(0, 0, opts.Days+7).Format("2006-01-02")
+	coveredSubjects := make(map[string]bool)
+	coveredTrackIDs := make(map[int]bool)
 
 	var work []PlannedBlock
 
@@ -296,6 +334,7 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 			continue
 		}
 		subjKey := strings.ToLower(strings.TrimSpace(ex.Subject))
+		coveredSubjects[subjKey] = true
 		est := 45
 		if pRem := prepRemBySubj[subjKey]; pRem > 0 {
 			est = min(180, max(45, pRem))
@@ -305,7 +344,8 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		if rem < 20 {
 			rem = 20
 		}
-		risk := atRisk[subjKey]
+		errCnt := mockErrBySubj[subjKey] + leechBySubj[subjKey]
+		risk := atRisk[subjKey] || errCnt > 0
 		overdue := ex.Date != "" && ex.Date < todayStr
 
 		for rem > 0 {
@@ -314,40 +354,92 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 				chunk = 60
 			}
 			work = append(work, PlannedBlock{
-				Minutes:  chunk,
-				Kind:     TargetKindExam,
-				TargetID: ex.ID,
-				Subject:  ex.Subject,
-				Title:    ex.Title,
-				DueDate:  ex.Date,
-				Priority: true,
-				Overdue:  overdue,
-				AtRisk:   risk,
+				Minutes:       chunk,
+				Kind:          TargetKindExam,
+				TargetID:      ex.ID,
+				Subject:       ex.Subject,
+				Title:         ex.Title,
+				DueDate:       ex.Date,
+				Priority:      true,
+				Overdue:       overdue,
+				AtRisk:        risk,
+				ErrorPriority: errCnt > 0,
+				ErrorCount:    errCnt,
 			})
 			rem -= chunk
 		}
 	}
 
-	// 3. Grouped SM-2 Review block when cards are due.
+	// 2b. ExamPrepTracks with recent mock errors or leeches (even without a linked Exam inside horizon).
+	for _, trk := range d.ExamPrepTracks {
+		if trk.AcademicYear != year {
+			continue
+		}
+		subjKey := strings.ToLower(strings.TrimSpace(trk.Subject))
+		if coveredTrackIDs[trk.ID] || coveredSubjects[subjKey] {
+			continue
+		}
+		errCnt := mockErrByTrack[trk.ID] + leechByTrack[trk.ID] + leechBySubj[subjKey]
+		if errCnt <= 0 {
+			continue
+		}
+		coveredTrackIDs[trk.ID] = true
+		dueDate := trk.ExamDate
+		if dueDate == "" || dueDate > horizonEnd {
+			dueDate = today.AddDate(0, 0, min(opts.Days-1, 3)).Format("2006-01-02")
+		}
+		overdue := trk.ExamDate != "" && trk.ExamDate < todayStr
+		est := min(120, max(30, errCnt*20))
+		title := trk.Title
+		if d.Settings.Language == "ru" {
+			title = fmt.Sprintf("%s (разбор ошибок: %d)", trk.Title, errCnt)
+		} else {
+			title = fmt.Sprintf("%s (error drill: %d)", trk.Title, errCnt)
+		}
+		work = append(work, PlannedBlock{
+			Minutes:       min(60, est),
+			Kind:          TargetKindExam,
+			TargetID:      trk.ExamID,
+			Subject:       trk.Subject,
+			Title:         title,
+			DueDate:       dueDate,
+			Priority:      true,
+			Overdue:       overdue,
+			AtRisk:        true,
+			ErrorPriority: true,
+			ErrorCount:    errCnt,
+		})
+	}
+
+	// 3. Grouped SM-2 Review block when cards are due (or leeches need attention).
 	if dueCount := d.DueReviewCount(localNow); dueCount > 0 {
 		title := fmt.Sprintf("SM-2 Review (%d cards)", dueCount)
 		if d.Settings.Language == "ru" {
 			title = fmt.Sprintf("Повторение SM-2 (%d карт.)", dueCount)
 		}
+		if totalLeeches > 0 {
+			if d.Settings.Language == "ru" {
+				title = fmt.Sprintf("Повторение SM-2 (%d карт., сложных: %d)", dueCount, totalLeeches)
+			} else {
+				title = fmt.Sprintf("SM-2 Review (%d cards, %d hard)", dueCount, totalLeeches)
+			}
+		}
 		work = append(work, PlannedBlock{
-			Minutes:  min(30, max(15, dueCount*2)),
-			Kind:     TargetKindReview,
-			TargetID: 0,
-			Subject:  "SM-2",
-			Title:    title,
-			DueDate:  todayStr,
-			Priority: false,
-			Overdue:  false,
-			AtRisk:   false,
+			Minutes:       min(35, max(15, dueCount*2+totalLeeches*2)),
+			Kind:          TargetKindReview,
+			TargetID:      0,
+			Subject:       "SM-2",
+			Title:         title,
+			DueDate:       todayStr,
+			Priority:      totalLeeches > 0,
+			Overdue:       false,
+			AtRisk:        totalLeeches > 0,
+			ErrorPriority: totalLeeches > 0,
+			ErrorCount:    totalLeeches,
 		})
 	}
 
-	// Sort work pool: overdue first, then earliest due date, then risk/priority, then longer blocks.
+	// Sort work pool: overdue first, then earliest due date, then error-priority, then risk/priority, then longer blocks.
 	slices.SortStableFunc(work, func(a, b PlannedBlock) int {
 		if a.Overdue != b.Overdue {
 			if a.Overdue {
@@ -365,6 +457,15 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		}
 		if c := cmp.Compare(aDue, bDue); c != 0 {
 			return c
+		}
+		if a.ErrorPriority != b.ErrorPriority {
+			if a.ErrorPriority {
+				return -1
+			}
+			return 1
+		}
+		if a.ErrorCount != b.ErrorCount {
+			return cmp.Compare(b.ErrorCount, a.ErrorCount)
 		}
 		if a.AtRisk != b.AtRisk {
 			if a.AtRisk {

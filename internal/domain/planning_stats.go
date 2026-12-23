@@ -674,7 +674,7 @@ type SearchHit struct {
 	Title   string        `json:"title"`
 	Detail  string        `json:"detail"`
 	Date    string        `json:"date,omitempty"`
-	Day     int           `json:"day,omitempty"`
+	Day     int           `json:"day,omitzero"`
 }
 
 // GlobalSearch performs a case-insensitive full-text search across every active-year collection,
@@ -832,13 +832,13 @@ func (d *Diary) GlobalSearch(query string, now time.Time) []SearchHit {
 		}
 	}
 	for _, rc := range d.FilterReviewCards("", false, localNow) {
-		if match(rc.Subject, rc.Prompt, rc.Answer) {
+		if match(rc.Subject, rc.Prompt, rc.Answer, rc.Deck, strings.Join(rc.Tags, " ")) {
 			hits = append(hits, SearchHit{
 				Kind:    HitReviewCard,
 				ID:      rc.ID,
 				Subject: rc.Subject,
-				Title:   fmt.Sprintf("%s — %s", rc.Subject, rc.Prompt),
-				Detail:  rc.Answer,
+				Title:   fmt.Sprintf("%s — %s", rc.Subject, RenderClozeMasked(rc.Prompt)),
+				Detail:  strings.TrimSpace(rc.Deck + " " + rc.Answer),
 				Date:    rc.NextReview,
 			})
 		}

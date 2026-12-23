@@ -586,9 +586,16 @@ func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
 		TargetID int64 `json:"target_id"`
 	}
 	_ = decodeJSONBody(r, &req)
-	res, err := us.RestoreUndo(storage.RestoreUndoOptions{
-		TargetID: req.TargetID,
-	})
+	var opts storage.RestoreUndoOptions
+	opts.TargetID = req.TargetID
+	if cur, lErr := s.store.Load(); lErr == nil && cur != nil {
+		opts.PreserveTimer = true
+		if cur.ActiveTimer != nil {
+			cp := *cur.ActiveTimer
+			opts.TimerOverride = &cp
+		}
+	}
+	res, err := us.RestoreUndo(opts)
 	if err != nil {
 		switch {
 		case errors.Is(err, storage.ErrUndoEmpty):

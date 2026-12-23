@@ -1079,6 +1079,48 @@ func (s *Server) handleMockToReviewCard(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, card)
 }
 
+func (s *Server) handlePostMockRun(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid prep track id")
+		return
+	}
+	var req service.CompleteMockRunRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	req.TrackID = id
+	now := s.now()
+	var (
+		res       service.CompleteMockRunResult
+		statusErr int
+	)
+	_, err = s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Web: complete mock run on track #%d", id), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		out, cErr := service.CompleteMockRun(d, req, now)
+		if cErr != nil {
+			statusErr = serviceErrHTTPStatus(cErr)
+			return cErr
+		}
+		res = out
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	s.notifyChange()
+	writeJSON(w, http.StatusCreated, res)
+}
+
 // ── Schedule & Single-Date Overrides ─────────────────────────────────────────
 
 func (s *Server) handleGetSchedule(w http.ResponseWriter, r *http.Request) {

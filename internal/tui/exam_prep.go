@@ -11,6 +11,7 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/quickcmd"
+	"ediary/internal/service"
 )
 
 type examPrepState struct {
@@ -478,6 +479,10 @@ func (o *examPrepOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		if len(tracks) > 0 {
 			return m.openMockAttemptForm(tracks[o.trackIdx], nil, st)
 		}
+	case "S":
+		if len(tracks) > 0 {
+			return m.openMockTimerOverlay(tracks[o.trackIdx], st)
+		}
 	case "x":
 		if len(tracks) > 0 {
 			tr := tracks[o.trackIdx]
@@ -699,6 +704,9 @@ func (o *examPrepOverlay) View(m Model) string {
 			if mk.DurationMin > 0 {
 				line += fmt.Sprintf(" [%s]", m.tr.FormatDuration(mk.DurationMin))
 			}
+			if len(mk.Mistakes) > 0 {
+				line += fmt.Sprintf(" [err:%d]", len(mk.Mistakes))
+			}
 			if mk.Notes != "" {
 				line += " — " + mk.Notes
 			}
@@ -711,5 +719,313 @@ func (o *examPrepOverlay) View(m Model) string {
 		}
 	}
 
+	return m.renderOverlayFrame(boxW, header, body.String())
+}
+
+// ── Live Mock Exam Timer & Mistake Logger ────────────────────────────────────
+
+type mockTimerTickMsg struct {
+	runID uint64
+}
+
+var mockTimerRunCounter uint64
+
+func scheduleMockTimerTick(runID uint64) tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return mockTimerTickMsg{runID: runID}
+	})
+}
+
+type mockTimerOverlay struct {
+	track      domain.ExamPrepTrack
+	ret        examPrepState
+	runID      uint64
+	running    bool
+	startedAt  time.Time
+	elapsedSec int
+	mistakes   []domain.MockMistake
+}
+
+func (m *Model) openMockTimerOverlay(track domain.ExamPrepTrack, ret examPrepState) tea.Cmd {
+	mockTimerRunCounter++
+	ov := &mockTimerOverlay{
+		track:     track,
+		ret:       ret,
+		runID:     mockTimerRunCounter,
+		running:   true,
+		startedAt: m.now(),
+	}
+	m.openOverlay(ov)
+	return scheduleMockTimerTick(ov.runID)
+}
+
+func (o *mockTimerOverlay) currentElapsedSec(now time.Time) int {
+	sec := o.elapsedSec
+	if o.running && !o.startedAt.IsZero() {
+		if d := int(now.Sub(o.startedAt).Seconds()); d > 0 {
+			sec += d
+		}
+	}
+	return max(0, sec)
+}
+
+func (o *mockTimerOverlay) pause(now time.Time) {
+	if !o.running {
+		return
+	}
+	o.elapsedSec = o.currentElapsedSec(now)
+	o.running = false
+	o.startedAt = time.Time{}
+}
+
+func (o *mockTimerOverlay) resume(now time.Time) tea.Cmd {
+	if o.running {
+		return nil
+	}
+	o.running = true
+	o.startedAt = now
+	return scheduleMockTimerTick(o.runID)
+}
+
+func (m *Model) openMockMistakeForm(ov *mockTimerOverlay) tea.Cmd {
+	wasRunning := ov.running
+	ov.pause(m.now())
+
+	w, dark := m.inputWidth(), m.theme.IsDark
+	topicIn := newTextInput(m.tr.ExamPrep.PhTopicTitle, 60, w, dark)
+	noteIn := newTextInput(m.tr.ExamPrep.PhMistakeNote, 120, w, dark)
+
+	restore := func(m *Model) tea.Cmd {
+		m.openOverlay(ov)
+		if wasRunning {
+			return ov.resume(m.now())
+		}
+		return nil
+	}
+
+	form := &formOverlay{
+		title: m.tr.ExamPrep.ModalMockMistake,
+		fields: []formField{
+			{id: "topic", label: m.tr.ExamPrep.LblMistakeTopic, input: topicIn},
+			{id: "note", label: m.tr.ExamPrep.LblMistakeNote, input: noteIn},
+		},
+		onCancel: func(m *Model) { _ = restore(m) },
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			rawTopic := strings.TrimSpace(f.value("topic"))
+			note := strings.TrimSpace(f.value("note"))
+			if rawTopic == "" && note == "" {
+				return f.focusByID("note")
+			}
+			var topicID int
+			topicTitle := rawTopic
+			if strings.HasPrefix(rawTopic, "#") {
+				if id, err := strconv.Atoi(strings.TrimPrefix(rawTopic, "#")); err == nil {
+					for _, tp := range ov.track.Topics {
+						if tp.ID == id {
+							topicID = tp.ID
+							topicTitle = tp.Title
+							break
+						}
+					}
+				}
+			} else if rawTopic != "" {
+				for _, tp := range ov.track.Topics {
+					if strings.EqualFold(tp.Title, rawTopic) {
+						topicID = tp.ID
+						topicTitle = tp.Title
+						break
+					}
+				}
+			}
+			ov.mistakes = append(ov.mistakes, domain.MockMistake{
+				TopicID:    topicID,
+				TopicTitle: topicTitle,
+				Note:       note,
+			})
+			return restore(m)
+		},
+	}
+	cmd := form.focusIndex(0)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (m *Model) openMockFinishForm(ov *mockTimerOverlay) tea.Cmd {
+	now := m.now()
+	elapsed := ov.currentElapsedSec(now)
+	ov.pause(now)
+
+	w, dark := m.inputWidth(), m.theme.IsDark
+	rawIn := newTextInput("0", 5, w, dark)
+	scaledIn := newTextInput(strconv.Itoa(ov.track.TargetScore), 5, w, dark)
+	durIn := newTextInput("0", 4, w, dark)
+	notesIn := newTextInput(m.tr.Forms.PhComment, 80, w, dark)
+	cardsIn := newTextInput(m.tr.Forms.PhYesNo, 6, w, dark)
+	focusIn := newTextInput(m.tr.Forms.PhYesNo, 6, w, dark)
+
+	rawIn.SetValue("0")
+	scaledIn.SetValue(strconv.Itoa(ov.track.TargetScore))
+	durMin := 0
+	if elapsed > 0 {
+		durMin = max(1, (elapsed+59)/60)
+	}
+	durIn.SetValue(strconv.Itoa(durMin))
+	cardsIn.SetValue(m.tr.Nav.YesWord)
+	focusIn.SetValue(m.tr.Nav.YesWord)
+
+	form := &formOverlay{
+		title: fmt.Sprintf("%s (%s)", m.tr.ExamPrep.ModalMockRun, ov.track.Title),
+		fields: []formField{
+			{id: "raw", label: m.tr.ExamPrep.LblRawScore, input: rawIn},
+			{id: "scaled", label: m.tr.ExamPrep.LblScaledScore, input: scaledIn},
+			{id: "dur", label: m.tr.ExamPrep.LblDuration, input: durIn},
+			{id: "notes", label: m.tr.Forms.LblComment, input: notesIn},
+			{id: "cards", label: m.tr.ExamPrep.LblCreateCards, input: cardsIn},
+			{id: "focus", label: m.tr.ExamPrep.LblLogFocus, input: focusIn},
+		},
+		onCancel: func(m *Model) { m.openOverlay(ov) },
+		onSubmit: func(m *Model, f *formOverlay) tea.Cmd {
+			scaled, errS := strconv.Atoi(strings.TrimSpace(f.value("scaled")))
+			if errS != nil || scaled < 0 || scaled > ov.track.MaxScore {
+				m.setStatus(m.tr.ExamPrep.ErrScore, true)
+				return f.focusByID("scaled")
+			}
+			rawVal := 0
+			if rs := strings.TrimSpace(f.value("raw")); rs != "" {
+				v, errR := strconv.Atoi(rs)
+				if errR != nil || v < 0 {
+					m.setStatus(m.tr.ExamPrep.ErrScore, true)
+					return f.focusByID("raw")
+				}
+				rawVal = v
+			}
+			durVal := durMin
+			if ds := strings.TrimSpace(f.value("dur")); ds != "" {
+				v, errD := strconv.Atoi(ds)
+				if errD != nil || v < 0 || v > 600 {
+					m.setStatus(m.tr.Errors.MinutesRange, true)
+					return f.focusByID("dur")
+				}
+				durVal = v
+			}
+			createCards := parseYesNo(f.value("cards"))
+			logFocus := parseYesNo(f.value("focus"))
+
+			nextState := ov.ret
+			nextState.trackID = ov.track.ID
+			nextState.focusMocks = true
+			if !m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				res, err := service.CompleteMockRun(d, service.CompleteMockRunRequest{
+					TrackID:     ov.track.ID,
+					Date:        m.now().Format("2006-01-02"),
+					RawScore:    rawVal,
+					ScaledScore: scaled,
+					DurationMin: durVal,
+					DurationSec: elapsed,
+					Notes:       strings.TrimSpace(f.value("notes")),
+					Mistakes:    ov.mistakes,
+					CreateCards: createCards,
+					LogFocus:    logFocus,
+				}, m.now())
+				if err != nil {
+					return "", err
+				}
+				nextState.mockCursor = 0
+				return fmt.Sprintf(m.tr.ExamPrep.StatusMockRunSaved, scaled, ov.track.MaxScore, res.CreatedCards, res.DemotedTopics), nil
+			}) {
+				return nil
+			}
+			return m.openExamPrepOverlayWithState(nextState)
+		},
+	}
+	cmd := form.focusIndex(1)
+	m.openOverlay(form)
+	return cmd
+}
+
+func (o *mockTimerOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc", "q":
+		o.pause(m.now())
+		return m.openExamPrepOverlayWithState(o.ret)
+	case "space", " ", "p":
+		if o.running {
+			o.pause(m.now())
+			return nil
+		}
+		return o.resume(m.now())
+	case "m", "a":
+		return m.openMockMistakeForm(o)
+	case "x":
+		if len(o.mistakes) > 0 {
+			o.mistakes = o.mistakes[:len(o.mistakes)-1]
+		}
+	case "enter", "f":
+		return m.openMockFinishForm(o)
+	}
+	return nil
+}
+
+func (o *mockTimerOverlay) UpdateMsg(m *Model, msg tea.Msg) tea.Cmd {
+	tick, ok := msg.(mockTimerTickMsg)
+	if !ok || tick.runID != o.runID || !o.running {
+		return nil
+	}
+	return scheduleMockTimerTick(o.runID)
+}
+
+func (o *mockTimerOverlay) SyncTheme(*Model)                              {}
+func (o *mockTimerOverlay) Footer(m Model) string                         { return m.tr.ExamPrep.TimerFooter }
+func (o *mockTimerOverlay) HandleClick(*Model, tea.MouseClickMsg) tea.Cmd { return nil }
+func (o *mockTimerOverlay) HandleWheel(*Model, tea.MouseWheelMsg) tea.Cmd { return nil }
+
+func (o *mockTimerOverlay) View(m Model) string {
+	boxW := m.boxWidth(84)
+	innerW := max(24, boxW-6)
+	elapsed := o.currentElapsedSec(m.now())
+	h := elapsed / 3600
+	minVal := (elapsed % 3600) / 60
+	sec := elapsed % 60
+	clock := fmt.Sprintf("%02d:%02d:%02d", h, minVal, sec)
+
+	stateLbl := m.tr.ExamPrep.TimerPaused
+	stateStyle := m.theme.Soon
+	if o.running {
+		stateLbl = m.tr.ExamPrep.TimerRunning
+		stateStyle = m.theme.StatusOK
+	}
+
+	header := m.theme.SectionTitle.Render(truncate(m.tr.ExamPrep.ModalMockRun, innerW)) + "\n" +
+		m.theme.Muted.Render(truncate(fmt.Sprintf("%s • %s (%d/%d)", o.track.Title, o.track.Subject, o.track.TargetScore, o.track.MaxScore), innerW))
+
+	var body strings.Builder
+	body.WriteString("  " + stateStyle.Render(clock+"  ["+stateLbl+"]") + "\n\n")
+	body.WriteString(m.theme.SectionTitle.Render(truncate(fmt.Sprintf(m.tr.ExamPrep.MistakesCountFmt, len(o.mistakes)), innerW)))
+	body.WriteByte('\n')
+	if len(o.mistakes) == 0 {
+		body.WriteString(m.theme.Muted.Render("  "+m.tr.SubjectCard.EmptyNone) + "\n")
+	} else {
+		start := max(0, len(o.mistakes)-6)
+		for i := start; i < len(o.mistakes); i++ {
+			ms := o.mistakes[i]
+			label := ms.Note
+			if ms.TopicTitle != "" {
+				if label != "" {
+					label = "[" + ms.TopicTitle + "] " + label
+				} else {
+					label = "[" + ms.TopicTitle + "]"
+				}
+			}
+			body.WriteString(lipgloss.NewStyle().Width(innerW).Render("  • "+label) + "\n")
+		}
+	}
+	if len(o.track.Topics) > 0 {
+		body.WriteByte('\n')
+		var hints []string
+		for i := 0; i < min(4, len(o.track.Topics)); i++ {
+			hints = append(hints, fmt.Sprintf("#%d %s", o.track.Topics[i].ID, o.track.Topics[i].Title))
+		}
+		body.WriteString(m.theme.Muted.Render(truncate("  Topics: "+strings.Join(hints, " • "), innerW)))
+	}
 	return m.renderOverlayFrame(boxW, header, body.String())
 }

@@ -138,6 +138,27 @@ func (b *Bot) checkReminders(ctx context.Context) {
 	}
 
 	_, todayHoliday := d.IsHoliday(d.OperationalYear(), now)
+	// 4. Optional weekly review reminder on a configured rest day evening (19:00-19:05) if not yet completed.
+	if !todayHoliday && d.IsRestDay(now) && inReminderWindow(now, "19:00") && !d.HasWeeklyReviewForWeek(now) {
+		weekKey := domain.WeekStartMonday(now)
+		if last, err := b.store.GetBotState(stateKeyWeeklyReminder); err == nil && last != weekKey {
+			var remText string
+			if tr.LangCode == i18n.LangRU {
+				remText = "📋 <b>Время еженедельного обзора!</b>\nРазбери просроченные ДЗ, посмотри зоны риска и закрой неделю через /weekly."
+			} else {
+				remText = "📋 <b>Weekly Review time!</b>\nTriage overdue homework, check risk zones, and wrap up your week with /weekly."
+			}
+			wkKB := &InlineKeyboardMarkup{
+				InlineKeyboard: [][]InlineKeyboardButton{{btn("/weekly", "wkw:open")}},
+			}
+			if b.broadcastAllTracked(ctx, stateKeyWeeklyReminder+":"+weekKey, users, remText, wkKB) {
+				if err := b.store.SetBotState(stateKeyWeeklyReminder, weekKey); err == nil {
+					_ = b.store.SetBotState(stateKeyWeeklyReminder+":"+weekKey, "")
+				}
+			}
+		}
+	}
+
 	// 3. Before-lesson alert (silenced if today is a holiday).
 	if !todayHoliday && remCfg.BeforeLessonMin > 0 {
 		live := d.LiveLessonStatus(now)

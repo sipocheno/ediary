@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v5.2.0 SQLite/JSON schema (user_version = 13).
-	CurrentSchemaVersion = 13
+	// CurrentSchemaVersion identifies the clean v5.5.0 SQLite/JSON schema (user_version = 14).
+	CurrentSchemaVersion = 14
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -69,6 +69,7 @@ const (
 	OriginTG  = "TG"
 	OriginCLI = "CLI"
 	OriginWeb = "WEB"
+	OriginMCP = "MCP"
 
 	// AttendanceUnexcusedWarnThreshold triggers a warning when unexcused missed lessons reach this count.
 	AttendanceUnexcusedWarnThreshold = 3
@@ -541,11 +542,11 @@ type Subject struct {
 	Name            string             `json:"name"`
 	Teacher         string             `json:"teacher,omitempty"`
 	Color           string             `json:"color,omitempty"`
-	Credits         float64            `json:"credits,omitempty"`
-	TargetGrade100  int                `json:"target_grade_100,omitempty"`
+	Credits         float64            `json:"credits,omitzero"`
+	TargetGrade100  int                `json:"target_grade_100,omitzero"`
 	SyllabusMode    string             `json:"syllabus_mode,omitempty"`    // "points" (default) or "categories"
 	CategoryWeights map[string]float64 `json:"category_weights,omitempty"` // relative percentages per category
-	DropLowest      int                `json:"drop_lowest,omitempty"`      // 0..10 worst grades dropped per period
+	DropLowest      int                `json:"drop_lowest,omitzero"`       // 0..10 worst grades dropped per period
 	Notes           string             `json:"notes,omitempty"`
 	UpdatedAt       time.Time          `json:"updated_at"`
 }
@@ -622,11 +623,11 @@ type HolidayInput struct {
 type ScheduleOverride struct {
 	ID           int    `json:"id"`
 	AcademicYear string `json:"academic_year"`
-	Date         string `json:"date"`                // YYYY-MM-DD
-	LessonID     int    `json:"lesson_id,omitempty"` // 0 = extra one-off lesson; >0 = overrides base Lesson.ID
-	Canceled     bool   `json:"canceled,omitempty"`
+	Date         string `json:"date"`               // YYYY-MM-DD
+	LessonID     int    `json:"lesson_id,omitzero"` // 0 = extra one-off lesson; >0 = overrides base Lesson.ID
+	Canceled     bool   `json:"canceled,omitzero"`
 	StartTime    string `json:"start_time,omitempty"` // HH:MM
-	SubjectID    int    `json:"subject_id,omitempty"`
+	SubjectID    int    `json:"subject_id,omitzero"`
 	Subject      string `json:"subject,omitempty"`
 	Room         string `json:"room,omitempty"`
 	Notes        string `json:"notes,omitempty"`
@@ -649,13 +650,13 @@ type TimerState struct {
 	Running      bool      `json:"running"`
 	OnBreak      bool      `json:"on_break"`
 	PresetIdx    int       `json:"preset_idx"`
-	PlannedMin   int       `json:"planned_min,omitempty"`
+	PlannedMin   int       `json:"planned_min,omitzero"`
 	RemainingSec int       `json:"remaining_sec"`
 	Deadline     time.Time `json:"deadline,omitzero"`
-	SubjectID    int       `json:"subject_id,omitempty"`
+	SubjectID    int       `json:"subject_id,omitzero"`
 	Subject      string    `json:"subject,omitempty"`
 	TargetKind   string    `json:"target_kind,omitempty"`
-	TargetID     int       `json:"target_id,omitempty"`
+	TargetID     int       `json:"target_id,omitzero"`
 	TargetTitle  string    `json:"target_title,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
@@ -679,10 +680,10 @@ type FocusGoalProgress struct {
 // YearConfig owns the grading scale, period mode, thresholds, and period weights for one academic year.
 type YearConfig struct {
 	Year          string     `json:"year"`
-	GradingScale  string     `json:"grading_scale"`            // "5", "10", "12", "100", "gpa4"
-	PeriodMode    string     `json:"period_mode"`              // "quarters", "trimesters", "semesters"
-	Thresholds    [3]float64 `json:"thresholds"`               // [0]=Pass, [1]=Good, [2]=Excellent
-	PeriodWeights [4]float64 `json:"period_weights,omitempty"` // relative weight of each period (default 1.0)
+	GradingScale  string     `json:"grading_scale"`           // "5", "10", "12", "100", "gpa4"
+	PeriodMode    string     `json:"period_mode"`             // "quarters", "trimesters", "semesters"
+	Thresholds    [3]float64 `json:"thresholds"`              // [0]=Pass, [1]=Good, [2]=Excellent
+	PeriodWeights [4]float64 `json:"period_weights,omitzero"` // relative weight of each period (default 1.0)
 }
 
 // DefaultYearConfig builds a canonical 5-point / 4-quarter YearConfig for year.
@@ -954,7 +955,7 @@ type Grade struct {
 	Period       int       `json:"period"` // 1..PeriodCount
 	Category     string    `json:"category,omitempty"`
 	Comment      string    `json:"comment,omitempty"`
-	Draft        bool      `json:"draft,omitempty"`
+	Draft        bool      `json:"draft,omitzero"`
 	Date         time.Time `json:"date"`
 }
 
@@ -979,7 +980,7 @@ type Remark struct {
 	Subject      string    `json:"subject"`
 	Period       int       `json:"period"`
 	Text         string    `json:"text"`
-	Resolved     bool      `json:"resolved,omitempty"`
+	Resolved     bool      `json:"resolved,omitzero"`
 	Date         time.Time `json:"date"`
 }
 
@@ -1078,8 +1079,8 @@ type Homework struct {
 	DueDate      string    `json:"due_date"` // YYYY-MM-DD
 	Priority     bool      `json:"priority"`
 	Done         bool      `json:"done"`
-	Recurrence   string    `json:"recurrence,omitempty"`  // "", "weekly", "biweekly", "weekdays"
-	EstMinutes   int       `json:"est_minutes,omitempty"` // 0 = unset, 1..1440
+	Recurrence   string    `json:"recurrence,omitempty"` // "", "weekly", "biweekly", "weekdays"
+	EstMinutes   int       `json:"est_minutes,omitzero"` // 0 = unset, 1..1440
 	Tags         []string  `json:"tags,omitempty"`
 	Link         string    `json:"link,omitempty"`
 	Subtasks     []Subtask `json:"subtasks,omitempty"`
@@ -1143,23 +1144,33 @@ type ExamTopic struct {
 	Status string `json:"status"` // "todo", "progress", "mastered"
 }
 
+// MockMistake records one error made during a practice exam attempt, optionally linked to an ExamTopic.
+type MockMistake struct {
+	TopicID     int    `json:"topic_id,omitzero"`
+	TopicTitle  string `json:"topic_title,omitempty"`
+	Note        string `json:"note"`
+	CardCreated bool   `json:"card_created,omitzero"`
+}
+
 // MockAttempt logs one practice exam / mock test attempt inside an ExamPrepTrack.
 type MockAttempt struct {
-	ID          int       `json:"id"`
-	Date        string    `json:"date"` // YYYY-MM-DD
-	RawScore    int       `json:"raw_score,omitempty"`
-	ScaledScore int       `json:"scaled_score"`
-	DurationMin int       `json:"duration_min,omitempty"`
-	Notes       string    `json:"notes,omitempty"`
-	RecordedAt  time.Time `json:"recorded_at"`
+	ID          int           `json:"id"`
+	Date        string        `json:"date"` // YYYY-MM-DD
+	RawScore    int           `json:"raw_score,omitzero"`
+	ScaledScore int           `json:"scaled_score"`
+	DurationMin int           `json:"duration_min,omitzero"`
+	DurationSec int           `json:"duration_sec,omitzero"`
+	Notes       string        `json:"notes,omitempty"`
+	Mistakes    []MockMistake `json:"mistakes,omitempty"`
+	RecordedAt  time.Time     `json:"recorded_at"`
 }
 
 // ExamPrepTrack tracks long-term exam preparation (ЕГЭ / ОГЭ / SAT / University session).
 type ExamPrepTrack struct {
 	ID           int           `json:"id"`
 	AcademicYear string        `json:"academic_year"`
-	ExamID       int           `json:"exam_id,omitempty"`
-	SubjectID    int           `json:"subject_id,omitempty"`
+	ExamID       int           `json:"exam_id,omitzero"`
+	SubjectID    int           `json:"subject_id,omitzero"`
 	Subject      string        `json:"subject"`
 	Title        string        `json:"title"`
 	ExamType     string        `json:"exam_type,omitempty"` // e.g. "ЕГЭ", "ОГЭ", "SAT", "Session"
@@ -1220,24 +1231,32 @@ type MockAttemptInput struct {
 	RawScore    int
 	ScaledScore int
 	DurationMin int
+	DurationSec int
 	Notes       string
+	Mistakes    []MockMistake
 }
 
-// ReviewCard is an error-journal / SM-2 spaced repetition flashcard.
+// ReviewCard is an error-journal / SM-2 v2 spaced repetition flashcard (supports Cloze {{ans}} / {{ans::hint}}).
 type ReviewCard struct {
 	ID                int       `json:"id"`
 	AcademicYear      string    `json:"academic_year"`
-	SubjectID         int       `json:"subject_id,omitempty"`
+	SubjectID         int       `json:"subject_id,omitzero"`
 	Subject           string    `json:"subject"`
+	Deck              string    `json:"deck,omitempty"`
+	Tags              []string  `json:"tags,omitempty"`
 	Prompt            string    `json:"prompt"`
 	Answer            string    `json:"answer"`
-	SourceGradeID     int       `json:"source_grade_id,omitempty"`
-	SourceExamID      int       `json:"source_exam_id,omitempty"`
-	SourcePrepTrackID int       `json:"source_prep_track_id,omitempty"`
-	SourceMockID      int       `json:"source_mock_id,omitempty"`
+	SourceGradeID     int       `json:"source_grade_id,omitzero"`
+	SourceExamID      int       `json:"source_exam_id,omitzero"`
+	SourcePrepTrackID int       `json:"source_prep_track_id,omitzero"`
+	SourceMockID      int       `json:"source_mock_id,omitzero"`
+	ExamTrackID       int       `json:"exam_track_id,omitzero"`
+	TopicID           int       `json:"topic_id,omitzero"`
 	IntervalDays      int       `json:"interval_days"`
 	EaseFactor        float64   `json:"ease_factor"` // >= 1.30, default 2.50
 	Repetitions       int       `json:"repetitions"`
+	Lapses            int       `json:"lapses,omitzero"`
+	TotalReviews      int       `json:"total_reviews,omitzero"`
 	NextReview        string    `json:"next_review"` // YYYY-MM-DD
 	LastReview        time.Time `json:"last_review,omitzero"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -1247,12 +1266,16 @@ type ReviewCard struct {
 type ReviewCardInput struct {
 	AcademicYear      string
 	Subject           string
+	Deck              string
+	Tags              []string
 	Prompt            string
 	Answer            string
 	SourceGradeID     int
 	SourceExamID      int
 	SourcePrepTrackID int
 	SourceMockID      int
+	ExamTrackID       int
+	TopicID           int
 }
 
 // Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).
@@ -1264,7 +1287,7 @@ type Lesson struct {
 	SubjectID    int    `json:"subject_id"`
 	Subject      string `json:"subject"`
 	Room         string `json:"room,omitempty"`
-	WeekParity   int    `json:"week_parity,omitempty"` // 0=all, 1=odd, 2=even
+	WeekParity   int    `json:"week_parity,omitzero"` // 0=all, 1=odd, 2=even
 }
 
 // LessonInput carries parameters for adding or updating a Lesson.
@@ -1280,9 +1303,9 @@ type LessonInput struct {
 // EffectiveLesson represents a resolved lesson for a specific calendar date after applying ScheduleOverrides.
 type EffectiveLesson struct {
 	Lesson
-	Overridden bool   `json:"overridden,omitempty"`
-	OverrideID int    `json:"override_id,omitempty"`
-	Extra      bool   `json:"extra,omitempty"`
+	Overridden bool   `json:"overridden,omitzero"`
+	OverrideID int    `json:"override_id,omitzero"`
+	Extra      bool   `json:"extra,omitzero"`
 	Notes      string `json:"notes,omitempty"`
 }
 
@@ -1291,12 +1314,12 @@ type EffectiveLesson struct {
 type StudySession struct {
 	ID           int       `json:"id"`
 	AcademicYear string    `json:"academic_year"`
-	SubjectID    int       `json:"subject_id,omitempty"`
+	SubjectID    int       `json:"subject_id,omitzero"`
 	Subject      string    `json:"subject"`
 	Minutes      int       `json:"minutes"`
 	Notes        string    `json:"notes,omitempty"`
 	TargetKind   string    `json:"target_kind,omitempty"`
-	TargetID     int       `json:"target_id,omitempty"`
+	TargetID     int       `json:"target_id,omitzero"`
 	TargetTitle  string    `json:"target_title,omitempty"`
 	CompletedAt  time.Time `json:"completed_at"`
 }
@@ -1357,4 +1380,32 @@ func (s PeriodSnapshot) YearConfig(fallback YearConfig) YearConfig {
 		}
 	}
 	return yc
+}
+
+// WeeklyReview records a completed Guided Weekly Review session for an ISO week.
+type WeeklyReview struct {
+	ID              int       `json:"id"`
+	AcademicYear    string    `json:"academic_year"`
+	WeekStart       string    `json:"week_start"` // YYYY-MM-DD (Monday of ISO week)
+	CompletedAt     time.Time `json:"completed_at"`
+	HealthScore     int       `json:"health_score"`
+	FocusMinutes    int       `json:"focus_minutes"`
+	GradesCount     int       `json:"grades_count"`
+	DoneHomeworks   int       `json:"done_homeworks"`
+	OverdueResolved int       `json:"overdue_resolved,omitzero"`
+	WinNote         string    `json:"win_note,omitempty"`
+	FocusNote       string    `json:"focus_note,omitempty"`
+}
+
+// WeeklyReviewInput carries parameters for recording a WeeklyReview.
+type WeeklyReviewInput struct {
+	AcademicYear    string
+	WeekStart       string
+	HealthScore     int
+	FocusMinutes    int
+	GradesCount     int
+	DoneHomeworks   int
+	OverdueResolved int
+	WinNote         string
+	FocusNote       string
 }

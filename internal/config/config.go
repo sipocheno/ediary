@@ -2,7 +2,8 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -217,7 +218,7 @@ func SaveTo(path string, cfg Config) error {
 		}
 	}
 
-	raw, err := json.MarshalIndent(cfg, "", "  ")
+	raw, err := json.Marshal(cfg, jsontext.WithIndent("  "))
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -75,21 +75,21 @@ func newFakeTGServer(t *testing.T) *fakeTGServer {
 		if custom != nil {
 			if status, resp, handled := custom(method, body); handled {
 				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(resp)
+				_ = json.MarshalWrite(w, resp)
 				return
 			}
 		}
 
 		switch method {
 		case "getMe":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			_ = json.MarshalWrite(w, map[string]any{
 				"ok": true,
 				"result": map[string]any{
 					"id": 999, "is_bot": true, "first_name": "ediary", "username": "ediary_test_bot",
 				},
 			})
 		case "sendMessage", "sendDocument":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			_ = json.MarshalWrite(w, map[string]any{
 				"ok": true,
 				"result": map[string]any{
 					"message_id": msgID,
@@ -98,7 +98,7 @@ func newFakeTGServer(t *testing.T) *fakeTGServer {
 				},
 			})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})
+			_ = json.MarshalWrite(w, map[string]any{"ok": true, "result": true})
 		}
 	}))
 	t.Cleanup(f.srv.Close)
@@ -485,12 +485,12 @@ func TestBotClient429Retry409ConflictTokenRedactionTransientEOFAndSOCKS5(t *test
 	eofSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/getMe") {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"id": 1, "is_bot": true, "username": "eof_bot"}})
+			_ = json.MarshalWrite(w, map[string]any{"ok": true, "result": map[string]any{"id": 1, "is_bot": true, "username": "eof_bot"}})
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/setMyCommands") {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})
+			_ = json.MarshalWrite(w, map[string]any{"ok": true, "result": true})
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
@@ -507,12 +507,12 @@ func TestBotClient429Retry409ConflictTokenRedactionTransientEOFAndSOCKS5(t *test
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if n == 3 {
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": []any{}})
+				_ = json.MarshalWrite(w, map[string]any{"ok": true, "result": []any{}})
 				return
 			}
 			// 4th call returns 409 conflict -> Run must exit with 409 error.
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": 409, "description": "Conflict: terminated by other getUpdates"})
+			_ = json.MarshalWrite(w, map[string]any{"ok": false, "error_code": 409, "description": "Conflict: terminated by other getUpdates"})
 		}
 	}))
 	defer eofSrv.Close()

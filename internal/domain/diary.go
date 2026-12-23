@@ -10,18 +10,19 @@ import (
 )
 
 type idCounters struct {
-	subject    int
-	grade      int
-	remark     int
-	attendance int
-	hw         int
-	lesson     int
-	exam       int
-	session    int
-	holiday    int
-	override   int
-	prepTrack  int
-	reviewCard int
+	subject      int
+	grade        int
+	remark       int
+	attendance   int
+	hw           int
+	lesson       int
+	exam         int
+	session      int
+	holiday      int
+	override     int
+	prepTrack    int
+	reviewCard   int
+	weeklyReview int
 }
 
 // Diary is the root aggregate holding all academic years, canonical subject directory,
@@ -48,6 +49,7 @@ type Diary struct {
 	ReviewCards       []ReviewCard       `json:"review_cards,omitempty"`
 	StudySessions     []StudySession     `json:"study_sessions,omitempty"`
 	PeriodSnapshots   []PeriodSnapshot   `json:"period_snapshots,omitempty"`
+	WeeklyReviews     []WeeklyReview     `json:"weekly_reviews,omitempty"`
 
 	// Process-local state (never serialized into SQLite/JSON).
 	viewYear    string
@@ -119,8 +121,15 @@ func (d *Diary) Clone() *Diary {
 	cp.ScheduleOverrides = slices.Clone(d.ScheduleOverrides)
 	cp.BellSchedule = slices.Clone(d.BellSchedule)
 	cp.Exams = slices.Clone(d.Exams)
-	cp.ReviewCards = slices.Clone(d.ReviewCards)
+	if len(d.ReviewCards) > 0 {
+		cp.ReviewCards = make([]ReviewCard, len(d.ReviewCards))
+		for i, rc := range d.ReviewCards {
+			rc.Tags = slices.Clone(rc.Tags)
+			cp.ReviewCards[i] = rc
+		}
+	}
 	cp.StudySessions = slices.Clone(d.StudySessions)
+	cp.WeeklyReviews = slices.Clone(d.WeeklyReviews)
 
 	if len(d.Subjects) > 0 {
 		cp.Subjects = make([]Subject, len(d.Subjects))
@@ -141,7 +150,13 @@ func (d *Diary) Clone() *Diary {
 		cp.ExamPrepTracks = make([]ExamPrepTrack, len(d.ExamPrepTracks))
 		for i, tr := range d.ExamPrepTracks {
 			tr.Topics = slices.Clone(tr.Topics)
-			tr.Mocks = slices.Clone(tr.Mocks)
+			if len(tr.Mocks) > 0 {
+				tr.Mocks = make([]MockAttempt, len(tr.Mocks))
+				for j, mk := range d.ExamPrepTracks[i].Mocks {
+					mk.Mistakes = slices.Clone(mk.Mistakes)
+					tr.Mocks[j] = mk
+				}
+			}
 			cp.ExamPrepTracks[i] = tr
 		}
 	}
@@ -205,6 +220,9 @@ func (d *Diary) nextPrepTrackID() int {
 }
 func (d *Diary) nextReviewCardID() int {
 	return nextIDFrom(&d.ids.reviewCard, d.ReviewCards, func(c ReviewCard) int { return c.ID })
+}
+func (d *Diary) nextWeeklyReviewID() int {
+	return nextIDFrom(&d.ids.weeklyReview, d.WeeklyReviews, func(w WeeklyReview) int { return w.ID })
 }
 
 func cleanCategoryWeightsMap(m map[string]float64) map[string]float64 {
@@ -828,7 +846,34 @@ func (d *Diary) Normalize(now time.Time) {
 					mk.Date = now.Format("2006-01-02")
 				}
 				mk.ScaledScore = max(0, min(tr.MaxScore, mk.ScaledScore))
+				if mk.DurationSec < 0 {
+					mk.DurationSec = 0
+				}
+				if mk.DurationSec > 36000 {
+					mk.DurationSec = 36000
+				}
+				if mk.DurationMin < 0 {
+					mk.DurationMin = 0
+				}
+				if mk.DurationMin == 0 && mk.DurationSec > 0 {
+					mk.DurationMin = min(600, (mk.DurationSec+59)/60)
+				}
 				mk.Notes = strings.TrimSpace(mk.Notes)
+				if len(mk.Mistakes) > 0 {
+					cleanMist := make([]MockMistake, 0, len(mk.Mistakes))
+					for _, ms := range mk.Mistakes {
+						ms.TopicTitle = strings.TrimSpace(ms.TopicTitle)
+						ms.Note = strings.TrimSpace(ms.Note)
+						if ms.TopicID < 0 {
+							ms.TopicID = 0
+						}
+						if ms.TopicID == 0 && ms.TopicTitle == "" && ms.Note == "" {
+							continue
+						}
+						cleanMist = append(cleanMist, ms)
+					}
+					mk.Mistakes = cleanMist
+				}
 				if mk.RecordedAt.IsZero() {
 					mk.RecordedAt = now
 				}
@@ -861,6 +906,8 @@ func (d *Diary) Normalize(now time.Time) {
 	for _, rc := range d.ReviewCards {
 		rc.AcademicYear = ensureYear(rc.AcademicYear)
 		rc.SubjectID, rc.Subject = resolveSubj(rc.AcademicYear, rc.SubjectID, rc.Subject)
+		rc.Deck = strings.TrimSpace(rc.Deck)
+		rc.Tags = NormalizeTags(rc.Tags)
 		rc.Prompt = strings.TrimSpace(rc.Prompt)
 		rc.Answer = strings.TrimSpace(rc.Answer)
 		if rc.Prompt == "" {
@@ -871,6 +918,23 @@ func (d *Diary) Normalize(now time.Time) {
 		}
 		if rc.SourceMockID < 0 {
 			rc.SourceMockID = 0
+		}
+		if rc.ExamTrackID < 0 {
+			rc.ExamTrackID = 0
+		}
+		if rc.ExamTrackID == 0 && rc.SourcePrepTrackID > 0 {
+			rc.ExamTrackID = rc.SourcePrepTrackID
+		} else if rc.SourcePrepTrackID == 0 && rc.ExamTrackID > 0 {
+			rc.SourcePrepTrackID = rc.ExamTrackID
+		}
+		if rc.TopicID < 0 {
+			rc.TopicID = 0
+		}
+		if rc.Lapses < 0 {
+			rc.Lapses = 0
+		}
+		if rc.TotalReviews < 0 {
+			rc.TotalReviews = 0
 		}
 		if math.IsNaN(rc.EaseFactor) || math.IsInf(rc.EaseFactor, 0) || rc.EaseFactor < MinSM2Ease {
 			rc.EaseFactor = DefaultSM2Ease
@@ -984,6 +1048,63 @@ func (d *Diary) Normalize(now time.Time) {
 		})
 	} else {
 		d.PeriodSnapshots = nil
+	}
+
+	// 16. WeeklyReviews (one record per academic_year + week_start)
+	maxWRID := 0
+	for _, wr := range d.WeeklyReviews {
+		if wr.ID > maxWRID {
+			maxWRID = wr.ID
+		}
+	}
+	d.ids.weeklyReview = max(d.ids.weeklyReview, maxWRID+1)
+	type wrKey struct {
+		year      string
+		weekStart string
+	}
+	seenWRIDs := make(map[int]struct{}, len(d.WeeklyReviews))
+	wrByKey := make(map[wrKey]WeeklyReview, len(d.WeeklyReviews))
+	for _, wr := range d.WeeklyReviews {
+		wr.WeekStart = strings.TrimSpace(wr.WeekStart)
+		if _, err := time.Parse("2006-01-02", wr.WeekStart); err != nil {
+			continue
+		}
+		wr.AcademicYear = ensureYear(wr.AcademicYear)
+		wr.HealthScore = max(0, min(100, wr.HealthScore))
+		wr.FocusMinutes = max(0, wr.FocusMinutes)
+		wr.GradesCount = max(0, wr.GradesCount)
+		wr.DoneHomeworks = max(0, wr.DoneHomeworks)
+		wr.OverdueResolved = max(0, wr.OverdueResolved)
+		wr.WinNote = strings.TrimSpace(wr.WinNote)
+		wr.FocusNote = strings.TrimSpace(wr.FocusNote)
+		if wr.CompletedAt.IsZero() {
+			wr.CompletedAt = now
+		}
+		k := wrKey{year: wr.AcademicYear, weekStart: wr.WeekStart}
+		if prev, exists := wrByKey[k]; exists && prev.CompletedAt.After(wr.CompletedAt) {
+			continue
+		}
+		if wr.ID <= 0 {
+			wr.ID = d.nextWeeklyReviewID()
+		} else if _, dup := seenWRIDs[wr.ID]; dup {
+			wr.ID = d.nextWeeklyReviewID()
+		}
+		seenWRIDs[wr.ID] = struct{}{}
+		wrByKey[k] = wr
+	}
+	if len(wrByKey) > 0 {
+		d.WeeklyReviews = make([]WeeklyReview, 0, len(wrByKey))
+		for _, wr := range wrByKey {
+			d.WeeklyReviews = append(d.WeeklyReviews, wr)
+		}
+		slices.SortFunc(d.WeeklyReviews, func(a, b WeeklyReview) int {
+			if c := cmp.Compare(b.WeekStart, a.WeekStart); c != 0 {
+				return c
+			}
+			return cmp.Compare(b.ID, a.ID)
+		})
+	} else {
+		d.WeeklyReviews = nil
 	}
 
 	// Final sorted Subjects slice.

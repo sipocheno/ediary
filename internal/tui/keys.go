@@ -194,6 +194,9 @@ func (m Model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "w":
 		switch m.tab {
+		case tabStats:
+			cmd := m.openWrappedOverlay()
+			return m, cmd
 		case tabSchedule:
 			m.cycleScheduleWeek()
 		case tabSettings:

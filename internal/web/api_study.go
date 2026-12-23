@@ -308,14 +308,126 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 		"all":         all,
 		"due_count":   len(due),
 		"total_count": len(all),
+		"hard_count":  d.HardReviewCount(),
+		"decks":       d.AllReviewDecks(),
+		"tags":        d.AllReviewTags(),
+		"tracks":      d.FilterExamPrepTracks(""),
 	})
+}
+
+func (s *Server) handleGetReviewCram(w http.ResponseWriter, r *http.Request) {
+	d, _, _, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	var trackID int
+	if raw := strings.TrimSpace(q.Get("track_id")); raw != "" {
+		if v, pErr := strconv.Atoi(raw); pErr == nil && v > 0 {
+			trackID = v
+		}
+	}
+	hardOnly := q.Get("hard_only") == "1" || strings.EqualFold(q.Get("hard_only"), "true")
+	cards := d.BuildCramQueue(domain.CramFilter{
+		Subject:     strings.TrimSpace(q.Get("subject")),
+		ExamTrackID: trackID,
+		Deck:        strings.TrimSpace(q.Get("deck")),
+		Tag:         strings.TrimSpace(q.Get("tag")),
+		HardOnly:    hardOnly,
+		Query:       strings.TrimSpace(q.Get("q")),
+	})
+	if cards == nil {
+		cards = []domain.ReviewCard{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cards":           cards,
+		"count":           len(cards),
+		"non_destructive": true,
+	})
+}
+
+func (s *Server) handleImportReview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Format         string `json:"format"`
+		Filename       string `json:"filename"`
+		Content        string `json:"content"`
+		DefaultSubject string `json:"default_subject"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		writeJSONError(w, http.StatusBadRequest, "content is required")
+		return
+	}
+	fmtHint := strings.TrimSpace(req.Format)
+	if fmtHint == "" {
+		fmtHint = strings.TrimSpace(req.Filename)
+	}
+	var (
+		rep       service.CardImportReport
+		statusErr int
+	)
+	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: import flashcards", func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
+		if wErr := checkWritableYear(r, d); wErr != nil {
+			statusErr = http.StatusConflict
+			return wErr
+		}
+		out, iErr := service.ImportCards(d, fmtHint, []byte(req.Content), req.DefaultSubject, s.now())
+		if iErr != nil {
+			statusErr = serviceErrHTTPStatus(iErr)
+			return iErr
+		}
+		rep = out
+		return nil
+	})
+	if err != nil {
+		if statusErr == 0 {
+			statusErr = http.StatusInternalServerError
+		}
+		writeJSONError(w, statusErr, err.Error())
+		return
+	}
+	if rep.Added > 0 {
+		s.notifyChange()
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleExportReview(w http.ResponseWriter, r *http.Request) {
+	d, _, _, err := s.loadOperationalDiary(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	format := strings.TrimSpace(q.Get("format"))
+	if format == "" {
+		format = "tsv"
+	}
+	data, filename, contentType, err := service.ExportCardsByFormat(d, format, q.Get("subject"), q.Get("deck"), s.now())
+	if err != nil {
+		writeJSONError(w, serviceErrHTTPStatus(err), err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Subject string `json:"subject"`
-		Prompt  string `json:"prompt"`
-		Answer  string `json:"answer"`
+		Subject     string   `json:"subject"`
+		Deck        string   `json:"deck"`
+		Tags        []string `json:"tags"`
+		Prompt      string   `json:"prompt"`
+		Answer      string   `json:"answer"`
+		ExamTrackID int      `json:"exam_track_id"`
+		TopicID     int      `json:"topic_id"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -334,9 +446,13 @@ func (s *Server) handlePostReview(w http.ResponseWriter, r *http.Request) {
 			return wErr
 		}
 		id := d.AddReviewCard(domain.ReviewCardInput{
-			Subject: req.Subject,
-			Prompt:  req.Prompt,
-			Answer:  req.Answer,
+			Subject:     req.Subject,
+			Deck:        req.Deck,
+			Tags:        req.Tags,
+			Prompt:      req.Prompt,
+			Answer:      req.Answer,
+			ExamTrackID: req.ExamTrackID,
+			TopicID:     req.TopicID,
 		}, s.now())
 		created, _ = d.GetReviewCardByID(id)
 		return nil
@@ -359,9 +475,13 @@ func (s *Server) handlePutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Subject string `json:"subject"`
-		Prompt  string `json:"prompt"`
-		Answer  string `json:"answer"`
+		Subject     string   `json:"subject"`
+		Deck        string   `json:"deck"`
+		Tags        []string `json:"tags"`
+		Prompt      string   `json:"prompt"`
+		Answer      string   `json:"answer"`
+		ExamTrackID int      `json:"exam_track_id"`
+		TopicID     int      `json:"topic_id"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -384,9 +504,13 @@ func (s *Server) handlePutReview(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("review card #%d not found in active year", id)
 		}
 		if !d.UpdateReviewCardByID(id, domain.ReviewCardInput{
-			Subject: req.Subject,
-			Prompt:  req.Prompt,
-			Answer:  req.Answer,
+			Subject:     req.Subject,
+			Deck:        req.Deck,
+			Tags:        req.Tags,
+			Prompt:      req.Prompt,
+			Answer:      req.Answer,
+			ExamTrackID: req.ExamTrackID,
+			TopicID:     req.TopicID,
 		}, s.now()) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("review card #%d not found", id)

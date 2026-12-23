@@ -251,6 +251,10 @@ func (b *Bot) handleTextInput(ctx context.Context, msg *Message, sess *chatSessi
 		hwID := sess.hw.subtaskHWID
 		sess.clearInput()
 		updated, err := b.mutateDiary("Add subtask", func(d *domain.Diary) error {
+			hw, ok := d.GetHomeworkByID(hwID)
+			if !ok || hw.AcademicYear != d.ActiveYear() {
+				return nil
+			}
 			_, _ = d.AddSubtask(hwID, text, now)
 			return nil
 		})

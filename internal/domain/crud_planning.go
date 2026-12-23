@@ -1177,6 +1177,14 @@ func (d *Diary) DeleteExamPrepTrackByID(id int, now time.Time) bool {
 	for i := range d.ExamPrepTracks {
 		if d.ExamPrepTracks[i].ID == id {
 			d.ExamPrepTracks = slices.Delete(d.ExamPrepTracks, i, i+1)
+			for j := range d.ReviewCards {
+				if d.ReviewCards[j].ExamTrackID == id || d.ReviewCards[j].SourcePrepTrackID == id {
+					d.ReviewCards[j].ExamTrackID = 0
+					d.ReviewCards[j].SourcePrepTrackID = 0
+					d.ReviewCards[j].SourceMockID = 0
+					d.ReviewCards[j].TopicID = 0
+				}
+			}
 			d.touch(now)
 			return true
 		}
@@ -1237,6 +1245,12 @@ func (d *Diary) DeleteExamTopic(trackID, topicID int, now time.Time) bool {
 			for j := range d.ExamPrepTracks[i].Topics {
 				if d.ExamPrepTracks[i].Topics[j].ID == topicID {
 					d.ExamPrepTracks[i].Topics = slices.Delete(d.ExamPrepTracks[i].Topics, j, j+1)
+					for k := range d.ReviewCards {
+						rc := &d.ReviewCards[k]
+						if (rc.ExamTrackID == trackID || rc.SourcePrepTrackID == trackID) && rc.TopicID == topicID {
+							rc.TopicID = 0
+						}
+					}
 					d.ExamPrepTracks[i].UpdatedAt = now
 					d.touch(now)
 					return true
@@ -1246,6 +1260,37 @@ func (d *Diary) DeleteExamTopic(trackID, topicID int, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+func sanitizeMockMistakes(in []MockMistake) []MockMistake {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]MockMistake, 0, len(in))
+	for _, ms := range in {
+		ms.TopicTitle = strings.TrimSpace(ms.TopicTitle)
+		ms.Note = strings.TrimSpace(ms.Note)
+		if ms.TopicID < 0 {
+			ms.TopicID = 0
+		}
+		if ms.TopicID == 0 && ms.TopicTitle == "" && ms.Note == "" {
+			continue
+		}
+		out = append(out, ms)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeMockDuration(durMin, durSec int) (int, int) {
+	sec := max(0, min(36000, durSec))
+	mins := max(0, min(600, durMin))
+	if mins == 0 && sec > 0 {
+		mins = min(600, (sec+59)/60)
+	}
+	return mins, sec
 }
 
 func (d *Diary) AddMockAttempt(trackID int, in MockAttemptInput, now time.Time) (int, bool) {
@@ -1263,13 +1308,16 @@ func (d *Diary) AddMockAttempt(trackID int, in MockAttemptInput, now time.Time) 
 				dateStr = now.Format("2006-01-02")
 			}
 			scaled := max(0, min(d.ExamPrepTracks[i].MaxScore, in.ScaledScore))
+			durMin, durSec := normalizeMockDuration(in.DurationMin, in.DurationSec)
 			d.ExamPrepTracks[i].Mocks = append(d.ExamPrepTracks[i].Mocks, MockAttempt{
 				ID:          nextID,
 				Date:        dateStr,
 				RawScore:    max(0, in.RawScore),
 				ScaledScore: scaled,
-				DurationMin: max(0, min(600, in.DurationMin)),
+				DurationMin: durMin,
+				DurationSec: durSec,
 				Notes:       strings.TrimSpace(in.Notes),
+				Mistakes:    sanitizeMockMistakes(in.Mistakes),
 				RecordedAt:  now,
 			})
 			slices.SortFunc(d.ExamPrepTracks[i].Mocks, func(a, b MockAttempt) int {
@@ -1293,6 +1341,11 @@ func (d *Diary) DeleteMockAttempt(trackID, mockID int, now time.Time) bool {
 			for j := range d.ExamPrepTracks[i].Mocks {
 				if d.ExamPrepTracks[i].Mocks[j].ID == mockID {
 					d.ExamPrepTracks[i].Mocks = slices.Delete(d.ExamPrepTracks[i].Mocks, j, j+1)
+					for k := range d.ReviewCards {
+						if (d.ReviewCards[k].SourcePrepTrackID == trackID || d.ReviewCards[k].ExamTrackID == trackID) && d.ReviewCards[k].SourceMockID == mockID {
+							d.ReviewCards[k].SourceMockID = 0
+						}
+					}
 					d.ExamPrepTracks[i].UpdatedAt = now
 					d.touch(now)
 					return true
@@ -1337,8 +1390,15 @@ func (d *Diary) UpdateMockAttempt(trackID, mockID int, in MockAttemptInput, now 
 					}
 					d.ExamPrepTracks[i].Mocks[j].RawScore = max(0, in.RawScore)
 					d.ExamPrepTracks[i].Mocks[j].ScaledScore = max(0, min(d.ExamPrepTracks[i].MaxScore, in.ScaledScore))
-					d.ExamPrepTracks[i].Mocks[j].DurationMin = max(0, min(600, in.DurationMin))
+					durMin, durSec := normalizeMockDuration(in.DurationMin, in.DurationSec)
+					d.ExamPrepTracks[i].Mocks[j].DurationMin = durMin
+					if in.DurationSec > 0 {
+						d.ExamPrepTracks[i].Mocks[j].DurationSec = durSec
+					}
 					d.ExamPrepTracks[i].Mocks[j].Notes = strings.TrimSpace(in.Notes)
+					if in.Mistakes != nil {
+						d.ExamPrepTracks[i].Mocks[j].Mistakes = sanitizeMockMistakes(in.Mistakes)
+					}
 					slices.SortFunc(d.ExamPrepTracks[i].Mocks, func(a, b MockAttempt) int {
 						if c := cmp.Compare(a.Date, b.Date); c != 0 {
 							return c
@@ -1384,7 +1444,9 @@ func (d *Diary) FilterReviewCards(query string, dueOnly bool, now time.Time) []R
 		if q != "" &&
 			!strings.Contains(strings.ToLower(rc.Subject), q) &&
 			!strings.Contains(strings.ToLower(rc.Prompt), q) &&
-			!strings.Contains(strings.ToLower(rc.Answer), q) {
+			!strings.Contains(strings.ToLower(rc.Answer), q) &&
+			!strings.Contains(strings.ToLower(rc.Deck), q) &&
+			!strings.Contains(strings.ToLower(strings.Join(rc.Tags, " ")), q) {
 			continue
 		}
 		out = append(out, rc)
@@ -1404,7 +1466,7 @@ func (d *Diary) DueReviewCount(now time.Time) int {
 
 func (d *Diary) AddReviewCard(in ReviewCardInput, now time.Time) int {
 	now = resolveNow(now)
-	prompt := strings.TrimSpace(in.Prompt)
+	prompt := NormalizeAnkiCloze(strings.TrimSpace(in.Prompt))
 	if prompt == "" {
 		return 0
 	}
@@ -1413,21 +1475,35 @@ func (d *Diary) AddReviewCard(in ReviewCardInput, now time.Time) int {
 		year = d.EnsureAcademicYear(in.AcademicYear, now)
 	}
 	subj := d.EnsureSubject(year, in.Subject, now)
+	trackID := in.ExamTrackID
+	if trackID == 0 {
+		trackID = in.SourcePrepTrackID
+	}
+	srcTrackID := in.SourcePrepTrackID
+	if srcTrackID == 0 {
+		srcTrackID = trackID
+	}
 	id := d.nextReviewCardID()
 	d.ReviewCards = append(d.ReviewCards, ReviewCard{
 		ID:                id,
 		AcademicYear:      year,
 		SubjectID:         subj.ID,
 		Subject:           subj.Name,
+		Deck:              strings.TrimSpace(in.Deck),
+		Tags:              NormalizeTags(in.Tags),
 		Prompt:            prompt,
 		Answer:            strings.TrimSpace(in.Answer),
 		SourceGradeID:     in.SourceGradeID,
 		SourceExamID:      in.SourceExamID,
-		SourcePrepTrackID: in.SourcePrepTrackID,
+		SourcePrepTrackID: srcTrackID,
 		SourceMockID:      in.SourceMockID,
+		ExamTrackID:       max(0, trackID),
+		TopicID:           max(0, in.TopicID),
 		IntervalDays:      0,
 		EaseFactor:        DefaultSM2Ease,
 		Repetitions:       0,
+		Lapses:            0,
+		TotalReviews:      0,
 		NextReview:        now.Format("2006-01-02"),
 		CreatedAt:         now,
 	})
@@ -1437,7 +1513,7 @@ func (d *Diary) AddReviewCard(in ReviewCardInput, now time.Time) int {
 
 func (d *Diary) UpdateReviewCardByID(id int, in ReviewCardInput, now time.Time) bool {
 	now = resolveNow(now)
-	prompt := strings.TrimSpace(in.Prompt)
+	prompt := NormalizeAnkiCloze(strings.TrimSpace(in.Prompt))
 	if prompt == "" {
 		return false
 	}
@@ -1446,8 +1522,22 @@ func (d *Diary) UpdateReviewCardByID(id int, in ReviewCardInput, now time.Time) 
 			subj := d.EnsureSubject(d.ReviewCards[i].AcademicYear, in.Subject, now)
 			d.ReviewCards[i].SubjectID = subj.ID
 			d.ReviewCards[i].Subject = subj.Name
+			d.ReviewCards[i].Deck = strings.TrimSpace(in.Deck)
+			d.ReviewCards[i].Tags = NormalizeTags(in.Tags)
 			d.ReviewCards[i].Prompt = prompt
 			d.ReviewCards[i].Answer = strings.TrimSpace(in.Answer)
+			if in.ExamTrackID > 0 {
+				d.ReviewCards[i].ExamTrackID = in.ExamTrackID
+				d.ReviewCards[i].SourcePrepTrackID = in.ExamTrackID
+			} else if in.ExamTrackID < 0 {
+				d.ReviewCards[i].ExamTrackID = 0
+				d.ReviewCards[i].SourcePrepTrackID = 0
+			}
+			if in.TopicID > 0 {
+				d.ReviewCards[i].TopicID = in.TopicID
+			} else if in.TopicID < 0 {
+				d.ReviewCards[i].TopicID = 0
+			}
 			d.touch(now)
 			return true
 		}
@@ -1478,8 +1568,10 @@ func (d *Diary) ReviewCardGradeSM2(id int, rating int, now time.Time) (ReviewCar
 				c.EaseFactor = DefaultSM2Ease
 			}
 
+			c.TotalReviews++
 			switch rating {
 			case 1: // Again
+				c.Lapses++
 				c.Repetitions = 0
 				c.IntervalDays = 1
 				c.EaseFactor = math.Max(MinSM2Ease, math.Round((c.EaseFactor-0.20)*100)/100)

@@ -133,7 +133,8 @@
     "HintLesson": "Syntax: lesson <mon..sat | 1..6> <HH:MM> <Subject> [odd|even|all] [Room]",
     "ActSubjectCard": "Open Subject Card (full subject drill-down)",
     "ActGPAPlanner": "Open Global GPA Planner (Ctrl+G)",
-    "ActWeeklyReview": "Open Weekly Review (7-day summary, W)",
+    "ActWeeklyReview": "Open Guided Weekly Review (4-step wizard, W)",
+    "ActWrapped": "Open Academic Wrapped (period/year recap, w on Stats)",
     "ActConfigEditor": "Edit App Config (config.json: web, timezone, presets)",
     "ActDayPlan": "Open Daily Study Auto-Planner",
     "ActGlobalFind": "Open Global Full-Text Search (Ctrl+F)",
@@ -160,7 +161,7 @@
     "ActNotify": "Toggle OS Pomodoro notifications",
     "ActBackup": "Create instant database backup",
     "ActBackups": "Open Backup Manager (restore / encrypted backup)",
-    "ActHistory": "Open Undo History Log (persistent [TUI]/[TG]/[CLI]/[WEB])",
+    "ActHistory": "Open Undo History Log (persistent [TUI]/[TG]/[CLI]/[WEB]/[MCP])",
     "ActExport": "Export (.json / .md / .obsidian.md / .html / .csv / .ics / .zip)",
     "ActImport": "Import diary (.json), portal CSV, or iCalendar (.ics)",
     "ActFocusTop": "Focus top Smart Queue task in Pomodoro",
@@ -399,7 +400,7 @@
       },
       {
         "Key": "u  /  Ctrl+R  /  U",
-        "Desc": "Atomic Undo / Redo / Persistent Undo Log ([TUI]/[TG]/[CLI]/[WEB])"
+        "Desc": "Atomic Undo / Redo / Persistent Undo Log ([TUI]/[TG]/[CLI]/[WEB]/[MCP])"
       },
       {
         "Key": "e  and  i",

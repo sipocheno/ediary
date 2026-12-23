@@ -8,7 +8,7 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CGO](https://img.shields.io/badge/CGO-disabled-16a34a)](Makefile)
-[![Schema](https://img.shields.io/badge/SQLite-schema%20v13-003B57?logo=sqlite&logoColor=white)](internal/storage/)
+[![Schema](https://img.shields.io/badge/SQLite-schema%20v14-003B57?logo=sqlite&logoColor=white)](internal/storage/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 *One binary. Four synchronized interfaces: Bubble Tea v2 TUI, localhost Web Dashboard, Telegram Bot, and scriptable CLI.*
@@ -17,7 +17,7 @@
 
 ---
 
-No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v13`) or JSON file.
+No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v14`) or JSON file.
 
 ## Highlights
 
@@ -31,6 +31,7 @@ No cloud accounts, no telemetry, no Node build step, and no C compiler required 
 
 ### Adaptive Planning & Study Tools
 - **7-Day Adaptive Study Planner (`WeekStudyPlan`):** Automatically schedules active homework, upcoming exam prep (`ExamPrepTrack`), and grouped **SM-2** reviews into real free post-class windows across the week — respecting bi-weekly parity, bell schedules, lesson overrides, holidays, and protected `rest_weekdays`. Available across **Web (`Planner` tab / `g p`)**, **TUI (`D` → `w`)**, and **Telegram (`/plan`)** with one-click Focus launch and Markdown export.
+- **Guided Weekly Review & Academic Wrapped:** 4-step weekly check-in (`W` in TUI, `g w` / modal in Web, `/weekly` in Telegram with Sunday evening reminder) featuring 7-day metrics, homework triage (`Done`, `Next lesson`, `Tomorrow`, `+3d`, `Delete`), risk zones & SM-2 backlog, and next-week plan saving with review streak tracking. **Academic Wrapped** (`w` on Stats tab, Web modal, `/wrapped [period]`, CLI `-wrapped <file.html|file.md>`, `-export *.wrapped.html`) generates a deterministic study archetype and standalone zero-JS HTML/SVG recap card (using archived snapshot scale & thresholds for frozen periods).
 - **Schedule & Academic Calendar:** Bi-weekly parity (`All / Odd / Even`), custom bell schedule, weekly grid, conflict detection, single-date overrides/substitutions, period date ranges, and holidays.
 - **Homework & Exam Prep Tracks:** Priority flags, recurrence (`weekly`, `biweekly`, `weekdays`), duration estimates, `#tags`, links, reorderable subtasks, SAT/ЕГЭ/ОГЭ/finals topic mastery checklists, and mock score sparklines.
 - **Synchronized Pomodoro & SM-2:** Persistent timer synced across TUI, Web UI, and Telegram; 12-week study heatmap; daily/weekly goals (`0 = disabled`); and spaced repetition mistake journal (`Again / Hard / Good / Easy`).
@@ -181,14 +182,15 @@ Environment overrides:
 
 ```text
 cmd/ediary/            # CLI entry point, flags, onboarding & recovery startup
-internal/domain/       # Core Diary aggregate (schema v13), Value100 math, SM-2, health, WeekStudyPlan
+internal/domain/       # Core Diary aggregate (schema v14), Value100 math, Cloze/Cram SM-2 v2, health, WeekStudyPlan
 internal/service/      # Shared client-agnostic operations (grades, timer, undo, planner)
 internal/storage/      # SQLite WAL store, JSON store, AES-256-GCM backups, CSV/ICS/HTML/Obsidian/ZIP
 internal/tui/          # Bubble Tea v2 TUI, overlays, 16+ themes, viewCache
 internal/web/          # Embedded localhost HTTP server, /api/v1/* REST API, SSE live updates
 internal/web/assets/   # Zero-build vanilla HTML/CSS/JS SPA (15 themes, Planner view)
-internal/bot/          # Zero-dependency Telegram Bot client, pairing, wizards, /plan /goal /health /undo
-internal/quickcmd/     # Unified quick-add parser shared across CLI, TUI, Web, and Bot
+internal/bot/           # Zero-dependency Telegram Bot client, pairing, wizards, /plan /goal /health /undo
+internal/mcp/          # Zero-dependency local stdio MCP server (JSON-RPC 2.0, read-only default, -mcp-write)
+internal/quickcmd/     # Unified quick-add parser shared across CLI, TUI, Web, Bot, and MCP
 internal/config/       # Atomic 0600 config.json loader/saver
 internal/i18n/         # EN/RU localization catalogs
 internal/clipboard/    # Cross-platform clipboard helpers
@@ -196,6 +198,26 @@ internal/notify/       # OS notifications, event hooks, URL opener
 ```
 
 See **[README.ru.md](README.ru.md)** for the Russian overview and **[USER_GUIDE.md](USER_GUIDE.md)** for the full manual.
+
+## Local MCP Server (`-mcp`)
+
+Connect any MCP-compatible AI assistant or IDE (Claude Desktop, Cursor, Gemini CLI) directly to your local diary over `stdio` JSON-RPC 2.0:
+
+```bash
+# Print ready-to-paste mcpServers JSON configuration
+./ediary -mcp-config
+
+# Start strictly read-only MCP server (default; never creates a missing DB)
+./ediary -mcp -db /path/to/diary.db
+
+# Explicitly enable mutating tools (writes [MCP] entries to undo_log)
+./ediary -mcp -mcp-write -db /path/to/diary.db
+```
+
+- **10 read-only tools:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards`, `search_diary`.
+- **7 write tools (`-mcp-write` only):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `undo_last`.
+- **5 resources:** `ediary://summary`, `ediary://schedule/today`, `ediary://plan/week`, `ediary://review/due`, `ediary://exams/tracks`.
+- **3 prompts:** `weekly_study_coach`, `exam_prep_audit`, `flashcards_from_notes`.
 
 ## License
 

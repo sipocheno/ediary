@@ -2161,3 +2161,161 @@ td.actions {
         width: 96px;
     }
 }
+
+/* SM-2 v2 Cloze, Cram Sprint & Mock Exam Timer */
+.cloze-blank {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--warn-bg, rgba(245, 158, 11, 0.16));
+    color: var(--warn, #d97706);
+    border: 1px dashed var(--warn, #d97706);
+    font-weight: 600;
+}
+
+.cloze-ans {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--ok-bg, rgba(16, 185, 129, 0.16));
+    color: var(--ok, #059669);
+    border: 1px solid var(--ok, #059669);
+    font-weight: 600;
+}
+
+.cram-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 14px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    background: var(--warn-bg, rgba(245, 158, 11, 0.12));
+    border: 1px solid var(--warn, #d97706);
+    color: var(--fg);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.cram-filters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mock-timer-panel {
+    margin: 10px 0 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--bg-soft, var(--card-bg));
+    border: 1px solid var(--accent);
+}
+
+.mock-timer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.mock-timer-clock {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+}
+
+.badge-leech {
+    background: var(--err-bg, rgba(239, 68, 68, 0.15));
+    color: var(--err, #dc2626);
+    border: 1px solid var(--err, #dc2626);
+}
+
+.wiz-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.wiz-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+.wiz-steps {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.wiz-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.wiz-plan-controls,
+.wiz-save-row,
+.wiz-nav-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+}
+
+.wrapped-hero {
+    padding: 16px 18px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    margin-bottom: 14px;
+}
+
+.wrapped-badge {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.wrapped-arch {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-top: 4px;
+}
+
+.wrap-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+
+.wrap-bar-row {
+    display: grid;
+    grid-template-columns: 120px 1fr 48px;
+    gap: 8px;
+    align-items: center;
+    font-size: 13px;
+}
+
+.wrap-bar-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+

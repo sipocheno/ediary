@@ -176,6 +176,26 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			forceNew = true
 		}
 
+	case "weekly":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderGuidedWeekly(d, sess)
+			useMenu = true
+			forceNew = true
+		}
+
+	case "wrapped":
+		if d, err := b.readDiary(); err == nil {
+			period := sess.period
+			if args != "" {
+				if p, pErr := strconv.Atoi(strings.TrimSpace(args)); pErr == nil && p >= 0 && p <= d.ActiveYearConfig().PeriodCount() {
+					period = p
+				}
+			}
+			outText, outKB = b.renderWrappedCard(d, period)
+			useMenu = true
+			forceNew = true
+		}
+
 	case "search", "find", "поиск":
 		b.handleSearchCommand(ctx, msg.Chat.ID, sess, args)
 		return
@@ -227,6 +247,20 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 	case "review":
 		sess.review = reviewDraft{}
 		if d, err := b.readDiary(); err == nil {
+			fields := strings.Fields(args)
+			if len(fields) > 0 && strings.EqualFold(fields[0], "cram") {
+				subj := strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
+				cards := d.BuildCramQueue(domain.CramFilter{Subject: subj})
+				q := make([]int, len(cards))
+				for i, c := range cards {
+					q[i] = c.ID
+				}
+				sess.review = reviewDraft{
+					cram:        true,
+					cramSubject: subj,
+					cramQueue:   q,
+				}
+			}
 			outText, outKB = b.renderReview(d, sess)
 			useMenu = true
 			forceNew = true
@@ -540,6 +574,20 @@ func (b *Bot) handleExportCommand(ctx context.Context, chatID int64, sess *chatS
 	format := strings.ToLower(strings.TrimSpace(rawFormat))
 	if format == "" {
 		_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ExportUsage), nil)
+		return
+	}
+
+	if format == "anki" || format == "tsv" {
+		data, filename, _, errExp := service.ExportCardsByFormat(d, "tsv", "", "", b.now())
+		if errExp != nil {
+			_, _ = b.client.SendMessage(ctx, chatID, fmt.Sprintf(tr.Bot.InvalidInputFmt, esc(errExp.Error())), nil)
+			return
+		}
+		caption := fmt.Sprintf(tr.Bot.ExportSentFmt, "ANKI TSV")
+		if _, err := b.client.SendDocument(ctx, chatID, filename, data, caption); err != nil {
+			fmt.Fprintf(b.stderr, "Bot sendDocument error: %v\n", err)
+			_, _ = b.client.SendMessage(ctx, chatID, esc(tr.Bot.ErrSaveFailed), nil)
+		}
 		return
 	}
 

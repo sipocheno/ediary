@@ -82,8 +82,11 @@ type calcDraft struct {
 }
 
 type reviewDraft struct {
-	cardID   int
-	revealed bool
+	cardID      int
+	revealed    bool
+	cram        bool
+	cramSubject string
+	cramQueue   []int
 }
 
 type chatSession struct {

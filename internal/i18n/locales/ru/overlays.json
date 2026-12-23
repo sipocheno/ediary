@@ -133,7 +133,8 @@
     "HintLesson": "Формат: lesson <пн..сб | 1..6> <ЧЧ:ММ> <Предмет> [числ|знам|все] [Кабинет]",
     "ActSubjectCard": "Открыть карточку предмета (полная сводка)",
     "ActGPAPlanner": "Открыть глобальный планировщик GPA (Ctrl+G)",
-    "ActWeeklyReview": "Открыть итоги недели (за 7 дней, W)",
+    "ActWeeklyReview": "Открыть управляемый еженедельный обзор (W)",
+    "ActWrapped": "Открыть итоги периода / года — Wrapped (w в Статистике)",
     "ActConfigEditor": "Редактор config.json (web, часовой пояс, пресеты)",
     "ActDayPlan": "Открыть автопланировщик учебного дня",
     "ActGlobalFind": "Открыть глобальный поиск по всему дневнику (Ctrl+F)",
@@ -160,7 +161,7 @@
     "ActNotify": "Вкл/выкл уведомления ОС для Pomodoro",
     "ActBackup": "Создать быстрый бэкап базы",
     "ActBackups": "Открыть менеджер бэкапов (восстановление / шифрованный)",
-    "ActHistory": "Открыть персистентный журнал Undo ([TUI]/[TG]/[CLI]/[WEB])",
+    "ActHistory": "Открыть персистентный журнал Undo ([TUI]/[TG]/[CLI]/[WEB]/[MCP])",
     "ActExport": "Экспорт (.json / .md / .obsidian.md / .html / .csv / .ics / .zip)",
     "ActImport": "Импорт дневника (.json), CSV портала или календаря (.ics)",
     "ActFocusTop": "Отправить задачу №1 умной очереди в Pomodoro",
@@ -399,7 +400,7 @@
       },
       {
         "Key": "u  /  Ctrl+R  /  U",
-        "Desc": "Атомарный Undo / Redo / Персистентный журнал ([TUI]/[TG]/[CLI]/[WEB])"
+        "Desc": "Атомарный Undo / Redo / Персистентный журнал ([TUI]/[TG]/[CLI]/[WEB]/[MCP])"
       },
       {
         "Key": "e  и  i",

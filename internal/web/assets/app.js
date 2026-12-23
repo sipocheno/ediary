@@ -34,6 +34,10 @@
     reviewMode: "due",
     reviewCardID: 0,
     reviewRevealed: false,
+    cramFilter: { subject: "", trackID: 0, hardOnly: false },
+    cramQueue: [],
+    mockRun: null,
+    weeklyWizard: { step: 0, overdueResolved: 0, budget: 0, respectRest: true, winNote: "", focusNote: "", data: null },
     planBudget: Number(localStorage.getItem("ediary_plan_budget")) || 0,
     planRespectRest: localStorage.getItem("ediary_plan_rest") !== "0",
     summaryData: null,
@@ -460,6 +464,9 @@
         state.viewData = await api(
           `/api/v1/review${queryParams({ q: state.search })}`,
         );
+        if (state.reviewMode === "cram") {
+          await loadCramQueue();
+        }
         break;
     }
   }
@@ -631,6 +638,19 @@
   function startTimerTicker() {
     if (state.tickHandle) clearInterval(state.tickHandle);
     state.tickHandle = setInterval(async () => {
+      if (state.mockRun && state.mockRun.running) {
+        state.mockRun.elapsedSec =
+          (state.mockRun.baseSec || 0) +
+          Math.max(0, Math.floor((Date.now() - state.mockRun.startedAt) / 1000));
+        const mc = $("mock-timer-clock");
+        if (mc) {
+          const s = state.mockRun.elapsedSec;
+          const hh = String(Math.floor(s / 3600)).padStart(2, "0");
+          const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+          const ss = String(s % 60).padStart(2, "0");
+          mc.textContent = `${hh}:${mm}:${ss}`;
+        }
+      }
       if (!state.timer || !state.timer.running || !state.timer.deadline) return;
       const rem = Math.max(
         0,
@@ -1177,11 +1197,22 @@
         <div class="form-field"><label>${esc(t("lbl_subject"))}</label><input name="subject" list="subj-list" value="${esc(existing ? existing.subject : "")}" required /></div>
         <div class="form-field"><label>${esc(t("lbl_prompt"))}</label><textarea name="prompt" rows="2" required>${esc(existing ? existing.prompt : "")}</textarea></div>
         <div class="form-field"><label>${esc(t("lbl_answer"))}</label><textarea name="answer" rows="3">${esc(existing ? existing.answer || "" : "")}</textarea></div>
+        <div class="form-row">
+          <div class="form-field"><label>${esc(t("lbl_deck"))}</label><input name="deck" value="${esc(existing ? existing.deck || "" : "")}" /></div>
+          <div class="form-field"><label>${esc(t("lbl_tags"))}</label><input name="tags" value="${esc(existing && existing.tags ? existing.tags.join(", ") : "")}" /></div>
+        </div>
         ${modalFoot()}
       </form>`,
       async (fd) => {
+        const rawTags = String(fd.get("tags") || "");
+        const tags = rawTags
+          .split(/[\s,;]+/)
+          .map((s) => s.replace(/^#/, "").trim())
+          .filter(Boolean);
         const body = {
           subject: fd.get("subject"),
+          deck: fd.get("deck") || "",
+          tags,
           prompt: fd.get("prompt"),
           answer: fd.get("answer"),
         };
@@ -1189,6 +1220,106 @@
           await api(`/api/v1/review/${existing.id}`, { method: "PUT", body });
         else await api("/api/v1/review", { method: "POST", body });
         showToast(t("toast_saved"));
+      },
+    );
+  }
+
+  async function loadCramQueue() {
+    const cf = state.cramFilter || {};
+    const params = {
+      subject: cf.subject || "",
+      track_id: cf.trackID ? String(cf.trackID) : "",
+      hard_only: cf.hardOnly ? "1" : "",
+    };
+    const res = await api(`/api/v1/review/cram${queryParams(params)}`);
+    state.cramQueue = (res && res.cards) || [];
+    state.reviewRevealed = false;
+  }
+
+  function openImportCardsModal() {
+    openModal(
+      t("modal_import_cards"),
+      `<form class="form-stack">
+        <div class="form-field"><label>${esc(t("lbl_subject"))}</label><input name="default_subject" list="subj-list" placeholder="General" /></div>
+        <div class="form-field"><label>Format</label>
+          <select name="format">
+            <option value="tsv">Anki TSV (.tsv)</option>
+            <option value="md">Markdown (.md)</option>
+          </select>
+        </div>
+        <div class="form-field"><label>File (.tsv / .md)</label><input type="file" name="file" accept=".tsv,.md,.txt" /></div>
+        <div class="form-field"><label>Content</label><textarea name="content" rows="6" placeholder="Front\tBack\ttags\tSubject"></textarea></div>
+        ${modalFoot()}
+      </form>`,
+      async (fd) => {
+        let content = String(fd.get("content") || "");
+        let filename = "";
+        const f = fd.get("file");
+        if (f && typeof f === "object" && f.size > 0 && f.text) {
+          content = await f.text();
+          filename = f.name || "";
+        }
+        const rep = await api("/api/v1/review/import", {
+          method: "POST",
+          body: {
+            format: fd.get("format") || "",
+            filename,
+            content,
+            default_subject: fd.get("default_subject") || "",
+          },
+        });
+        showToast(
+          `+${rep.added} added, ${rep.skipped} skipped, ${rep.errors} errors`,
+          rep.errors > 0 && rep.added === 0 ? "err" : "ok",
+        );
+      },
+    );
+  }
+
+  function openMockSaveModal(track) {
+    const mr = state.mockRun;
+    if (!mr) return;
+    if (mr.running) {
+      mr.baseSec =
+        (mr.baseSec || 0) +
+        Math.max(0, Math.floor((Date.now() - mr.startedAt) / 1000));
+      mr.elapsedSec = mr.baseSec;
+      mr.running = false;
+    }
+    const durMin = mr.elapsedSec > 0 ? Math.max(1, Math.ceil(mr.elapsedSec / 60)) : 0;
+    openModal(
+      t("modal_mock_save"),
+      `<form class="form-stack">
+        <div class="form-row">
+          <div class="form-field"><label>${esc(t("lbl_raw_score"))}</label><input name="raw_score" type="number" min="0" value="0" /></div>
+          <div class="form-field"><label>${esc(t("lbl_scaled_score"))}</label><input name="scaled_score" type="number" min="0" max="${track.max_score}" value="${track.target_score}" required /></div>
+        </div>
+        <div class="form-field"><label>${esc(t("lbl_duration_min"))}</label><input name="duration_min" type="number" min="0" max="600" value="${durMin}" /></div>
+        <div class="form-field"><label>${esc(t("lbl_notes"))}</label><input name="notes" /></div>
+        <label class="ctrl-check"><input type="checkbox" name="create_cards" checked /><span>${esc(t("mock_create_cards"))} (${(mr.mistakes || []).length})</span></label>
+        <label class="ctrl-check"><input type="checkbox" name="log_focus" checked /><span>${esc(t("mock_log_focus"))}</span></label>
+        ${modalFoot()}
+      </form>`,
+      async (fd) => {
+        const res = await api(`/api/v1/exams/tracks/${track.id}/mock-run`, {
+          method: "POST",
+          body: {
+            date: localTodayISO(),
+            raw_score: Number(fd.get("raw_score")) || 0,
+            scaled_score: Number(fd.get("scaled_score")) || 0,
+            duration_min: Number(fd.get("duration_min")) || 0,
+            duration_sec: mr.elapsedSec || 0,
+            notes: fd.get("notes") || "",
+            mistakes: mr.mistakes || [],
+            create_cards: fd.get("create_cards") === "on",
+            log_focus: fd.get("log_focus") === "on",
+          },
+        });
+        state.mockRun = null;
+        showToast(
+          `Saved: +${res.created_cards || 0} SM-2 cards, ${res.demoted_topics || 0} demoted`,
+          "ok",
+        );
       },
     );
   }
@@ -1626,7 +1757,88 @@
           state.reviewMode = el.dataset.mode;
           state.reviewCardID = 0;
           state.reviewRevealed = false;
+          if (state.reviewMode === "cram") await loadCramQueue();
           renderView();
+          return;
+        case "cram-again":
+          if (state.cramQueue.length > 0) {
+            const first = state.cramQueue.shift();
+            state.cramQueue.push(first);
+            state.reviewRevealed = false;
+          }
+          renderView();
+          return;
+        case "cram-got-it":
+          if (state.cramQueue.length > 0) {
+            state.cramQueue.shift();
+            state.reviewRevealed = false;
+          }
+          renderView();
+          return;
+        case "modal-import-cards":
+          openImportCardsModal();
+          return;
+        case "review-export": {
+          const fmt = el.dataset.format || "tsv";
+          const res = await fetch(
+            `/api/v1/review/export${queryParams({ format: fmt })}`,
+            { credentials: "same-origin" },
+          );
+          if (!res.ok) throw new Error(`Export failed (${res.status})`);
+          const blob = await res.blob();
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `ediary_cards_${localTodayISO()}.${fmt}`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+          return;
+        }
+        case "mock-timer-start":
+          state.mockRun = {
+            trackID: Number(el.dataset.trackId),
+            running: true,
+            baseSec: 0,
+            elapsedSec: 0,
+            startedAt: Date.now(),
+            mistakes: [],
+          };
+          renderView();
+          return;
+        case "mock-timer-toggle":
+          if (state.mockRun) {
+            if (state.mockRun.running) {
+              state.mockRun.baseSec =
+                (state.mockRun.baseSec || 0) +
+                Math.max(
+                  0,
+                  Math.floor((Date.now() - state.mockRun.startedAt) / 1000),
+                );
+              state.mockRun.elapsedSec = state.mockRun.baseSec;
+              state.mockRun.running = false;
+            } else {
+              state.mockRun.startedAt = Date.now();
+              state.mockRun.running = true;
+            }
+            renderView();
+          }
+          return;
+        case "mock-timer-cancel":
+          state.mockRun = null;
+          renderView();
+          return;
+        case "mock-timer-finish":
+          if (state.mockRun) {
+            const tr = ((state.viewData && state.viewData.prep_tracks) || []).find(
+              (x) => x.id === state.mockRun.trackID,
+            );
+            if (tr) openMockSaveModal(tr);
+          }
+          return;
+        case "mock-mistake-del":
+          if (state.mockRun && state.mockRun.mistakes) {
+            state.mockRun.mistakes.splice(Number(el.dataset.idx), 1);
+            renderView();
+          }
           return;
         case "review-select":
           state.reviewMode = "all";
@@ -1689,6 +1901,12 @@
         case "plan-done-hw":
           await api(`/api/v1/homeworks/${id}/toggle`, { method: "POST" });
           break;
+        case "open-weekly-wizard":
+          await openWeeklyWizard(0);
+          return;
+        case "open-wrapped":
+          await openWrappedModal(state.period || 0);
+          return;
       }
       await refreshAll(true);
     } catch (err) {
@@ -2051,6 +2269,11 @@
       if (pendingG) {
         pendingG = false;
         clearTimeout(pendingGTimer);
+        if (k === "w") {
+          e.preventDefault();
+          openWeeklyWizard(0);
+          return;
+        }
         if (goMap[k]) {
           e.preventDefault();
           state.view = goMap[k];
@@ -2135,6 +2358,18 @@
       } else if (tEl.id === "exams-upcoming-only") {
         state.examsUpcomingOnly = tEl.checked;
         refreshAll(true);
+      } else if (tEl.id === "cram-subj") {
+        state.cramFilter.subject = tEl.value;
+        await loadCramQueue();
+        renderView();
+      } else if (tEl.id === "cram-track") {
+        state.cramFilter.trackID = Number(tEl.value) || 0;
+        await loadCramQueue();
+        renderView();
+      } else if (tEl.id === "cram-hard") {
+        state.cramFilter.hardOnly = tEl.checked;
+        await loadCramQueue();
+        renderView();
       } else if (tEl.id === "calc-subject") {
         state.calc.subject = tEl.value;
         state.calc.simulated = [];
@@ -2199,6 +2434,25 @@
         } catch (err) {
           showToast(err.message, "err");
         }
+      } else if (e.target.classList.contains("mock-mistake-form")) {
+        e.preventDefault();
+        if (!state.mockRun) return;
+        const sel = e.target.querySelector("select[name=topic_id]");
+        const inp = e.target.querySelector("input[name=note]");
+        const topicID = Number(sel && sel.value) || 0;
+        const topicTitle =
+          topicID > 0 && sel.selectedOptions && sel.selectedOptions[0]
+            ? sel.selectedOptions[0].textContent.trim()
+            : "";
+        const note = (inp && inp.value.trim()) || "";
+        if (!topicID && !note) return;
+        state.mockRun.mistakes.push({
+          topic_id: topicID,
+          topic_title: topicTitle,
+          note,
+        });
+        if (inp) inp.value = "";
+        renderView();
       } else if (e.target.classList.contains("topic-add-form")) {
         e.preventDefault();
         const trID = Number(e.target.dataset.trackId);
@@ -2239,6 +2493,284 @@
     document.addEventListener("mouseout", (e) => {
       if (e.target.closest("[data-tip]")) tipEl.classList.add("hidden");
     });
+  }
+
+  // ── Guided Weekly Review Wizard & Academic Wrapped Modal ─────────────────
+
+  async function openWeeklyWizard(step) {
+    const wiz = state.weeklyWizard;
+    if (typeof step === "number") wiz.step = step;
+    try {
+      const data = await api(
+        `/api/v1/review/weekly${queryParams({
+          budget_min: wiz.budget || 0,
+          respect_rest: wiz.respectRest ? 1 : 0,
+        })}`,
+      );
+      wiz.data = data;
+      if (data.current_review && !wiz.winNote && !wiz.focusNote) {
+        wiz.winNote = data.current_review.win_note || "";
+        wiz.focusNote = data.current_review.focus_note || "";
+      }
+      renderWeeklyWizardModal();
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }
+
+  function renderWeeklyWizardModal() {
+    const wiz = state.weeklyWizard;
+    const snap = wiz.data;
+    if (!snap) return;
+    const ru = getLang() === "ru";
+    const wr = snap.report || {};
+    const h = snap.health || {};
+    const scale = wr.grading_scale || "5";
+    const stepLabels = [
+      t("wr_wiz_step1"),
+      t("wr_wiz_step2"),
+      t("wr_wiz_step3"),
+      t("wr_wiz_step4"),
+    ];
+    const badge = snap.already_completed
+      ? `<span class="badge badge-ok">${esc(t("wr_closed"))}</span>`
+      : `<span class="badge badge-warn">${esc(t("wr_open"))}</span>`;
+
+    let body = `<div class="wiz-head">
+      <div class="wiz-meta">${esc(snap.week_start)} – ${esc(snap.week_end)} • ${badge} • ${esc(t("wr_streak", { n: snap.streak_weeks || 0 }))}</div>
+      <div class="wiz-steps">${stepLabels
+        .map(
+          (lbl, i) =>
+            `<button type="button" class="chip ${wiz.step === i ? "active" : ""}" data-wiz-step="${i}">${esc(lbl)}</button>`,
+        )
+        .join("")}</div>
+    </div>`;
+
+    if (wiz.step === 0) {
+      const goalTxt =
+        snap.focus_weekly_goal_min > 0
+          ? `${formatDuration(wr.focus_minutes || 0)} / ${formatDuration(snap.focus_weekly_goal_min)} (${snap.focus_week_percent || 0}%)`
+          : ru
+            ? "Выключена"
+            : "Off";
+      const hDelta = snap.has_health_delta
+        ? ` (${snap.health_delta >= 0 ? "+" : ""}${snap.health_delta})`
+        : "";
+      body += `<div class="wiz-kpis">
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "Индекс здоровья" : "Academic Health")}</div><div class="kpi-val">${h.score || 0}/100 (${esc(h.grade || "D")})</div><div class="kpi-sub">${esc(hDelta || (ru ? "текущая неделя" : "current week"))}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(t("wr_grades"))}</div><div class="kpi-val">${wr.grades_count || 0}</div><div class="kpi-sub">${esc(wr.overall_avg_now ? wr.overall_avg_now.toFixed(2) : "—")} (${esc(scale)})</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(t("wr_focus"))}</div><div class="kpi-val">${esc(formatDuration(wr.focus_minutes || 0))}</div><div class="kpi-sub">${esc(goalTxt)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "Пропуски / замеч." : "Absences / remarks")}</div><div class="kpi-val">${snap.new_absences_count || 0} / ${snap.new_remarks_count || 0}</div><div class="kpi-sub">${esc(t("wr_hw"))}: ${wr.completed_hw_count || 0}</div></div>
+      </div>`;
+    } else if (wiz.step === 1) {
+      const items = snap.triage_items || [];
+      if (items.length === 0) {
+        body += `<div class="empty-state">✓ ${esc(ru ? "Нет просроченных или срочных ДЗ!" : "No overdue or urgent homework!")}</div>`;
+      } else {
+        body += `<div class="table-wrap"><table><thead><tr><th>${esc(t("col_subject"))}</th><th>${esc(t("col_task"))}</th><th>${esc(t("col_due"))}</th><th>${esc(ru ? "Действие" : "Action")}</th></tr></thead><tbody>
+          ${items
+            .map(
+              (hw) => `<tr>
+                <td><strong>${esc(hw.subject)}</strong></td>
+                <td>${esc(hw.task)}</td>
+                <td class="mono">${esc(hw.due_date || "—")}</td>
+                <td class="row-actions">
+                  <button type="button" class="btn btn-xs btn-primary" data-wiz-triage="done" data-hw-id="${hw.id}">✓</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-wiz-triage="reschedule" data-due="next_lesson" data-hw-id="${hw.id}">${esc(ru ? "Урок" : "Lesson")}</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-wiz-triage="reschedule" data-due="tomorrow" data-hw-id="${hw.id}">${esc(ru ? "Завтра" : "Tmrw")}</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-wiz-triage="reschedule" data-due="+3d" data-hw-id="${hw.id}">+3d</button>
+                  <button type="button" class="btn btn-xs btn-danger" data-wiz-triage="delete" data-hw-id="${hw.id}">✕</button>
+                </td>
+              </tr>`,
+            )
+            .join("")}
+        </tbody></table></div>`;
+      }
+    } else if (wiz.step === 2) {
+      const risks = snap.at_risk_subjects || [];
+      const exams = snap.upcoming_exams || [];
+      const att = snap.attendance_warnings || [];
+      body += `<p><strong>SM-2 ${esc(ru ? "к повторению" : "due today")}:</strong> ${snap.due_reviews_count || 0}</p>`;
+      body += `<h4>${esc(ru ? "Предметы в зоне риска" : "Subjects at risk")}</h4>`;
+      body +=
+        risks.length === 0
+          ? `<p class="muted">✓ ${esc(ru ? "Нет предметов в зоне риска." : "No subjects at risk.")}</p>`
+          : `<ul>${risks.map((f) => `<li><strong>${esc(f.subject)}</strong> — ${Number(f.current_avg || 0).toFixed(2)} (${esc(f.risk)}, ${esc(f.trend)})</li>`).join("")}</ul>`;
+      if (att.length > 0) {
+        body += `<h4>${esc(ru ? "Посещаемость" : "Attendance warnings")}</h4><ul>${att.map((a) => `<li>${esc(a.subject)}: ${a.absent_lessons}</li>`).join("")}</ul>`;
+      }
+      if (exams.length > 0) {
+        body += `<h4>${esc(ru ? "Ближайшие экзамены (14 дн.)" : "Upcoming exams (14d)")}</h4><ul>${exams.map((ex) => `<li><span class="mono">${esc(ex.date)}</span> — <strong>${esc(ex.subject)}</strong>: ${esc(ex.title)}</li>`).join("")}</ul>`;
+      }
+    } else {
+      const plan = snap.next_week_plan || {};
+      body += `<div class="wiz-plan-controls">
+        <label>${esc(ru ? "Бюджет/день (мин)" : "Daily budget (min)")} <input id="wiz-budget" type="number" min="0" max="600" step="15" value="${wiz.budget || plan.daily_budget_min || 0}" style="width:90px" /></label>
+        <label><input id="wiz-rest" type="checkbox" ${wiz.respectRest ? "checked" : ""} /> ${esc(ru ? "Беречь выходные" : "Respect rest days")}</label>
+      </div>
+      <div class="field-grid">
+        <label class="field"><span>${esc(t("wr_win_note"))}</span><textarea id="wiz-win" rows="2">${esc(wiz.winNote)}</textarea></label>
+        <label class="field"><span>${esc(t("wr_focus_note"))}</span><textarea id="wiz-focus" rows="2">${esc(wiz.focusNote)}</textarea></label>
+      </div>
+      <div class="wiz-save-row">
+        <button type="button" class="btn btn-primary" id="wiz-complete-btn">${esc(t("wr_save_review"))}</button>
+      </div>`;
+    }
+
+    body += `<div class="wiz-nav-row">
+      <button type="button" class="btn btn-sm btn-ghost" data-wiz-step="${Math.max(0, wiz.step - 1)}" ${wiz.step === 0 ? "disabled" : ""}>← ${esc(ru ? "Назад" : "Back")}</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-wiz-step="${Math.min(3, wiz.step + 1)}" ${wiz.step === 3 ? "disabled" : ""}>${esc(ru ? "Далее" : "Next")} →</button>
+    </div>`;
+
+    openModal(t("wr_wiz_title"), body, null, () => {});
+    const mb = $("modal-body");
+    if (!mb) return;
+    mb.querySelectorAll("[data-wiz-step]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        wiz.step = Number(btn.dataset.wizStep) || 0;
+        renderWeeklyWizardModal();
+      });
+    });
+    mb.querySelectorAll("[data-wiz-triage]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const hwID = Number(btn.dataset.hwId);
+        const action = btn.dataset.wizTriage;
+        const dueDate = btn.dataset.due || "";
+        try {
+          await api("/api/v1/review/weekly/triage", {
+            method: "POST",
+            body: { id: hwID, action, due_date: dueDate },
+          });
+          if (action === "done" || action === "delete") wiz.overdueResolved++;
+          await openWeeklyWizard(1);
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      });
+    });
+    const saveBtn = $("wiz-complete-btn");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", async () => {
+        const bVal = Number(($("wiz-budget") && $("wiz-budget").value) || 0);
+        const rVal = Boolean($("wiz-rest") && $("wiz-rest").checked);
+        wiz.budget = bVal;
+        wiz.respectRest = rVal;
+        wiz.winNote = ($("wiz-win") && $("wiz-win").value.trim()) || "";
+        wiz.focusNote = ($("wiz-focus") && $("wiz-focus").value.trim()) || "";
+        try {
+          await api("/api/v1/review/weekly/complete", {
+            method: "POST",
+            body: {
+              week_start: snap.week_start,
+              overdue_resolved: wiz.overdueResolved,
+              win_note: wiz.winNote,
+              focus_note: wiz.focusNote,
+              daily_budget_min: bVal,
+              respect_rest_days: rVal,
+            },
+          });
+          closeModal();
+          showToast(t("wr_saved_ok"), "ok");
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      });
+    }
+  }
+
+  function wrappedArchetypeLabel(code, ru) {
+    const map = {
+      review_master: ru ? "Мастер повторений" : "Spaced-Repetition Master",
+      breakthrough_hunter: ru ? "Охотник за прорывом" : "Breakthrough Hunter",
+      steady_marathoner: ru ? "Стабильный марафонец" : "Steady Marathoner",
+      focus_sprinter: ru ? "Спринтер фокуса" : "Focus Sprinter",
+      all_rounder: ru ? "Сбалансированный стратег" : "Balanced Strategist",
+      just_started: ru ? "Старт сезона" : "Fresh Start",
+    };
+    return map[code] || map.just_started;
+  }
+
+  async function openWrappedModal(period) {
+    const ru = getLang() === "ru";
+    try {
+      const rep = await api(`/api/v1/wrapped?period=${Number(period) || 0}`);
+      const wdNames = ru
+        ? ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+        : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      const arch = wrappedArchetypeLabel(
+        (rep.archetype && rep.archetype.code) || "just_started",
+        ru,
+      );
+      const wdArr = rep.focus_by_weekday || [0, 0, 0, 0, 0, 0, 0];
+      const maxWD = Math.max(1, ...wdArr);
+      const wdSVG = `<svg viewBox="0 0 350 110" width="100%" style="max-width:350px;height:auto">
+        ${wdArr
+          .map((m, i) => {
+            const h = m > 0 ? Math.max(6, Math.round((m / maxWD) * 72)) : 0;
+            const x = 14 + i * 48;
+            const y = 84 - h;
+            return `<rect x="${x}" y="${y}" width="32" height="${h}" rx="4" fill="${i === rep.best_weekday && rep.has_best_weekday ? "var(--ok)" : "var(--accent)"}"/>
+              <text x="${x + 16}" y="100" font-size="10" fill="var(--muted)" text-anchor="middle">${esc(wdNames[i])}</text>`;
+          })
+          .join("")}
+      </svg>`;
+      const maxScale =
+        rep.grading_scale === "100"
+          ? 100
+          : rep.grading_scale === "12"
+            ? 12
+            : rep.grading_scale === "10"
+              ? 10
+              : rep.grading_scale === "gpa4"
+                ? 4
+                : 5;
+      const subjBars = (rep.subjects || [])
+        .slice(0, 8)
+        .map(
+          (s) => `<div class="wrap-bar-row">
+            <span class="wrap-bar-lbl">${esc(s.subject)}</span>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.max(2, Math.min(100, Math.round((Number(s.average || 0) / maxScale) * 100)))}%"></div></div>
+            <span class="mono">${esc(Number(s.average || 0).toFixed(2))}</span>
+          </div>`,
+        )
+        .join("");
+
+      const body = `<div class="wrapped-hero">
+        <div class="wrapped-badge">${esc(rep.academic_year)} • ${esc(rep.grading_scale)}</div>
+        <div class="wrapped-arch">${esc(arch)}</div>
+        ${rep.is_frozen ? `<div class="badge badge-warn">${esc(t("wrapped_frozen"))}</div>` : ""}
+      </div>
+      <div class="wiz-kpis">
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "Средний балл" : "Overall Avg")}</div><div class="kpi-val">${esc(rep.total_grades > 0 ? Number(rep.overall_avg || 0).toFixed(2) : "—")}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "Фокус" : "Focus")}</div><div class="kpi-val">${esc(formatDuration(rep.total_focus_min || 0))}</div><div class="kpi-sub">${esc(ru ? `Серия: ${rep.longest_streak_days || 0}д` : `Streak: ${rep.longest_streak_days || 0}d`)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "ДЗ выполнено" : "HW Done")}</div><div class="kpi-val">${rep.hw_completion_pct || 0}%</div><div class="kpi-sub">${rep.done_hw || 0}/${rep.total_hw || 0}</div></div>
+        <div class="kpi-card"><div class="kpi-label">${esc(ru ? "Пробники / SM-2" : "Mocks / SM-2")}</div><div class="kpi-val">${rep.mocks_count || 0} / ${rep.review_cards_mastered || 0}</div></div>
+      </div>
+      ${subjBars ? `<h4>${esc(ru ? "Предметы" : "Subjects")}</h4><div class="wrap-bars">${subjBars}</div>` : ""}
+      <h4>${esc(ru ? "Фокус по дням недели" : "Focus by Weekday")}</h4>
+      ${wdSVG}
+      <div class="wiz-save-row">
+        <a class="btn btn-sm btn-primary" href="/api/v1/export?format=wrapped&period=${Number(period) || 0}" target="_blank" rel="noopener">${esc(t("wrapped_download"))}</a>
+        <button type="button" class="btn btn-sm btn-ghost" id="wrap-copy-md">${esc(t("wrapped_copy_md"))}</button>
+      </div>`;
+      openModal(t("wrapped_title"), body, null, () => {});
+      const copyBtn = $("wrap-copy-md");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", async () => {
+          const md = `# ${rep.academic_year} Wrapped\n- Archetype: ${arch}\n- Avg: ${rep.overall_avg}\n- Focus: ${formatDuration(rep.total_focus_min || 0)}\n- HW: ${rep.done_hw || 0}/${rep.total_hw || 0}`;
+          try {
+            await navigator.clipboard.writeText(md);
+            showToast(ru ? "Скопировано" : "Copied", "ok");
+          } catch (_) {
+            showToast(ru ? "Буфер недоступен" : "Clipboard unavailable", "err");
+          }
+        });
+      }
+    } catch (err) {
+      showToast(err.message, "err");
+    }
   }
 
   // ── Bootstrap ────────────────────────────────────────────────────────────

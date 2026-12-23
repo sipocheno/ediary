@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	stateKeyOffset      = "update_offset"
-	stateKeyMorningDate = "last_morning_date"
-	stateKeyEveningDate = "last_evening_date"
-	stateKeyLessonAlert = "last_lesson_alert"
-	stateKeyReminders   = "reminders_enabled"
-	stateKeyMutedUntil  = "reminders_muted_until"
+	stateKeyOffset         = "update_offset"
+	stateKeyMorningDate    = "last_morning_date"
+	stateKeyEveningDate    = "last_evening_date"
+	stateKeyLessonAlert    = "last_lesson_alert"
+	stateKeyWeeklyReminder = "last_weekly_reminder"
+	stateKeyReminders      = "reminders_enabled"
+	stateKeyMutedUntil     = "reminders_muted_until"
 
 	// Suppress stderr spam and backoff escalation for up to this many consecutive transient EOF drops.
 	silentEOFThreshold = 2
