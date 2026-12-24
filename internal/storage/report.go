@@ -286,13 +286,20 @@ func buildObsidianMarkdownBytes(d *domain.Diary, period int, includeDrafts bool,
 			for _, tg := range h.Tags {
 				tagStr += " #" + tg
 			}
-			fmt.Fprintf(&b, "- %s **%s** — %s%s%s%s 📅 %s\n", box, escapeMDCell(h.Subject), escapeMDCell(h.Task), prio, tagStr, rec, h.DueDate)
+			fmt.Fprintf(&b, "- %s **%s** — %s%s%s%s 📅 %s <!-- ediary:hw:%d -->\n", box, escapeMDCell(h.Subject), escapeMDCell(h.Task), prio, tagStr, rec, h.DueDate, h.ID)
 			for _, st := range h.Subtasks {
 				sbox := "[ ]"
 				if st.Done {
 					sbox = "[x]"
 				}
-				fmt.Fprintf(&b, "  - %s %s\n", sbox, escapeMDCell(st.Title))
+				msSuffix := ""
+				if st.DueDate != "" {
+					msSuffix += " 📅 " + st.DueDate
+				}
+				if st.EstMinutes > 0 {
+					msSuffix += fmt.Sprintf(" (~%dm)", st.EstMinutes)
+				}
+				fmt.Fprintf(&b, "  - %s %s%s\n", sbox, escapeMDCell(st.Title), msSuffix)
 			}
 		}
 		b.WriteByte('\n')

@@ -333,6 +333,7 @@ func (d *Diary) DeleteGradeByID(id int, now time.Time) bool {
 					d.ReviewCards[j].SourceGradeID = 0
 				}
 			}
+			d.RecordTombstone("grade", id, now)
 			d.touch(now)
 			return true
 		}

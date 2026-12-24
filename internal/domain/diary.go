@@ -50,6 +50,7 @@ type Diary struct {
 	StudySessions     []StudySession     `json:"study_sessions,omitempty"`
 	PeriodSnapshots   []PeriodSnapshot   `json:"period_snapshots,omitempty"`
 	WeeklyReviews     []WeeklyReview     `json:"weekly_reviews,omitempty"`
+	Tombstones        []SyncTombstone    `json:"tombstones,omitempty"`
 
 	// Process-local state (never serialized into SQLite/JSON).
 	viewYear    string
@@ -68,6 +69,31 @@ func (d *Diary) MutationSeq() uint64 {
 func (d *Diary) touch(now time.Time) {
 	d.UpdatedAt = resolveNow(now)
 	d.mutationSeq++
+}
+
+// RecordTombstone logs a deleted entity for deterministic LWW multi-device sync.
+func (d *Diary) RecordTombstone(entityType string, id int, now time.Time) {
+	if d == nil || id <= 0 {
+		return
+	}
+	et := strings.ToLower(strings.TrimSpace(entityType))
+	if et == "" {
+		return
+	}
+	ts := resolveNow(now).UTC()
+	for i := range d.Tombstones {
+		if d.Tombstones[i].EntityType == et && d.Tombstones[i].EntityID == id {
+			if ts.After(d.Tombstones[i].DeletedAt) {
+				d.Tombstones[i].DeletedAt = ts
+			}
+			return
+		}
+	}
+	d.Tombstones = append(d.Tombstones, SyncTombstone{
+		EntityType: et,
+		EntityID:   id,
+		DeletedAt:  ts,
+	})
 }
 
 // NewEmptyDiary creates a clean personal diary initialized with the user's chosen settings and default bells.
@@ -130,6 +156,7 @@ func (d *Diary) Clone() *Diary {
 	}
 	cp.StudySessions = slices.Clone(d.StudySessions)
 	cp.WeeklyReviews = slices.Clone(d.WeeklyReviews)
+	cp.Tombstones = slices.Clone(d.Tombstones)
 
 	if len(d.Subjects) > 0 {
 		cp.Subjects = make([]Subject, len(d.Subjects))
@@ -596,6 +623,17 @@ func (d *Diary) Normalize(now time.Time) {
 				st.Title = strings.TrimSpace(st.Title)
 				if st.Title == "" {
 					continue
+				}
+				st.DueDate = strings.TrimSpace(st.DueDate)
+				if st.DueDate != "" {
+					if _, err := time.Parse("2006-01-02", st.DueDate); err != nil {
+						st.DueDate = ""
+					}
+				}
+				if st.EstMinutes < 0 {
+					st.EstMinutes = 0
+				} else if st.EstMinutes > 1440 {
+					st.EstMinutes = 1440
 				}
 				if st.ID <= 0 {
 					st.ID = nextSubID
@@ -1105,6 +1143,37 @@ func (d *Diary) Normalize(now time.Time) {
 		})
 	} else {
 		d.WeeklyReviews = nil
+	}
+
+	// 17. SyncTombstones (latest deletion timestamp per entity_type + entity_id)
+	type tsKey struct {
+		typ string
+		id  int
+	}
+	tsMap := make(map[tsKey]SyncTombstone, len(d.Tombstones))
+	for _, tb := range d.Tombstones {
+		tb.EntityType = strings.ToLower(strings.TrimSpace(tb.EntityType))
+		if tb.EntityType == "" || tb.EntityID <= 0 || tb.DeletedAt.IsZero() {
+			continue
+		}
+		k := tsKey{typ: tb.EntityType, id: tb.EntityID}
+		if prev, exists := tsMap[k]; !exists || tb.DeletedAt.After(prev.DeletedAt) {
+			tsMap[k] = tb
+		}
+	}
+	if len(tsMap) > 0 {
+		d.Tombstones = make([]SyncTombstone, 0, len(tsMap))
+		for _, tb := range tsMap {
+			d.Tombstones = append(d.Tombstones, tb)
+		}
+		slices.SortFunc(d.Tombstones, func(a, b SyncTombstone) int {
+			if c := cmp.Compare(a.EntityType, b.EntityType); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.EntityID, b.EntityID)
+		})
+	} else {
+		d.Tombstones = nil
 	}
 
 	// Final sorted Subjects slice.

@@ -320,6 +320,12 @@ func (o *paletteOverlay) buildItems(m Model, now time.Time) []paletteItem {
 	}{
 		{"weekly_review", m.tr.Palette.ActWeeklyReview, "W"},
 		{"wrapped", m.tr.Palette.ActWrapped, "5 + w"},
+		{"batch_quickcmd", func() string {
+			if m.diary.Settings.Language == i18n.LangRU {
+				return "Пакетный ввод из буфера (предпросмотр)"
+			}
+			return "Batch Quick-Add from clipboard (preview)"
+		}(), "Ctrl+V"},
 		{"health_forecast", func() string {
 			if m.diary.Settings.Language == i18n.LangRU {
 				return "Индекс успеваемости и прогноз"
@@ -520,6 +526,8 @@ func (o *paletteOverlay) executeItem(m *Model, it paletteItem, now time.Time) te
 			return m.openWeeklyReviewOverlay()
 		case "wrapped":
 			return m.openWrappedOverlay()
+		case "batch_quickcmd":
+			return m.openBatchQuickCmdOverlay()
 		case "health_forecast":
 			return m.openHealthOverlay()
 		case "config_editor":

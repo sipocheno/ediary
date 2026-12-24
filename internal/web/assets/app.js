@@ -38,6 +38,8 @@
     cramQueue: [],
     mockRun: null,
     weeklyWizard: { step: 0, overdueResolved: 0, budget: 0, respectRest: true, winNote: "", focusNote: "", data: null },
+    forecastDays: 30,
+    forecastData: null,
     planBudget: Number(localStorage.getItem("ediary_plan_budget")) || 0,
     planRespectRest: localStorage.getItem("ediary_plan_rest") !== "0",
     summaryData: null,
@@ -131,12 +133,71 @@
     applyTheme(saved);
   }
 
+  const customThemes = new Map();
+  const CUSTOM_THEME_VARS = ["--bg", "--surface", "--ink", "--muted", "--accent", "--border", "--ok", "--warn", "--err"];
+
+  function clearCustomThemeVars() {
+    for (const v of CUSTOM_THEME_VARS) {
+      document.documentElement.style.removeProperty(v);
+    }
+  }
+
   function applyTheme(mode) {
+    clearCustomThemeVars();
+    if (customThemes.has(mode)) {
+      const ct = customThemes.get(mode);
+      document.documentElement.dataset.theme = ct.dark ? "dark" : "light";
+      const mapping = {
+        "--bg": ct.bg,
+        "--surface": ct.panel || ct.surface,
+        "--ink": ct.text || ct.fg,
+        "--muted": ct.muted,
+        "--accent": ct.accent,
+        "--border": ct.border,
+        "--ok": ct.ok,
+        "--warn": ct.warn,
+        "--err": ct.err,
+      };
+      for (const [k, val] of Object.entries(mapping)) {
+        if (val) document.documentElement.style.setProperty(k, val);
+      }
+      localStorage.setItem("ediary_theme", mode);
+      const sel = $("theme-select");
+      if (sel && sel.value !== mode) sel.value = mode;
+      return;
+    }
     const theme = VALID_THEMES.has(mode) ? mode : "light";
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("ediary_theme", theme);
     const sel = $("theme-select");
     if (sel && sel.value !== theme) sel.value = theme;
+  }
+
+  async function loadCustomThemes() {
+    try {
+      const res = await api("/api/v1/themes");
+      const list = Array.isArray(res && res.themes) ? res.themes : [];
+      if (list.length === 0) return;
+      const sel = $("theme-select");
+      if (!sel) return;
+      let grp = sel.querySelector("optgroup[data-custom=1]");
+      if (grp) grp.remove();
+      grp = document.createElement("optgroup");
+      grp.label = getLang() === "ru" ? "Пользовательские" : "Custom";
+      grp.dataset.custom = "1";
+      list.forEach((tObj) => {
+        if (!tObj || !tObj.name) return;
+        const key = `custom:${tObj.name}`;
+        customThemes.set(key, tObj);
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = tObj.name;
+        grp.appendChild(opt);
+      });
+      if (grp.children.length > 0) sel.appendChild(grp);
+      const saved = localStorage.getItem("ediary_theme");
+      if (saved && customThemes.has(saved)) applyTheme(saved);
+    } catch (_) {}
   }
 
   // ── API Client ───────────────────────────────────────────────────────────
@@ -450,6 +511,13 @@
             respect_rest: state.planRespectRest ? 1 : 0,
           })}`,
         );
+        try {
+          state.forecastData = await api(
+            `/api/v1/forecast?days=${state.forecastDays || 30}`,
+          );
+        } catch (_) {
+          state.forecastData = null;
+        }
         break;
       case "focus":
         state.viewData = await api(
@@ -1907,6 +1975,15 @@
         case "open-wrapped":
           await openWrappedModal(state.period || 0);
           return;
+        case "planner-forecast": {
+          state.forecastDays = Number(el.dataset.days) === 60 ? 60 : 30;
+          state.forecastData = await api(`/api/v1/forecast?days=${state.forecastDays}`);
+          renderView();
+          return;
+        }
+        case "open-batch-cmd":
+          openBatchQuickCmdModal();
+          return;
       }
       await refreshAll(true);
     } catch (err) {
@@ -2422,14 +2499,21 @@
         e.preventDefault();
         const hwID = Number(e.target.dataset.hwId);
         const inp = e.target.querySelector("input[name=title]");
+        const dueInp = e.target.querySelector("input[name=due_date]");
+        const estInp = e.target.querySelector("input[name=est_minutes]");
         const title = inp.value.trim();
         if (!title) return;
+        const body = { title };
+        if (dueInp && dueInp.value) body.due_date = dueInp.value;
+        if (estInp && Number(estInp.value) > 0) body.est_minutes = Number(estInp.value);
         try {
           await api(`/api/v1/homeworks/${hwID}/subtasks`, {
             method: "POST",
-            body: { title },
+            body,
           });
           inp.value = "";
+          if (dueInp) dueInp.value = "";
+          if (estInp) estInp.value = "";
           await refreshAll(true);
         } catch (err) {
           showToast(err.message, "err");
@@ -2773,6 +2857,57 @@
     }
   }
 
+  function openBatchQuickCmdModal() {
+    const ru = getLang() === "ru";
+    const body = `<p class="muted" style="font-size:12px">${esc(ru ? "Вставьте команды по одной на строку (напр. hw Физика пт Лаб 1):" : "Paste one command per line (e.g. hw Physics fri Lab 1):")}</p>
+      <textarea id="batch-cmd-text" class="batch-area" placeholder="hw Math fri Ex 1-5&#10;hw Physics +2d Lab report"></textarea>
+      <div id="batch-cmd-preview" style="margin-top:10px"></div>
+      <div class="wiz-save-row">
+        <button type="button" class="btn btn-sm btn-ghost" id="batch-preview-btn">${esc(ru ? "Предпросмотр" : "Preview")}</button>
+        <button type="button" class="btn btn-sm btn-primary" id="batch-apply-btn">${esc(ru ? "Сохранить все" : "Apply All")}</button>
+      </div>`;
+    openModal(ru ? "Пакетный ввод команд" : "Batch Quick-Add", body, null, () => {});
+    const pBtn = $("batch-preview-btn");
+    const aBtn = $("batch-apply-btn");
+    if (pBtn) {
+      pBtn.addEventListener("click", async () => {
+        const text = ($("batch-cmd-text") && $("batch-cmd-text").value) || "";
+        try {
+          const res = await api("/api/v1/quickcmd/batch", {
+            method: "POST",
+            body: { text, dry_run: true },
+          });
+          const items = res.parsed_items || [];
+          const errs = res.errors || [];
+          const box = $("batch-cmd-preview");
+          if (box) {
+            box.innerHTML =
+              items.map((it) => `<div class="t3">✓ L${it.line}: ${esc(it.preview)}</div>`).join("") +
+              errs.map((er) => `<div class="t0">! L${er.line}: ${esc(er.message)}</div>`).join("");
+          }
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      });
+    }
+    if (aBtn) {
+      aBtn.addEventListener("click", async () => {
+        const text = ($("batch-cmd-text") && $("batch-cmd-text").value) || "";
+        try {
+          const res = await api("/api/v1/quickcmd/batch", {
+            method: "POST",
+            body: { text },
+          });
+          closeModal();
+          showToast(ru ? `Добавлено: ${res.applied_count}` : `Applied: ${res.applied_count}`, "ok");
+          await refreshAll(true);
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      });
+    }
+  }
+
   // ── Bootstrap ────────────────────────────────────────────────────────────
 
   async function boot() {
@@ -2780,6 +2915,9 @@
     applyStaticI18n();
     wireEvents();
     startTimerTicker();
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
 
     // Support one-time #token=... deep link from terminal without leaving token in browser history.
     const hash = window.location.hash || "";
@@ -2799,6 +2937,7 @@
     try {
       state.summaryData = await api(`/api/v1/summary${queryParams()}`);
       showAppShell();
+      await loadCustomThemes();
       updateSidebarAndTopbar();
       await loadCurrentViewData();
       renderView();

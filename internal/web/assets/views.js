@@ -517,8 +517,10 @@
                 }
                 ${
                   !state.isArchive
-                    ? `<form class="subtask-add-form" data-hw-id="${h.id}" style="display:flex;gap:6px;margin-top:8px;max-width:340px">
-                      <input type="text" name="title" placeholder="${esc(t("subtask_placeholder"))}" style="padding:4px 8px;font-size:12px;flex:1" />
+                    ? `<form class="subtask-add-form" data-hw-id="${h.id}" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;max-width:480px">
+                      <input type="text" name="title" placeholder="${esc(t("subtask_placeholder"))}" style="padding:4px 8px;font-size:12px;flex:1;min-width:140px" />
+                      <input type="date" name="due_date" style="padding:3px 6px;font-size:11px" title="Milestone due date" />
+                      <input type="number" name="est_minutes" min="0" max="1440" placeholder="min" style="padding:3px 6px;font-size:11px;width:58px" title="Estimated minutes" />
                       <button type="submit" class="btn btn-xs btn-ghost">+</button>
                     </form>`
                     : ""
@@ -1610,6 +1612,8 @@
           </div>
           <button type="button" class="chip ${respectRest ? "active" : ""}" data-action="plan-rest">${esc(ru ? "Беречь выходные" : "Respect rest days")}</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="open-weekly-wizard">${esc(t("btn_weekly_wizard"))}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="planner-forecast" data-days="${state.forecastDays === 60 ? 30 : 60}">${esc(ru ? (state.forecastDays === 60 ? "Карта 30д" : "Карта 60д") : state.forecastDays === 60 ? "30d Map" : "60d Map")}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="open-batch-cmd">${esc(ru ? "Пакет ДЗ" : "Batch Add")}</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="plan-copy">📋 ${esc(ru ? "Копировать MD" : "Copy MD")}</button>
         </div>
       </div>
@@ -1743,6 +1747,31 @@
             )
             .join("")}
         </tbody></table></div></section>`;
+    }
+
+    const fc = state.forecastData;
+    if (fc && Array.isArray(fc.days) && fc.days.length > 0) {
+      html += `<section class="card forecast-card">
+        <div class="card-head">
+          <h2>${esc(ru ? `Тепловая карта нагрузки (${fc.days_count} дн.)` : `Future Workload Heatmap (${fc.days_count}d)`)}</h2>
+          <span class="badge">${esc(fc.start_date)} → ${esc(fc.end_date)}</span>
+        </div>
+        <div class="forecast-grid">
+          ${fc.days
+            .map((dy) => {
+              const tip = `${dy.date}: ${formatDuration(dy.minutes || 0)} (HW:${dy.hw_due || 0}, Ex:${dy.exams_due || 0})${dy.is_holiday ? " — " + (dy.holiday_name || "Holiday") : ""}`;
+              return `<button type="button" class="forecast-cell" data-level="${dy.level || 0}" data-tip="${esc(tip)}">
+                <span>${esc((dy.date || "").slice(8))}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+        ${
+          (fc.peak_weeks || []).length > 0
+            ? `<div class="muted" style="font-size:12px">🔥 ${esc(ru ? "Пиковая неделя" : "Peak week")}: ${esc(fc.peak_weeks[0].start_date)}–${esc(fc.peak_weeks[0].end_date)} (${esc(formatDuration(fc.peak_weeks[0].minutes || 0))})</div>`
+            : `<div class="muted" style="font-size:12px">✓ ${esc(ru ? "Авральных недель нет" : "No crunch weeks detected")}</div>`
+        }
+      </section>`;
     }
     return html;
   }

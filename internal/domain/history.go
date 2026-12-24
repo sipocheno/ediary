@@ -51,6 +51,7 @@ type DiaryDiff struct {
 	SessionsDelta      int  `json:"sessions,omitzero"`
 	SnapshotsDelta     int  `json:"snapshots,omitzero"`
 	WeeklyReviewsDelta int  `json:"weekly_reviews,omitzero"`
+	TombstonesDelta    int  `json:"tombstones,omitzero"`
 	YearsDelta         int  `json:"years,omitzero"`
 	SettingsChanged    bool `json:"settings_changed,omitzero"`
 	ContentEdited      bool `json:"content_edited,omitzero"`
@@ -61,7 +62,7 @@ func (d DiaryDiff) HasCountDeltas() bool {
 		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
 		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
 		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
-		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.YearsDelta != 0
+		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.TombstonesDelta != 0 || d.YearsDelta != 0
 }
 
 func (d DiaryDiff) IsEmpty() bool {
@@ -293,6 +294,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		SessionsDelta:      len(target.StudySessions) - len(base.StudySessions),
 		SnapshotsDelta:     len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
 		WeeklyReviewsDelta: len(target.WeeklyReviews) - len(base.WeeklyReviews),
+		TombstonesDelta:    len(target.Tombstones) - len(base.Tombstones),
 		YearsDelta:         len(target.Years) - len(base.Years),
 		SettingsChanged:    base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
 	}

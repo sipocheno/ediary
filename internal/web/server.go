@@ -37,6 +37,7 @@ type Options struct {
 	NowFn        func() time.Time
 	PollInterval time.Duration
 	PingInterval time.Duration
+	ShowQR       bool
 }
 
 // Server serves the embedded dashboard and authenticated /api/v1 JSON + SSE endpoints.
@@ -49,6 +50,7 @@ type Server struct {
 	tzLoc        *time.Location
 	pollInterval time.Duration
 	pingInterval time.Duration
+	showQR       bool
 	broker       *sseBroker
 	mux          *http.ServeMux
 }
@@ -118,6 +120,7 @@ func New(opts Options) (*Server, error) {
 		tzLoc:        tzLoc,
 		pollInterval: pollInt,
 		pingInterval: pingInt,
+		showQR:       opts.ShowQR,
 		broker:       newSSEBroker(opts.Store, pollInt),
 		mux:          http.NewServeMux(),
 	}
@@ -155,9 +158,25 @@ func (s *Server) Run(ctx context.Context, stdout io.Writer) error {
 	}
 
 	if stdout != nil {
-		fmt.Fprintf(stdout, "ediary web UI listening on http://%s\n", ln.Addr().String())
+		listenAddr := ln.Addr().String()
+		fmt.Fprintf(stdout, "ediary web UI listening on http://%s\n", listenAddr)
 		fmt.Fprintf(stdout, "API Bearer token: %s\n", s.token)
-		fmt.Fprintf(stdout, "Open in browser: http://%s/#token=%s\n", ln.Addr().String(), s.token)
+		openURL := fmt.Sprintf("http://%s/#token=%s", listenAddr, s.token)
+		fmt.Fprintf(stdout, "Open in browser: %s\n", openURL)
+		if s.showQR {
+			qrURL := openURL
+			if IsLoopbackListenAddr(listenAddr) {
+				fmt.Fprintf(stdout, "Note: %s is loopback-only (use -web-addr 0.0.0.0:8765 to open from your phone).\n", listenAddr)
+			} else if _, port, err := net.SplitHostPort(listenAddr); err == nil {
+				if lanIP := DetectLANIP(); lanIP != "" {
+					qrURL = fmt.Sprintf("http://%s:%s/#token=%s", lanIP, port, s.token)
+					fmt.Fprintf(stdout, "LAN URL for phone: %s\n", qrURL)
+				}
+			}
+			if qrText, qErr := FormatTerminalQR(qrURL); qErr == nil {
+				fmt.Fprint(stdout, qrText)
+			}
+		}
 		fmt.Fprintf(stdout, "Press Ctrl+C to stop.\n")
 	}
 
@@ -204,6 +223,7 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
+	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /assets/{file}", s.handleAsset)
 
 	// Session cookie exchange (keeps secrets out of URLs & localStorage).
@@ -237,6 +257,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/homeworks/done", s.requireAuth(s.handleClearDoneHomeworks))
 	s.mux.HandleFunc("DELETE /api/v1/homeworks/{id}", s.requireAuth(s.handleDeleteHomework))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks", s.requireAuth(s.handlePostSubtask))
+	s.mux.HandleFunc("PUT /api/v1/homeworks/{id}/subtasks/{sid}", s.requireAuth(s.handlePutSubtask))
 	s.mux.HandleFunc("POST /api/v1/homeworks/{id}/subtasks/{sid}/toggle", s.requireAuth(s.handleToggleSubtask))
 	s.mux.HandleFunc("DELETE /api/v1/homeworks/{id}/subtasks/{sid}", s.requireAuth(s.handleDeleteSubtask))
 
@@ -284,6 +305,9 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/search", s.requireAuth(s.handleSearch))
 	s.mux.HandleFunc("POST /api/v1/quickcmd", s.requireAuth(s.handleQuickCmd))
+	s.mux.HandleFunc("POST /api/v1/quickcmd/batch", s.requireAuth(s.handlePostQuickCmdBatch))
+	s.mux.HandleFunc("GET /api/v1/themes", s.requireAuth(s.handleGetThemes))
+	s.mux.HandleFunc("GET /api/v1/forecast", s.requireAuth(s.handleGetForecast))
 	s.mux.HandleFunc("POST /api/v1/calc", s.requireAuth(s.handleCalc))
 	s.mux.HandleFunc("GET /api/v1/gpa-plan", s.requireAuth(s.handleGPAPlan))
 	s.mux.HandleFunc("GET /api/v1/weekly-review", s.requireAuth(s.handleWeeklyReview))
@@ -436,8 +460,12 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	switch file {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "i18n.js", "charts.js", "views.js", "app.js":
+	case "i18n.js", "charts.js", "views.js", "app.js", "sw.js":
 		ct = "application/javascript; charset=utf-8"
+	case "manifest.json":
+		ct = "application/manifest+json; charset=utf-8"
+	case "icon.svg":
+		ct = "image/svg+xml"
 	default:
 		http.NotFound(w, r)
 		return

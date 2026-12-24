@@ -103,15 +103,16 @@ type chatSession struct {
 	examsPage     int
 	subjPage      int
 
-	awaiting inputKind
-	grade    gradeWizardDraft
-	lesson   lessonWizardDraft
-	hw       hwWizardDraft
-	exam     examWizardDraft
-	rem      remWizardDraft
-	att      attWizardDraft
-	calc     calcDraft
-	review   reviewDraft
+	awaiting  inputKind
+	grade     gradeWizardDraft
+	lesson    lessonWizardDraft
+	hw        hwWizardDraft
+	exam      examWizardDraft
+	rem       remWizardDraft
+	att       attWizardDraft
+	calc      calcDraft
+	review    reviewDraft
+	batchText string
 }
 
 func (s *chatSession) clearInput() {

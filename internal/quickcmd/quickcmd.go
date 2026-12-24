@@ -146,24 +146,78 @@ func ResolveSubjectCasing(raw string, subjects []string) string {
 	return raw
 }
 
-// ParseRelativeDate parses today/tomorrow/+Nd (EN/RU) or YYYY-MM-DD into a YYYY-MM-DD string.
+// ParseRelativeDate parses today/tomorrow/+Nd/+Nw, EN/RU weekday names (e.g. mon, fri, пн, пятница,
+// в среду, на пт, next mon), or YYYY-MM-DD into a YYYY-MM-DD string relative to now in now.Location().
 func ParseRelativeDate(tok string, now time.Time) (string, bool) {
 	localNow := resolveNow(now)
+	loc := localNow.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	base := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
 	low := strings.ToLower(strings.TrimSpace(tok))
 	switch low {
 	case "today", "сегодня":
-		return localNow.Format("2006-01-02"), true
+		return base.Format("2006-01-02"), true
 	case "tomorrow", "tmrw", "завтра":
-		return localNow.AddDate(0, 0, 1).Format("2006-01-02"), true
+		return base.AddDate(0, 0, 1).Format("2006-01-02"), true
 	}
 	if strings.HasPrefix(low, "+") && (strings.HasSuffix(low, "d") || strings.HasSuffix(low, "д")) {
 		numStr := strings.TrimSuffix(strings.TrimSuffix(low[1:], "d"), "д")
 		if days, err := strconv.Atoi(numStr); err == nil && days >= 0 && days <= 365 {
-			return localNow.AddDate(0, 0, days).Format("2006-01-02"), true
+			return base.AddDate(0, 0, days).Format("2006-01-02"), true
 		}
 	}
-	if _, err := time.Parse("2006-01-02", low); err == nil {
+	if strings.HasPrefix(low, "+") && (strings.HasSuffix(low, "w") || strings.HasSuffix(low, "н")) {
+		numStr := strings.TrimSuffix(strings.TrimSuffix(low[1:], "w"), "н")
+		if weeks, err := strconv.Atoi(numStr); err == nil && weeks >= 0 && weeks <= 52 {
+			return base.AddDate(0, 0, weeks*7).Format("2006-01-02"), true
+		}
+	}
+	if _, err := time.ParseInLocation("2006-01-02", low, loc); err == nil {
 		return low, true
+	}
+	// Strip optional Russian/English leading prepositions ("на ", "в ", "next ").
+	clean := low
+	for _, pref := range []string{"на ", "в ", "во ", "next "} {
+		if strings.HasPrefix(clean, pref) {
+			clean = strings.TrimSpace(strings.TrimPrefix(clean, pref))
+			break
+		}
+	}
+	// Check phrases like "in 2 weeks" / "через 2 недели" / "через неделю".
+	switch clean {
+	case "через неделю", "in a week", "next week":
+		return base.AddDate(0, 0, 7).Format("2006-01-02"), true
+	case "через 2 недели", "через две недели", "in 2 weeks", "in two weeks":
+		return base.AddDate(0, 0, 14).Format("2006-01-02"), true
+	}
+	var targetWD time.Weekday
+	foundWD := true
+	switch clean {
+	case "mon", "monday", "пн", "понедельник":
+		targetWD = time.Monday
+	case "tue", "tues", "tuesday", "вт", "вторник":
+		targetWD = time.Tuesday
+	case "wed", "wednesday", "ср", "среда", "среду":
+		targetWD = time.Wednesday
+	case "thu", "thur", "thurs", "thursday", "чт", "четверг":
+		targetWD = time.Thursday
+	case "fri", "friday", "пт", "пятница", "пятницу":
+		targetWD = time.Friday
+	case "sat", "saturday", "сб", "суббота", "субботу":
+		targetWD = time.Saturday
+	case "sun", "sunday", "вс", "воскресенье":
+		targetWD = time.Sunday
+	default:
+		foundWD = false
+	}
+	if foundWD {
+		delta := (int(targetWD) - int(base.Weekday()) + 7) % 7
+		if delta == 0 {
+			delta = 7 // nearest upcoming occurrence
+		}
+		return base.AddDate(0, 0, delta).Format("2006-01-02"), true
 	}
 	return "", false
 }

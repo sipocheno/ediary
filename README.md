@@ -8,16 +8,16 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CGO](https://img.shields.io/badge/CGO-disabled-16a34a)](Makefile)
-[![Schema](https://img.shields.io/badge/SQLite-schema%20v14-003B57?logo=sqlite&logoColor=white)](internal/storage/)
+[![Schema](https://img.shields.io/badge/SQLite-schema%20v15-003B57?logo=sqlite&logoColor=white)](internal/storage/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-*One binary. Four synchronized interfaces: Bubble Tea v2 TUI, localhost Web Dashboard, Telegram Bot, and scriptable CLI.*
+*One binary. Five synchronized interfaces: Bubble Tea v2 TUI, localhost Web/PWA Dashboard, Telegram Bot, scriptable CLI, and local stdio MCP Server.*
 
 </div>
 
 ---
 
-No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v14`) or JSON file.
+No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v15`) or JSON file.
 
 ## Highlights
 
@@ -36,11 +36,12 @@ No cloud accounts, no telemetry, no Node build step, and no C compiler required 
 - **Homework & Exam Prep Tracks:** Priority flags, recurrence (`weekly`, `biweekly`, `weekdays`), duration estimates, `#tags`, links, reorderable subtasks, SAT/ЕГЭ/ОГЭ/finals topic mastery checklists, and mock score sparklines.
 - **Synchronized Pomodoro & SM-2:** Persistent timer synced across TUI, Web UI, and Telegram; 12-week study heatmap; daily/weekly goals (`0 = disabled`); and spaced repetition mistake journal (`Again / Hard / Good / Easy`).
 
-### Four Synchronized Interfaces
-- **Bubble Tea v2 TUI (`./ediary`):** 8 tabs, full mouse support, Vim navigation, bulk selection, global search (`Ctrl+F`), fuzzy command palette & quick-add (`:` / `Ctrl+P`), **16 built-in themes** + `~/.config/ediary/themes.json`, EN/RU localization, persistent cross-process undo (`U`), and interactive first-run **Onboarding** & **Recovery** flows.
-- **Zero-Build Web UI & REST API (`./ediary -web`):** Embedded vanilla HTML/CSS/JS dashboard on `127.0.0.1:8765` with Bearer/cookie/CSRF-protected `/api/v1/*` endpoints, live SSE updates, **15 color themes**, dedicated **Planner** view, bulk grade actions, and Undo history.
-- **Telegram Bot (`./ediary -bot`):** Inline menus, wizards, slash commands (`/plan`, `/goal`, `/health`, `/undo`, `/today`, `/focus`, `/calc`, `/stats`, `/review`, `/export`), optional SOCKS5 proxy, tracked reminder scheduler, and runtime pairing/unpairing.
-- **Headless CLI & Daemon (`-daemon`):** Read-only status outputs (`-summary -format json` for tmux/SketchyBar/Waybar), quick-add flags, imports (JSON, CSV UTF-8/CP1251, ICS), exports (HTML with inline SVG charts, Markdown, Obsidian, CSV, ICS, ZIP), and AES-256-GCM encrypted backups (`.ediary.enc`).
+### Five Synchronized Interfaces
+- **Bubble Tea v2 TUI (`./ediary`):** 8 tabs, full mouse support, Vim navigation, bulk selection, global search (`Ctrl+F`), fuzzy command palette & batch quick-add (`:` / `Ctrl+P` / `Ctrl+V`), **16 built-in themes** + `~/.config/ediary/themes.json`, EN/RU localization, persistent cross-process undo (`U`), and interactive first-run **Onboarding** & **Recovery** flows.
+- **Zero-Build Web/PWA UI & REST API (`./ediary -web` / `-web-qr`):** Embedded vanilla HTML/CSS/JS dashboard with PWA manifest/service worker (static shell only — API never cached), mobile-responsive layout, terminal Unicode QR code for LAN phone login, Bearer/cookie/CSRF-protected `/api/v1/*` endpoints, live SSE updates, **15 built-in themes** + custom `themes.json` (`GET /api/v1/themes`), **Planner & 30/60d Workload Heatmap**, Batch Quick-Add, and Undo history.
+- **Telegram Bot (`./ediary -bot`):** Inline menus, wizards, slash commands (`/plan`, `/plan forecast`, `/weekly`, `/wrapped`, `/goal`, `/health`, `/undo`, `/today`, `/focus`, `/calc`, `/stats`, `/review`, `/export`), zero-dependency RFC 1928/1929 SOCKS5 proxy (`socks5://` and `socks5h://` with optional user/pass auth), tracked reminder scheduler, and runtime pairing/unpairing.
+- **Headless CLI, Sync & Daemon (`-daemon`, `-service`, `-doctor`):** Read-only status outputs (`-summary -format json|bar` for tmux/SketchyBar/Waybar), `-doctor` diagnostics, `-service install|status|uninstall` (macOS LaunchAgent / Linux systemd user unit), `-sync-obsidian <vault>`, encrypted LWW folder sync (`-sync <dir>` with `ediary-sync.enc` & tombstones), `-wrapped`, `-import-cards`/`-export-cards`, GFS backup rotation (5 newest + 7 daily + 4 weekly), and AES-256-GCM backups (`.ediary.enc`).
+- **Local stdio MCP Server (`./ediary -mcp`):** JSON-RPC 2.0 server using `encoding/json/v2`, read-only by default (`-mcp-write` enables `[MCP]` undo-logged mutations), `-mcp-config` snippet helper, strict `stdout` hygiene, including `get_workload_forecast` and `quick_command_batch`.
 
 ---
 
@@ -80,7 +81,16 @@ make bench         # Domain & storage benchmarks
 | `-period <0..N>` | Period filter (`0` = full year, `1..N` = specific period) |
 | `-drafts` | Include draft/forecast grades in stats, summary, and exports |
 | `-summary [-format text\|json]` | Strictly read-only summary (never creates a DB) |
-| `-export <file>` | Export `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, or `.zip` |
+| `-export <file>` | Export `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, `.zip`, `.wrapped.html`, or `.wrapped.md` |
+| `-wrapped <file>` | Export standalone Academic Wrapped HTML/SVG or Markdown (read-only) |
+| `-import-cards <file>` / `-export-cards <file>` | Import/export SM-2 flashcards (Anki `.tsv` or `.md`) |
+| `-sync-obsidian <vault>` | Bidirectional sync with an Obsidian vault (`<!-- ediary:hw:ID -->`, `#ediary-card`) |
+| `-sync <dir>` | Serverless AES-256-GCM LWW folder sync (`ediary-sync.enc` + tombstones) |
+| `-doctor` (`-doctor-net`) | Read-only diagnostics (SQLite integrity, config `0600`, themes, proxy, timer, clipboard) |
+| `-service install\|status\|uninstall` | Manage macOS LaunchAgent / Linux systemd user daemon (`-service-mode daemon\|web\|bot`) |
+| `-web-qr` | Print compact terminal Unicode QR code URL for opening Web UI from a phone |
+| `-mcp` / `-mcp-write` / `-mcp-config` | Local stdio MCP server (read-only by default; JSON-RPC 2.0 on `encoding/json/v2`) |
+| `-dry-run` | Preview changes without modifying DB/files (`-sync`, `-sync-obsidian`, `-service`) |
 | `-import <file>` | Import `.json`, portal `.csv` (UTF-8/CP1251), or `.ics` |
 | `-quick-grade <spec>` | `"Subject:Value[:Weight[:[@cat ]Comment[:draft]]]"` or `"Subject:!:Text"` |
 | `-add-hw <spec>` | `"Subject:[DueDate\|+Nd\|today\|tomorrow]:[! ][@weekly ][~30m ][#tag ]Task"` |

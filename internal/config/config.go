@@ -78,6 +78,7 @@ type Config struct {
 	FocusGoalWeeklyMin      int                `json:"focus_goal_weekly_min"`
 	RestWeekdays            []int              `json:"rest_weekdays"`
 	ConfirmDestructive      bool               `json:"confirm_destructive"`
+	AutoBackupDaily         bool               `json:"auto_backup_daily,omitzero"`
 	OnEventHook             string             `json:"on_event_hook,omitempty"`
 	Telegram                TelegramConfig     `json:"telegram"`
 	Web                     WebConfig          `json:"web"`
@@ -132,6 +133,7 @@ func Default() Config {
 		FocusGoalWeeklyMin: domain.DefaultFocusWeeklyGoalMin,
 		RestWeekdays:       []int{6}, // Sunday protected from streak decay by default
 		ConfirmDestructive: true,
+		AutoBackupDaily:    true,
 		Telegram:           DefaultTelegramConfig(),
 		Web:                DefaultWebConfig(),
 	}
@@ -647,6 +649,7 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		FocusGoalWeeklyMin      *int               `json:"focus_goal_weekly_min"`
 		RestWeekdays            *[]int             `json:"rest_weekdays"`
 		ConfirmDestructive      *bool              `json:"confirm_destructive"`
+		AutoBackupDaily         *bool              `json:"auto_backup_daily"`
 		OnEventHook             *string            `json:"on_event_hook"`
 		Telegram                *struct {
 			Token          *string `json:"token"`
@@ -752,6 +755,9 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 
 	if parsed.ConfirmDestructive != nil {
 		cfg.ConfirmDestructive = *parsed.ConfirmDestructive
+	}
+	if parsed.AutoBackupDaily != nil {
+		cfg.AutoBackupDaily = *parsed.AutoBackupDaily
 	}
 
 	if parsed.OnEventHook != nil {

@@ -235,7 +235,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 
 	case "plan", "planner":
 		if d, err := b.readDiary(); err == nil {
-			outText, outKB = b.renderWeekPlan(d, sess)
+			if strings.EqualFold(strings.TrimSpace(args), "forecast") {
+				outText, outKB = b.renderWorkloadForecast(d)
+			} else {
+				outText, outKB = b.renderWeekPlan(d, sess)
+			}
 			useMenu = true
 			forceNew = true
 		}
@@ -665,6 +669,15 @@ func (b *Bot) handleQuickSlashCommand(ctx context.Context, chatID int64, sess *c
 	}
 	lang := snap.Settings.Language
 	tr := i18n.Get(lang)
+
+	// Support multiline batch input for /hw and /add with preview + confirm button.
+	if strings.Contains(rawText, "\n") {
+		cleaned := strings.TrimPrefix(strings.TrimSpace(rawText), "/")
+		sess.batchText = cleaned
+		txt, kb := b.handleBatchQuickPreview(snap, sess, cleaned)
+		_ = b.sendOrEditMenu(ctx, chatID, sess, txt, kb, true)
+		return
+	}
 
 	parsed, hint, ok := quickcmd.Parse(rawText, quickcmd.Options{
 		GradingScale:      snap.ActiveYearConfig().GradingScale,

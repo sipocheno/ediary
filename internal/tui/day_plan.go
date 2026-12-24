@@ -17,10 +17,12 @@ import (
 // ── 1. Daily & 7-Day Adaptive Study Planner Overlay ─────────────────────────
 
 type dayPlanOverlay struct {
-	cursor      int
-	weekMode    bool
-	budgetMin   int  // 0 = auto
-	respectRest bool // default true (initialized on open)
+	cursor       int
+	weekMode     bool
+	forecastMode bool
+	forecastDays int
+	budgetMin    int  // 0 = auto
+	respectRest  bool // default true (initialized on open)
 }
 
 func (m *Model) openDayPlanOverlay() tea.Cmd {
@@ -114,6 +116,37 @@ func (o *dayPlanOverlay) launchPlannedBlock(m *Model, blk domain.PlannedBlock) t
 }
 
 func (o *dayPlanOverlay) UpdateKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	if msg.String() == "f" {
+		o.forecastMode = !o.forecastMode
+		if o.forecastDays != 30 && o.forecastDays != 60 {
+			o.forecastDays = 30
+		}
+		o.cursor = 0
+		return nil
+	}
+	if o.forecastMode {
+		fc := domain.BuildWorkloadForecast(m.diary, m.now(), o.forecastDays, m.now())
+		switch msg.String() {
+		case "esc", "q", "D":
+			m.closeOverlay()
+		case "d":
+			if o.forecastDays == 60 {
+				o.forecastDays = 30
+			} else {
+				o.forecastDays = 60
+			}
+			o.cursor = 0
+		case "left", "h", "up", "k":
+			if o.cursor > 0 {
+				o.cursor--
+			}
+		case "right", "l", "down", "j":
+			if o.cursor < len(fc.Days)-1 {
+				o.cursor++
+			}
+		}
+		return nil
+	}
 	if msg.String() == "w" {
 		o.weekMode = !o.weekMode
 		o.cursor = 0
@@ -203,16 +236,22 @@ func (o *dayPlanOverlay) UpdateMsg(*Model, tea.Msg) tea.Cmd { return nil }
 func (o *dayPlanOverlay) SyncTheme(*Model)                  {}
 func (o *dayPlanOverlay) Footer(m Model) string {
 	ru := m.diary.Settings.Language == i18n.LangRU
+	if o.forecastMode {
+		if ru {
+			return "←/→ день • d 30/60д • f план • Esc закрыть"
+		}
+		return "←/→ day • d 30/60d • f plan • Esc close"
+	}
 	if o.weekMode {
 		if ru {
-			return "j/k выбор • Enter фокус • Space готово • +/- бюджет • r выходные • y MD • w день • Esc закрыть"
+			return "j/k выбор • Enter фокус • Space готово • +/- бюджет • r выходные • f прогноз • y MD • w день • Esc закрыть"
 		}
-		return "j/k move • Enter focus • Space done • +/- budget • r rest • y MD • w day • Esc close"
+		return "j/k move • Enter focus • Space done • +/- budget • r rest • f forecast • y MD • w day • Esc close"
 	}
 	if ru {
-		return m.tr.DayPlan.Footer + " • w неделя • y MD"
+		return m.tr.DayPlan.Footer + " • w неделя • f прогноз • y MD"
 	}
-	return m.tr.DayPlan.Footer + " • w week • y MD"
+	return m.tr.DayPlan.Footer + " • w week • f forecast • y MD"
 }
 
 func (o *dayPlanOverlay) HandleClick(m *Model, msg tea.MouseClickMsg) tea.Cmd {
@@ -260,6 +299,9 @@ func (o *dayPlanOverlay) HandleWheel(m *Model, msg tea.MouseWheelMsg) tea.Cmd {
 }
 
 func (o *dayPlanOverlay) View(m Model) string {
+	if o.forecastMode {
+		return o.viewForecast(m)
+	}
 	if o.weekMode {
 		return o.viewWeek(m)
 	}
@@ -295,6 +337,74 @@ func (o *dayPlanOverlay) View(m Model) string {
 		)
 		body.WriteString(row)
 		body.WriteByte('\n')
+	}
+	return m.renderOverlayFrame(boxW, header, body.String())
+}
+
+func (o *dayPlanOverlay) viewForecast(m Model) string {
+	days := o.forecastDays
+	if days != 60 {
+		days = 30
+	}
+	fc := domain.BuildWorkloadForecast(m.diary, m.now(), days, m.now())
+	ru := m.diary.Settings.Language == i18n.LangRU
+	boxW := m.boxWidth(92)
+	innerW := max(28, boxW-6)
+
+	title := fmt.Sprintf("Future Workload Forecast (%dd)", days)
+	if ru {
+		title = fmt.Sprintf("Тепловая карта будущего (%d дн.)", days)
+	}
+	sub := fmt.Sprintf("%s → %s • Total %s • Max %s", fc.StartDate, fc.EndDate, m.tr.FormatDuration(fc.TotalMinutes), m.tr.FormatDuration(fc.MaxDayMinutes))
+	header := m.theme.SectionTitle.Render(truncate(title, innerW)) + "\n" + m.theme.Muted.Render(truncate(sub, innerW))
+
+	var body strings.Builder
+	glyphs := [5]string{"·", "░", "▒", "▓", "█"}
+	cur := max(0, min(len(fc.Days)-1, o.cursor))
+	for i, dy := range fc.Days {
+		g := glyphs[max(0, min(4, dy.Level))]
+		cell := g
+		if i == cur {
+			cell = "[" + g + "]"
+		}
+		if dy.Level >= 3 {
+			body.WriteString(m.theme.Urgent.Render(cell))
+		} else if dy.Level == 2 {
+			body.WriteString(m.theme.Soon.Render(cell))
+		} else if dy.Level == 1 {
+			body.WriteString(m.theme.StatusOK.Render(cell))
+		} else {
+			body.WriteString(m.theme.Muted.Render(cell))
+		}
+		body.WriteByte(' ')
+		if (i+1)%10 == 0 {
+			body.WriteByte('\n')
+		}
+	}
+	body.WriteString("\n\n")
+	sel := fc.Days[cur]
+	wd := m.tr.Nav.CalWeekdays[sel.Weekday%len(m.tr.Nav.CalWeekdays)]
+	selHead := fmt.Sprintf("%s (%s) — %s", sel.Date, wd, m.tr.FormatDuration(sel.Minutes))
+	if sel.IsHoliday {
+		selHead += " • " + sel.HolidayName
+	}
+	body.WriteString(m.theme.SectionTitle.Render(truncate(selHead, innerW)) + "\n")
+	if len(sel.Items) == 0 {
+		body.WriteString(m.theme.Muted.Render("  —\n"))
+	} else {
+		for _, it := range sel.Items {
+			line := fmt.Sprintf("  • [%s] %s: %s (%s)", it.Kind, it.Subject, it.Title, m.tr.FormatDuration(it.EstMinutes))
+			body.WriteString(truncate(line, innerW) + "\n")
+		}
+	}
+	if len(fc.PeakWeeks) > 0 {
+		body.WriteByte('\n')
+		pk := fc.PeakWeeks[0]
+		pkLbl := fmt.Sprintf("Peak week: %s..%s (%s, %d ex)", pk.StartDate, pk.EndDate, m.tr.FormatDuration(pk.Minutes), pk.ExamsDue)
+		if ru {
+			pkLbl = fmt.Sprintf("Пиковая неделя: %s..%s (%s, экз: %d)", pk.StartDate, pk.EndDate, m.tr.FormatDuration(pk.Minutes), pk.ExamsDue)
+		}
+		body.WriteString(m.theme.Soon.Render(truncate(pkLbl, innerW)) + "\n")
 	}
 	return m.renderOverlayFrame(boxW, header, body.String())
 }

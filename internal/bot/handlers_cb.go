@@ -157,6 +157,19 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			return
 		}
 
+	case "qb":
+		if len(parts) >= 2 && parts[1] == "save" && strings.TrimSpace(sess.batchText) != "" {
+			txt := sess.batchText
+			sess.batchText = ""
+			d, cnt, bErr := b.applyBatchQuickText(txt)
+			if bErr != nil {
+				failSave(bErr)
+				return
+			}
+			toast = fmt.Sprintf("+%d", cnt)
+			outText, outKB = b.renderHome(d, sess)
+		}
+
 	case "ga":
 		if len(parts) < 2 {
 			return

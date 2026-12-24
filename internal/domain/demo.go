@@ -66,7 +66,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, AcademicYear: year, Subject: "Информатика", Task: "Проверить релиз ediary v5.5.0", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, EstMinutes: 30, Tags: []string{"project"}, Created: now},
+				{ID: 2, AcademicYear: year, Subject: "Информатика", Task: "Проверить релиз ediary v5.5.1", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, EstMinutes: 30, Tags: []string{"project"}, Created: now},
 				{ID: 3, AcademicYear: year, Subject: "История", Task: "Конспект §14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{
@@ -179,7 +179,7 @@ func NewDemoDiary(lang string, now time.Time) *Diary {
 					},
 					Created: now,
 				},
-				{ID: 2, AcademicYear: year, Subject: "Computer Science", Task: "Ship ediary v5.5.0 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, EstMinutes: 30, Tags: []string{"project"}, Created: now},
+				{ID: 2, AcademicYear: year, Subject: "Computer Science", Task: "Ship ediary v5.5.1 release", DueDate: now.AddDate(0, 0, 1).Format("2006-01-02"), Priority: false, Done: false, EstMinutes: 30, Tags: []string{"project"}, Created: now},
 				{ID: 3, AcademicYear: year, Subject: "History", Task: "Outline chapter 14", DueDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Priority: false, Done: true, Created: now},
 			},
 			Schedule: []Lesson{

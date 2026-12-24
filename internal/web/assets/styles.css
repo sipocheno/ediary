@@ -2319,3 +2319,58 @@ td.actions {
     white-space: nowrap;
 }
 
+/* Future Workload Forecast Heatmap (uses theme --heat-0..--heat-4 variables) */
+.forecast-card {
+    margin-top: 14px;
+}
+
+.forecast-grid {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 6px;
+    margin: 10px 0 12px;
+}
+
+.forecast-cell {
+    aspect-ratio: 1 / 1;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--heat-0);
+    color: var(--ink);
+}
+
+.forecast-cell[data-level="1"] { background: var(--heat-1); }
+.forecast-cell[data-level="2"] { background: var(--heat-2); }
+.forecast-cell[data-level="3"] { background: var(--heat-3); color: #fff; }
+.forecast-cell[data-level="4"] { background: var(--heat-4); color: #fff; }
+
+.batch-area {
+    width: 100%;
+    min-height: 120px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+}
+
+@media (max-width: 768px) {
+    .forecast-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .nav-item {
+        min-height: 42px;
+    }
+    .btn {
+        min-height: 36px;
+    }
+    .table-wrap {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+}
+

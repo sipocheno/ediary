@@ -239,7 +239,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion && ver != 13 {
+	if ver != domain.CurrentSchemaVersion && ver != 14 && ver != 13 {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -251,9 +251,32 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 func (s *SQLiteStore) Path() string { return s.path }
 func (s *SQLiteStore) Kind() string { return "SQLite" }
 
+// CheckpointWAL runs PRAGMA wal_checkpoint(mode) on a writable file-backed SQLite database.
+// Mode must be "PASSIVE", "FULL", "RESTART", or "TRUNCATE".
+func (s *SQLiteStore) CheckpointWAL(mode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readOnly || s.path == ":memory:" {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "PASSIVE", "FULL", "RESTART", "TRUNCATE":
+		mode = strings.ToUpper(strings.TrimSpace(mode))
+	default:
+		mode = "PASSIVE"
+	}
+	return s.execWithBusyRetry(func() error {
+		_, err := s.db.Exec("PRAGMA wal_checkpoint(" + mode + ");")
+		return err
+	})
+}
+
 func (s *SQLiteStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.readOnly && s.path != ":memory:" {
+		_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	}
 	return s.db.Close()
 }
 
@@ -390,7 +413,7 @@ func (s *SQLiteStore) initSchema() error {
 	if err != nil {
 		return err
 	}
-	if ver != 0 && ver != 13 && ver != domain.CurrentSchemaVersion {
+	if ver != 0 && ver != 13 && ver != 14 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
@@ -614,7 +637,14 @@ func (s *SQLiteStore) initSchema() error {
 			overdue_resolved INTEGER NOT NULL DEFAULT 0,
 			win_note         TEXT NOT NULL DEFAULT '',
 			focus_note       TEXT NOT NULL DEFAULT '',
+			updated_at       TEXT NOT NULL DEFAULT '',
 			UNIQUE(academic_year, week_start)
+		);`,
+		`CREATE TABLE IF NOT EXISTS sync_tombstones (
+			entity_type TEXT NOT NULL,
+			entity_id   INTEGER NOT NULL,
+			deleted_at  TEXT NOT NULL,
+			PRIMARY KEY (entity_type, entity_id)
 		);`,
 		`CREATE TABLE IF NOT EXISTS undo_log (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -662,15 +692,11 @@ func (s *SQLiteStore) initSchema() error {
 		if err := s.migrateV13ToV14(); err != nil {
 			return fmt.Errorf("migrate v13->v14: %w", classifySQLiteErr(err))
 		}
+		ver = 14
 	}
-
-	if ver == 0 {
-		err := s.execWithBusyRetry(func() error {
-			_, execErr := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion))
-			return execErr
-		})
-		if err != nil {
-			return classifySQLiteErr(err)
+	if ver == 14 || ver == 0 {
+		if err := s.migrateV14ToV15(); err != nil {
+			return fmt.Errorf("migrate v14->v15: %w", classifySQLiteErr(err))
 		}
 	}
 	return nil
@@ -703,6 +729,40 @@ func (s *SQLiteStore) migrateV13ToV14() error {
 			}
 		}
 		if _, err := tx.Exec(`UPDATE review_cards SET exam_track_id = source_prep_track_id WHERE exam_track_id = 0 AND source_prep_track_id > 0;`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`PRAGMA user_version = 14;`); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteStore) migrateV14ToV15() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		tables := []string{
+			"grades", "remarks", "attendance", "homeworks", "exams",
+			"review_cards", "study_sessions", "schedule", "weekly_reviews",
+		}
+		for _, tbl := range tables {
+			cols, err := tableColumnsTx(tx, tbl)
+			if err != nil {
+				return err
+			}
+			if !cols["updated_at"] {
+				if _, err := tx.Exec("ALTER TABLE " + tbl + " ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';"); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS sync_tombstones (
+			entity_type TEXT NOT NULL,
+			entity_id   INTEGER NOT NULL,
+			deleted_at  TEXT NOT NULL,
+			PRIMARY KEY (entity_type, entity_id)
+		);`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {

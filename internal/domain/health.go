@@ -293,18 +293,19 @@ func (d *Diary) ComputeAcademicHealth(period int, includeDrafts bool, dailyGoalM
 
 // StudyInsights highlights study habit patterns and under-studied at-risk subjects.
 type StudyInsights struct {
-	HasData            bool     `json:"has_data"`
-	TotalMinutes       int      `json:"total_minutes"`
-	TotalSessions      int      `json:"total_sessions"`
-	AvgSessionMin      int      `json:"avg_session_min"`
-	PeakHour           int      `json:"peak_hour"`
-	HasPeakHour        bool     `json:"has_peak_hour"`
-	BestWeekday        int      `json:"best_weekday"` // 0=Mon..6=Sun
-	HasBestWeekday     bool     `json:"has_best_weekday"`
-	TopSubject         string   `json:"top_subject,omitempty"`
-	TopSubjectMinutes  int      `json:"top_subject_minutes,omitzero"`
-	TopSubjectSharePct int      `json:"top_subject_share_pct,omitzero"`
-	UnderStudiedAtRisk []string `json:"under_studied_at_risk,omitempty"`
+	HasData            bool             `json:"has_data"`
+	TotalMinutes       int              `json:"total_minutes"`
+	TotalSessions      int              `json:"total_sessions"`
+	AvgSessionMin      int              `json:"avg_session_min"`
+	PeakHour           int              `json:"peak_hour"`
+	HasPeakHour        bool             `json:"has_peak_hour"`
+	BestWeekday        int              `json:"best_weekday"` // 0=Mon..6=Sun
+	HasBestWeekday     bool             `json:"has_best_weekday"`
+	TopSubject         string           `json:"top_subject,omitempty"`
+	TopSubjectMinutes  int              `json:"top_subject_minutes,omitzero"`
+	TopSubjectSharePct int              `json:"top_subject_share_pct,omitzero"`
+	UnderStudiedAtRisk []string         `json:"under_studied_at_risk,omitempty"`
+	Calibration        *TimeCalibration `json:"calibration,omitempty"`
 }
 
 // ComputeStudyInsights analyzes study session timing, concentration, and risk balance.
@@ -388,6 +389,10 @@ func (d *Diary) ComputeStudyInsights(now time.Time, period int, includeDrafts bo
 		if (fc.Risk == "at_risk" || fc.Trend == "down") && bySubj[fc.Subject] < 60 {
 			out.UnderStudiedAtRisk = append(out.UnderStudiedAtRisk, fc.Subject)
 		}
+	}
+	cal := d.ComputeTimeCalibration(now)
+	if cal.HasData {
+		out.Calibration = &cal
 	}
 	return out
 }

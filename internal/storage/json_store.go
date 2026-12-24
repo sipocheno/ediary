@@ -191,7 +191,7 @@ func hasDiaryObjectKeys(obj map[string]jsontext.Value) bool {
 		"owner", "settings", "years", "subjects", "period_ranges", "holidays",
 		"grades", "remarks", "attendance", "homeworks", "schedule",
 		"schedule_overrides", "bell_schedule", "exams", "exam_prep_tracks",
-		"review_cards", "study_sessions", "period_snapshots", "weekly_reviews",
+		"review_cards", "study_sessions", "period_snapshots", "weekly_reviews", "tombstones",
 	} {
 		if _, ok := obj[key]; ok {
 			return true

@@ -615,9 +615,24 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 }
 
 func (d *Diary) AddSubtask(hwID int, title string, now time.Time) (int, bool) {
+	return d.AddSubtaskWithMeta(hwID, title, "", 0, now)
+}
+
+func (d *Diary) AddSubtaskWithMeta(hwID int, title, dueDate string, estMin int, now time.Time) (int, bool) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return 0, false
+	}
+	dueDate = strings.TrimSpace(dueDate)
+	if dueDate != "" {
+		if _, err := time.Parse("2006-01-02", dueDate); err != nil {
+			dueDate = ""
+		}
+	}
+	if estMin < 0 {
+		estMin = 0
+	} else if estMin > 1440 {
+		estMin = 1440
 	}
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == hwID {
@@ -628,10 +643,13 @@ func (d *Diary) AddSubtask(hwID int, title string, now time.Time) (int, bool) {
 				}
 			}
 			d.Homeworks[i].Subtasks = append(d.Homeworks[i].Subtasks, Subtask{
-				ID:    nextID,
-				Title: title,
-				Done:  false,
+				ID:         nextID,
+				Title:      title,
+				Done:       false,
+				DueDate:    dueDate,
+				EstMinutes: estMin,
 			})
+			d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
 			d.touch(now)
 			return nextID, true
 		}
@@ -649,6 +667,41 @@ func (d *Diary) UpdateSubtaskTitle(hwID, subID int, title string, now time.Time)
 			for j := range d.Homeworks[i].Subtasks {
 				if d.Homeworks[i].Subtasks[j].ID == subID {
 					d.Homeworks[i].Subtasks[j].Title = title
+					d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
+					d.touch(now)
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+func (d *Diary) UpdateSubtask(hwID, subID int, title, dueDate string, estMin int, now time.Time) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false
+	}
+	dueDate = strings.TrimSpace(dueDate)
+	if dueDate != "" {
+		if _, err := time.Parse("2006-01-02", dueDate); err != nil {
+			dueDate = ""
+		}
+	}
+	if estMin < 0 {
+		estMin = 0
+	} else if estMin > 1440 {
+		estMin = 1440
+	}
+	for i := range d.Homeworks {
+		if d.Homeworks[i].ID == hwID {
+			for j := range d.Homeworks[i].Subtasks {
+				if d.Homeworks[i].Subtasks[j].ID == subID {
+					d.Homeworks[i].Subtasks[j].Title = title
+					d.Homeworks[i].Subtasks[j].DueDate = dueDate
+					d.Homeworks[i].Subtasks[j].EstMinutes = estMin
+					d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
 					d.touch(now)
 					return true
 				}
@@ -746,6 +799,7 @@ func (d *Diary) DeleteHomeworkByID(id int, now time.Time) bool {
 				d.ActiveTimer.TargetID = 0
 				d.ActiveTimer.TargetTitle = ""
 			}
+			d.RecordTombstone("homework", id, now)
 			d.touch(now)
 			return true
 		}

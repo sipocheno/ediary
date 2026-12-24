@@ -1,0 +1,43 @@
+"use strict";
+const CACHE = "ediary-shell-v1";
+const SHELL = [
+  "/",
+  "/assets/styles.css",
+  "/assets/i18n.js",
+  "/assets/charts.js",
+  "/assets/views.js",
+  "/assets/app.js",
+  "/assets/manifest.json",
+  "/assets/icon.svg",
+];
+
+self.addEventListener("install", (e) => {
+  e.waitUntil(
+    caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))),
+    ).then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("fetch", (e) => {
+  const url = new URL(e.request.url);
+  // Never cache private API responses or SSE streams.
+  if (e.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
+  e.respondWith(
+    fetch(e.request)
+      .then((res) => {
+        if (res.ok && url.origin === self.location.origin) {
+          const cp = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, cp));
+        }
+        return res;
+      })
+      .catch(() => caches.match(e.request)),
+  );
+});

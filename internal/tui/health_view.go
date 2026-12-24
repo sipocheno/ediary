@@ -156,6 +156,14 @@ func (o *healthOverlay) View(m Model) string {
 		body.WriteByte('\n')
 		body.WriteString(m.theme.Muted.Render(truncate(info, innerW)))
 		body.WriteByte('\n')
+		if ins.Calibration != nil && ins.Calibration.HasData {
+			calTxt := fmt.Sprintf("Time calibration: %.2f× (%d samples, %s)", ins.Calibration.OverallRatio, ins.Calibration.Samples, ins.Calibration.Recommendation)
+			if ru {
+				calTxt = fmt.Sprintf("Калибровка времени: %.2f× (выборка: %d, %s)", ins.Calibration.OverallRatio, ins.Calibration.Samples, ins.Calibration.Recommendation)
+			}
+			body.WriteString(m.theme.Muted.Render(truncate(calTxt, innerW)))
+			body.WriteByte('\n')
+		}
 	}
 
 	body.WriteByte('\n')

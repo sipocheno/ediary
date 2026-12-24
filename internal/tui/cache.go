@@ -10,35 +10,36 @@ import (
 // diaryStamp includes domain.Diary.MutationSeq() and ViewYear() so in-place mutations
 // within the same OS clock tick or fixed-clock tests always invalidate the cache (Bug #29 fix).
 type diaryStamp struct {
-	ptr             *domain.Diary
-	rev             uint64
-	mutationSeq     uint64
-	updatedAt       int64
-	activeYear      string
-	operationalYear string
-	yearCfg         domain.YearConfig
-	lessonDurMin    int
-	focusDailyGoal  int
-	focusWeeklyGoal int
-	restMask        uint8
-	language        string
-	grades          int
-	remarks         int
-	attendance      int
-	hws             int
-	exams           int
-	schedule        int
-	overrides       int
-	bells           int
-	subjects        int
-	holidays        int
-	prepTracks      int
-	reviewCards     int
-	hardCards       int
-	sessions        int
-	snapshots       int
-	weeklyReviews   int
-	years           int
+	ptr                *domain.Diary
+	rev                uint64
+	mutationSeq        uint64
+	updatedAt          int64
+	activeYear         string
+	operationalYear    string
+	yearCfg            domain.YearConfig
+	lessonDurMin       int
+	focusDailyGoal     int
+	focusWeeklyGoal    int
+	useTimeCalibration bool
+	restMask           uint8
+	language           string
+	grades             int
+	remarks            int
+	attendance         int
+	hws                int
+	exams              int
+	schedule           int
+	overrides          int
+	bells              int
+	subjects           int
+	holidays           int
+	prepTracks         int
+	reviewCards        int
+	hardCards          int
+	sessions           int
+	snapshots          int
+	weeklyReviews      int
+	years              int
 }
 
 func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
@@ -52,35 +53,36 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		}
 	}
 	return diaryStamp{
-		ptr:             d,
-		rev:             rev,
-		mutationSeq:     d.MutationSeq(),
-		updatedAt:       d.UpdatedAt.UnixNano(),
-		activeYear:      d.ActiveYear(),
-		operationalYear: d.OperationalYear(),
-		yearCfg:         d.ActiveYearConfig(),
-		lessonDurMin:    d.Settings.LessonDurationMin,
-		focusDailyGoal:  d.Settings.FocusDailyGoalMin,
-		focusWeeklyGoal: d.Settings.FocusWeeklyGoalMin,
-		restMask:        restMask,
-		language:        d.Settings.Language,
-		grades:          len(d.Grades),
-		remarks:         len(d.Remarks),
-		attendance:      len(d.Attendance),
-		hws:             len(d.Homeworks),
-		exams:           len(d.Exams),
-		schedule:        len(d.Schedule),
-		overrides:       len(d.ScheduleOverrides),
-		bells:           len(d.BellSchedule),
-		subjects:        len(d.Subjects),
-		holidays:        len(d.Holidays),
-		prepTracks:      len(d.ExamPrepTracks),
-		reviewCards:     len(d.ReviewCards),
-		hardCards:       d.HardReviewCount(),
-		sessions:        len(d.StudySessions),
-		snapshots:       len(d.PeriodSnapshots),
-		weeklyReviews:   len(d.WeeklyReviews),
-		years:           len(d.Years),
+		ptr:                d,
+		rev:                rev,
+		mutationSeq:        d.MutationSeq(),
+		updatedAt:          d.UpdatedAt.UnixNano(),
+		activeYear:         d.ActiveYear(),
+		operationalYear:    d.OperationalYear(),
+		yearCfg:            d.ActiveYearConfig(),
+		lessonDurMin:       d.Settings.LessonDurationMin,
+		focusDailyGoal:     d.Settings.FocusDailyGoalMin,
+		focusWeeklyGoal:    d.Settings.FocusWeeklyGoalMin,
+		useTimeCalibration: d.Settings.UseTimeCalibration,
+		restMask:           restMask,
+		language:           d.Settings.Language,
+		grades:             len(d.Grades),
+		remarks:            len(d.Remarks),
+		attendance:         len(d.Attendance),
+		hws:                len(d.Homeworks),
+		exams:              len(d.Exams),
+		schedule:           len(d.Schedule),
+		overrides:          len(d.ScheduleOverrides),
+		bells:              len(d.BellSchedule),
+		subjects:           len(d.Subjects),
+		holidays:           len(d.Holidays),
+		prepTracks:         len(d.ExamPrepTracks),
+		reviewCards:        len(d.ReviewCards),
+		hardCards:          d.HardReviewCount(),
+		sessions:           len(d.StudySessions),
+		snapshots:          len(d.PeriodSnapshots),
+		weeklyReviews:      len(d.WeeklyReviews),
+		years:              len(d.Years),
 	}
 }
 

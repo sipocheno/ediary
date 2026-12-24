@@ -172,6 +172,19 @@ func (s *Server) registerReadTools() {
 		},
 		Annotations: readOnlyAnn,
 	}, s.toolSearchDiary)
+
+	s.registerTool(Tool{
+		Name:        "get_workload_forecast",
+		Description: "Build a 30- or 60-day forward-looking study workload heatmap with peak crunch weeks and early-start tips (honors holidays, rest days, and milestone subtasks).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"days": map[string]any{"type": "integer", "enum": []int{30, 60}, "description": "Forecast horizon in days (30 or 60, default: 30)."},
+			},
+			"additionalProperties": false,
+		},
+		Annotations: readOnlyAnn,
+	}, s.toolGetWorkloadForecast)
 }
 
 func (s *Server) toolGetSummary(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
@@ -587,4 +600,24 @@ func (s *Server) toolSearchDiary(_ context.Context, args jsontext.Value) (CallTo
 		"count": len(hits),
 		"hits":  hits,
 	}), nil
+}
+
+func (s *Server) toolGetWorkloadForecast(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
+	var p struct {
+		Days int `json:"days"`
+	}
+	if err := decodeStrictParams(args, &p); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	days := p.Days
+	if days != 60 {
+		days = 30
+	}
+	d, err := s.loadDiary()
+	if err != nil {
+		return errorToolResult(err.Error()), nil
+	}
+	now := s.now()
+	fc := domain.BuildWorkloadForecast(d, now, days, now)
+	return jsonToolResult(fc), nil
 }

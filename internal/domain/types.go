@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v5.5.0 SQLite/JSON schema (user_version = 14).
-	CurrentSchemaVersion = 14
+	// CurrentSchemaVersion identifies the clean v5.6.0 SQLite/JSON schema (user_version = 15).
+	CurrentSchemaVersion = 15
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -65,11 +65,12 @@ const (
 	TopicStatusMastered = "mastered"
 
 	// Mutation origin labels for persistent Undo/Redo log.
-	OriginTUI = "TUI"
-	OriginTG  = "TG"
-	OriginCLI = "CLI"
-	OriginWeb = "WEB"
-	OriginMCP = "MCP"
+	OriginTUI  = "TUI"
+	OriginTG   = "TG"
+	OriginCLI  = "CLI"
+	OriginWeb  = "WEB"
+	OriginMCP  = "MCP"
+	OriginSync = "SYNC"
 
 	// AttendanceUnexcusedWarnThreshold triggers a warning when unexcused missed lessons reach this count.
 	AttendanceUnexcusedWarnThreshold = 3
@@ -838,15 +839,16 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 
 // Settings stores global application preferences independent of per-year grading rules.
 type Settings struct {
-	Language           string `json:"language"`              // "en" or "ru"
-	Theme              string `json:"theme"`                 // built-in or custom theme name
-	OperationalYear    string `json:"operational_year"`      // shared working year for Bot / CLI / default TUI view
-	WeightProfile      string `json:"weight_profile"`        // "school", "university", "flat"
-	LessonDurationMin  int    `json:"lesson_duration_min"`   // 15..180, default 45
-	Notifications      bool   `json:"notifications"`         // true = OS Pomodoro alerts enabled
-	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`  // 0 = disabled, default 60
-	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"` // 0 = disabled, default 300
-	RestWeekdays       []int  `json:"rest_weekdays"`         // 0=Mon..6=Sun protected from streak decay
+	Language           string `json:"language"`                      // "en" or "ru"
+	Theme              string `json:"theme"`                         // built-in or custom theme name
+	OperationalYear    string `json:"operational_year"`              // shared working year for Bot / CLI / default TUI view
+	WeightProfile      string `json:"weight_profile"`                // "school", "university", "flat"
+	LessonDurationMin  int    `json:"lesson_duration_min"`           // 15..180, default 45
+	Notifications      bool   `json:"notifications"`                 // true = OS Pomodoro alerts enabled
+	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`          // 0 = disabled, default 60
+	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"`         // 0 = disabled, default 300
+	RestWeekdays       []int  `json:"rest_weekdays"`                 // 0=Mon..6=Sun protected from streak decay
+	UseTimeCalibration bool   `json:"use_time_calibration,omitzero"` // apply Pomodoro actual/est calibration in WeekStudyPlan
 }
 
 // DefaultSettings returns default global settings.
@@ -871,6 +873,7 @@ func (s Settings) Equal(other Settings) bool {
 		s.OperationalYear != other.OperationalYear || s.WeightProfile != other.WeightProfile ||
 		s.LessonDurationMin != other.LessonDurationMin || s.Notifications != other.Notifications ||
 		s.FocusDailyGoalMin != other.FocusDailyGoalMin || s.FocusWeeklyGoalMin != other.FocusWeeklyGoalMin ||
+		s.UseTimeCalibration != other.UseTimeCalibration ||
 		len(s.RestWeekdays) != len(other.RestWeekdays) {
 		return false
 	}
@@ -957,6 +960,7 @@ type Grade struct {
 	Comment      string    `json:"comment,omitempty"`
 	Draft        bool      `json:"draft,omitzero"`
 	Date         time.Time `json:"date"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // GradeInput carries parameters for adding or updating a Grade.
@@ -982,6 +986,7 @@ type Remark struct {
 	Text         string    `json:"text"`
 	Resolved     bool      `json:"resolved,omitzero"`
 	Date         time.Time `json:"date"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // RemarkInput carries parameters for adding or updating a Remark.
@@ -1005,6 +1010,7 @@ type Attendance struct {
 	Lessons      int       `json:"lessons"` // 1..10
 	Reason       string    `json:"reason,omitempty"`
 	Date         time.Time `json:"date"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // AttendanceInput carries parameters for adding or updating an Attendance record.
@@ -1061,11 +1067,14 @@ func (e GradeListEntry) Comment() string {
 	return e.Grade.Comment
 }
 
-// Subtask represents a single checklist item inside a Homework assignment.
+// Subtask represents a single checklist item inside a Homework assignment,
+// optionally carrying a milestone due date and time estimate.
 type Subtask struct {
-	ID    int    `json:"id"`
-	Title string `json:"title"`
-	Done  bool   `json:"done"`
+	ID         int    `json:"id"`
+	Title      string `json:"title"`
+	Done       bool   `json:"done"`
+	DueDate    string `json:"due_date,omitempty"`   // optional YYYY-MM-DD milestone deadline
+	EstMinutes int    `json:"est_minutes,omitzero"` // optional 0 = unset, 1..1440
 }
 
 // Homework represents a year-scoped assignment with due date, priority, optional recurrence,
@@ -1085,6 +1094,23 @@ type Homework struct {
 	Link         string    `json:"link,omitempty"`
 	Subtasks     []Subtask `json:"subtasks,omitempty"`
 	Created      time.Time `json:"created"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+}
+
+// NearestMilestone returns the earliest undone subtask that has an explicit DueDate.
+func (h Homework) NearestMilestone() (Subtask, bool) {
+	var best Subtask
+	found := false
+	for _, st := range h.Subtasks {
+		if st.Done || strings.TrimSpace(st.DueDate) == "" {
+			continue
+		}
+		if !found || st.DueDate < best.DueDate || (st.DueDate == best.DueDate && st.ID < best.ID) {
+			best = st
+			found = true
+		}
+	}
+	return best, found
 }
 
 // HomeworkInput carries parameters for adding or updating a Homework item.
@@ -1124,6 +1150,7 @@ type Exam struct {
 	Notes        string    `json:"notes,omitempty"`
 	Prepared     bool      `json:"prepared"`
 	Created      time.Time `json:"created"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // ExamInput carries parameters for adding or updating an Exam.
@@ -1260,6 +1287,7 @@ type ReviewCard struct {
 	NextReview        string    `json:"next_review"` // YYYY-MM-DD
 	LastReview        time.Time `json:"last_review,omitzero"`
 	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at,omitzero"`
 }
 
 // ReviewCardInput carries parameters for creating or editing a ReviewCard.
@@ -1280,14 +1308,15 @@ type ReviewCardInput struct {
 
 // Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).
 type Lesson struct {
-	ID           int    `json:"id"`
-	AcademicYear string `json:"academic_year"`
-	Day          int    `json:"day"`        // 0=Mon .. 5=Sat
-	StartTime    string `json:"start_time"` // HH:MM
-	SubjectID    int    `json:"subject_id"`
-	Subject      string `json:"subject"`
-	Room         string `json:"room,omitempty"`
-	WeekParity   int    `json:"week_parity,omitzero"` // 0=all, 1=odd, 2=even
+	ID           int       `json:"id"`
+	AcademicYear string    `json:"academic_year"`
+	Day          int       `json:"day"`        // 0=Mon .. 5=Sat
+	StartTime    string    `json:"start_time"` // HH:MM
+	SubjectID    int       `json:"subject_id"`
+	Subject      string    `json:"subject"`
+	Room         string    `json:"room,omitempty"`
+	WeekParity   int       `json:"week_parity,omitzero"` // 0=all, 1=odd, 2=even
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // LessonInput carries parameters for adding or updating a Lesson.
@@ -1322,6 +1351,7 @@ type StudySession struct {
 	TargetID     int       `json:"target_id,omitzero"`
 	TargetTitle  string    `json:"target_title,omitempty"`
 	CompletedAt  time.Time `json:"completed_at"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
 }
 
 // StudySessionInput carries parameters for recording or updating a study session.
@@ -1395,6 +1425,14 @@ type WeeklyReview struct {
 	OverdueResolved int       `json:"overdue_resolved,omitzero"`
 	WinNote         string    `json:"win_note,omitempty"`
 	FocusNote       string    `json:"focus_note,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at,omitzero"`
+}
+
+// SyncTombstone records a deleted entity for deterministic LWW multi-device sync.
+type SyncTombstone struct {
+	EntityType string    `json:"entity_type"`
+	EntityID   int       `json:"entity_id"`
+	DeletedAt  time.Time `json:"deleted_at"`
 }
 
 // WeeklyReviewInput carries parameters for recording a WeeklyReview.

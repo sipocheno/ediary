@@ -31,38 +31,46 @@ import (
 )
 
 type cliOptions struct {
-	dbPath      string
-	configPath  string
-	lang        string
-	year        string
-	period      int
-	drafts      bool
-	format      string
-	summary     bool
-	week        bool
-	quickAdd    string
-	exportPath  string
-	wrappedPath string
-	importPath  string
-	exportCards string
-	importCards string
-	subject     string
-	backup      bool
-	encrypt     bool
-	passphrase  string
-	restore     string
-	runBot      bool
-	botPair     bool
-	botStatus   bool
-	botUnpair   bool
-	runWeb      bool
-	webAddr     string
-	webToken    string
-	daemon      bool
-	runMCP      bool
-	mcpWrite    bool
-	mcpConfig   bool
-	version     bool
+	dbPath       string
+	configPath   string
+	lang         string
+	year         string
+	period       int
+	drafts       bool
+	format       string
+	summary      bool
+	week         bool
+	quickAdd     string
+	exportPath   string
+	wrappedPath  string
+	importPath   string
+	exportCards  string
+	importCards  string
+	subject      string
+	backup       bool
+	encrypt      bool
+	passphrase   string
+	restore      string
+	runBot       bool
+	botPair      bool
+	botStatus    bool
+	botUnpair    bool
+	runWeb       bool
+	webAddr      string
+	webToken     string
+	webQR        bool
+	daemon       bool
+	runMCP       bool
+	mcpWrite     bool
+	mcpConfig    bool
+	syncObsidian string
+	syncDir      string
+	dryRun       bool
+	doctor       bool
+	doctorNet    bool
+	serviceCmd   string
+	serviceMode  string
+	version      bool
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -76,7 +84,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.year, "year", "", "academic year (e.g. 2026/2027)")
 	fs.IntVar(&opts.period, "period", 0, "period filter (0 = all, 1..4)")
 	fs.BoolVar(&opts.drafts, "drafts", false, "include draft/forecast grades")
-	fs.StringVar(&opts.format, "format", "text", "output format for -summary and -week (text or json)")
+	fs.StringVar(&opts.format, "format", "text", "output format for -summary (text, json, bar), -week and -doctor (text or json)")
 	fs.BoolVar(&opts.summary, "summary", false, "print daily dashboard summary and exit")
 	fs.BoolVar(&opts.week, "week", false, "print 7-day weekly review and exit")
 	fs.StringVar(&opts.quickAdd, "add", "", "execute one quick-add command (e.g. 'add Math 5 x2')")
@@ -97,10 +105,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.runWeb, "web", false, "run local Web UI and JSON REST API server")
 	fs.StringVar(&opts.webAddr, "web-addr", "", "listen address for -web / -daemon (default 127.0.0.1:8765)")
 	fs.StringVar(&opts.webToken, "web-token", "", "Bearer token for -web / -daemon")
+	fs.BoolVar(&opts.webQR, "web-qr", false, "print ASCII/Unicode QR code URL for opening Web UI from a phone")
 	fs.BoolVar(&opts.daemon, "daemon", false, "run Telegram bot and Web UI concurrently")
 	fs.BoolVar(&opts.runMCP, "mcp", false, "run local MCP server over stdio (read-only by default)")
 	fs.BoolVar(&opts.mcpWrite, "mcp-write", false, "enable mutating MCP tools (requires -mcp)")
 	fs.BoolVar(&opts.mcpConfig, "mcp-config", false, "print mcpServers JSON configuration snippet and exit")
+	fs.StringVar(&opts.syncObsidian, "sync-obsidian", "", "bidirectional sync with an Obsidian vault directory")
+	fs.StringVar(&opts.syncDir, "sync", "", "encrypted multi-device sync directory containing ediary-sync.enc")
+	fs.BoolVar(&opts.dryRun, "dry-run", false, "preview changes without modifying files or DB (-sync, -sync-obsidian, -service)")
+	fs.BoolVar(&opts.doctor, "doctor", false, "run read-only diagnostics on DB, config, themes, proxy, clipboard, and timer")
+	fs.BoolVar(&opts.doctorNet, "doctor-net", false, "include live Telegram getMe connectivity check in -doctor")
+	fs.StringVar(&opts.serviceCmd, "service", "", "manage user daemon service: install, status, or uninstall")
+	fs.StringVar(&opts.serviceMode, "service-mode", "daemon", "mode for -service install: daemon, web, or bot")
 	fs.BoolVar(&opts.version, "version", false, "print ediary version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -157,6 +173,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dbPath = storage.ExpandUserPath(dbPath)
 	nowFn := appCfg.NowFunc(time.Now)
 
+	if opts.doctor {
+		return runDoctor(opts.dbPath, opts.configPath, opts.format, opts.doctorNet, stdout, stderr)
+	}
+	if opts.serviceCmd != "" {
+		return runServiceCommand(opts.serviceCmd, opts.serviceMode, dbPath, opts.dryRun, stdout, stderr)
+	}
 	if opts.mcpConfig {
 		return runMCPConfigCLI(opts, dbPath, stdout, stderr)
 	}
@@ -165,6 +187,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if opts.botStatus || opts.botUnpair {
 		return runBotAdminCLI(opts, dbPath, appCfg, cfgStatus, stdout, stderr)
+	}
+	if opts.syncObsidian != "" || opts.syncDir != "" {
+		return runSyncCLI(opts, dbPath, nowFn, stdout, stderr)
 	}
 	if opts.summary || opts.week || opts.exportPath != "" || opts.wrappedPath != "" || opts.exportCards != "" {
 		return runReadOnlyCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
@@ -177,6 +202,75 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runTUI(opts, dbPath, appCfg, cfgStatus, nowFn, stderr)
+}
+
+func runSyncCLI(opts cliOptions, dbPath string, nowFn func() time.Time, stdout, stderr io.Writer) int {
+	defaultLang := i18n.LangEN
+	if opts.lang != "" {
+		defaultLang = i18n.NormalizeLang(opts.lang)
+	}
+	store, err := storage.Open(dbPath, defaultLang)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error opening storage: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	now := nowFn()
+	if opts.syncObsidian != "" {
+		rep, sErr := service.SyncObsidianVault(store, opts.syncObsidian, opts.dryRun, now)
+		if sErr != nil {
+			fmt.Fprintf(stderr, "Obsidian sync error: %v\n", sErr)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Obsidian sync (dry_run=%v): CompletedHW=%d AddedCards=%d Skipped=%d UpdatedFile=%s\n",
+			rep.DryRun, rep.CompletedHW, rep.AddedCards, rep.Skipped, rep.UpdatedFile)
+		if opts.syncDir == "" {
+			return 0
+		}
+	}
+	if opts.syncDir != "" {
+		pass := opts.passphrase
+		if pass == "" {
+			pass = os.Getenv("EDIARY_BACKUP_PASS")
+		}
+		if strings.TrimSpace(pass) == "" {
+			fmt.Fprintf(stderr, "Error: -sync requires -pass or EDIARY_BACKUP_PASS\n")
+			return 1
+		}
+		rep, sErr := storage.SyncEncryptedDir(store, opts.syncDir, pass, opts.dryRun, now)
+		if sErr != nil {
+			fmt.Fprintf(stderr, "Encrypted sync error: %v\n", sErr)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Encrypted sync (dry_run=%v, created=%v): Merged=%d Updated=%d Deleted=%d ConflictsResolved=%d Packet=%s\n",
+			rep.DryRun, rep.CreatedPacket, rep.Merged, rep.Updated, rep.Deleted, rep.ConflictsResolved, rep.PacketPath)
+	}
+	return 0
+}
+
+func maybeAutoBackupDaily(store storage.Store, appCfg config.Config, now time.Time) {
+	if !appCfg.AutoBackupDaily || store == nil {
+		return
+	}
+	path := store.Path()
+	if path == "" || path == ":memory:" {
+		return
+	}
+	dir := filepath.Join(filepath.Dir(path), storage.BackupDirName)
+	entries, err := os.ReadDir(dir)
+	todayPrefix := now.Format("2006-01-02")
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if info, iErr := e.Info(); iErr == nil && info.ModTime().Format("2006-01-02") == todayPrefix {
+				return
+			}
+		}
+	}
+	_, _ = store.Backup()
 }
 
 func runMCPConfigCLI(opts cliOptions, dbPath string, stdout, stderr io.Writer) int {
@@ -455,6 +549,8 @@ func runReadOnlyCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn 
 				return 1
 			}
 			_, _ = stdout.Write(raw)
+		case "bar":
+			_, _ = io.WriteString(stdout, storage.FormatConsoleSummaryBar(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr))
 		default:
 			_, _ = io.WriteString(stdout, storage.FormatConsoleSummary(d, opts.period, now, opts.drafts, appCfg.AttendanceWarnThreshold, tr))
 		}
@@ -796,8 +892,26 @@ func runServices(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 		return 1
 	}
 
+	maybeAutoBackupDaily(store, appCfg, nowFn())
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Periodic soft WAL checkpoint (PASSIVE) every 15 minutes so read-only CLI/MCP stay smooth.
+	if stSQL, ok := store.(*storage.SQLiteStore); ok {
+		go func() {
+			tk := time.NewTicker(15 * time.Minute)
+			defer tk.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					_ = stSQL.CheckpointWAL("PASSIVE")
+				}
+			}
+		}()
+	}
 
 	var tgBot *bot.Bot
 	if wantBot {
@@ -833,6 +947,7 @@ func runServices(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 			Addr:   opts.webAddr,
 			Token:  webTok,
 			NowFn:  nowFn,
+			ShowQR: opts.webQR,
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "Error initializing Web server: %v\n", err)

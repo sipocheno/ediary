@@ -518,8 +518,17 @@ func makeBackupPathWithExt(storagePath, ext string) (dir, target, prefix, outExt
 	return dir, target, prefix, ext, nil
 }
 
-func pruneBackups(dir, prefix, ext string, keep int) {
-	if keep <= 0 {
+const (
+	GFSKeepNewest = 5
+	GFSKeepDaily  = 7
+	GFSKeepWeekly = 4
+)
+
+// PruneBackupsGFS applies Grandfather-Father-Son rotation keeping the newest keepNewest snapshots,
+// one snapshot per day for the last keepDaily distinct calendar days, and one snapshot per ISO week
+// for the last keepWeekly distinct weeks (across both plain and encrypted backup extensions).
+func PruneBackupsGFS(dir, prefix, ext string, keepNewest, keepDaily, keepWeekly int) {
+	if keepNewest <= 0 && keepDaily <= 0 && keepWeekly <= 0 {
 		return
 	}
 	entries, err := os.ReadDir(dir)
@@ -550,7 +559,7 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 			name:    name,
 		})
 	}
-	if len(matched) <= keep {
+	if len(matched) == 0 {
 		return
 	}
 	slices.SortFunc(matched, func(a, b item) int {
@@ -560,9 +569,48 @@ func pruneBackups(dir, prefix, ext string, keep int) {
 		return cmp.Compare(b.name, a.name)
 	})
 
-	for _, old := range matched[keep:] {
-		_ = os.Remove(old.path)
+	keep := make(map[int]bool, keepNewest+keepDaily+keepWeekly)
+	for i := 0; i < len(matched) && i < keepNewest; i++ {
+		keep[i] = true
 	}
+
+	seenDays := make(map[string]bool, keepDaily)
+	for i, it := range matched {
+		if len(seenDays) >= keepDaily {
+			break
+		}
+		dk := it.modTime.Format("2006-01-02")
+		if !seenDays[dk] {
+			seenDays[dk] = true
+			keep[i] = true
+		}
+	}
+
+	seenWeeks := make(map[string]bool, keepWeekly)
+	for i, it := range matched {
+		if len(seenWeeks) >= keepWeekly {
+			break
+		}
+		y, w := it.modTime.ISOWeek()
+		wk := fmt.Sprintf("%04d-W%02d", y, w)
+		if !seenWeeks[wk] {
+			seenWeeks[wk] = true
+			keep[i] = true
+		}
+	}
+
+	for i, it := range matched {
+		if !keep[i] {
+			_ = os.Remove(it.path)
+		}
+	}
+}
+
+func pruneBackups(dir, prefix, ext string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	PruneBackupsGFS(dir, prefix, ext, max(keep, GFSKeepNewest), GFSKeepDaily, GFSKeepWeekly)
 }
 
 func parseStoredTime(s string) (time.Time, error) {

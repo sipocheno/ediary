@@ -71,6 +71,7 @@ type PlannedBlock struct {
 	Minutes       int    `json:"minutes"`
 	Kind          string `json:"kind"`      // "hw", "exam", "review"
 	TargetID      int    `json:"target_id"` // HW or Exam ID (0 for grouped review)
+	SubtaskID     int    `json:"subtask_id,omitzero"`
 	Subject       string `json:"subject"`
 	Title         string `json:"title"`
 	DueDate       string `json:"due_date"`
@@ -79,6 +80,7 @@ type PlannedBlock struct {
 	AtRisk        bool   `json:"at_risk"`
 	ErrorPriority bool   `json:"error_priority,omitzero"`
 	ErrorCount    int    `json:"error_count,omitzero"`
+	Calibrated    bool   `json:"calibrated,omitzero"`
 }
 
 // DayPlanSlot represents one calendar day's capacity, lesson load, and assigned study blocks.
@@ -287,22 +289,69 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 
 	var work []PlannedBlock
 
-	// 1. Active Homeworks.
+	cal := TimeCalibration{OverallRatio: 1.0}
+	if d.Settings.UseTimeCalibration {
+		cal = d.ComputeTimeCalibration(localNow)
+	}
+
+	// 1. Active Homeworks (split into individual milestone blocks when undone subtasks have DueDate).
 	for _, h := range d.Homeworks {
 		if h.AcademicYear != year || h.Done {
 			continue
 		}
+		risk := atRisk[strings.ToLower(strings.TrimSpace(h.Subject))]
+		calFactor, hasCal := 1.0, false
+		if d.Settings.UseTimeCalibration {
+			calFactor, hasCal = cal.FactorForSubject(h.Subject)
+		}
+
+		var milestones []Subtask
+		for _, st := range h.Subtasks {
+			if !st.Done && strings.TrimSpace(st.DueDate) != "" {
+				milestones = append(milestones, st)
+			}
+		}
+		if len(milestones) > 0 {
+			for _, st := range milestones {
+				est := st.EstMinutes
+				if est <= 0 {
+					est = 25
+				}
+				if hasCal {
+					est = max(15, int(float64(est)*calFactor+0.5))
+				}
+				est = min(est, 120)
+				overdue := st.DueDate < todayStr
+				work = append(work, PlannedBlock{
+					Minutes:    est,
+					Kind:       TargetKindHW,
+					TargetID:   h.ID,
+					SubtaskID:  st.ID,
+					Subject:    h.Subject,
+					Title:      h.Task + " — " + st.Title,
+					DueDate:    st.DueDate,
+					Priority:   h.Priority,
+					Overdue:    overdue,
+					AtRisk:     risk,
+					Calibrated: hasCal,
+				})
+			}
+			continue
+		}
+
 		est := h.EstMinutes
 		if est <= 0 {
 			est = 30
 		}
 		spent := focusByTarget[StudyTargetKey{Kind: TargetKindHW, ID: h.ID}]
 		rem := est - spent
+		if hasCal && rem > 0 {
+			rem = int(float64(rem)*calFactor + 0.5)
+		}
 		if rem < 15 {
 			rem = 15
 		}
 		rem = min(rem, 180)
-		risk := atRisk[strings.ToLower(strings.TrimSpace(h.Subject))]
 		overdue := h.DueDate != "" && h.DueDate < todayStr
 
 		for rem > 0 {
@@ -311,15 +360,16 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 				chunk = 60
 			}
 			work = append(work, PlannedBlock{
-				Minutes:  chunk,
-				Kind:     TargetKindHW,
-				TargetID: h.ID,
-				Subject:  h.Subject,
-				Title:    h.Task,
-				DueDate:  h.DueDate,
-				Priority: h.Priority,
-				Overdue:  overdue,
-				AtRisk:   risk,
+				Minutes:    chunk,
+				Kind:       TargetKindHW,
+				TargetID:   h.ID,
+				Subject:    h.Subject,
+				Title:      h.Task,
+				DueDate:    h.DueDate,
+				Priority:   h.Priority,
+				Overdue:    overdue,
+				AtRisk:     risk,
+				Calibrated: hasCal,
 			})
 			rem -= chunk
 		}

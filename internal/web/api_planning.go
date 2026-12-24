@@ -270,7 +270,9 @@ func (s *Server) handlePostSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title string `json:"title"`
+		Title      string `json:"title"`
+		DueDate    string `json:"due_date"`
+		EstMinutes int    `json:"est_minutes"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
 		writeJSONError(w, http.StatusBadRequest, "subtask title is required")
@@ -288,7 +290,7 @@ func (s *Server) handlePostSubtask(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found in active year", hwID)
 		}
-		if _, ok := d.AddSubtask(hwID, req.Title, s.now()); !ok {
+		if _, ok := d.AddSubtaskWithMeta(hwID, req.Title, req.DueDate, req.EstMinutes, s.now()); !ok {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("homework #%d not found", hwID)
 		}

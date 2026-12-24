@@ -662,6 +662,13 @@ func (b *Bot) renderGoals(d *domain.Diary, sess *chatSession) (string, *InlineKe
 			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
 		}
 	}
+	if ins.Calibration != nil && ins.Calibration.HasData {
+		if lang == i18n.LangRU {
+			fmt.Fprintf(&sb, "⏱ Калибровка оценок времени: <b>%.2f×</b> (выборка: %d)\n", ins.Calibration.OverallRatio, ins.Calibration.Samples)
+		} else {
+			fmt.Fprintf(&sb, "⏱ Time calibration: <b>%.2f×</b> (%d samples)\n", ins.Calibration.OverallRatio, ins.Calibration.Samples)
+		}
+	}
 	for _, name := range ins.UnderStudiedAtRisk {
 		if sm, ok := d.GetSubject(name); ok && sm.ID > 0 {
 			cb := fmt.Sprintf("fo:s:%d", sm.ID)
@@ -823,6 +830,13 @@ func (b *Bot) renderHealth(d *domain.Diary, sess *chatSession) (string, *InlineK
 			fmt.Fprintf(&sb, "💡 Пик фокуса: <code>%02d:00</code> • ср. %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
 		} else {
 			fmt.Fprintf(&sb, "💡 Peak focus: <code>%02d:00</code> • avg %s\n", ins.PeakHour, esc(tr.FormatDuration(ins.AvgSessionMin)))
+		}
+	}
+	if ins.Calibration != nil && ins.Calibration.HasData {
+		if lang == i18n.LangRU {
+			fmt.Fprintf(&sb, "⏱ Калибровка оценок времени: <b>%.2f×</b> (выборка: %d)\n", ins.Calibration.OverallRatio, ins.Calibration.Samples)
+		} else {
+			fmt.Fprintf(&sb, "⏱ Time calibration: <b>%.2f×</b> (%d samples)\n", ins.Calibration.OverallRatio, ins.Calibration.Samples)
 		}
 	}
 	for _, name := range ins.UnderStudiedAtRisk {

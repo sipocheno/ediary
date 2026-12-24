@@ -49,7 +49,16 @@ func (o *subtasksOverlay) firstRowY(m Model) int {
 }
 
 func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx int) tea.Cmd {
+	ru := m.diary.Settings.Language == "ru"
 	ti := newTextInput(m.tr.Homework.PhSubtaskTitle, 100, m.inputWidth(), m.theme.IsDark)
+	dueLbl := "Milestone due date (optional YYYY-MM-DD):"
+	estLbl := "Estimated minutes (optional 0-1440):"
+	if ru {
+		dueLbl = "Дедлайн вехи (необяз. ГГГГ-ММ-ДД):"
+		estLbl = "Оценка минут (необяз. 0-1440):"
+	}
+	di := newTextInput("YYYY-MM-DD", 10, m.inputWidth(), m.theme.IsDark)
+	ei := newTextInput("0", 4, m.inputWidth(), m.theme.IsDark)
 	title := m.tr.Homework.ModalAddSubtask
 	editSubID := 0
 	if existing != nil {
@@ -57,12 +66,18 @@ func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx in
 		editSubID = existing.ID
 		ti.SetValue(existing.Title)
 		ti.CursorEnd()
+		di.SetValue(existing.DueDate)
+		if existing.EstMinutes > 0 {
+			ei.SetValue(fmt.Sprintf("%d", existing.EstMinutes))
+		}
 	}
 
 	form := &formOverlay{
 		title: title,
 		fields: []formField{
 			{id: "title", label: m.tr.Homework.LblSubtaskTitle, input: ti},
+			{id: "due", label: dueLbl, input: di},
+			{id: "est", label: estLbl, input: ei},
 		},
 		onCancel: func(m *Model) {
 			if _, ok := m.diary.GetHomeworkByID(hwID); ok {
@@ -77,26 +92,39 @@ func (m *Model) openSubtaskForm(hwID int, existing *domain.Subtask, returnIdx in
 				m.setStatus(m.tr.Homework.ErrSubtaskEmpty, true)
 				return f.focusByID("title")
 			}
+			dueStr := strings.TrimSpace(f.value("due"))
+			estMin := 0
+			if rawE := strings.TrimSpace(f.value("est")); rawE != "" {
+				if _, err := fmt.Sscanf(rawE, "%d", &estMin); err != nil || estMin < 0 || estMin > 1440 {
+					estMin = 0
+				}
+			}
 			now := m.now()
 			if editSubID > 0 {
-				m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-					if !d.UpdateSubtaskTitle(hwID, editSubID, text, now) {
+				okSave := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+					if !d.UpdateSubtask(hwID, editSubID, text, dueStr, estMin, now) {
 						return "", errRecordNotFound
 					}
 					return m.tr.Homework.StatusSubtaskUpdated, nil
 				})
+				if !okSave {
+					return nil
+				}
 				if _, ok := m.diary.GetHomeworkByID(hwID); !ok {
 					m.closeOverlay()
 					return nil
 				}
 				return m.openSubtasksOverlay(hwID, returnIdx)
 			}
-			m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-				if _, ok := d.AddSubtask(hwID, text, now); !ok {
+			okSave := m.commitUpdate(true, func(d *domain.Diary) (string, error) {
+				if _, ok := d.AddSubtaskWithMeta(hwID, text, dueStr, estMin, now); !ok {
 					return "", errRecordNotFound
 				}
 				return m.tr.Homework.StatusSubtaskAdded, nil
 			})
+			if !okSave {
+				return nil
+			}
 			hw, ok := m.diary.GetHomeworkByID(hwID)
 			if !ok {
 				m.closeOverlay()

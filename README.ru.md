@@ -8,16 +8,16 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CGO](https://img.shields.io/badge/CGO-disabled-16a34a)](Makefile)
-[![Schema](https://img.shields.io/badge/SQLite-schema%20v14-003B57?logo=sqlite&logoColor=white)](internal/storage/)
+[![Schema](https://img.shields.io/badge/SQLite-schema%20v15-003B57?logo=sqlite&logoColor=white)](internal/storage/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-*Один бинарник. Четыре синхронизированных интерфейса: TUI (Bubble Tea v2), локальный Web-дашборд, Telegram-бот и CLI.*
+*Один бинарник. Пять синхронизированных интерфейсов: TUI (Bubble Tea v2), локальный Web/PWA-дашборд, Telegram-бот, CLI и локальный MCP-сервер.*
 
 </div>
 
 ---
 
-Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2 и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v14`) или в JSON-файле.
+Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2 и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v15`) или в JSON-файле.
 
 ## Возможности
 
@@ -36,11 +36,12 @@
 - **ДЗ и трекер экзаменов:** приоритеты, повторение (`weekly`, `biweekly`, `weekdays`), оценка времени, `#теги`, ссылки, подзадачи, матрица освоения тем для ЕГЭ/ОГЭ/SAT/сессии и спарклайн пробников.
 - **Синхронизированный Pomodoro и SM-2:** общий таймер между TUI, Web UI и Telegram; 12-недельная тепловая карта активности; цели дня/недели (`0` — выключено); журнал ошибок с интервальным повторением (`Again / Hard / Good / Easy`).
 
-### Четыре синхронизированных интерфейса
-- **TUI на Bubble Tea v2 (`./ediary`):** 8 вкладок, поддержка мыши, навигация в стиле Vim, массовое выделение, глобальный поиск (`Ctrl+F`), командная палитра и быстрый ввод (`:` / `Ctrl+P`), **16 встроенных тем** + `~/.config/ediary/themes.json`, EN/RU, межпроцессная история отмен (`U`), мастер первого запуска и экран восстановления БД.
-- **Web UI и REST API без сборки (`./ediary -web`):** встроенный SPA на чистых HTML/CSS/JS на `127.0.0.1:8765`, защищённые Bearer/cookie/CSRF эндпоинты `/api/v1/*`, живые обновления через SSE, **15 цветовых тем**, отдельная вкладка **План (`Planner`)**, массовые операции с оценками и история Undo.
-- **Telegram-бот (`./ediary -bot`):** inline-меню, пошаговые мастера, слэш-команды (`/plan`, `/goal`, `/health`, `/undo`, `/today`, `/focus`, `/calc`, `/stats`, `/review`, `/export`), поддержка SOCKS5-прокси, надёжные напоминания с трекингом доставки и привязка/отзыв аккаунтов.
-- **CLI и демон (`-daemon`):** read-only вывод для виджетов (`-summary -format json`), флаги быстрого ввода, импорт (JSON, CSV UTF-8/CP1251, ICS), экспорт (HTML со встроенными SVG-графиками, Markdown, Obsidian, CSV, ICS, ZIP) и шифрованные бэкапы AES-256-GCM (`.ediary.enc`).
+### Пять синхронизированных интерфейсов
+- **TUI на Bubble Tea v2 (`./ediary`):** 8 вкладок, поддержка мыши, навигация в стиле Vim, массовое выделение, глобальный поиск (`Ctrl+F`), командная палитра и пакетный ввод (`:` / `Ctrl+P` / `Ctrl+V`), **16 встроенных тем** + `~/.config/ediary/themes.json`, EN/RU, межпроцессная история отмен (`U`), мастер первого запуска и экран восстановления БД.
+- **Web/PWA UI и REST API без сборки (`./ediary -web` / `-web-qr`):** встроенный SPA на чистых HTML/CSS/JS с `manifest.json` и `sw.js` (кэширует только оболочку, без `/api/*`), мобильная вёрстка, ASCII/Unicode QR-код для входа с телефона по LAN, защищённые Bearer/cookie/CSRF эндпоинты `/api/v1/*`, живые обновления через SSE, **15 встроенных тем** + кастомные `themes.json`, **План и карта нагрузки 30/60 дн.**, пакетный ввод и история Undo.
+- **Telegram-бот (`./ediary -bot`):** inline-меню, пошаговые мастера, слэш-команды (`/plan`, `/plan forecast`, `/weekly`, `/wrapped`, `/goal`, `/health`, `/undo`, `/today`, `/focus`, `/calc`, `/stats`, `/review`, `/export`), встроенный RFC 1928/1929 SOCKS5-прокси (`socks5://` и `socks5h://` с опциональной авторизацией), надёжные напоминания и привязка/отзыв аккаунтов.
+- **CLI, синк и демон (`-daemon`, `-service`, `-doctor`):** вывод для виджетов (`-summary -format json|bar`), read-only диагностика `-doctor`, установщик системного демона `-service install|status|uninstall`, двусторонний `-sync-obsidian <vault>`, зашифрованный LWW-синк `-sync <dir>` (`ediary-sync.enc` + tombstones), `-wrapped`, `-import-cards`/`-export-cards`, GFS-ротация бэкапов (5 последних + 7 дневных + 4 недельных) и AES-256-GCM бэкапы (`.ediary.enc`).
+- **Локальный stdio MCP-сервер (`./ediary -mcp`):** JSON-RPC 2.0 на `encoding/json/v2`, read-only по умолчанию (`-mcp-write` включает мутации `[MCP]` в `undo_log`), `-mcp-config`, строгая чистота `stdout`, включая `get_workload_forecast` и `quick_command_batch`.
 
 ---
 
@@ -80,7 +81,16 @@ make bench         # Бенчмарки домена и хранилища
 | `-period <0..N>` | Фильтр периода (`0` = весь год, `1..N` = конкретный период) |
 | `-drafts` | Учитывать черновые/прогнозные оценки |
 | `-summary [-format text\|json]` | Сводка строго только для чтения (никогда не создаёт БД) |
-| `-export <file>` | Экспорт в `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, `.zip` |
+| `-export <file>` | Экспорт в `.json`, `.md`, `.obsidian.md`, `.html`, `.csv`, `.ics`, `.zip`, `.wrapped.html`, `.wrapped.md` |
+| `-wrapped <file>` | Экспорт автономной карточки Academic Wrapped (`.html` / `.md`, read-only) |
+| `-import-cards <file>` / `-export-cards <file>` | Импорт/экспорт карточек SM-2 (Anki `.tsv` или `.md`) |
+| `-sync-obsidian <vault>` | Двусторонний синк с Obsidian (`<!-- ediary:hw:ID -->`, `#ediary-card`) |
+| `-sync <dir>` | Безоблачный шифрованный LWW-синк (`ediary-sync.enc` + tombstones) |
+| `-doctor` (`-doctor-net`) | Read-only диагностика (SQLite, права `0600`, темы, прокси, буфер, таймер) |
+| `-service install\|status\|uninstall` | Системный демон macOS LaunchAgent / Linux systemd (`-service-mode daemon\|web\|bot`) |
+| `-web-qr` | Вывод компактного Unicode QR-кода для входа в Web UI с телефона |
+| `-mcp` / `-mcp-write` / `-mcp-config` | Локальный stdio MCP-сервер (read-only по умолчанию; `encoding/json/v2`) |
+| `-dry-run` | Предпросмотр без записи (`-sync`, `-sync-obsidian`, `-service`) |
 | `-import <file>` | Импорт из `.json`, `.csv` (UTF-8/CP1251) или `.ics` |
 | `-quick-grade <spec>` | `"Предмет:Оценка[:Вес[:[@кат ]Коммент[:draft]]]"` или `"Предмет:!:Текст"` |
 | `-add-hw <spec>` | `"Предмет:[Дата\|+Nd\|today\|tomorrow]:[! ][@weekly ][~30m ][#тег ]Задание"` |

@@ -27,13 +27,14 @@ var destructiveAnn = ToolAnnotations{
 }
 
 var writeToolNames = map[string]bool{
-	"add_grade":         true,
-	"add_homework":      true,
-	"toggle_homework":   true,
-	"add_review_card":   true,
-	"log_study_session": true,
-	"quick_command":     true,
-	"undo_last":         true,
+	"add_grade":           true,
+	"add_homework":        true,
+	"toggle_homework":     true,
+	"add_review_card":     true,
+	"log_study_session":   true,
+	"quick_command":       true,
+	"quick_command_batch": true,
+	"undo_last":           true,
 }
 
 func isWriteToolName(name string) bool {
@@ -74,7 +75,7 @@ func (s *Server) registerWriteTools() {
 				"recurrence":  map[string]any{"type": "string", "description": "Optional: weekly, biweekly, weekdays."},
 				"est_minutes": map[string]any{"type": "integer", "description": "Optional estimated effort in minutes."},
 				"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"subtasks":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"subtasks":    map[string]any{"type": "array", "description": "Optional subtask titles (strings) or milestone objects {title, due_date, est_minutes}."},
 			},
 			"required":             []string{"subject", "text"},
 			"additionalProperties": false,
@@ -137,12 +138,28 @@ func (s *Server) registerWriteTools() {
 			"type": "object",
 			"properties": map[string]any{
 				"command": map[string]any{"type": "string"},
+				"dry_run": map[string]any{"type": "boolean", "description": "When true, parse and preview without writing."},
 			},
 			"required":             []string{"command"},
 			"additionalProperties": false,
 		},
 		Annotations: writeAnn,
 	}, s.toolQuickCommand)
+
+	s.registerTool(Tool{
+		Name:        "quick_command_batch",
+		Description: "Parse and optionally apply multiple newline-separated quick-add commands in one atomic [MCP] transaction.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"commands": map[string]any{"type": "string", "description": "Newline-separated quick-add commands."},
+				"dry_run":  map[string]any{"type": "boolean", "description": "When true, return BatchPreview without mutating diary."},
+			},
+			"required":             []string{"commands"},
+			"additionalProperties": false,
+		},
+		Annotations: writeAnn,
+	}, s.toolQuickCommandBatch)
 
 	s.registerTool(Tool{
 		Name:        "undo_last",
@@ -247,14 +264,14 @@ func (s *Server) toolAddGrade(_ context.Context, args jsontext.Value) (CallToolR
 
 func (s *Server) toolAddHomework(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
 	var p struct {
-		Subject    string   `json:"subject"`
-		Text       string   `json:"text"`
-		DueDate    string   `json:"due_date"`
-		Priority   bool     `json:"priority"`
-		Recurrence string   `json:"recurrence"`
-		EstMinutes int      `json:"est_minutes"`
-		Tags       []string `json:"tags"`
-		Subtasks   []string `json:"subtasks"`
+		Subject    string           `json:"subject"`
+		Text       string           `json:"text"`
+		DueDate    string           `json:"due_date"`
+		Priority   bool             `json:"priority"`
+		Recurrence string           `json:"recurrence"`
+		EstMinutes int              `json:"est_minutes"`
+		Tags       []string         `json:"tags"`
+		Subtasks   []jsontext.Value `json:"subtasks"`
 	}
 	if err := decodeStrictParams(args, &p); err != nil {
 		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
@@ -287,8 +304,26 @@ func (s *Server) toolAddHomework(_ context.Context, args jsontext.Value) (CallTo
 			EstMinutes: p.EstMinutes,
 			Tags:       p.Tags,
 		}, now)
-		for _, st := range p.Subtasks {
-			_, _ = d.AddSubtask(id, st, now)
+		for _, rawSub := range p.Subtasks {
+			sTrim := strings.TrimSpace(string(rawSub))
+			if sTrim == "" {
+				continue
+			}
+			if strings.HasPrefix(sTrim, "\"") {
+				var title string
+				if uErr := decodeStrictParams(rawSub, &title); uErr == nil && strings.TrimSpace(title) != "" {
+					_, _ = d.AddSubtask(id, title, now)
+				}
+			} else {
+				var ms struct {
+					Title      string `json:"title"`
+					DueDate    string `json:"due_date"`
+					EstMinutes int    `json:"est_minutes"`
+				}
+				if uErr := decodeStrictParams(rawSub, &ms); uErr == nil && strings.TrimSpace(ms.Title) != "" {
+					_, _ = d.AddSubtaskWithMeta(id, ms.Title, ms.DueDate, ms.EstMinutes, now)
+				}
+			}
 		}
 		created, _ = d.GetHomeworkByID(id)
 		return nil
@@ -421,6 +456,7 @@ func (s *Server) toolLogStudySession(_ context.Context, args jsontext.Value) (Ca
 func (s *Server) toolQuickCommand(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
 	var p struct {
 		Command string `json:"command"`
+		DryRun  bool   `json:"dry_run"`
 	}
 	if err := decodeStrictParams(args, &p); err != nil {
 		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
@@ -430,6 +466,29 @@ func (s *Server) toolQuickCommand(_ context.Context, args jsontext.Value) (CallT
 		return errorToolResult("command is required"), nil
 	}
 	now := s.now()
+	if p.DryRun {
+		d, err := s.loadDiary()
+		if err != nil {
+			return errorToolResult(err.Error()), nil
+		}
+		tr := s.catalog(d)
+		parsed, hint, ok := quickcmd.Parse(cmdStr, quickcmd.Options{
+			GradingScale:      d.ActiveYearConfig().GradingScale,
+			Subjects:          d.UniqueSubjects(),
+			DefaultExamKind:   tr.Nav.DefaultKind,
+			WeightForCategory: s.cfg.DefaultWeightForCategory,
+			Now:               now,
+			Catalog:           tr,
+			AllowBareVerb:     true,
+		})
+		if !ok {
+			if hint != "" {
+				return errorToolResult(hint), nil
+			}
+			return errorToolResult(fmt.Sprintf("unrecognized quick command %q", cmdStr)), nil
+		}
+		return jsonToolResult(map[string]any{"dry_run": true, "preview": parsed.Preview, "command": parsed}), nil
+	}
 	var res quickcmd.ApplyResult
 	_, err := s.mutateDiary("MCP: "+cmdStr, func(d *domain.Diary) error {
 		tr := s.catalog(d)
@@ -483,6 +542,86 @@ func (s *Server) toolQuickCommand(_ context.Context, args jsontext.Value) (CallT
 		"ok":      true,
 		"id":      res.ID,
 		"message": res.StatusMessage,
+	}), nil
+}
+
+func (s *Server) toolQuickCommandBatch(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
+	var p struct {
+		Commands string `json:"commands"`
+		DryRun   bool   `json:"dry_run"`
+	}
+	if err := decodeStrictParams(args, &p); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	if strings.TrimSpace(p.Commands) == "" {
+		return errorToolResult("commands is required"), nil
+	}
+	now := s.now()
+	d, err := s.loadDiary()
+	if err != nil {
+		return errorToolResult(err.Error()), nil
+	}
+	tr := s.catalog(d)
+	prev := quickcmd.ParseBatch(p.Commands, quickcmd.Options{
+		GradingScale:      d.ActiveYearConfig().GradingScale,
+		Subjects:          d.UniqueSubjects(),
+		DefaultExamKind:   tr.Nav.DefaultKind,
+		WeightForCategory: s.cfg.DefaultWeightForCategory,
+		Now:               now,
+		Catalog:           tr,
+		AllowBareVerb:     true,
+	})
+	if p.DryRun {
+		return jsonToolResult(map[string]any{
+			"dry_run":      true,
+			"parsed_items": prev.ParsedItems,
+			"errors":       prev.Errors,
+		}), nil
+	}
+	if len(prev.ParsedItems) == 0 {
+		return errorToolResult("no valid commands in batch"), nil
+	}
+	var applied []quickcmd.ApplyResult
+	_, err = s.mutateDiary(fmt.Sprintf("MCP: batch (%d)", len(prev.ParsedItems)), func(d *domain.Diary) error {
+		tr := s.catalog(d)
+		applyOpts := quickcmd.ApplyOptions{Now: now, Catalog: tr}
+		for _, it := range prev.ParsedItems {
+			parsed := it.Command
+			if parsed.Kind == quickcmd.KindGrade {
+				yr, targetP := quickcmd.ResolveTargetPeriod(d, applyOpts)
+				id, addErr := service.AddGrade(d, domain.GradeInput{
+					AcademicYear: yr,
+					Subject:      parsed.Subject,
+					Value100:     parsed.Value100,
+					Weight:       parsed.Weight,
+					Period:       targetP,
+					Category:     parsed.Category,
+					Comment:      parsed.Text,
+					Draft:        parsed.Draft,
+					Date:         now,
+				}, now)
+				if addErr != nil {
+					return fmt.Errorf("line %d: %w", it.Line, addErr)
+				}
+				applied = append(applied, quickcmd.ApplyResult{
+					Kind:          quickcmd.KindGrade,
+					ID:            id,
+					Period:        targetP,
+					StatusMessage: quickcmd.FormatStatus(parsed, d.YearConfigFor(yr).GradingScale, tr),
+				})
+				continue
+			}
+			applied = append(applied, quickcmd.Apply(d, parsed, applyOpts))
+		}
+		return nil
+	})
+	if err != nil {
+		return errorToolResult(err.Error()), nil
+	}
+	return jsonToolResult(map[string]any{
+		"applied_count": len(applied),
+		"applied":       applied,
+		"errors":        prev.Errors,
 	}), nil
 }
 
