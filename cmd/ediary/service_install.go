@@ -53,6 +53,11 @@ func renderServiceManifest(goos, mode, binPath, dbPath, workDir, logDir string) 
 
 	case "linux":
 		manifestPath = filepath.Join(home, ".config", "systemd", "user", "ediary.service")
+		escSystemd := func(s string) string {
+			s = strings.ReplaceAll(s, "%", "%%")
+			s = strings.ReplaceAll(s, `"`, `\"`)
+			return s
+		}
 		content = fmt.Sprintf(`[Unit]
 Description=ediary academic diary daemon (%s)
 After=network-online.target
@@ -65,7 +70,7 @@ RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, mode, binPath, flagArg, dbPath, workDir)
+`, mode, escSystemd(binPath), flagArg, escSystemd(dbPath), escSystemd(workDir))
 		return manifestPath, content, nil
 
 	default:

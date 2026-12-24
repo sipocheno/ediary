@@ -280,6 +280,7 @@ func (d *Diary) AddGrade(in GradeInput, now time.Time) int {
 		Comment:      strings.TrimSpace(in.Comment),
 		Draft:        in.Draft,
 		Date:         date,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -306,6 +307,7 @@ func (d *Diary) UpdateGradeByID(id int, in GradeInput, now time.Time) bool {
 			if !in.Date.IsZero() {
 				d.Grades[i].Date = in.Date
 			}
+			d.Grades[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -314,9 +316,11 @@ func (d *Diary) UpdateGradeByID(id int, in GradeInput, now time.Time) bool {
 }
 
 func (d *Diary) ToggleGradeDraftByID(id int, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
 			d.Grades[i].Draft = !d.Grades[i].Draft
+			d.Grades[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -484,19 +488,26 @@ func (d *Diary) FilterGradesAndRemarks(period int, query string, sortMode GradeS
 // ── Bulk Grade / Remark Operations ───────────────────────────────────────────
 
 func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
+	now = resolveNow(now)
 	gSet := idSet(gradeIDs)
 	rSet := idSet(remarkIDs)
 	origG, origR := len(d.Grades), len(d.Remarks)
 	if len(gSet) > 0 {
 		d.Grades = slices.DeleteFunc(d.Grades, func(g Grade) bool {
-			_, ok := gSet[g.ID]
-			return ok
+			if _, ok := gSet[g.ID]; ok {
+				d.RecordTombstone("grade", g.ID, now)
+				return true
+			}
+			return false
 		})
 	}
 	if len(rSet) > 0 {
 		d.Remarks = slices.DeleteFunc(d.Remarks, func(r Remark) bool {
-			_, ok := rSet[r.ID]
-			return ok
+			if _, ok := rSet[r.ID]; ok {
+				d.RecordTombstone("remark", r.ID, now)
+				return true
+			}
+			return false
 		})
 	}
 	removed := (origG - len(d.Grades)) + (origR - len(d.Remarks))
@@ -504,6 +515,7 @@ func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
 		for j := range d.ReviewCards {
 			if _, ok := gSet[d.ReviewCards[j].SourceGradeID]; ok {
 				d.ReviewCards[j].SourceGradeID = 0
+				d.ReviewCards[j].UpdatedAt = now.UTC()
 			}
 		}
 	}
@@ -514,11 +526,13 @@ func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
 }
 
 func (d *Diary) ToggleDraftBulk(gradeIDs []int, now time.Time) int {
+	now = resolveNow(now)
 	gSet := idSet(gradeIDs)
 	changed := 0
 	for i := range d.Grades {
 		if _, ok := gSet[d.Grades[i].ID]; ok {
 			d.Grades[i].Draft = !d.Grades[i].Draft
+			d.Grades[i].UpdatedAt = now.UTC()
 			changed++
 		}
 	}
@@ -529,6 +543,7 @@ func (d *Diary) ToggleDraftBulk(gradeIDs []int, now time.Time) int {
 }
 
 func (d *Diary) MoveGradesToPeriod(gradeIDs, remarkIDs []int, period int, now time.Time) int {
+	now = resolveNow(now)
 	maxP := d.ActiveYearConfig().PeriodCount()
 	if period < 1 || period > maxP {
 		return 0
@@ -539,12 +554,14 @@ func (d *Diary) MoveGradesToPeriod(gradeIDs, remarkIDs []int, period int, now ti
 	for i := range d.Grades {
 		if _, ok := gSet[d.Grades[i].ID]; ok && d.Grades[i].Period != period {
 			d.Grades[i].Period = period
+			d.Grades[i].UpdatedAt = now.UTC()
 			moved++
 		}
 	}
 	for i := range d.Remarks {
 		if _, ok := rSet[d.Remarks[i].ID]; ok && d.Remarks[i].Period != period {
 			d.Remarks[i].Period = period
+			d.Remarks[i].UpdatedAt = now.UTC()
 			moved++
 		}
 	}
@@ -651,6 +668,7 @@ func (d *Diary) AddRemark(in RemarkInput, now time.Time) int {
 		Text:         strings.TrimSpace(in.Text),
 		Resolved:     in.Resolved,
 		Date:         date,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -673,6 +691,7 @@ func (d *Diary) UpdateRemarkByID(id int, in RemarkInput, now time.Time) bool {
 			if !in.Date.IsZero() {
 				d.Remarks[i].Date = in.Date
 			}
+			d.Remarks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -681,9 +700,11 @@ func (d *Diary) UpdateRemarkByID(id int, in RemarkInput, now time.Time) bool {
 }
 
 func (d *Diary) ToggleRemarkResolvedByID(id int, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
 			d.Remarks[i].Resolved = !d.Remarks[i].Resolved
+			d.Remarks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -695,6 +716,7 @@ func (d *Diary) DeleteRemarkByID(id int, now time.Time) bool {
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
 			d.Remarks = slices.Delete(d.Remarks, i, i+1)
+			d.RecordTombstone("remark", id, now)
 			d.touch(now)
 			return true
 		}
@@ -780,6 +802,7 @@ func (d *Diary) AddAttendance(in AttendanceInput, now time.Time) int {
 		Lessons:      max(1, min(10, in.Lessons)),
 		Reason:       strings.TrimSpace(in.Reason),
 		Date:         date,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -804,6 +827,7 @@ func (d *Diary) UpdateAttendanceByID(id int, in AttendanceInput, now time.Time) 
 			if !in.Date.IsZero() {
 				d.Attendance[i].Date = in.Date
 			}
+			d.Attendance[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -812,9 +836,11 @@ func (d *Diary) UpdateAttendanceByID(id int, in AttendanceInput, now time.Time) 
 }
 
 func (d *Diary) CycleAttendanceKindByID(id int, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
 			d.Attendance[i].Kind = NextAttendanceKind(d.Attendance[i].Kind)
+			d.Attendance[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -826,6 +852,7 @@ func (d *Diary) DeleteAttendanceByID(id int, now time.Time) bool {
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
 			d.Attendance = slices.Delete(d.Attendance, i, i+1)
+			d.RecordTombstone("attendance", id, now)
 			d.touch(now)
 			return true
 		}

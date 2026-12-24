@@ -85,4 +85,26 @@ func TestSyncObsidianVaultBidirectional(t *testing.T) {
 	if rep2.AddedCards != 0 || rep2.CompletedHW != 0 {
 		t.Fatalf("expected dedup on second sync, got %+v", rep2)
 	}
+
+	// Cards placed inside the managed ediary:start..ediary:end block must NOT be re-imported,
+	// while completed HW checkboxes inside the managed block still sync.
+	managedWithCard := "Header\n<!-- ediary:start -->\n" +
+		"- #ediary-card #Math ManagedQ :: ManagedA\n" +
+		"<!-- ediary:end -->\n"
+	if err := os.WriteFile(notePath, []byte(managedWithCard), 0o600); err != nil {
+		t.Fatalf("write managed note: %v", err)
+	}
+	if err := os.Chmod(notePath, 0o600); err != nil {
+		t.Fatalf("chmod managed note: %v", err)
+	}
+	rep3, err := SyncObsidianVault(st, vault, false, now)
+	if err != nil {
+		t.Fatalf("third sync: %v", err)
+	}
+	if rep3.AddedCards != 0 {
+		t.Fatalf("expected managed block #ediary-card to be ignored, got AddedCards=%d", rep3.AddedCards)
+	}
+	if info, err := os.Stat(notePath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected note file mode 0600 preserved, got %v err=%v", info.Mode().Perm(), err)
+	}
 }

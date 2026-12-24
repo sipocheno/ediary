@@ -174,10 +174,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	nowFn := appCfg.NowFunc(time.Now)
 
 	if opts.doctor {
+		if opts.runMCP || opts.mcpWrite || opts.runWeb || opts.runBot || opts.daemon {
+			fmt.Fprintln(stderr, "Error: -doctor cannot be combined with server flags (-mcp, -mcp-write, -web, -bot, -daemon)")
+			return 2
+		}
 		return runDoctor(opts.dbPath, opts.configPath, opts.format, opts.doctorNet, stdout, stderr)
 	}
 	if opts.serviceCmd != "" {
+		if opts.runMCP || opts.mcpWrite || opts.runWeb || opts.runBot || opts.daemon {
+			fmt.Fprintln(stderr, "Error: -service cannot be combined with server flags (-mcp, -mcp-write, -web, -bot, -daemon)")
+			return 2
+		}
 		return runServiceCommand(opts.serviceCmd, opts.serviceMode, dbPath, opts.dryRun, stdout, stderr)
+	}
+	if opts.syncObsidian != "" || opts.syncDir != "" {
+		if opts.runMCP || opts.mcpWrite {
+			fmt.Fprintln(stderr, "Error: -sync / -sync-obsidian cannot be combined with -mcp")
+			return 2
+		}
+		return runSyncCLI(opts, dbPath, nowFn, stdout, stderr)
 	}
 	if opts.mcpConfig {
 		return runMCPConfigCLI(opts, dbPath, stdout, stderr)
@@ -187,9 +202,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if opts.botStatus || opts.botUnpair {
 		return runBotAdminCLI(opts, dbPath, appCfg, cfgStatus, stdout, stderr)
-	}
-	if opts.syncObsidian != "" || opts.syncDir != "" {
-		return runSyncCLI(opts, dbPath, nowFn, stdout, stderr)
 	}
 	if opts.summary || opts.week || opts.exportPath != "" || opts.wrappedPath != "" || opts.exportCards != "" {
 		return runReadOnlyCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
@@ -1116,6 +1128,9 @@ func runTUI(opts cliOptions, dbPath string, appCfg config.Config, cfgStatus conf
 		}
 		fmt.Fprintf(stderr, "Error loading diary: %v\n", err)
 		return 1
+	}
+	if seedDiary == nil {
+		maybeAutoBackupDaily(store, appCfg, nowFn())
 	}
 
 	if err := resolveViewYearStrict(d, opts.year); err != nil {

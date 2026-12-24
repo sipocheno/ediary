@@ -70,13 +70,28 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 		if rErr != nil {
 			return rErr
 		}
-		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		// For the managed export file, still honor checked-off HW items inside the managed block,
+		// but skip scanning the managed block for #ediary-card to avoid self-re-importing.
+		isExportFile := filepath.Clean(path) == filepath.Join(vaultPath, obsidianExportFile)
+		inManaged := false
+		for _, line := range strings.Split(text, "\n") {
+			if isExportFile {
+				if strings.Contains(line, obsidianManagedStart) {
+					inManaged = true
+					continue
+				}
+				if strings.Contains(line, obsidianManagedEnd) {
+					inManaged = false
+					continue
+				}
+			}
 			if m := reObsidianHWDone.FindStringSubmatch(line); len(m) == 2 {
 				if id, convErr := strconv.Atoi(m[1]); convErr == nil && id > 0 {
 					completedIDs = append(completedIDs, id)
 				}
 			}
-			if strings.Contains(line, "#ediary-card") {
+			if !inManaged && strings.Contains(line, "#ediary-card") {
 				cardLines = append(cardLines, strings.TrimSpace(line))
 			}
 		}
@@ -92,6 +107,12 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 	// Helper to parse `#ediary-card` lines into ReviewCardInput items.
 	parseObsidianCard := func(line string) (subj, prompt, answer string, ok bool) {
 		clean := strings.TrimSpace(strings.ReplaceAll(line, "#ediary-card", ""))
+		// Strip trailing HTML comments (e.g. <!-- ... -->).
+		if ci := strings.Index(clean, "<!--"); ci >= 0 {
+			if ce := strings.Index(clean[ci:], "-->"); ce >= 0 {
+				clean = strings.TrimSpace(clean[:ci] + clean[ci+ce+3:])
+			}
+		}
 		clean = strings.TrimLeft(clean, "-* ")
 		// Extract optional subject tag (e.g. #Math or #Физика).
 		if tags := reObsidianTag.FindAllStringSubmatch(clean, -1); len(tags) > 0 {
@@ -170,10 +191,15 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 
 	rep.UpdatedFile = targetFile
 	if !dryRun {
+		perm := os.FileMode(0o644)
+		if fi, sErr := os.Stat(targetFile); sErr == nil {
+			perm = fi.Mode().Perm()
+		}
 		tmp := targetFile + ".tmp"
-		if err := os.WriteFile(tmp, []byte(finalContent), 0o644); err != nil {
+		if err := os.WriteFile(tmp, []byte(finalContent), perm); err != nil {
 			return rep, err
 		}
+		_ = os.Chmod(tmp, perm)
 		if err := os.Rename(tmp, targetFile); err != nil {
 			_ = os.Remove(tmp)
 			return rep, err

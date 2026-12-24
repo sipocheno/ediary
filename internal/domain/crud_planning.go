@@ -173,6 +173,7 @@ func (d *Diary) AddLesson(in LessonInput, now time.Time) int {
 		Subject:      subj.Name,
 		Room:         strings.TrimSpace(in.Room),
 		WeekParity:   NormalizeWeekParity(in.WeekParity),
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -197,6 +198,7 @@ func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 			d.Schedule[i].Subject = subj.Name
 			d.Schedule[i].Room = strings.TrimSpace(in.Room)
 			d.Schedule[i].WeekParity = NormalizeWeekParity(in.WeekParity)
+			d.Schedule[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -205,10 +207,12 @@ func (d *Diary) UpdateLessonByID(id int, in LessonInput, now time.Time) bool {
 }
 
 func (d *Diary) CycleLessonParityByID(id int, now time.Time) (int, bool) {
+	now = resolveNow(now)
 	for i := range d.Schedule {
 		if d.Schedule[i].ID == id {
 			next := (NormalizeWeekParity(d.Schedule[i].WeekParity) + 1) % 3
 			d.Schedule[i].WeekParity = next
+			d.Schedule[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return next, true
 		}
@@ -261,6 +265,7 @@ func (d *Diary) DeleteLessonByID(id int, now time.Time) bool {
 			d.ScheduleOverrides = slices.DeleteFunc(d.ScheduleOverrides, func(ov ScheduleOverride) bool {
 				return ov.LessonID == id
 			})
+			d.RecordTombstone("lesson", id, now)
 			d.touch(now)
 			return true
 		}
@@ -528,6 +533,7 @@ func (d *Diary) AddHomework(in HomeworkInput, now time.Time) int {
 		Tags:         NormalizeTags(in.Tags),
 		Link:         strings.TrimSpace(in.Link),
 		Created:      now,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -547,6 +553,7 @@ func (d *Diary) UpdateHomeworkByID(id int, in HomeworkInput, now time.Time) bool
 			d.Homeworks[i].EstMinutes = max(0, min(1440, in.EstMinutes))
 			d.Homeworks[i].Tags = NormalizeTags(in.Tags)
 			d.Homeworks[i].Link = strings.TrimSpace(in.Link)
+			d.Homeworks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -563,6 +570,7 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 		if d.Homeworks[i].ID == id {
 			wasDone := d.Homeworks[i].Done
 			d.Homeworks[i].Done = !wasDone
+			d.Homeworks[i].UpdatedAt = now.UTC()
 			if !wasDone && d.Homeworks[i].Recurrence != RecurrenceNone {
 				src := d.Homeworks[i]
 				nextDue := NextRecurrenceDate(src.DueDate, src.Recurrence, now)
@@ -602,6 +610,7 @@ func (d *Diary) ToggleHomeworkByID(id int, now time.Time) (ok, spawned bool, spa
 						Link:         src.Link,
 						Subtasks:     clonedSubs,
 						Created:      now,
+						UpdatedAt:    now.UTC(),
 					})
 					spawned = true
 					spawnedID = newID
@@ -730,6 +739,7 @@ func (d *Diary) MoveSubtask(hwID, subID, delta int, now time.Time) bool {
 						return false
 					}
 					subs[j], subs[target] = subs[target], subs[j]
+					d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
 					d.touch(now)
 					return true
 				}
@@ -746,6 +756,7 @@ func (d *Diary) ToggleSubtask(hwID, subID int, now time.Time) bool {
 			for j := range d.Homeworks[i].Subtasks {
 				if d.Homeworks[i].Subtasks[j].ID == subID {
 					d.Homeworks[i].Subtasks[j].Done = !d.Homeworks[i].Subtasks[j].Done
+					d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
 					d.touch(now)
 					return true
 				}
@@ -762,6 +773,7 @@ func (d *Diary) DeleteSubtask(hwID, subID int, now time.Time) bool {
 			for j := range d.Homeworks[i].Subtasks {
 				if d.Homeworks[i].Subtasks[j].ID == subID {
 					d.Homeworks[i].Subtasks = slices.Delete(d.Homeworks[i].Subtasks, j, j+1)
+					d.Homeworks[i].UpdatedAt = resolveNow(now).UTC()
 					d.touch(now)
 					return true
 				}
@@ -773,9 +785,11 @@ func (d *Diary) DeleteSubtask(hwID, subID int, now time.Time) bool {
 }
 
 func (d *Diary) ToggleHomeworkPriorityByID(id int, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Homeworks {
 		if d.Homeworks[i].ID == id {
 			d.Homeworks[i].Priority = !d.Homeworks[i].Priority
+			d.Homeworks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -808,10 +822,15 @@ func (d *Diary) DeleteHomeworkByID(id int, now time.Time) bool {
 }
 
 func (d *Diary) ClearDoneHomeworks(now time.Time) int {
+	now = resolveNow(now)
 	year := d.ActiveYear()
 	origLen := len(d.Homeworks)
 	d.Homeworks = slices.DeleteFunc(d.Homeworks, func(h Homework) bool {
-		return h.AcademicYear == year && h.Done
+		if h.AcademicYear == year && h.Done {
+			d.RecordTombstone("homework", h.ID, now)
+			return true
+		}
+		return false
 	})
 	removed := origLen - len(d.Homeworks)
 	if removed > 0 {
@@ -821,11 +840,15 @@ func (d *Diary) ClearDoneHomeworks(now time.Time) int {
 }
 
 func (d *Diary) DeleteHomeworksBulk(hwIDs []int, now time.Time) int {
+	now = resolveNow(now)
 	hSet := idSet(hwIDs)
 	orig := len(d.Homeworks)
 	d.Homeworks = slices.DeleteFunc(d.Homeworks, func(h Homework) bool {
-		_, ok := hSet[h.ID]
-		return ok
+		if _, ok := hSet[h.ID]; ok {
+			d.RecordTombstone("homework", h.ID, now)
+			return true
+		}
+		return false
 	})
 	removed := orig - len(d.Homeworks)
 	if removed > 0 {
@@ -978,6 +1001,7 @@ func (d *Diary) AddExam(in ExamInput, now time.Time) int {
 		Notes:        strings.TrimSpace(in.Notes),
 		Prepared:     false,
 		Created:      now,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -999,6 +1023,7 @@ func (d *Diary) UpdateExamByID(id int, in ExamInput, now time.Time) bool {
 			d.Exams[i].Date = strings.TrimSpace(in.Date)
 			d.Exams[i].Room = strings.TrimSpace(in.Room)
 			d.Exams[i].Notes = strings.TrimSpace(in.Notes)
+			d.Exams[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -1007,9 +1032,11 @@ func (d *Diary) UpdateExamByID(id int, in ExamInput, now time.Time) bool {
 }
 
 func (d *Diary) ToggleExamPreparedByID(id int, now time.Time) bool {
+	now = resolveNow(now)
 	for i := range d.Exams {
 		if d.Exams[i].ID == id {
 			d.Exams[i].Prepared = !d.Exams[i].Prepared
+			d.Exams[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -1043,6 +1070,7 @@ func (d *Diary) DeleteExamByID(id int, now time.Time) bool {
 				d.ActiveTimer.TargetID = 0
 				d.ActiveTimer.TargetTitle = ""
 			}
+			d.RecordTombstone("exam", id, now)
 			d.touch(now)
 			return true
 		}
@@ -1051,11 +1079,15 @@ func (d *Diary) DeleteExamByID(id int, now time.Time) bool {
 }
 
 func (d *Diary) DeleteExamsBulk(examIDs []int, now time.Time) int {
+	now = resolveNow(now)
 	eSet := idSet(examIDs)
 	orig := len(d.Exams)
 	d.Exams = slices.DeleteFunc(d.Exams, func(ex Exam) bool {
-		_, ok := eSet[ex.ID]
-		return ok
+		if _, ok := eSet[ex.ID]; ok {
+			d.RecordTombstone("exam", ex.ID, now)
+			return true
+		}
+		return false
 	})
 	removed := orig - len(d.Exams)
 	if removed > 0 {
@@ -1065,11 +1097,13 @@ func (d *Diary) DeleteExamsBulk(examIDs []int, now time.Time) int {
 }
 
 func (d *Diary) SetExamsPreparedBulk(examIDs []int, prepared bool, now time.Time) int {
+	now = resolveNow(now)
 	eSet := idSet(examIDs)
 	changed := 0
 	for i := range d.Exams {
 		if _, ok := eSet[d.Exams[i].ID]; ok && d.Exams[i].Prepared != prepared {
 			d.Exams[i].Prepared = prepared
+			d.Exams[i].UpdatedAt = now.UTC()
 			changed++
 		}
 	}
@@ -1560,6 +1594,7 @@ func (d *Diary) AddReviewCard(in ReviewCardInput, now time.Time) int {
 		TotalReviews:      0,
 		NextReview:        now.Format("2006-01-02"),
 		CreatedAt:         now,
+		UpdatedAt:         now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -1592,6 +1627,7 @@ func (d *Diary) UpdateReviewCardByID(id int, in ReviewCardInput, now time.Time) 
 			} else if in.TopicID < 0 {
 				d.ReviewCards[i].TopicID = 0
 			}
+			d.ReviewCards[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -1603,6 +1639,7 @@ func (d *Diary) DeleteReviewCardByID(id int, now time.Time) bool {
 	for i := range d.ReviewCards {
 		if d.ReviewCards[i].ID == id {
 			d.ReviewCards = slices.Delete(d.ReviewCards, i, i+1)
+			d.RecordTombstone("review_card", id, now)
 			d.touch(now)
 			return true
 		}
@@ -1665,6 +1702,7 @@ func (d *Diary) ReviewCardGradeSM2(id int, rating int, now time.Time) (ReviewCar
 			nextDay := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, c.IntervalDays)
 			c.NextReview = nextDay.Format("2006-01-02")
 			c.LastReview = now
+			c.UpdatedAt = now.UTC()
 			d.touch(now)
 			return *c, true
 		}
@@ -1717,6 +1755,7 @@ func (d *Diary) AddStudySession(in StudySessionInput, now time.Time) int {
 		TargetID:     targetID,
 		TargetTitle:  targetTitle,
 		CompletedAt:  completedAt,
+		UpdatedAt:    now.UTC(),
 	})
 	d.touch(now)
 	return id
@@ -1742,6 +1781,7 @@ func (d *Diary) UpdateStudySessionByID(id int, in StudySessionInput, now time.Ti
 			if !in.CompletedAt.IsZero() {
 				d.StudySessions[i].CompletedAt = in.CompletedAt
 			}
+			d.StudySessions[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true
 		}
@@ -1753,6 +1793,7 @@ func (d *Diary) DeleteStudySessionByID(id int, now time.Time) bool {
 	for i := range d.StudySessions {
 		if d.StudySessions[i].ID == id {
 			d.StudySessions = slices.Delete(d.StudySessions, i, i+1)
+			d.RecordTombstone("study_session", id, now)
 			d.touch(now)
 			return true
 		}

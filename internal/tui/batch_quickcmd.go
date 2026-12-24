@@ -120,22 +120,33 @@ func (o *batchQuickCmdOverlay) View(m Model) string {
 	header := m.theme.SectionTitle.Render(truncate(title, innerW)) + "\n" +
 		m.theme.Muted.Render(truncate(fmt.Sprintf("%d OK • %d err", len(o.preview.ParsedItems), len(o.preview.Errors)), innerW))
 
+	var rows []string
+	for _, it := range o.preview.ParsedItems {
+		line := fmt.Sprintf("  + L%d: %s", it.Line, it.Preview)
+		rows = append(rows, m.theme.StatusOK.Render(truncate(line, innerW)))
+	}
+	for _, er := range o.preview.Errors {
+		line := fmt.Sprintf("  ! L%d: %s (%s)", er.Line, er.Raw, er.Message)
+		rows = append(rows, m.theme.Urgent.Render(truncate(line, innerW)))
+	}
 	var body strings.Builder
-	if len(o.preview.ParsedItems) == 0 && len(o.preview.Errors) == 0 {
+	if len(rows) == 0 {
 		msg := "Copy lines like 'hw Math fri Lab #1' and press v / Ctrl+V."
 		if ru {
 			msg = "Скопируйте строки (напр. 'hw Физика пт Лаб 1') и нажмите v / Ctrl+V."
 		}
 		body.WriteString(m.theme.Muted.Render(truncate(msg, innerW)))
 	} else {
-		for _, it := range o.preview.ParsedItems {
-			line := fmt.Sprintf("  + L%d: %s", it.Line, it.Preview)
-			body.WriteString(m.theme.StatusOK.Render(truncate(line, innerW)))
+		maxR := max(6, m.height-m.contentStartY()-12)
+		maxScroll := max(0, len(rows)-maxR)
+		start := max(0, min(maxScroll, o.scroll))
+		end := min(len(rows), start+maxR)
+		for i := start; i < end; i++ {
+			body.WriteString(rows[i])
 			body.WriteByte('\n')
 		}
-		for _, er := range o.preview.Errors {
-			line := fmt.Sprintf("  ! L%d: %s (%s)", er.Line, er.Raw, er.Message)
-			body.WriteString(m.theme.Urgent.Render(truncate(line, innerW)))
+		if len(rows) > maxR {
+			body.WriteString(m.theme.Muted.Render(fmt.Sprintf("  %d–%d / %d", start+1, end, len(rows))))
 			body.WriteByte('\n')
 		}
 	}

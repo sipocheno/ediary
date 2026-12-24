@@ -19,10 +19,11 @@ func FormatConsoleSummaryBar(d *domain.Diary, period int, now time.Time, include
 	if sum.ActiveTimer != nil && sum.ActiveTimer.Running {
 		remSec := sum.ActiveTimer.RemainingSec
 		if !sum.ActiveTimer.Deadline.IsZero() {
-			remSec = max(0, int(time.Until(sum.ActiveTimer.Deadline).Seconds()))
-			if !now.IsZero() {
-				remSec = max(0, int(sum.ActiveTimer.Deadline.Sub(now).Seconds()))
+			refNow := now
+			if refNow.IsZero() {
+				refNow = time.Now()
 			}
+			remSec = max(0, int(sum.ActiveTimer.Deadline.Sub(refNow).Seconds()))
 		}
 		remMin := (remSec + 59) / 60
 		subj := strings.TrimSpace(sum.ActiveTimer.Subject)

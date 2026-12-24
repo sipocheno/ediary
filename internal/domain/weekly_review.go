@@ -99,6 +99,7 @@ func (d *Diary) UpsertWeeklyReviewForWeek(in WeeklyReviewInput, now time.Time) W
 		OverdueResolved: max(0, in.OverdueResolved),
 		WinNote:         strings.TrimSpace(in.WinNote),
 		FocusNote:       strings.TrimSpace(in.FocusNote),
+		UpdatedAt:       localNow.UTC(),
 	}
 
 	for i := range d.WeeklyReviews {

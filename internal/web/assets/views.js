@@ -509,6 +509,8 @@
                       <div class="subtask-row ${st.done ? "done" : ""}">
                         <button type="button" class="btn btn-xs btn-ghost" data-action="toggle-subtask" data-id="${h.id}" data-sid="${st.id}"${roDisabled(state)}>${st.done ? "✓" : "○"}</button>
                         <span>${esc(st.title)}</span>
+                        ${st.due_date ? `<span class="badge">${esc(st.due_date)}</span>` : ""}
+                        ${st.est_minutes ? `<span class="muted xs">~${esc(formatDuration(st.est_minutes))}</span>` : ""}
                         <button type="button" class="btn btn-xs btn-danger" data-action="del-subtask" data-id="${h.id}" data-sid="${st.id}"${roDisabled(state)}>×</button>
                       </div>`,
                         )

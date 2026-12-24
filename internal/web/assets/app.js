@@ -37,7 +37,7 @@
     cramFilter: { subject: "", trackID: 0, hardOnly: false },
     cramQueue: [],
     mockRun: null,
-    weeklyWizard: { step: 0, overdueResolved: 0, budget: 0, respectRest: true, winNote: "", focusNote: "", data: null },
+    weeklyWizard: { step: 0, overdueResolved: 0, budget: null, respectRest: true, winNote: "", focusNote: "", data: null },
     forecastDays: 30,
     forecastData: null,
     planBudget: Number(localStorage.getItem("ediary_plan_budget")) || 0,
@@ -134,7 +134,11 @@
   }
 
   const customThemes = new Map();
-  const CUSTOM_THEME_VARS = ["--bg", "--surface", "--ink", "--muted", "--accent", "--border", "--ok", "--warn", "--err"];
+  const CUSTOM_THEME_VARS = [
+    "--bg", "--surface", "--ink", "--muted", "--accent", "--border",
+    "--ok", "--info", "--warn", "--err",
+    "--heat-0", "--heat-1", "--heat-2", "--heat-3", "--heat-4",
+  ];
 
   function clearCustomThemeVars() {
     for (const v of CUSTOM_THEME_VARS) {
@@ -147,17 +151,25 @@
     if (customThemes.has(mode)) {
       const ct = customThemes.get(mode);
       document.documentElement.dataset.theme = ct.dark ? "dark" : "light";
+      // Map both TUI CustomTheme keys (accent_bg, green, blue, amber, red, heat[])
+      // and optional Web aliases (surface/panel, accent, ok, warn, err).
       const mapping = {
         "--bg": ct.bg,
-        "--surface": ct.panel || ct.surface,
+        "--surface": ct.panel || ct.surface || ct.sel_bg,
         "--ink": ct.text || ct.fg,
         "--muted": ct.muted,
-        "--accent": ct.accent,
+        "--accent": ct.accent || ct.accent_bg || ct.tab_active_bg,
         "--border": ct.border,
-        "--ok": ct.ok,
-        "--warn": ct.warn,
-        "--err": ct.err,
+        "--ok": ct.ok || ct.green,
+        "--info": ct.info || ct.blue,
+        "--warn": ct.warn || ct.amber,
+        "--err": ct.err || ct.red,
       };
+      if (Array.isArray(ct.heat)) {
+        for (let i = 0; i < 5; i++) {
+          if (ct.heat[i]) mapping[`--heat-${i}`] = ct.heat[i];
+        }
+      }
       for (const [k, val] of Object.entries(mapping)) {
         if (val) document.documentElement.style.setProperty(k, val);
       }
@@ -2587,7 +2599,7 @@
     try {
       const data = await api(
         `/api/v1/review/weekly${queryParams({
-          budget_min: wiz.budget || 0,
+          budget_min: wiz.budget !== null ? wiz.budget : 0,
           respect_rest: wiz.respectRest ? 1 : 0,
         })}`,
       );
@@ -2688,8 +2700,9 @@
       }
     } else {
       const plan = snap.next_week_plan || {};
+      const budgetVal = wiz.budget !== null ? wiz.budget : plan.daily_budget_min || 0;
       body += `<div class="wiz-plan-controls">
-        <label>${esc(ru ? "Бюджет/день (мин)" : "Daily budget (min)")} <input id="wiz-budget" type="number" min="0" max="600" step="15" value="${wiz.budget || plan.daily_budget_min || 0}" style="width:90px" /></label>
+        <label>${esc(ru ? "Бюджет/день (мин)" : "Daily budget (min)")} <input id="wiz-budget" type="number" min="0" max="600" step="15" value="${budgetVal}" style="width:90px" /></label>
         <label><input id="wiz-rest" type="checkbox" ${wiz.respectRest ? "checked" : ""} /> ${esc(ru ? "Беречь выходные" : "Respect rest days")}</label>
       </div>
       <div class="field-grid">
@@ -2843,9 +2856,34 @@
       const copyBtn = $("wrap-copy-md");
       if (copyBtn) {
         copyBtn.addEventListener("click", async () => {
-          const md = `# ${rep.academic_year} Wrapped\n- Archetype: ${arch}\n- Avg: ${rep.overall_avg}\n- Focus: ${formatDuration(rep.total_focus_min || 0)}\n- HW: ${rep.done_hw || 0}/${rep.total_hw || 0}`;
+          const lines = [
+            `# ${rep.academic_year} Wrapped`,
+            `- **${ru ? "Архетип" : "Archetype"}:** ${arch}`,
+            `- **${ru ? "Средний балл" : "Overall Avg"}:** ${rep.total_grades > 0 ? Number(rep.overall_avg || 0).toFixed(2) : "—"} (${rep.grading_scale})`,
+          ];
+          if (rep.credit_gpa && rep.credit_gpa.valid) {
+            lines.push(`- **Credit GPA:** ${Number(rep.credit_gpa.avg || 0).toFixed(2)}`);
+          }
+          lines.push(`- **${ru ? "Фокус" : "Focus"}:** ${formatDuration(rep.total_focus_min || 0)} (${ru ? "серия" : "streak"}: ${rep.longest_streak_days || 0}d)`);
+          lines.push(`- **${ru ? "ДЗ" : "Homework"}:** ${rep.done_hw || 0}/${rep.total_hw || 0} (${rep.hw_completion_pct || 0}%)`);
+          if (rep.best_subject) {
+            lines.push(`- **${ru ? "Лучший предмет" : "Top Subject"}:** ${rep.best_subject} (${Number(rep.best_subject_avg || 0).toFixed(2)})`);
+          }
+          if (rep.has_breakthrough) {
+            lines.push(`- **${ru ? "Прорыв" : "Breakthrough"}:** ${rep.breakthrough_subject} (+${Number(rep.breakthrough_delta || 0).toFixed(2)})`);
+          }
+          if (rep.mocks_count > 0) {
+            lines.push(`- **${ru ? "Пробники" : "Mocks"}:** ${rep.mocks_count}${rep.has_mock_gain ? ` (${rep.mock_gain >= 0 ? "+" : ""}${rep.mock_gain})` : ""}`);
+          }
+          lines.push(`- **SM-2:** ${rep.review_cards_mastered || 0}/${rep.review_cards_total || 0}`);
+          if (Array.isArray(rep.subjects) && rep.subjects.length > 0) {
+            lines.push("", ru ? "## Предметы" : "## Subjects");
+            rep.subjects.forEach((s) => {
+              lines.push(`- ${s.subject}: ${Number(s.average || 0).toFixed(2)} (${s.count})`);
+            });
+          }
           try {
-            await navigator.clipboard.writeText(md);
+            await navigator.clipboard.writeText(lines.join("\n"));
             showToast(ru ? "Скопировано" : "Copied", "ok");
           } catch (_) {
             showToast(ru ? "Буфер недоступен" : "Clipboard unavailable", "err");

@@ -65,8 +65,8 @@ func runDoctor(dbPath, cfgPath, format string, netCheck bool, stdout, stderr io.
 			}
 		}
 		if raw, rErr := os.ReadFile(cfgPath); rErr == nil {
-			var probe map[string]jsontext.Value
-			if jErr := json.Unmarshal(raw, &probe, json.RejectUnknownMembers(true)); jErr != nil {
+			var strictCfg config.Config
+			if jErr := json.Unmarshal(raw, &strictCfg, json.RejectUnknownMembers(true)); jErr != nil {
 				add("config_json", "warn", fmt.Sprintf("strict JSON v2 check: %v", jErr))
 			} else {
 				add("config_json", "ok", "valid JSON v2 config")
@@ -107,7 +107,15 @@ func runDoctor(dbPath, cfgPath, format string, netCheck bool, stdout, stderr io.
 		params := url.Values{}
 		params.Set("mode", "ro")
 		params.Add("_pragma", "query_only(1)")
-		uri := "file:" + filepath.ToSlash(dbPath) + "?" + params.Encode()
+		absPath, absErr := filepath.Abs(dbPath)
+		if absErr != nil {
+			absPath = dbPath
+		}
+		slashed := filepath.ToSlash(absPath)
+		if len(slashed) >= 2 && slashed[1] == ':' && !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		uri := (&url.URL{Scheme: "file", Path: slashed, RawQuery: params.Encode()}).String()
 		if db, err := sql.Open("sqlite", uri); err != nil {
 			add("database", "fail", fmt.Sprintf("open ro failed: %v", err))
 		} else {

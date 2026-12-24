@@ -153,6 +153,29 @@ func MergeDiariesLWW(local, remote *domain.Diary, now time.Time) (*domain.Diary,
 				a.Period == b.Period && a.Comment == b.Comment && a.Draft == b.Draft
 		}, tsMap, &rep)
 
+	merged.Remarks = mergeByID("remark", local.Remarks, remote.Remarks,
+		func(r domain.Remark) int { return r.ID },
+		func(r domain.Remark) time.Time { return r.UpdatedAt },
+		func(a, b domain.Remark) bool {
+			return a.Subject == b.Subject && a.Period == b.Period && a.Text == b.Text && a.Resolved == b.Resolved
+		}, tsMap, &rep)
+
+	merged.Attendance = mergeByID("attendance", local.Attendance, remote.Attendance,
+		func(a domain.Attendance) int { return a.ID },
+		func(a domain.Attendance) time.Time { return a.UpdatedAt },
+		func(a, b domain.Attendance) bool {
+			return a.Subject == b.Subject && a.Period == b.Period && a.Kind == b.Kind &&
+				a.Lessons == b.Lessons && a.Reason == b.Reason
+		}, tsMap, &rep)
+
+	merged.Schedule = mergeByID("lesson", local.Schedule, remote.Schedule,
+		func(l domain.Lesson) int { return l.ID },
+		func(l domain.Lesson) time.Time { return l.UpdatedAt },
+		func(a, b domain.Lesson) bool {
+			return a.Day == b.Day && a.StartTime == b.StartTime && a.Subject == b.Subject &&
+				a.Room == b.Room && a.WeekParity == b.WeekParity
+		}, tsMap, &rep)
+
 	merged.Homeworks = mergeByID("homework", local.Homeworks, remote.Homeworks,
 		func(h domain.Homework) int { return h.ID },
 		func(h domain.Homework) time.Time { return h.UpdatedAt },

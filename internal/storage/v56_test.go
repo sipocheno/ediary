@@ -30,12 +30,13 @@ func TestEncryptedSyncLWWTombstonesAndGFS(t *testing.T) {
 	}
 	defer stB.Close()
 
-	// Seed device A with HW #1 and HW #2, then sync to packet.
+	// Seed device A with HW #1 and HW #2 plus remark, attendance, and lesson, then sync to packet.
 	if _, err := stA.UpdateWithMeta(domain.OriginTUI, "seed A", func(d *domain.Diary) error {
 		d.AddHomework(domain.HomeworkInput{Subject: "Math", Task: "Old task", DueDate: "2026-12-22"}, now)
 		d.AddHomework(domain.HomeworkInput{Subject: "Physics", Task: "Delete me", DueDate: "2026-12-23"}, now)
-		d.Homeworks[0].UpdatedAt = now
-		d.Homeworks[1].UpdatedAt = now
+		d.AddRemark(domain.RemarkInput{Subject: "Math", Period: 1, Text: "Initial remark"}, now)
+		d.AddAttendance(domain.AttendanceInput{Subject: "Math", Period: 1, Kind: domain.AttendLate, Lessons: 1}, now)
+		d.AddLesson(domain.LessonInput{Day: 0, StartTime: "09:00", Subject: "Math"}, now)
 		return nil
 	}); err != nil {
 		t.Fatalf("seed A: %v", err)
@@ -45,7 +46,7 @@ func TestEncryptedSyncLWWTombstonesAndGFS(t *testing.T) {
 		t.Fatalf("initial sync A: %+v err=%v", rep, err)
 	}
 
-	// Device B merges from A, updates HW #1 newer, and deletes HW #2 (tombstone).
+	// Device B merges from A, updates HW #1 newer, deletes HW #2 and remark #1 (tombstones), updates attendance & lesson.
 	if _, err := SyncEncryptedDir(stB, syncDir, "secret123", false, now.Add(time.Minute)); err != nil {
 		t.Fatalf("initial sync B: %v", err)
 	}
@@ -54,6 +55,9 @@ func TestEncryptedSyncLWWTombstonesAndGFS(t *testing.T) {
 		d.Homeworks[0].Task = "Updated on B"
 		d.Homeworks[0].UpdatedAt = later
 		d.DeleteHomeworkByID(2, later)
+		d.DeleteRemarkByID(1, later)
+		d.CycleAttendanceKindByID(1, later)
+		d.UpdateLessonByID(1, domain.LessonInput{Day: 0, StartTime: "09:00", Subject: "Math", Room: "305"}, later)
 		return nil
 	}); err != nil {
 		t.Fatalf("edit B: %v", err)
@@ -62,7 +66,7 @@ func TestEncryptedSyncLWWTombstonesAndGFS(t *testing.T) {
 		t.Fatalf("push B: %v", err)
 	}
 
-	// Device A pulls B -> HW #1 updated, HW #2 deleted via tombstone!
+	// Device A pulls B -> HW #1 updated, HW #2 and remark #1 deleted via tombstone, attendance & lesson updated!
 	repA, err := SyncEncryptedDir(stA, syncDir, "secret123", false, later.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("pull A: %v", err)
@@ -73,6 +77,15 @@ func TestEncryptedSyncLWWTombstonesAndGFS(t *testing.T) {
 	gotA, _ := stA.Load()
 	if len(gotA.Homeworks) != 1 || gotA.Homeworks[0].Task != "Updated on B" {
 		t.Fatalf("unexpected merged homeworks on A: %+v", gotA.Homeworks)
+	}
+	if len(gotA.Remarks) != 0 {
+		t.Fatalf("expected remark deleted via tombstone on A, got %+v", gotA.Remarks)
+	}
+	if len(gotA.Attendance) != 1 || gotA.Attendance[0].Kind == domain.AttendLate {
+		t.Fatalf("expected attendance updated on A, got %+v", gotA.Attendance)
+	}
+	if len(gotA.Schedule) != 1 || gotA.Schedule[0].Room != "305" {
+		t.Fatalf("expected lesson room 305 on A, got %+v", gotA.Schedule)
 	}
 
 	// Test GFS rotation over 60 synthetic daily backups.

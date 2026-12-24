@@ -106,3 +106,76 @@ func TestWorkloadForecastAndMilestoneSubtasks(t *testing.T) {
 		t.Fatalf("expected 2 milestone blocks in WeekStudyPlan, got %d", seenMS)
 	}
 }
+
+func TestLWWTombstonesAndUpdatedAtStamps(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	d := NewEmptyDiary("LWW", DefaultSettings(now), DefaultYearConfig("2026/2027"), now)
+
+	gID := d.AddGrade(GradeInput{Subject: "Math", Value100: 500, Weight: 1, Period: 1}, now)
+	if g, ok := d.GetGradeByID(gID); !ok || g.UpdatedAt.IsZero() {
+		t.Fatalf("expected UpdatedAt on AddGrade: %+v", g)
+	}
+	t2 := now.Add(time.Minute)
+	d.ToggleGradeDraftByID(gID, t2)
+	if g, _ := d.GetGradeByID(gID); !g.UpdatedAt.Equal(t2) {
+		t.Fatalf("expected UpdatedAt updated on ToggleGradeDraftByID: %v vs %v", g.UpdatedAt, t2)
+	}
+
+	rID := d.AddRemark(RemarkInput{Subject: "Math", Period: 1, Text: "No HW"}, now)
+	if r, ok := d.GetRemarkByID(rID); !ok || r.UpdatedAt.IsZero() {
+		t.Fatalf("expected UpdatedAt on AddRemark")
+	}
+	d.DeleteRemarkByID(rID, t2)
+
+	aID := d.AddAttendance(AttendanceInput{Subject: "Math", Period: 1, Kind: AttendLate, Lessons: 1}, now)
+	if a, ok := d.GetAttendanceByID(aID); !ok || a.UpdatedAt.IsZero() {
+		t.Fatalf("expected UpdatedAt on AddAttendance")
+	}
+	d.DeleteAttendanceByID(aID, t2)
+
+	lID := d.AddLesson(LessonInput{Day: 0, StartTime: "09:00", Subject: "Math"}, now)
+	if l, ok := d.GetLessonByID(lID); !ok || l.UpdatedAt.IsZero() {
+		t.Fatalf("expected UpdatedAt on AddLesson")
+	}
+	d.DeleteLessonByID(lID, t2)
+
+	hwID := d.AddHomework(HomeworkInput{Subject: "Math", Task: "Done HW", DueDate: "2026-12-21"}, now)
+	d.ToggleHomeworkByID(hwID, t2)
+	if hw, _ := d.GetHomeworkByID(hwID); !hw.UpdatedAt.Equal(t2) {
+		t.Fatalf("expected UpdatedAt on ToggleHomeworkByID")
+	}
+	d.ClearDoneHomeworks(t2.Add(time.Minute))
+
+	exID := d.AddExam(ExamInput{Subject: "Math", Title: "Quiz", Date: "2026-12-25"}, now)
+	d.DeleteExamByID(exID, t2)
+
+	rcID := d.AddReviewCard(ReviewCardInput{Subject: "Math", Prompt: "2+2?", Answer: "4"}, now)
+	d.DeleteReviewCardByID(rcID, t2)
+
+	ssID := d.AddStudySession(StudySessionInput{Subject: "Math", Minutes: 25}, now)
+	d.DeleteStudySessionByID(ssID, t2)
+
+	wr := d.UpsertWeeklyReviewForWeek(WeeklyReviewInput{WeekStart: "2026-12-14", HealthScore: 80}, now)
+	if wr.UpdatedAt.IsZero() {
+		t.Fatalf("expected UpdatedAt on UpsertWeeklyReviewForWeek")
+	}
+
+	want := map[string]int{
+		"remark":        rID,
+		"attendance":    aID,
+		"lesson":        lID,
+		"homework":      hwID,
+		"exam":          exID,
+		"review_card":   rcID,
+		"study_session": ssID,
+	}
+	got := make(map[string]int, len(d.Tombstones))
+	for _, tb := range d.Tombstones {
+		got[tb.EntityType] = tb.EntityID
+	}
+	for k, id := range want {
+		if got[k] != id {
+			t.Fatalf("missing tombstone %s:%d in %+v", k, id, d.Tombstones)
+		}
+	}
+}
