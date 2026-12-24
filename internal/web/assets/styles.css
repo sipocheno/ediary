@@ -2358,6 +2358,86 @@ td.actions {
     font-size: 13px;
 }
 
+.reading-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.reading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.reading-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.day-timeline {
+    position: relative;
+    height: 660px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    overflow-y: auto;
+    touch-action: none;
+}
+
+.timeline-hour {
+    height: 44px;
+    padding: 4px 8px;
+    border-bottom: 1px dashed var(--border);
+    box-sizing: border-box;
+}
+
+.timeline-block {
+    position: absolute;
+    left: 62px;
+    right: 8px;
+    border-radius: 8px;
+    padding: 4px 8px;
+    background: var(--accent-soft, rgba(79, 70, 229, 0.14));
+    border: 1px solid var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    cursor: grab;
+    box-sizing: border-box;
+    font-size: 12px;
+    user-select: none;
+}
+
+.timeline-block.is-pinned {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: var(--ok);
+}
+
+.timeline-block-body {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.timeline-block-ctrls {
+    display: flex;
+    gap: 2px;
+}
+
+.timeline-resize-handle {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+}
+
 @media (max-width: 768px) {
     .forecast-grid {
         grid-template-columns: repeat(6, minmax(0, 1fr));

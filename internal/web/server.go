@@ -160,6 +160,9 @@ func (s *Server) Run(ctx context.Context, stdout io.Writer) error {
 	if stdout != nil {
 		listenAddr := ln.Addr().String()
 		fmt.Fprintf(stdout, "ediary web UI listening on http://%s\n", listenAddr)
+		if !IsLoopbackListenAddr(listenAddr) {
+			fmt.Fprintf(stdout, "SECURITY WARNING: %s is exposed on a non-loopback interface without TLS. Use HTTPS reverse proxy or firewall rules.\n", listenAddr)
+		}
 		fmt.Fprintf(stdout, "API Bearer token: %s\n", s.token)
 		openURL := fmt.Sprintf("http://%s/#token=%s", listenAddr, s.token)
 		fmt.Fprintf(stdout, "Open in browser: %s\n", openURL)
@@ -328,6 +331,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/undo", s.requireAuth(s.handleUndo))
 
 	s.mux.HandleFunc("GET /api/v1/export", s.requireAuth(s.handleExport))
+	s.mux.HandleFunc("GET /api/v1/calendar.ics", s.handleCalendarICS)
+	s.mux.HandleFunc("POST /api/v1/calendar/rotate-token", s.requireAuth(s.handleRotateCalendarToken))
+	s.mux.HandleFunc("GET /api/v1/reading", s.requireAuth(s.handleGetReading))
+	s.mux.HandleFunc("POST /api/v1/reading", s.requireAuth(s.handlePostReading))
+	s.mux.HandleFunc("PUT /api/v1/reading/{id}", s.requireAuth(s.handlePutReading))
+	s.mux.HandleFunc("PATCH /api/v1/reading/{id}", s.requireAuth(s.handlePutReading))
+	s.mux.HandleFunc("POST /api/v1/reading/{id}/progress", s.requireAuth(s.handleProgressReading))
+	s.mux.HandleFunc("DELETE /api/v1/reading/{id}", s.requireAuth(s.handleDeleteReading))
+	s.mux.HandleFunc("GET /api/v1/plan/timeboxes", s.requireAuth(s.handleGetTimeboxes))
+	s.mux.HandleFunc("POST /api/v1/plan/timeboxes", s.requireAuth(s.handlePostTimebox))
+	s.mux.HandleFunc("PUT /api/v1/plan/timeboxes/{id}", s.requireAuth(s.handlePutTimebox))
+	s.mux.HandleFunc("PATCH /api/v1/plan/timeboxes/{id}", s.requireAuth(s.handlePutTimebox))
+	s.mux.HandleFunc("DELETE /api/v1/plan/timeboxes/{id}", s.requireAuth(s.handleDeleteTimebox))
 	s.mux.HandleFunc("GET /api/v1/plan/week", s.requireAuth(s.handleGetWeekPlan))
 	s.mux.HandleFunc("POST /api/v1/plan/start", s.requireAuth(s.handlePostPlanStart))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuthSSE(s.handleSSE))

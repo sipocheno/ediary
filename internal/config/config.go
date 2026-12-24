@@ -25,6 +25,8 @@ const (
 	EnvTelegramToken = "EDIARY_TG_TOKEN"
 	// EnvWebToken overrides web.token from config.json.
 	EnvWebToken = "EDIARY_WEB_TOKEN"
+	// EnvCalendarToken overrides web.calendar_token from config.json (isolated read-only ICS feed).
+	EnvCalendarToken = "EDIARY_CALENDAR_TOKEN"
 
 	DefaultTelegramAPIBaseURL  = "https://api.telegram.org"
 	DefaultTelegramPollTimeout = 30
@@ -63,8 +65,9 @@ type TelegramConfig struct {
 
 // WebConfig configures the optional local HTTP dashboard & JSON REST API (ediary -web).
 type WebConfig struct {
-	Addr  string `json:"addr"`
-	Token string `json:"token,omitempty"`
+	Addr          string `json:"addr"`
+	Token         string `json:"token,omitempty"`
+	CalendarToken string `json:"calendar_token,omitempty"`
 }
 
 // Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.
@@ -889,6 +892,24 @@ func (c Config) ResolveWebTokenWithEnv(getenv func(string) string) (token string
 		}
 	}
 	if cfgTok := strings.TrimSpace(c.Web.Token); cfgTok != "" {
+		return cfgTok, true
+	}
+	return "", false
+}
+
+// ResolveCalendarToken returns the isolated read-only ICS feed token prioritizing EDIARY_CALENDAR_TOKEN.
+func (c Config) ResolveCalendarToken() (token string, fromConfig bool) {
+	return c.ResolveCalendarTokenWithEnv(os.Getenv)
+}
+
+// ResolveCalendarTokenWithEnv resolves the ICS feed token using a custom env lookup.
+func (c Config) ResolveCalendarTokenWithEnv(getenv func(string) string) (token string, fromConfig bool) {
+	if getenv != nil {
+		if envTok := strings.TrimSpace(getenv(EnvCalendarToken)); envTok != "" {
+			return envTok, false
+		}
+	}
+	if cfgTok := strings.TrimSpace(c.Web.CalendarToken); cfgTok != "" {
 		return cfgTok, true
 	}
 	return "", false

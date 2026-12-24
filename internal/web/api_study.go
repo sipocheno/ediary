@@ -303,15 +303,42 @@ func (s *Server) handleGetReview(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	due := d.FilterReviewCards(q, true, now)
 	all := d.FilterReviewCards(q, false, now)
+	algo := d.Settings.ReviewAlgorithm
+	if algo == "" {
+		algo = domain.ReviewAlgoSM2
+	}
+	ret := d.Settings.FSRSDesiredRetention
+	if ret <= 0 {
+		ret = domain.DefaultFSRSRetention
+	}
+	type reviewCardDTO struct {
+		domain.ReviewCard
+		Retrievability   float64 `json:"retrievability"`
+		PreviewIntervals [4]int  `json:"preview_intervals"`
+	}
+	enrich := func(cards []domain.ReviewCard) []reviewCardDTO {
+		out := make([]reviewCardDTO, len(cards))
+		for i, c := range cards {
+			out[i] = reviewCardDTO{
+				ReviewCard:       c,
+				Retrievability:   domain.CardRetrievability(c, now),
+				PreviewIntervals: domain.PreviewReviewIntervals(c, algo, ret, now),
+			}
+		}
+		return out
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"due":         due,
-		"all":         all,
-		"due_count":   len(due),
-		"total_count": len(all),
-		"hard_count":  d.HardReviewCount(),
-		"decks":       d.AllReviewDecks(),
-		"tags":        d.AllReviewTags(),
-		"tracks":      d.FilterExamPrepTracks(""),
+		"due":               enrich(due),
+		"all":               enrich(all),
+		"due_count":         len(due),
+		"total_count":       len(all),
+		"hard_count":        d.HardReviewCount(),
+		"decks":             d.AllReviewDecks(),
+		"tags":              d.AllReviewTags(),
+		"tracks":            d.FilterExamPrepTracks(""),
+		"algorithm":         algo,
+		"desired_retention": ret,
+		"forecast_7d":       d.ReviewForecast7Days(now, 7),
 	})
 }
 
@@ -555,7 +582,7 @@ func (s *Server) handleRateReview(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("review card #%d not found in active year", id)
 		}
 		var found bool
-		updated, found = d.ReviewCardGradeSM2(id, req.Rating, s.now())
+		updated, found = d.ReviewCardGrade(id, req.Rating, s.now())
 		if !found {
 			statusErr = http.StatusNotFound
 			return fmt.Errorf("review card #%d not found", id)

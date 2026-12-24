@@ -27,14 +27,15 @@ var destructiveAnn = ToolAnnotations{
 }
 
 var writeToolNames = map[string]bool{
-	"add_grade":           true,
-	"add_homework":        true,
-	"toggle_homework":     true,
-	"add_review_card":     true,
-	"log_study_session":   true,
-	"quick_command":       true,
-	"quick_command_batch": true,
-	"undo_last":           true,
+	"add_grade":            true,
+	"add_homework":         true,
+	"toggle_homework":      true,
+	"add_review_card":      true,
+	"log_study_session":    true,
+	"quick_command":        true,
+	"quick_command_batch":  true,
+	"log_reading_progress": true,
+	"undo_last":            true,
 }
 
 func isWriteToolName(name string) bool {
@@ -160,6 +161,21 @@ func (s *Server) registerWriteTools() {
 		},
 		Annotations: writeAnn,
 	}, s.toolQuickCommandBatch)
+
+	s.registerTool(Tool{
+		Name:        "log_reading_progress",
+		Description: "Increment or decrement completed units on a Reading Pacer item (logged under [MCP] in undo_log).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":    map[string]any{"type": "integer", "description": "Reading item ID."},
+				"delta": map[string]any{"type": "integer", "description": "Units delta (e.g. 5 or -2, default: 1)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: writeAnn,
+	}, s.toolLogReadingProgress)
 
 	s.registerTool(Tool{
 		Name:        "undo_last",
@@ -672,5 +688,37 @@ func (s *Server) toolUndoLast(_ context.Context, args jsontext.Value) (CallToolR
 		"ok":     true,
 		"popped": res.Popped,
 		"meta":   res.Meta,
+	}), nil
+}
+
+func (s *Server) toolLogReadingProgress(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
+	var p struct {
+		ID    int `json:"id"`
+		Delta int `json:"delta"`
+	}
+	if err := decodeStrictParams(args, &p); err != nil || p.ID <= 0 {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: "positive reading item id is required"}
+	}
+	if p.Delta == 0 {
+		p.Delta = 1
+	}
+	now := s.now()
+	var updated domain.ReadingItem
+	var pace domain.ReadingPace
+	_, err := s.mutateDiary(fmt.Sprintf("MCP: reading #%d progress (%+d)", p.ID, p.Delta), func(d *domain.Diary) error {
+		it, ok := d.AdjustReadingProgress(p.ID, p.Delta, now)
+		if !ok {
+			return fmt.Errorf("reading item #%d not found in active year %s", p.ID, d.ActiveYear())
+		}
+		updated = it
+		pace = d.ComputeReadingPace(it, now)
+		return nil
+	})
+	if err != nil {
+		return errorToolResult(err.Error()), nil
+	}
+	return jsonToolResult(map[string]any{
+		"item": updated,
+		"pace": pace,
 	}), nil
 }

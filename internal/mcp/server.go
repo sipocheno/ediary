@@ -359,7 +359,7 @@ func (s *Server) dispatch(ctx context.Context, method string, params jsontext.Va
 			_ = json.Unmarshal(params, &initParams)
 		}
 		return InitializeResult{
-			ProtocolVersion: DefaultProtocolVersion,
+			ProtocolVersion: NegotiateProtocolVersion(initParams.ProtocolVersion),
 			Capabilities: Capabilities{
 				Tools:     map[string]any{},
 				Resources: map[string]any{},

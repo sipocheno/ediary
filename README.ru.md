@@ -17,7 +17,7 @@
 
 ---
 
-Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2 и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v15`) или в JSON-файле.
+Без облачных аккаунтов, телеметрии, шага сборки JS и компилятора C (`CGO_ENABLED=0`). Все оценки, расписание, задания, карточки SM-2/FSRS-6, прогресс чтения и сессии фокуса хранятся на вашем устройстве в одной базе SQLite (`diary.db`, режим WAL, `schema v16`) или в JSON-файле.
 
 ## Возможности
 
@@ -151,7 +151,7 @@ make bench         # Бенчмарки домена и хранилища
 
 ```text
 cmd/ediary/            # Точка входа CLI, флаги, онбординг и восстановление БД
-internal/domain/       # Агрегат Diary (schema v14), математика Value100, Cloze/Cram SM-2 v2, health, WeekStudyPlan
+internal/domain/       # Агрегат Diary (schema v16), математика Value100, SM-2 v2 + FSRS-6 (fsrs.go), Reading Pacer (reading.go), PinnedTimebox, TimeCalibration, Forecast, WeeklyReview, Wrapped, WeekStudyPlan
 internal/service/      # Общие клиент-независимые операции (оценки, таймер, undo, planner)
 internal/storage/      # SQLite WAL, JSON, AES-256-GCM бэкапы, CSV/ICS/HTML/Obsidian/ZIP
 internal/tui/          # TUI на Bubble Tea v2, оверлеи, 16+ тем, viewCache
@@ -183,7 +183,8 @@ internal/notify/       # OS-уведомления, хуки событий, о�
 ./ediary -mcp -mcp-write -db /path/to/diary.db
 ```
 
-- **10 read-only инструментов:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards`, `search_diary`.
+- **12 read-only инструментов:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards` (с `retrievability`, `stability`, `difficulty`, `algorithm`), `search_diary`, `get_workload_forecast`, `list_reading`.
+- **9 инструментов записи (только с `-mcp-write`):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `quick_command_batch`, `log_reading_progress`, `undo_last`.
 - **7 инструментов записи (`-mcp-write`):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `undo_last`.
 - **5 ресурсов:** `ediary://summary`, `ediary://schedule/today`, `ediary://plan/week`, `ediary://review/due`, `ediary://exams/tracks`.
 - **3 промпта:** `weekly_study_coach`, `exam_prep_audit`, `flashcards_from_notes`.

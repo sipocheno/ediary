@@ -16,6 +16,7 @@ const SyncPacketFileName = "ediary-sync.enc"
 // SyncReport summarizes a serverless encrypted LWW merge run against ediary-sync.enc.
 type SyncReport struct {
 	PacketPath        string `json:"packet_path"`
+	SchemaVersion     int    `json:"schema_version,omitzero"`
 	Merged            int    `json:"merged"`
 	Updated           int    `json:"updated"`
 	Deleted           int    `json:"deleted"`
@@ -223,6 +224,16 @@ func MergeDiariesLWW(local, remote *domain.Diary, now time.Time) (*domain.Diary,
 			return a.WeekStart == b.WeekStart && a.WinNote == b.WinNote && a.FocusNote == b.FocusNote && a.HealthScore == b.HealthScore
 		}, tsMap, &rep)
 
+	merged.ReadingItems = mergeByID("reading_item", local.ReadingItems, remote.ReadingItems,
+		func(r domain.ReadingItem) int { return r.ID },
+		func(r domain.ReadingItem) time.Time { return r.UpdatedAt },
+		func(a, b domain.ReadingItem) bool { return a == b }, tsMap, &rep)
+
+	merged.PinnedTimeboxes = mergeByID("pinned_timebox", local.PinnedTimeboxes, remote.PinnedTimeboxes,
+		func(p domain.PinnedTimebox) int { return p.ID },
+		func(p domain.PinnedTimebox) time.Time { return p.UpdatedAt },
+		func(a, b domain.PinnedTimebox) bool { return a == b }, tsMap, &rep)
+
 	merged.Normalize(now)
 	return merged, rep
 }
@@ -256,10 +267,15 @@ func SyncEncryptedDir(store Store, syncDir, passphrase string, dryRun bool, now 
 		if jErr := json.Unmarshal(plain, &rDiary); jErr != nil {
 			return rep, fmt.Errorf("%w: decode sync packet: %v", ErrDatabaseCorrupted, jErr)
 		}
+		if rDiary.SchemaVersion > domain.CurrentSchemaVersion {
+			return rep, fmt.Errorf("sync packet uses newer schema v%d (this binary supports up to v%d); upgrade ediary before syncing to prevent data loss", rDiary.SchemaVersion, domain.CurrentSchemaVersion)
+		}
+		rep.SchemaVersion = rDiary.SchemaVersion
 		rDiary.Normalize(now)
 		remote = &rDiary
 	} else if os.IsNotExist(rErr) {
 		rep.CreatedPacket = true
+		rep.SchemaVersion = domain.CurrentSchemaVersion
 	} else {
 		return rep, rErr
 	}

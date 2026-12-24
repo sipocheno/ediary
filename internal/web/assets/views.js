@@ -1470,6 +1470,8 @@
     const all = data.all || [];
     const tracks = data.tracks || [];
     const subjects = [...new Set(all.map((c) => c.subject).filter(Boolean))].sort();
+    const algo = data.algorithm || "sm2";
+    const retPct = Math.round(Number(data.desired_retention || 0.9) * 100);
     const mode = state.reviewMode || "due";
     const cramList = state.cramQueue || [];
     const list = mode === "cram" ? cramList : mode === "all" ? all : due;
@@ -1486,6 +1488,7 @@
         <button type="button" class="seg-btn ${mode === "cram" ? "active" : ""}" data-action="review-mode" data-mode="cram">⚡ ${esc(t("mode_cram"))}</button>
       </div>
       <div class="toolbar-group">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="review-algo" data-next="${algo === "fsrs6" ? "sm2" : "fsrs6"}"${roDisabled(state)} title="Toggle SM-2 / FSRS-6">${algo === "fsrs6" ? `FSRS-6 · R=${retPct}%` : "SM-2"}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="review-export" data-format="tsv">↓ ${esc(t("btn_export_tsv"))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="review-export" data-format="md">↓ ${esc(t("btn_export_md"))}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="modal-import-cards"${roDisabled(state)}>↑ ${esc(t("btn_import_cards"))}</button>
@@ -1527,12 +1530,18 @@
       const deckHtml = card.deck
         ? `<span class="badge">${esc(card.deck)}</span>`
         : "";
+      const retBadge =
+        card.retrievability > 0
+          ? `<span class="badge badge-info">R ${Math.round(card.retrievability * 100)}%</span>`
+          : "";
+      const piv = Array.isArray(card.preview_intervals) ? card.preview_intervals : [];
+      const ivlLbl = (i) => (piv[i] > 0 ? ` (${piv[i]}d)` : "");
       html += `<section class="card">
         <div class="flashcard">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center">
             <span class="badge badge-accent">${esc(card.subject)}</span>
-            ${deckHtml}${leechHtml}${tagsHtml}
-            <span class="muted" style="font-size:12px">${mode === "cram" ? `${cramList.length} left` : `EF ${Number(card.ease_factor || 2.5).toFixed(2)} • rep ${card.repetitions || 0} • ${esc(t("next_review"))}: ${esc(card.next_review)}`}</span>
+            ${deckHtml}${leechHtml}${retBadge}${tagsHtml}
+            <span class="muted" style="font-size:12px">${mode === "cram" ? `${cramList.length} left` : `${algo === "fsrs6" ? `S ${Number(card.stability || 0).toFixed(1)}d • D ${Number(card.difficulty || 0).toFixed(1)}` : `EF ${Number(card.ease_factor || 2.5).toFixed(2)} • rep ${card.repetitions || 0}`} • ${esc(t("next_review"))}: ${esc(card.next_review)}`}</span>
           </div>
           <div class="flashcard-prompt">${renderClozeHTML(card.prompt, state.reviewRevealed)}</div>
           ${
@@ -1546,10 +1555,10 @@
                         <button type="button" class="btn btn-ok" data-action="cram-got-it" data-id="${card.id}">${esc(t("cram_got_it"))}</button>
                       </div>`
                    : `<div class="rate-grid">
-                        <button type="button" class="btn btn-danger" data-action="review-rate" data-id="${card.id}" data-rating="1"${roDisabled(state)}>${esc(t("rate_1"))}</button>
-                        <button type="button" class="btn btn-ghost" data-action="review-rate" data-id="${card.id}" data-rating="2"${roDisabled(state)}>${esc(t("rate_2"))}</button>
-                        <button type="button" class="btn btn-primary" data-action="review-rate" data-id="${card.id}" data-rating="3"${roDisabled(state)}>${esc(t("rate_3"))}</button>
-                        <button type="button" class="btn btn-ok" data-action="review-rate" data-id="${card.id}" data-rating="4"${roDisabled(state)}>${esc(t("rate_4"))}</button>
+                        <button type="button" class="btn btn-danger" data-action="review-rate" data-id="${card.id}" data-rating="1"${roDisabled(state)}>${esc(t("rate_1"))}${ivlLbl(0)}</button>
+                        <button type="button" class="btn btn-ghost" data-action="review-rate" data-id="${card.id}" data-rating="2"${roDisabled(state)}>${esc(t("rate_2"))}${ivlLbl(1)}</button>
+                        <button type="button" class="btn btn-primary" data-action="review-rate" data-id="${card.id}" data-rating="3"${roDisabled(state)}>${esc(t("rate_3"))}${ivlLbl(2)}</button>
+                        <button type="button" class="btn btn-ok" data-action="review-rate" data-id="${card.id}" data-rating="4"${roDisabled(state)}>${esc(t("rate_4"))}${ivlLbl(3)}</button>
                       </div>`
                }`
           }
@@ -1613,6 +1622,7 @@
               .join("")}
           </div>
           <button type="button" class="chip ${respectRest ? "active" : ""}" data-action="plan-rest">${esc(ru ? "Беречь выходные" : "Respect rest days")}</button>
+          <button type="button" class="chip ${state.plannerMode === "timeline" ? "active" : ""}" data-action="planner-mode" data-mode="${state.plannerMode === "timeline" ? "week" : "timeline"}">${esc(ru ? (state.plannerMode === "timeline" ? "Список 7д" : "Таймлайн дня") : state.plannerMode === "timeline" ? "7d List" : "Day Timeline")}</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="open-weekly-wizard">${esc(t("btn_weekly_wizard"))}</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="planner-forecast" data-days="${state.forecastDays === 60 ? 30 : 60}">${esc(ru ? (state.forecastDays === 60 ? "Карта 30д" : "Карта 60д") : state.forecastDays === 60 ? "30d Map" : "60d Map")}</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="open-batch-cmd">${esc(ru ? "Пакет ДЗ" : "Batch Add")}</button>
@@ -1749,6 +1759,75 @@
             )
             .join("")}
         </tbody></table></div></section>`;
+    }
+
+    const readings = state.readingItems || [];
+    html += `<section class="card reading-pacer-card">
+      <div class="card-head">
+        <h2>📚 Reading Pacer</h2>
+        <div class="card-actions">
+          <button type="button" class="btn btn-xs btn-ghost" data-action="cal-rotate"${roDisabled(state)} title="Rotate isolated ICS subscription token">🔗 ${esc(ru ? "Токен ICS" : "ICS Feed")}</button>
+          <button type="button" class="btn btn-xs btn-primary" data-action="reading-add"${roDisabled(state)}>+ ${esc(ru ? "Добавить" : "Add")}</button>
+        </div>
+      </div>
+      ${
+        readings.length === 0
+          ? `<div class="muted xs">${esc(ru ? "Добавьте учебник, курс или конспект для расчёта дневной нормы." : "Add a textbook, course, or PDF to pace reading across study days.")}</div>`
+          : `<div class="reading-list">${readings
+              .map((it) => {
+                const p = it.pace || {};
+                const pct = Math.min(100, p.progress_pct || 0);
+                return `<div class="reading-row">
+                  <div class="reading-main">
+                    <div><strong>${esc(it.title)}</strong>${it.subject ? ` <span class="badge">${esc(it.subject)}</span>` : ""}</div>
+                    <div class="progress-track"><div class="progress-fill prog-${p.behind ? "err" : "ok"}" style="width:${pct}%"></div></div>
+                    <div class="muted xs">${it.completed_units}/${it.total_units} ${esc(it.unit_label)} (${pct}%)${p.units_per_day ? ` · ~${p.units_per_day}/${ru ? "дн" : "d"} (${p.minutes_per_day || 0}${ru ? "м" : "m"})` : ""}${p.effective_due ? ` · ${esc(p.effective_due)}` : ""}</div>
+                  </div>
+                  <div class="card-actions">
+                    <button type="button" class="btn btn-xs btn-ghost" data-action="reading-prog" data-id="${it.id}" data-delta="1"${roDisabled(state)}>+1</button>
+                    <button type="button" class="btn btn-xs btn-ghost" data-action="reading-prog" data-id="${it.id}" data-delta="10"${roDisabled(state)}>+10</button>
+                  </div>
+                </div>`;
+              })
+              .join("")}</div>`
+      }
+    </section>`;
+
+    if (state.plannerMode === "timeline" && days.length > 0) {
+      const tDay = days[0];
+      const tBlocks = tDay.blocks || [];
+      html += `<section class="card day-timeline-card">
+        <div class="card-head">
+          <h2>${esc(ru ? `Таймлайн дня · ${tDay.date}` : `Day Timeline · ${tDay.date}`)}</h2>
+          <span class="muted xs">${esc(ru ? "Перетаскивайте блоки (шаг 15 мин) или используйте кнопки" : "Drag blocks (15m snap) or use slot buttons")}</span>
+        </div>
+        <div id="day-timeline" class="day-timeline" data-date="${esc(tDay.date)}">
+          ${Array.from({ length: 15 }, (_, idx) => {
+            const hr = 8 + idx;
+            const hh = String(hr).padStart(2, "0") + ":00";
+            return `<div class="timeline-hour" data-min="${hr * 60}"><span class="mono xs muted">${hh}</span></div>`;
+          }).join("")}
+          ${tBlocks
+            .map((b) => {
+              const parts = String(b.start_time || "09:00").split(":");
+              const sm = (parseInt(parts[0], 10) || 9) * 60 + (parseInt(parts[1], 10) || 0);
+              const top = Math.max(0, ((sm - 480) / 60) * 44);
+              const h = Math.max(24, ((b.minutes || 30) / 60) * 44);
+              return `<div class="timeline-block ${b.pinned ? "is-pinned" : ""}" style="top:${top}px;height:${h}px" data-pinned-id="${b.pinned_id || 0}" data-start="${sm}" data-dur="${b.minutes || 30}" data-kind="${esc(b.kind)}" data-ref="${b.target_id || 0}" data-subject="${esc(b.subject)}" data-title="${esc(b.title)}">
+                <div class="timeline-block-body">
+                  <strong>${esc(b.start_time)}–${esc(b.end_time)}</strong> ${b.pinned ? "📌 " : ""}${esc(b.subject)}: ${esc(b.title)}
+                </div>
+                <div class="timeline-block-ctrls">
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="tb-shift" data-delta="-15"${roDisabled(state)}>▲</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="tb-shift" data-delta="15"${roDisabled(state)}>▼</button>
+                  ${b.pinned_id > 0 ? `<button type="button" class="btn btn-xs btn-danger" data-action="tb-unpin" data-id="${b.pinned_id}"${roDisabled(state)}>✕</button>` : `<button type="button" class="btn btn-xs btn-primary" data-action="tb-pin"${roDisabled(state)}>📌</button>`}
+                </div>
+                <div class="timeline-resize-handle" data-resize="1"></div>
+              </div>`;
+            })
+            .join("")}
+        </div>
+      </section>`;
     }
 
     const fc = state.forecastData;

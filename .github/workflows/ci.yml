@@ -42,12 +42,20 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Check Web JS syntax
+      - name: Reject v1 encoding/json imports
+        run: |
+          if grep -rn '"encoding/json"' cmd/ internal/; then
+            echo "ERROR: v1 encoding/json import detected; use encoding/json/v2"
+            exit 1
+          fi
+
+      - name: Check Web JS syntax & smoke test
         run: |
           for f in internal/web/assets/*.js; do
             echo "Checking $f..."
             node --check "$f"
           done
+          node scripts/smoke_web.mjs
 
   test:
     name: Test (${{ matrix.os }})

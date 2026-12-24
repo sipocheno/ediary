@@ -473,12 +473,14 @@ func (s *Server) handleDeleteAttendance(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Language           *string `json:"language"`
-		OperationalYear    *string `json:"operational_year"`
-		GradingScale       *string `json:"grading_scale"`
-		PeriodMode         *string `json:"period_mode"`
-		FocusGoalDailyMin  *int    `json:"focus_goal_daily_min"`
-		FocusGoalWeeklyMin *int    `json:"focus_goal_weekly_min"`
+		Language             *string  `json:"language"`
+		OperationalYear      *string  `json:"operational_year"`
+		GradingScale         *string  `json:"grading_scale"`
+		PeriodMode           *string  `json:"period_mode"`
+		FocusGoalDailyMin    *int     `json:"focus_goal_daily_min"`
+		FocusGoalWeeklyMin   *int     `json:"focus_goal_weekly_min"`
+		ReviewAlgorithm      *string  `json:"review_algorithm"`
+		FSRSDesiredRetention *float64 `json:"fsrs_desired_retention"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -489,6 +491,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var (
 		outLang string
 		outYear string
+		outAlgo string
+		outRet  float64
 		status  int
 	)
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: update settings", func(d *domain.Diary) error {
@@ -530,8 +534,29 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			d.Settings.FocusWeeklyGoalMin = v
 		}
+		if req.ReviewAlgorithm != nil {
+			a := strings.ToLower(strings.TrimSpace(*req.ReviewAlgorithm))
+			if a != domain.ReviewAlgoSM2 && a != domain.ReviewAlgoFSRS6 {
+				status = http.StatusBadRequest
+				return fmt.Errorf("review_algorithm must be sm2 or fsrs6")
+			}
+			d.Settings.ReviewAlgorithm = a
+			if a == domain.ReviewAlgoFSRS6 {
+				d.ConvertReviewCardsToFSRS6(now)
+			}
+		}
+		if req.FSRSDesiredRetention != nil {
+			v := *req.FSRSDesiredRetention
+			if v < domain.MinFSRSRetention || v > domain.MaxFSRSRetention {
+				status = http.StatusBadRequest
+				return fmt.Errorf("fsrs_desired_retention must be %.2f..%.2f", domain.MinFSRSRetention, domain.MaxFSRSRetention)
+			}
+			d.Settings.FSRSDesiredRetention = v
+		}
 		outLang = d.Settings.Language
 		outYear = d.OperationalYear()
+		outAlgo = d.Settings.ReviewAlgorithm
+		outRet = d.Settings.FSRSDesiredRetention
 		return nil
 	})
 	if err != nil {
@@ -543,8 +568,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyChange()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"language":         outLang,
-		"operational_year": outYear,
+		"language":               outLang,
+		"operational_year":       outYear,
+		"review_algorithm":       outAlgo,
+		"fsrs_desired_retention": outRet,
 	})
 }
 

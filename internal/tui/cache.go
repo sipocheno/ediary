@@ -21,6 +21,8 @@ type diaryStamp struct {
 	focusDailyGoal     int
 	focusWeeklyGoal    int
 	useTimeCalibration bool
+	reviewAlgo         string
+	fsrsRet            float64
 	restMask           uint8
 	language           string
 	grades             int
@@ -39,6 +41,8 @@ type diaryStamp struct {
 	sessions           int
 	snapshots          int
 	weeklyReviews      int
+	readingItems       int
+	pinnedTimeboxes    int
 	years              int
 }
 
@@ -64,6 +68,8 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		focusDailyGoal:     d.Settings.FocusDailyGoalMin,
 		focusWeeklyGoal:    d.Settings.FocusWeeklyGoalMin,
 		useTimeCalibration: d.Settings.UseTimeCalibration,
+		reviewAlgo:         d.Settings.ReviewAlgorithm,
+		fsrsRet:            d.Settings.FSRSDesiredRetention,
 		restMask:           restMask,
 		language:           d.Settings.Language,
 		grades:             len(d.Grades),
@@ -82,6 +88,8 @@ func makeDiaryStamp(d *domain.Diary, rev uint64) diaryStamp {
 		sessions:           len(d.StudySessions),
 		snapshots:          len(d.PeriodSnapshots),
 		weeklyReviews:      len(d.WeeklyReviews),
+		readingItems:       len(d.ReadingItems),
+		pinnedTimeboxes:    len(d.PinnedTimeboxes),
 		years:              len(d.Years),
 	}
 }

@@ -185,6 +185,20 @@ func (s *Server) registerReadTools() {
 		},
 		Annotations: readOnlyAnn,
 	}, s.toolGetWorkloadForecast)
+
+	s.registerTool(Tool{
+		Name:        "list_reading",
+		Description: "List Reading Pacer items (books, courses, PDFs, notes) with computed daily pace (units/day, minutes/day, holidays/rest aware).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"status": map[string]any{"type": "string", "enum": []string{"active", "done", "paused", "all"}, "description": "Optional status filter."},
+				"query":  map[string]any{"type": "string", "description": "Optional substring filter."},
+			},
+			"additionalProperties": false,
+		},
+		Annotations: readOnlyAnn,
+	}, s.toolListReading)
 }
 
 func (s *Server) toolGetSummary(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
@@ -548,21 +562,40 @@ func (s *Server) toolListReviewCards(_ context.Context, args jsontext.Value) (Ca
 		limit = 500
 	}
 	subj := strings.TrimSpace(p.Subject)
-	var out []domain.ReviewCard
-	for _, rc := range d.FilterReviewCards("", p.DueOnly, s.now()) {
+	now := s.now()
+	algo := d.Settings.ReviewAlgorithm
+	if algo == "" {
+		algo = domain.ReviewAlgoSM2
+	}
+	type mcpCard struct {
+		domain.ReviewCard
+		Algorithm      string  `json:"algorithm"`
+		Retrievability float64 `json:"retrievability"`
+	}
+	var out []mcpCard
+	for _, rc := range d.FilterReviewCards("", p.DueOnly, now) {
 		if subj != "" && !strings.EqualFold(rc.Subject, subj) {
 			continue
 		}
-		out = append(out, rc)
+		cardAlgo := rc.Scheduler
+		if cardAlgo == "" {
+			cardAlgo = algo
+		}
+		out = append(out, mcpCard{
+			ReviewCard:     rc,
+			Algorithm:      cardAlgo,
+			Retrievability: domain.CardRetrievability(rc, now),
+		})
 		if len(out) >= limit {
 			break
 		}
 	}
 	if out == nil {
-		out = []domain.ReviewCard{}
+		out = []mcpCard{}
 	}
 	return jsonToolResult(map[string]any{
 		"academic_year": d.ActiveYear(),
+		"algorithm":     algo,
 		"count":         len(out),
 		"cards":         out,
 	}), nil
@@ -620,4 +653,33 @@ func (s *Server) toolGetWorkloadForecast(_ context.Context, args jsontext.Value)
 	now := s.now()
 	fc := domain.BuildWorkloadForecast(d, now, days, now)
 	return jsonToolResult(fc), nil
+}
+
+func (s *Server) toolListReading(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
+	var p struct {
+		Status string `json:"status"`
+		Query  string `json:"query"`
+	}
+	if err := decodeStrictParams(args, &p); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	d, err := s.loadDiary()
+	if err != nil {
+		return errorToolResult(err.Error()), nil
+	}
+	now := s.now()
+	items := d.FilterReadingItems(p.Status, p.Query)
+	type readingView struct {
+		domain.ReadingItem
+		Pace domain.ReadingPace `json:"pace"`
+	}
+	out := make([]readingView, len(items))
+	for i, it := range items {
+		out[i] = readingView{ReadingItem: it, Pace: d.ComputeReadingPace(it, now)}
+	}
+	return jsonToolResult(map[string]any{
+		"academic_year": d.ActiveYear(),
+		"count":         len(out),
+		"items":         out,
+	}), nil
 }

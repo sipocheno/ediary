@@ -906,6 +906,89 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 	return []byte(b.String())
 }
 
+// BuildLiveICSBytes emits a live subscription RFC 5545 calendar feed containing lessons,
+// homeworks (with subtask milestones), exams, pinned timeboxes, and optional reading deadlines.
+// By design it NEVER includes grades or remarks.
+func BuildLiveICSBytes(d *domain.Diary, includeReading bool, now time.Time, tr i18n.Catalog) []byte {
+	base := string(buildICSBytes(d, now, tr))
+	endIdx := strings.LastIndex(base, "END:VCALENDAR")
+	if endIdx < 0 {
+		return []byte(base)
+	}
+	var extra strings.Builder
+	dtStamp := now.UTC().Format("20060102T150405Z")
+	loc := now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+
+	// Pinned timeboxes (exact start/end time slots).
+	for _, tb := range d.PinnedTimeboxesForDate("") {
+		dayDate, err := time.ParseInLocation("2006-01-02", tb.Date, loc)
+		if err != nil {
+			continue
+		}
+		start := dayDate.Add(time.Duration(tb.StartMin) * time.Minute)
+		end := start.Add(time.Duration(tb.DurationMin) * time.Minute)
+		summary := tb.Title
+		if tb.Subject != "" {
+			summary = fmt.Sprintf("[%s] %s", tb.Subject, tb.Title)
+		}
+		writeICSLine(&extra, "BEGIN:VEVENT")
+		writeICSLine(&extra, fmt.Sprintf("UID:ediary-timebox-%d@ediary.local", tb.ID))
+		writeICSLine(&extra, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+		writeICSLine(&extra, fmt.Sprintf("DTSTART:%s", start.Format("20060102T150405")))
+		writeICSLine(&extra, fmt.Sprintf("DTEND:%s", end.Format("20060102T150405")))
+		writeICSLine(&extra, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+		writeICSLine(&extra, "END:VEVENT")
+	}
+
+	// Milestone subtasks with explicit due dates.
+	for _, h := range d.FilterHomeworks("", true) {
+		for _, st := range h.Subtasks {
+			if st.Done || strings.TrimSpace(st.DueDate) == "" {
+				continue
+			}
+			msDate, err := time.Parse("2006-01-02", st.DueDate)
+			if err != nil {
+				continue
+			}
+			summary := fmt.Sprintf("[%s] %s — %s", h.Subject, h.Task, st.Title)
+			writeICSLine(&extra, "BEGIN:VEVENT")
+			writeICSLine(&extra, fmt.Sprintf("UID:ediary-milestone-%d-%d@ediary.local", h.ID, st.ID))
+			writeICSLine(&extra, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+			writeICSLine(&extra, fmt.Sprintf("DTSTART;VALUE=DATE:%s", msDate.Format("20060102")))
+			writeICSLine(&extra, fmt.Sprintf("DTEND;VALUE=DATE:%s", msDate.AddDate(0, 0, 1).Format("20060102")))
+			writeICSLine(&extra, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+			writeICSLine(&extra, "END:VEVENT")
+		}
+	}
+
+	// Optional Reading Pacer deadlines.
+	if includeReading {
+		for _, ri := range d.FilterReadingItems(domain.ReadingStatusActive, "") {
+			pace := d.ComputeReadingPace(ri, now)
+			if pace.EffectiveDue == "" {
+				continue
+			}
+			rDate, err := time.Parse("2006-01-02", pace.EffectiveDue)
+			if err != nil {
+				continue
+			}
+			summary := fmt.Sprintf("[Reading] %s (%d/%d %s)", ri.Title, ri.CompletedUnits, ri.TotalUnits, ri.UnitLabel)
+			writeICSLine(&extra, "BEGIN:VEVENT")
+			writeICSLine(&extra, fmt.Sprintf("UID:ediary-reading-%d@ediary.local", ri.ID))
+			writeICSLine(&extra, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+			writeICSLine(&extra, fmt.Sprintf("DTSTART;VALUE=DATE:%s", rDate.Format("20060102")))
+			writeICSLine(&extra, fmt.Sprintf("DTEND;VALUE=DATE:%s", rDate.AddDate(0, 0, 1).Format("20060102")))
+			writeICSLine(&extra, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+			writeICSLine(&extra, "END:VEVENT")
+		}
+	}
+
+	return []byte(base[:endIdx] + extra.String() + base[endIdx:])
+}
+
 // BuildConsoleSummaryJSON builds the structured summary payload shared by CLI `-summary -format json` and Web UI.
 func BuildConsoleSummaryJSON(d *domain.Diary, period int, now time.Time, includeDrafts bool, attWarnThreshold int, tr i18n.Catalog) ConsoleSummaryJSON {
 	if now.IsZero() {

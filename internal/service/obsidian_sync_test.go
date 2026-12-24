@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,9 @@ func TestSyncObsidianVaultBidirectional(t *testing.T) {
 	if rep3.AddedCards != 0 {
 		t.Fatalf("expected managed block #ediary-card to be ignored, got AddedCards=%d", rep3.AddedCards)
 	}
-	if info, err := os.Stat(notePath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected note file mode 0600 preserved, got %v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(notePath); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected note file mode 0600 preserved, got %v err=%v", info.Mode().Perm(), err)
+		}
 	}
 }

@@ -30,6 +30,8 @@ var allDiaryTableNames = []string{
 	"study_sessions",
 	"period_snapshots",
 	"weekly_reviews",
+	"reading_items",
+	"pinned_timeboxes",
 	"sync_tombstones",
 }
 
@@ -501,9 +503,12 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 	}
 	hasV14RC := rcCols["deck"] && rcCols["tags"] && rcCols["exam_track_id"] && rcCols["topic_id"] && rcCols["lapses"] && rcCols["total_reviews"]
 	rcHasUpd := rcCols["updated_at"]
+	rcHasFSRS := rcCols["scheduler"] && rcCols["stability"] && rcCols["difficulty"] && rcCols["card_state"]
 	if hasV14RC {
 		rcQ := `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`
-		if rcHasUpd {
+		if rcHasUpd && rcHasFSRS {
+			rcQ = `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state FROM review_cards ORDER BY id ASC`
+		} else if rcHasUpd {
 			rcQ = `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at FROM review_cards ORDER BY id ASC`
 		}
 		if rows, err := tx.Query(rcQ); err != nil {
@@ -513,7 +518,9 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 			for rows.Next() {
 				var rc domain.ReviewCard
 				var tagsJSON, lastStr, createdStr, updStr string
-				if rcHasUpd {
+				if rcHasUpd && rcHasFSRS {
+					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr, &updStr, &rc.Scheduler, &rc.Stability, &rc.Difficulty, &rc.State)
+				} else if rcHasUpd {
 					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr, &updStr)
 				} else {
 					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr)
@@ -688,6 +695,60 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 					}
 				}
 				d.WeeklyReviews = append(d.WeeklyReviews, wr)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, nil, 0, false, err
+			}
+		}
+	}
+
+	// reading_items (backward-compatible with unmigrated v13/v14/v15 read-only databases)
+	var riTable string
+	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'reading_items'`).Scan(&riTable)
+	if riTable == "reading_items" {
+		if rows, err := tx.Query(`SELECT id, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at FROM reading_items ORDER BY id ASC`); err != nil {
+			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var r domain.ReadingItem
+				var updStr string
+				if err := rows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Title, &r.Kind, &r.UnitLabel, &r.TotalUnits, &r.CompletedUnits, &r.DueDate, &r.ExamTrackID, &r.EstMinPerUnit, &r.Status, &r.Link, &r.Notes, &updStr); err != nil {
+					return nil, nil, 0, false, err
+				}
+				if updStr != "" {
+					if t, err := parseStoredTime(updStr); err == nil {
+						r.UpdatedAt = t
+					}
+				}
+				d.ReadingItems = append(d.ReadingItems, r)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, nil, 0, false, err
+			}
+		}
+	}
+
+	// pinned_timeboxes (backward-compatible with unmigrated v13/v14/v15 read-only databases)
+	var ptTable string
+	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pinned_timeboxes'`).Scan(&ptTable)
+	if ptTable == "pinned_timeboxes" {
+		if rows, err := tx.Query(`SELECT id, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at FROM pinned_timeboxes ORDER BY date ASC, start_min ASC, id ASC`); err != nil {
+			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var p domain.PinnedTimebox
+				var updStr string
+				if err := rows.Scan(&p.ID, &p.AcademicYear, &p.Date, &p.StartMin, &p.DurationMin, &p.Kind, &p.RefID, &p.Subject, &p.Title, &updStr); err != nil {
+					return nil, nil, 0, false, err
+				}
+				if updStr != "" {
+					if t, err := parseStoredTime(updStr); err == nil {
+						p.UpdatedAt = t
+					}
+				}
+				d.PinnedTimeboxes = append(d.PinnedTimeboxes, p)
 			}
 			if err := rows.Err(); err != nil {
 				return nil, nil, 0, false, err
@@ -1356,12 +1417,14 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				a.IntervalDays == b.IntervalDays && a.EaseFactor == b.EaseFactor &&
 				a.Repetitions == b.Repetitions && a.Lapses == b.Lapses &&
 				a.TotalReviews == b.TotalReviews && a.NextReview == b.NextReview &&
+				a.Scheduler == b.Scheduler && a.Stability == b.Stability &&
+				a.Difficulty == b.Difficulty && a.State == b.State &&
 				a.LastReview.Equal(b.LastReview) && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM review_cards WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				academic_year        = excluded.academic_year,
 				subject_id           = excluded.subject_id,
@@ -1384,7 +1447,11 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				next_review          = excluded.next_review,
 				last_review          = excluded.last_review,
 				created_at           = excluded.created_at,
-				updated_at           = excluded.updated_at`,
+				updated_at           = excluded.updated_at,
+				scheduler            = excluded.scheduler,
+				stability            = excluded.stability,
+				difficulty           = excluded.difficulty,
+				card_state           = excluded.card_state`,
 		upsertArgs: func(rc domain.ReviewCard) ([]any, error) {
 			tagsJSON := "[]"
 			if len(rc.Tags) > 0 {
@@ -1407,6 +1474,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				rc.SourceGradeID, rc.SourceExamID, rc.SourcePrepTrackID, rc.SourceMockID,
 				rc.ExamTrackID, rc.TopicID, rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
 				rc.Lapses, rc.TotalReviews, rc.NextReview, lastStr, rc.CreatedAt.Format(time.RFC3339Nano), upd,
+				rc.Scheduler, rc.Stability, rc.Difficulty, rc.State,
 			}, nil
 		},
 	}); err != nil {
@@ -1529,6 +1597,76 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				wr.ID, wr.AcademicYear, wr.WeekStart, wr.CompletedAt.Format(time.RFC3339Nano),
 				wr.HealthScore, wr.FocusMinutes, wr.GradesCount, wr.DoneHomeworks,
 				wr.OverdueResolved, wr.WinNote, wr.FocusNote, upd,
+			}, nil
+		},
+	}); err != nil {
+		return err
+	}
+
+	if err := syncTableTx(tx, prev.ReadingItems, cur.ReadingItems, tableSyncSpec[domain.ReadingItem, int]{
+		key: func(r domain.ReadingItem) int { return r.ID },
+		equal: func(a, b domain.ReadingItem) bool {
+			return a == b
+		},
+		deleteSQL:  `DELETE FROM reading_items WHERE id = ?`,
+		deleteArgs: func(k int) []any { return []any{k} },
+		upsertSQL: `INSERT INTO reading_items(id, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				academic_year    = excluded.academic_year,
+				subject          = excluded.subject,
+				title            = excluded.title,
+				kind             = excluded.kind,
+				unit_label       = excluded.unit_label,
+				total_units      = excluded.total_units,
+				completed_units  = excluded.completed_units,
+				due_date         = excluded.due_date,
+				exam_track_id    = excluded.exam_track_id,
+				est_min_per_unit = excluded.est_min_per_unit,
+				status           = excluded.status,
+				link             = excluded.link,
+				notes            = excluded.notes,
+				updated_at       = excluded.updated_at`,
+		upsertArgs: func(r domain.ReadingItem) ([]any, error) {
+			upd := ""
+			if !r.UpdatedAt.IsZero() {
+				upd = r.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+			return []any{
+				r.ID, r.AcademicYear, r.Subject, r.Title, r.Kind, r.UnitLabel, r.TotalUnits,
+				r.CompletedUnits, r.DueDate, r.ExamTrackID, r.EstMinPerUnit, r.Status, r.Link, r.Notes, upd,
+			}, nil
+		},
+	}); err != nil {
+		return err
+	}
+
+	if err := syncTableTx(tx, prev.PinnedTimeboxes, cur.PinnedTimeboxes, tableSyncSpec[domain.PinnedTimebox, int]{
+		key: func(p domain.PinnedTimebox) int { return p.ID },
+		equal: func(a, b domain.PinnedTimebox) bool {
+			return a == b
+		},
+		deleteSQL:  `DELETE FROM pinned_timeboxes WHERE id = ?`,
+		deleteArgs: func(k int) []any { return []any{k} },
+		upsertSQL: `INSERT INTO pinned_timeboxes(id, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				academic_year = excluded.academic_year,
+				date          = excluded.date,
+				start_min     = excluded.start_min,
+				duration_min  = excluded.duration_min,
+				kind          = excluded.kind,
+				ref_id        = excluded.ref_id,
+				subject       = excluded.subject,
+				title         = excluded.title,
+				updated_at    = excluded.updated_at`,
+		upsertArgs: func(p domain.PinnedTimebox) ([]any, error) {
+			upd := ""
+			if !p.UpdatedAt.IsZero() {
+				upd = p.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+			return []any{
+				p.ID, p.AcademicYear, p.Date, p.StartMin, p.DurationMin, p.Kind, p.RefID, p.Subject, p.Title, upd,
 			}, nil
 		},
 	}); err != nil {

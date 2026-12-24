@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	// TargetKindReview marks a grouped SM-2 spaced repetition block in WeekStudyPlan.
+	// TargetKindReview marks a grouped SM-2 / FSRS-6 spaced repetition block in WeekStudyPlan.
 	TargetKindReview = "review"
+	// TargetKindReading marks a Reading Pacer block in WeekStudyPlan.
+	TargetKindReading = "reading"
 )
 
 // WeekPlanOptions configures the multi-day adaptive study scheduler.
@@ -81,6 +83,8 @@ type PlannedBlock struct {
 	ErrorPriority bool   `json:"error_priority,omitzero"`
 	ErrorCount    int    `json:"error_count,omitzero"`
 	Calibrated    bool   `json:"calibrated,omitzero"`
+	Pinned        bool   `json:"pinned,omitzero"`
+	PinnedID      int    `json:"pinned_id,omitzero"`
 }
 
 // DayPlanSlot represents one calendar day's capacity, lesson load, and assigned study blocks.
@@ -461,24 +465,28 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		})
 	}
 
-	// 3. Grouped SM-2 Review block when cards are due (or leeches need attention).
+	// 3. Grouped SM-2 / FSRS-6 Review block when cards are due (or leeches need attention).
 	if dueCount := d.DueReviewCount(localNow); dueCount > 0 {
-		title := fmt.Sprintf("SM-2 Review (%d cards)", dueCount)
+		algoLabel := "SM-2"
+		if strings.EqualFold(d.Settings.ReviewAlgorithm, ReviewAlgoFSRS6) {
+			algoLabel = "FSRS-6"
+		}
+		title := fmt.Sprintf("%s Review (%d cards)", algoLabel, dueCount)
 		if d.Settings.Language == "ru" {
-			title = fmt.Sprintf("Повторение SM-2 (%d карт.)", dueCount)
+			title = fmt.Sprintf("Повторение %s (%d карт.)", algoLabel, dueCount)
 		}
 		if totalLeeches > 0 {
 			if d.Settings.Language == "ru" {
-				title = fmt.Sprintf("Повторение SM-2 (%d карт., сложных: %d)", dueCount, totalLeeches)
+				title = fmt.Sprintf("Повторение %s (%d карт., сложных: %d)", algoLabel, dueCount, totalLeeches)
 			} else {
-				title = fmt.Sprintf("SM-2 Review (%d cards, %d hard)", dueCount, totalLeeches)
+				title = fmt.Sprintf("%s Review (%d cards, %d hard)", algoLabel, dueCount, totalLeeches)
 			}
 		}
 		work = append(work, PlannedBlock{
 			Minutes:       min(35, max(15, dueCount*2+totalLeeches*2)),
 			Kind:          TargetKindReview,
 			TargetID:      0,
-			Subject:       "SM-2",
+			Subject:       algoLabel,
 			Title:         title,
 			DueDate:       todayStr,
 			Priority:      totalLeeches > 0,
@@ -486,6 +494,33 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 			AtRisk:        totalLeeches > 0,
 			ErrorPriority: totalLeeches > 0,
 			ErrorCount:    totalLeeches,
+		})
+	}
+
+	// 3b. Active Reading Pacer items get one daily reading block sized by ComputeReadingPace.
+	for _, ri := range d.ReadingItems {
+		if ri.AcademicYear != year || ri.Status != ReadingStatusActive || ri.CompletedUnits >= ri.TotalUnits {
+			continue
+		}
+		pace := d.ComputeReadingPace(ri, localNow)
+		mins := min(60, max(10, pace.MinutesPerDay))
+		title := ri.Title
+		if pace.UnitsPerDay > 0 {
+			title = fmt.Sprintf("%s (~%.1f %s)", ri.Title, pace.UnitsPerDay, ri.UnitLabel)
+		}
+		subj := ri.Subject
+		if subj == "" {
+			subj = "Reading"
+		}
+		work = append(work, PlannedBlock{
+			Minutes:  mins,
+			Kind:     TargetKindReading,
+			TargetID: ri.ID,
+			Subject:  subj,
+			Title:    title,
+			DueDate:  pace.EffectiveDue,
+			Priority: pace.Behind,
+			Overdue:  pace.Behind,
 		})
 	}
 
@@ -532,36 +567,95 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		return cmp.Compare(b.Minutes, a.Minutes)
 	})
 
-	// Schedule greedily onto earliest eligible day on/before deadline (preserving chronological gap).
-	var unscheduled []PlannedBlock
-	unschedMin := 0
+	// Pre-reserve PinnedTimeboxes so automatic blocks NEVER overlap user-pinned slots.
+	type busyInterval struct{ start, end int }
+	busyByDay := make([][]busyInterval, opts.Days)
+	pinnedKeys := make(map[string]bool)
 	totalPlanned := 0
-
-	canFit := func(dayIdx, dur int) bool {
-		slot := days[dayIdx]
-		if slot.CapacityMin <= 0 {
-			return false
+	for i := range days {
+		tbs := d.PinnedTimeboxesForDate(days[i].Date)
+		for _, tb := range tbs {
+			endMin := min(24*60, tb.StartMin+tb.DurationMin)
+			busyByDay[i] = append(busyByDay[i], busyInterval{start: tb.StartMin, end: endMin})
+			days[i].Blocks = append(days[i].Blocks, PlannedBlock{
+				Date:      tb.Date,
+				StartTime: formatClockMinutes(tb.StartMin),
+				EndTime:   formatClockMinutes(endMin),
+				Minutes:   tb.DurationMin,
+				Kind:      tb.Kind,
+				TargetID:  tb.RefID,
+				Subject:   tb.Subject,
+				Title:     tb.Title,
+				Pinned:    true,
+				PinnedID:  tb.ID,
+			})
+			days[i].PlannedMin += tb.DurationMin
+			totalPlanned += tb.DurationMin
+			if tb.RefID > 0 {
+				pinnedKeys[fmt.Sprintf("%s:%d", tb.Kind, tb.RefID)] = true
+			}
 		}
-		gap := 0
-		if len(slot.Blocks) > 0 {
-			gap = opts.BreakMin
-		}
-		if cursors[dayIdx]+gap+dur > endLimit {
-			return false
-		}
-		return slot.PlannedMin+dur <= slot.CapacityMin
+		slices.SortFunc(busyByDay[i], func(a, b busyInterval) int {
+			return cmp.Compare(a.start, b.start)
+		})
 	}
 
-	placeBlock := func(dayIdx int, blk PlannedBlock) {
-		gap := 0
-		if len(days[dayIdx].Blocks) > 0 {
-			gap = opts.BreakMin
+	// Skip unpinned duplicates of already-pinned items so they aren't double-scheduled.
+	filteredWork := work[:0]
+	for _, blk := range work {
+		if blk.TargetID > 0 && pinnedKeys[fmt.Sprintf("%s:%d", blk.Kind, blk.TargetID)] {
+			continue
 		}
-		start := cursors[dayIdx] + gap
+		filteredWork = append(filteredWork, blk)
+	}
+	work = filteredWork
+
+	// Schedule greedily onto earliest non-overlapping free window on/before deadline.
+	var unscheduled []PlannedBlock
+	unschedMin := 0
+
+	findStart := func(dayIdx, dur int) (int, bool) {
+		slot := days[dayIdx]
+		if slot.CapacityMin <= 0 || slot.PlannedMin+dur > slot.CapacityMin {
+			return 0, false
+		}
+		cand := cursors[dayIdx]
+		if len(slot.Blocks) > 0 {
+			hasUnpinned := false
+			for _, b := range slot.Blocks {
+				if !b.Pinned {
+					hasUnpinned = true
+					break
+				}
+			}
+			if hasUnpinned {
+				cand += opts.BreakMin
+			}
+		}
+		for {
+			if cand+dur > endLimit {
+				return 0, false
+			}
+			bumped := false
+			for _, iv := range busyByDay[dayIdx] {
+				if cand < iv.end && cand+dur > iv.start {
+					cand = iv.end + opts.BreakMin
+					bumped = true
+					break
+				}
+			}
+			if !bumped {
+				return cand, true
+			}
+		}
+	}
+
+	placeBlock := func(dayIdx, start int, blk PlannedBlock) {
 		blk.Date = days[dayIdx].Date
 		blk.StartTime = formatClockMinutes(start)
 		blk.EndTime = formatClockMinutes(start + blk.Minutes)
 		cursors[dayIdx] = start + blk.Minutes
+		busyByDay[dayIdx] = append(busyByDay[dayIdx], busyInterval{start: start, end: start + blk.Minutes})
 		days[dayIdx].Blocks = append(days[dayIdx].Blocks, blk)
 		days[dayIdx].PlannedMin += blk.Minutes
 		totalPlanned += blk.Minutes
@@ -574,8 +668,8 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 			if !blk.Overdue && blk.DueDate != "" && days[i].Date > blk.DueDate {
 				break
 			}
-			if canFit(i, blk.Minutes) {
-				placeBlock(i, blk)
+			if start, ok := findStart(i, blk.Minutes); ok {
+				placeBlock(i, start, blk)
 				placed = true
 				break
 			}
@@ -583,8 +677,8 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		// Pass 2: if due soon and earlier days are full, spill to earliest available day in the week.
 		if !placed && blk.DueDate != "" {
 			for i := range days {
-				if canFit(i, blk.Minutes) {
-					placeBlock(i, blk)
+				if start, ok := findStart(i, blk.Minutes); ok {
+					placeBlock(i, start, blk)
 					placed = true
 					break
 				}
@@ -594,6 +688,12 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 			unscheduled = append(unscheduled, blk)
 			unschedMin += blk.Minutes
 		}
+	}
+
+	for i := range days {
+		slices.SortStableFunc(days[i].Blocks, func(a, b PlannedBlock) int {
+			return cmp.Compare(a.StartTime, b.StartTime)
+		})
 	}
 
 	overloadedDays := 0

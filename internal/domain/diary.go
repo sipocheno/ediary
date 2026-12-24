@@ -10,19 +10,21 @@ import (
 )
 
 type idCounters struct {
-	subject      int
-	grade        int
-	remark       int
-	attendance   int
-	hw           int
-	lesson       int
-	exam         int
-	session      int
-	holiday      int
-	override     int
-	prepTrack    int
-	reviewCard   int
-	weeklyReview int
+	subject       int
+	grade         int
+	remark        int
+	attendance    int
+	hw            int
+	lesson        int
+	exam          int
+	session       int
+	holiday       int
+	override      int
+	prepTrack     int
+	reviewCard    int
+	weeklyReview  int
+	readingItem   int
+	pinnedTimebox int
 }
 
 // Diary is the root aggregate holding all academic years, canonical subject directory,
@@ -50,6 +52,8 @@ type Diary struct {
 	StudySessions     []StudySession     `json:"study_sessions,omitempty"`
 	PeriodSnapshots   []PeriodSnapshot   `json:"period_snapshots,omitempty"`
 	WeeklyReviews     []WeeklyReview     `json:"weekly_reviews,omitempty"`
+	ReadingItems      []ReadingItem      `json:"reading_items,omitempty"`
+	PinnedTimeboxes   []PinnedTimebox    `json:"pinned_timeboxes,omitempty"`
 	Tombstones        []SyncTombstone    `json:"tombstones,omitempty"`
 
 	// Process-local state (never serialized into SQLite/JSON).
@@ -156,6 +160,8 @@ func (d *Diary) Clone() *Diary {
 	}
 	cp.StudySessions = slices.Clone(d.StudySessions)
 	cp.WeeklyReviews = slices.Clone(d.WeeklyReviews)
+	cp.ReadingItems = slices.Clone(d.ReadingItems)
+	cp.PinnedTimeboxes = slices.Clone(d.PinnedTimeboxes)
 	cp.Tombstones = slices.Clone(d.Tombstones)
 
 	if len(d.Subjects) > 0 {
@@ -250,6 +256,12 @@ func (d *Diary) nextReviewCardID() int {
 }
 func (d *Diary) nextWeeklyReviewID() int {
 	return nextIDFrom(&d.ids.weeklyReview, d.WeeklyReviews, func(w WeeklyReview) int { return w.ID })
+}
+func (d *Diary) nextReadingItemID() int {
+	return nextIDFrom(&d.ids.readingItem, d.ReadingItems, func(r ReadingItem) int { return r.ID })
+}
+func (d *Diary) nextPinnedTimeboxID() int {
+	return nextIDFrom(&d.ids.pinnedTimebox, d.PinnedTimeboxes, func(p PinnedTimebox) int { return p.ID })
 }
 
 func cleanCategoryWeightsMap(m map[string]float64) map[string]float64 {
@@ -1174,6 +1186,61 @@ func (d *Diary) Normalize(now time.Time) {
 		})
 	} else {
 		d.Tombstones = nil
+	}
+
+	// 18. ReadingItems (normalized status/units/bounds)
+	if len(d.ReadingItems) > 0 {
+		seenR := make(map[int]struct{}, len(d.ReadingItems))
+		outR := make([]ReadingItem, 0, len(d.ReadingItems))
+		for _, r := range d.ReadingItems {
+			if r.ID <= 0 {
+				continue
+			}
+			if _, dup := seenR[r.ID]; dup {
+				continue
+			}
+			seenR[r.ID] = struct{}{}
+			r.AcademicYear = NormalizeAcademicYear(r.AcademicYear, now)
+			r.Subject = strings.TrimSpace(r.Subject)
+			r.Title = strings.TrimSpace(r.Title)
+			r.Kind = normalizeReadingKind(r.Kind)
+			r.UnitLabel = normalizeReadingUnit(r.UnitLabel)
+			r.TotalUnits = max(1, r.TotalUnits)
+			r.CompletedUnits = max(0, min(r.TotalUnits, r.CompletedUnits))
+			r.Status = normalizeReadingStatus(r.Status, r.CompletedUnits, r.TotalUnits)
+			outR = append(outR, r)
+		}
+		d.ReadingItems = outR
+	}
+
+	// 19. PinnedTimeboxes (normalized slot bounds)
+	if len(d.PinnedTimeboxes) > 0 {
+		seenP := make(map[int]struct{}, len(d.PinnedTimeboxes))
+		outP := make([]PinnedTimebox, 0, len(d.PinnedTimeboxes))
+		for _, p := range d.PinnedTimeboxes {
+			if p.ID <= 0 {
+				continue
+			}
+			if _, dup := seenP[p.ID]; dup {
+				continue
+			}
+			seenP[p.ID] = struct{}{}
+			p.AcademicYear = NormalizeAcademicYear(p.AcademicYear, now)
+			p.StartMin = max(0, min(1439, p.StartMin))
+			p.DurationMin = max(15, min(720, p.DurationMin))
+			p.Kind = normalizeTimeboxKind(p.Kind)
+			outP = append(outP, p)
+		}
+		slices.SortFunc(outP, func(a, b PinnedTimebox) int {
+			if c := cmp.Compare(a.Date, b.Date); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.StartMin, b.StartMin); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
+		d.PinnedTimeboxes = outP
 	}
 
 	// Final sorted Subjects slice.

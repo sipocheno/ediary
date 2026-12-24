@@ -206,6 +206,34 @@ func BuildWorkloadForecast(d *Diary, startDate time.Time, days int, now time.Tim
 		})
 	}
 
+	// Active Reading Pacer items contribute daily minutes on study days up to EffectiveDue.
+	for _, ri := range d.ReadingItems {
+		if ri.AcademicYear != year || ri.Status != ReadingStatusActive || ri.CompletedUnits >= ri.TotalUnits {
+			continue
+		}
+		pace := d.ComputeReadingPace(ri, resolveNow(now))
+		dailyMin := min(60, max(10, pace.MinutesPerDay))
+		for i := range out.Days {
+			dy := &out.Days[i]
+			if dy.IsHoliday || dy.IsRestDay {
+				continue
+			}
+			if pace.EffectiveDue != "" && dy.Date > pace.EffectiveDue {
+				break
+			}
+			dy.Minutes += dailyMin
+			dy.Items = append(dy.Items, ForecastItem{
+				Kind:       "reading",
+				TargetID:   ri.ID,
+				Subject:    ri.Subject,
+				Title:      ri.Title,
+				DueDate:    pace.EffectiveDue,
+				EstMinutes: dailyMin,
+				Priority:   pace.Behind,
+			})
+		}
+	}
+
 	// Compute heatmap intensity 0..4 and totals.
 	for i := range out.Days {
 		dy := &out.Days[i]

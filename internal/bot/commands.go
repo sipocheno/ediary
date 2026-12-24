@@ -244,6 +244,13 @@ func (b *Bot) handleMessage(ctx context.Context, msg *Message) {
 			forceNew = true
 		}
 
+	case "reading", "чтение":
+		if d, err := b.readDiary(); err == nil {
+			outText, outKB = b.renderReading(d)
+			useMenu = true
+			forceNew = true
+		}
+
 	case "undo":
 		b.handleUndoCommand(ctx, msg.Chat.ID, sess)
 		return

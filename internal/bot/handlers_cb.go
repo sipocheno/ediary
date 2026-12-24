@@ -133,6 +133,27 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 			toast = tr.Bot.ErrNotFound
 		}
 
+	case "rd":
+		if len(parts) >= 3 {
+			id, errID := strconv.Atoi(parts[1])
+			delta, errD := strconv.Atoi(parts[2])
+			if errID == nil && errD == nil && id > 0 && delta != 0 {
+				var okAdj bool
+				d, err := b.mutateDiary(fmt.Sprintf("TG: reading #%d (%+d)", id, delta), func(d *domain.Diary) error {
+					_, okAdj = d.AdjustReadingProgress(id, delta, b.now())
+					return nil
+				})
+				if err != nil {
+					failSave(err)
+					return
+				}
+				if okAdj {
+					toast = fmt.Sprintf("+%d", delta)
+				}
+				outText, outKB = b.renderReading(d)
+			}
+		}
+
 	case "sc":
 		if len(parts) >= 2 && parts[1] == "bells" {
 			if d, err := b.readDiary(); err == nil {
@@ -1442,7 +1463,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *CallbackQuery) {
 						if !ok || c.AcademicYear != d.ActiveYear() {
 							return nil
 						}
-						ratedCard, okRate = d.ReviewCardGradeSM2(cardID, rating, b.now())
+						ratedCard, okRate = d.ReviewCardGrade(cardID, rating, b.now())
 						return nil
 					})
 					if err != nil {

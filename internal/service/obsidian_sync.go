@@ -35,6 +35,14 @@ type ObsidianSyncReport struct {
 	DryRun      bool   `json:"dry_run,omitzero"`
 }
 
+func isWithinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // SyncObsidianVault performs bidirectional sync between store and vaultPath:
 //   - Obsidian -> DB: completes tasks marked `- [x] ... <!-- ediary:hw:ID -->` (ActiveYear scoped)
 //     and imports `#ediary-card` lines into SM-2 v2 cards with deduplication.
@@ -48,17 +56,29 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 	if !info.IsDir() {
 		return ObsidianSyncReport{}, fmt.Errorf("vault path %q is not a directory", vaultPath)
 	}
+	realVault, err := filepath.EvalSymlinks(vaultPath)
+	if err != nil {
+		return ObsidianSyncReport{}, fmt.Errorf("resolve vault path: %w", err)
+	}
+	realVault = filepath.Clean(realVault)
 
 	now = resolveNow(now)
 	var completedIDs []int
 	var cardLines []string
 
-	err = filepath.WalkDir(vaultPath, func(path string, de fs.DirEntry, wErr error) error {
+	err = filepath.WalkDir(realVault, func(path string, de fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
 		}
+		// Never follow symlinks inside an Obsidian vault to prevent path traversal outside vaultPath.
+		if de.Type()&os.ModeSymlink != 0 {
+			if de.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if de.IsDir() {
-			if strings.HasPrefix(de.Name(), ".") && path != vaultPath {
+			if strings.HasPrefix(de.Name(), ".") && path != realVault {
 				return filepath.SkipDir
 			}
 			return nil
@@ -66,14 +86,18 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 		if !strings.EqualFold(filepath.Ext(de.Name()), ".md") {
 			return nil
 		}
-		raw, rErr := os.ReadFile(path)
+		resolvedFile, rErr := filepath.EvalSymlinks(path)
+		if rErr != nil || !isWithinDir(realVault, filepath.Clean(resolvedFile)) {
+			return nil
+		}
+		raw, rErr := os.ReadFile(resolvedFile)
 		if rErr != nil {
 			return rErr
 		}
 		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 		// For the managed export file, still honor checked-off HW items inside the managed block,
 		// but skip scanning the managed block for #ediary-card to avoid self-re-importing.
-		isExportFile := filepath.Clean(path) == filepath.Join(vaultPath, obsidianExportFile)
+		isExportFile := filepath.Clean(resolvedFile) == filepath.Join(realVault, obsidianExportFile)
 		inManaged := false
 		for _, line := range strings.Split(text, "\n") {
 			if isExportFile {
@@ -102,7 +126,13 @@ func SyncObsidianVault(store storage.Store, vaultPath string, dryRun bool, now t
 	}
 
 	rep := ObsidianSyncReport{DryRun: dryRun}
-	targetFile := filepath.Join(vaultPath, obsidianExportFile)
+	targetFile := filepath.Join(realVault, obsidianExportFile)
+	if li, lErr := os.Lstat(targetFile); lErr == nil && li.Mode()&os.ModeSymlink != 0 {
+		return rep, fmt.Errorf("refusing to overwrite symlink %s", targetFile)
+	}
+	if !isWithinDir(realVault, filepath.Clean(targetFile)) {
+		return rep, fmt.Errorf("target file escapes vault directory: %s", targetFile)
+	}
 
 	// Helper to parse `#ediary-card` lines into ReviewCardInput items.
 	parseObsidianCard := func(line string) (subj, prompt, answer string, ok bool) {

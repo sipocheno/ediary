@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean v5.6.0 SQLite/JSON schema (user_version = 15).
-	CurrentSchemaVersion = 15
+	// CurrentSchemaVersion identifies the clean SQLite/JSON schema (user_version = 16).
+	CurrentSchemaVersion = 16
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -839,16 +839,18 @@ func (y *YearConfig) Normalize(fallback time.Time) {
 
 // Settings stores global application preferences independent of per-year grading rules.
 type Settings struct {
-	Language           string `json:"language"`                      // "en" or "ru"
-	Theme              string `json:"theme"`                         // built-in or custom theme name
-	OperationalYear    string `json:"operational_year"`              // shared working year for Bot / CLI / default TUI view
-	WeightProfile      string `json:"weight_profile"`                // "school", "university", "flat"
-	LessonDurationMin  int    `json:"lesson_duration_min"`           // 15..180, default 45
-	Notifications      bool   `json:"notifications"`                 // true = OS Pomodoro alerts enabled
-	FocusDailyGoalMin  int    `json:"focus_daily_goal_min"`          // 0 = disabled, default 60
-	FocusWeeklyGoalMin int    `json:"focus_weekly_goal_min"`         // 0 = disabled, default 300
-	RestWeekdays       []int  `json:"rest_weekdays"`                 // 0=Mon..6=Sun protected from streak decay
-	UseTimeCalibration bool   `json:"use_time_calibration,omitzero"` // apply Pomodoro actual/est calibration in WeekStudyPlan
+	Language             string  `json:"language"`                        // "en" or "ru"
+	Theme                string  `json:"theme"`                           // built-in or custom theme name
+	OperationalYear      string  `json:"operational_year"`                // shared working year for Bot / CLI / default TUI view
+	WeightProfile        string  `json:"weight_profile"`                  // "school", "university", "flat"
+	LessonDurationMin    int     `json:"lesson_duration_min"`             // 15..180, default 45
+	Notifications        bool    `json:"notifications"`                   // true = OS Pomodoro alerts enabled
+	FocusDailyGoalMin    int     `json:"focus_daily_goal_min"`            // 0 = disabled, default 60
+	FocusWeeklyGoalMin   int     `json:"focus_weekly_goal_min"`           // 0 = disabled, default 300
+	RestWeekdays         []int   `json:"rest_weekdays"`                   // 0=Mon..6=Sun protected from streak decay
+	UseTimeCalibration   bool    `json:"use_time_calibration,omitzero"`   // apply Pomodoro actual/est calibration in WeekStudyPlan
+	ReviewAlgorithm      string  `json:"review_algorithm,omitempty"`      // "sm2" (default) or "fsrs6"
+	FSRSDesiredRetention float64 `json:"fsrs_desired_retention,omitzero"` // 0.70..0.97, default 0.90
 }
 
 // DefaultSettings returns default global settings.
@@ -874,6 +876,7 @@ func (s Settings) Equal(other Settings) bool {
 		s.LessonDurationMin != other.LessonDurationMin || s.Notifications != other.Notifications ||
 		s.FocusDailyGoalMin != other.FocusDailyGoalMin || s.FocusWeeklyGoalMin != other.FocusWeeklyGoalMin ||
 		s.UseTimeCalibration != other.UseTimeCalibration ||
+		s.ReviewAlgorithm != other.ReviewAlgorithm || s.FSRSDesiredRetention != other.FSRSDesiredRetention ||
 		len(s.RestWeekdays) != len(other.RestWeekdays) {
 		return false
 	}
@@ -931,6 +934,19 @@ func (s *Settings) Normalize(now time.Time) {
 	}
 	if s.FocusWeeklyGoalMin < 0 || s.FocusWeeklyGoalMin > 10080 {
 		s.FocusWeeklyGoalMin = DefaultFocusWeeklyGoalMin
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ReviewAlgorithm)) {
+	case ReviewAlgoFSRS6:
+		s.ReviewAlgorithm = ReviewAlgoFSRS6
+	case "", ReviewAlgoSM2:
+		s.ReviewAlgorithm = ReviewAlgoSM2
+	default:
+		s.ReviewAlgorithm = ReviewAlgoSM2
+	}
+	if s.FSRSDesiredRetention == 0 || math.IsNaN(s.FSRSDesiredRetention) || math.IsInf(s.FSRSDesiredRetention, 0) {
+		s.FSRSDesiredRetention = DefaultFSRSRetention
+	} else {
+		s.FSRSDesiredRetention = max(MinFSRSRetention, min(MaxFSRSRetention, math.Round(s.FSRSDesiredRetention*100)/100))
 	}
 	if s.RestWeekdays != nil {
 		seen := [7]bool{}
@@ -1284,7 +1300,11 @@ type ReviewCard struct {
 	Repetitions       int       `json:"repetitions"`
 	Lapses            int       `json:"lapses,omitzero"`
 	TotalReviews      int       `json:"total_reviews,omitzero"`
-	NextReview        string    `json:"next_review"` // YYYY-MM-DD
+	Scheduler         string    `json:"scheduler,omitempty"` // "", "sm2", or "fsrs6"
+	Stability         float64   `json:"stability,omitzero"`  // FSRS-6 memory stability (days)
+	Difficulty        float64   `json:"difficulty,omitzero"` // FSRS-6 difficulty [1..10]
+	State             string    `json:"state,omitempty"`     // "", "new", "learning", "review", "relearning"
+	NextReview        string    `json:"next_review"`         // YYYY-MM-DD
 	LastReview        time.Time `json:"last_review,omitzero"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at,omitzero"`
@@ -1446,4 +1466,66 @@ type WeeklyReviewInput struct {
 	OverdueResolved int
 	WinNote         string
 	FocusNote       string
+}
+
+// ReadingItem tracks a textbook, course, PDF, or lecture note series for Reading Pacer.
+type ReadingItem struct {
+	ID             int       `json:"id"`
+	AcademicYear   string    `json:"academic_year"`
+	Subject        string    `json:"subject"`
+	Title          string    `json:"title"`
+	Kind           string    `json:"kind"`       // "book", "course", "notes", "pdf"
+	UnitLabel      string    `json:"unit_label"` // "pages", "chapters", "lectures", "lessons"
+	TotalUnits     int       `json:"total_units"`
+	CompletedUnits int       `json:"completed_units"`
+	DueDate        string    `json:"due_date,omitempty"` // YYYY-MM-DD
+	ExamTrackID    int       `json:"exam_track_id,omitzero"`
+	EstMinPerUnit  int       `json:"est_min_per_unit,omitzero"`
+	Status         string    `json:"status"` // "active", "done", "paused"
+	Link           string    `json:"link,omitempty"`
+	Notes          string    `json:"notes,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at,omitzero"`
+}
+
+// ReadingItemInput carries parameters for creating or updating a ReadingItem.
+type ReadingItemInput struct {
+	AcademicYear   string
+	Subject        string
+	Title          string
+	Kind           string
+	UnitLabel      string
+	TotalUnits     int
+	CompletedUnits int
+	DueDate        string
+	ExamTrackID    int
+	EstMinPerUnit  int
+	Status         string
+	Link           string
+	Notes          string
+}
+
+// PinnedTimebox represents a user-pinned time slot on the daily timeline (drag-and-drop timeboxing).
+type PinnedTimebox struct {
+	ID           int       `json:"id"`
+	AcademicYear string    `json:"academic_year"`
+	Date         string    `json:"date"`      // YYYY-MM-DD
+	StartMin     int       `json:"start_min"` // 0..1439 minutes from midnight
+	DurationMin  int       `json:"duration_min"`
+	Kind         string    `json:"kind"` // "hw", "milestone", "exam", "review", "reading"
+	RefID        int       `json:"ref_id,omitzero"`
+	Subject      string    `json:"subject"`
+	Title        string    `json:"title"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+}
+
+// PinnedTimeboxInput carries parameters for creating or updating a PinnedTimebox.
+type PinnedTimeboxInput struct {
+	AcademicYear string
+	Date         string
+	StartMin     int
+	DurationMin  int
+	Kind         string
+	RefID        int
+	Subject      string
+	Title        string
 }

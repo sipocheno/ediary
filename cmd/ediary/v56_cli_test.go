@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -61,11 +62,15 @@ func TestCLIDoctorBarAndServiceDryRun(t *testing.T) {
 		t.Fatalf("unexpected bar output (%d): %q err=%q", code, out.String(), errBuf.String())
 	}
 
-	// -service install -dry-run generates manifest cleanly
+	// -service install -dry-run generates manifest cleanly on macOS/Linux; rejects cleanly on Windows
 	out.Reset()
 	errBuf.Reset()
 	code = run([]string{"-db", dbPath, "-service", "install", "-service-mode", "daemon", "-dry-run"}, &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), "-daemon") {
+	if runtime.GOOS == "windows" {
+		if code == 0 || !strings.Contains(errBuf.String(), "macOS and Linux") {
+			t.Fatalf("expected unsupported OS error on Windows (%d): %q err=%q", code, out.String(), errBuf.String())
+		}
+	} else if code != 0 || !strings.Contains(out.String(), "-daemon") {
 		t.Fatalf("unexpected service dry-run (%d): %q err=%q", code, out.String(), errBuf.String())
 	}
 }

@@ -159,12 +159,12 @@ func TestMCPReadOnlyLifecycleAndHygiene(t *testing.T) {
 		t.Fatalf("expected 12 responses, got %d (stderr=%s)", len(resps), stderr.String())
 	}
 
-	// id=3: tools/list must contain ONLY read-only tools (11 tools, zero write tools).
+	// id=3: tools/list must contain ONLY read-only tools (12 tools, zero write tools).
 	rawTools, _ := json.Marshal(resps[2].Result)
 	var toolList ListToolsResult
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 11 {
-		t.Fatalf("expected 11 read-only tools, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 12 {
+		t.Fatalf("expected 12 read-only tools, got %d", len(toolList.Tools))
 	}
 	for _, tl := range toolList.Tools {
 		if !tl.Annotations.ReadOnlyHint || isWriteToolName(tl.Name) {

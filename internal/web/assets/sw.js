@@ -1,5 +1,5 @@
 "use strict";
-const CACHE = "ediary-shell-v1";
+const CACHE = "ediary-shell-v2";
 const SHELL = [
   "/",
   "/assets/styles.css",
@@ -27,8 +27,15 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  // Never cache private API responses or SSE streams.
-  if (e.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
+  // Never cache private API responses, SSE streams, or URLs containing bearer/calendar tokens.
+  if (
+    e.request.method !== "GET" ||
+    url.pathname.startsWith("/api/") ||
+    url.searchParams.has("token") ||
+    url.hash.includes("token=")
+  ) {
+    return;
+  }
   e.respondWith(
     fetch(e.request)
       .then((res) => {

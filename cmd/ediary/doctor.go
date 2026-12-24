@@ -201,7 +201,18 @@ func runDoctor(dbPath, cfgPath, format string, netCheck bool, stdout, stderr io.
 		}
 	}
 
-	// 5. System clipboard & notifier utilities
+	// 5. Web listen address security check
+	webAddr := strings.TrimSpace(appCfg.Web.Addr)
+	if webAddr == "" {
+		webAddr = config.DefaultWebAddr
+	}
+	if host, _, ok := strings.Cut(webAddr, ":"); ok && host != "" && host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]" {
+		add("web_bind", "warn", fmt.Sprintf("web.addr=%s is non-loopback; use HTTPS reverse proxy or firewall", webAddr))
+	} else {
+		add("web_bind", "ok", fmt.Sprintf("web.addr=%s (loopback)", webAddr))
+	}
+
+	// 6. System clipboard & notifier utilities
 	clipTool := detectBinary("pbcopy", "wl-copy", "xclip", "xsel", "powershell")
 	if clipTool != "" {
 		add("clipboard", "ok", clipTool)

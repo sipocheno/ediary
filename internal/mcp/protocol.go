@@ -21,6 +21,19 @@ const (
 	CodeInternalError  = -32603
 )
 
+var supportedProtocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
+
+// NegotiateProtocolVersion returns the client's requested MCP version when supported,
+// otherwise falls back to DefaultProtocolVersion.
+func NegotiateProtocolVersion(requested string) string {
+	for _, v := range supportedProtocolVersions {
+		if requested == v {
+			return v
+		}
+	}
+	return DefaultProtocolVersion
+}
+
 // Request represents an incoming JSON-RPC 2.0 request or notification.
 type Request struct {
 	JSONRPC string         `json:"jsonrpc"`
@@ -68,9 +81,9 @@ type Implementation struct {
 
 // Capabilities declares supported MCP server features.
 type Capabilities struct {
-	Tools     map[string]any `json:"tools,omitempty"`
-	Resources map[string]any `json:"resources,omitempty"`
-	Prompts   map[string]any `json:"prompts,omitempty"`
+	Tools     map[string]any `json:"tools"`
+	Resources map[string]any `json:"resources"`
+	Prompts   map[string]any `json:"prompts"`
 }
 
 // InitializeResult is returned in response to "initialize".

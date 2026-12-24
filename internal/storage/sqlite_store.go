@@ -698,6 +698,12 @@ func (s *SQLiteStore) initSchema() error {
 		if err := s.migrateV14ToV15(); err != nil {
 			return fmt.Errorf("migrate v14->v15: %w", classifySQLiteErr(err))
 		}
+		ver = 15
+	}
+	if ver == 15 {
+		if err := s.migrateV15ToV16(); err != nil {
+			return fmt.Errorf("migrate v15->v16: %w", classifySQLiteErr(err))
+		}
 	}
 	return nil
 }
@@ -762,6 +768,70 @@ func (s *SQLiteStore) migrateV14ToV15() error {
 			entity_id   INTEGER NOT NULL,
 			deleted_at  TEXT NOT NULL,
 			PRIMARY KEY (entity_type, entity_id)
+		);`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`PRAGMA user_version = 15;`); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteStore) migrateV15ToV16() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		rcCols, err := tableColumnsTx(tx, "review_cards")
+		if err != nil {
+			return err
+		}
+		alters := []struct {
+			col string
+			sql string
+		}{
+			{"scheduler", `ALTER TABLE review_cards ADD COLUMN scheduler TEXT NOT NULL DEFAULT '';`},
+			{"stability", `ALTER TABLE review_cards ADD COLUMN stability REAL NOT NULL DEFAULT 0;`},
+			{"difficulty", `ALTER TABLE review_cards ADD COLUMN difficulty REAL NOT NULL DEFAULT 0;`},
+			{"card_state", `ALTER TABLE review_cards ADD COLUMN card_state TEXT NOT NULL DEFAULT '';`},
+		}
+		for _, a := range alters {
+			if !rcCols[a.col] {
+				if _, err := tx.Exec(a.sql); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS reading_items (
+			id              INTEGER PRIMARY KEY,
+			academic_year   TEXT NOT NULL,
+			subject         TEXT NOT NULL DEFAULT '',
+			title           TEXT NOT NULL,
+			kind            TEXT NOT NULL DEFAULT 'book',
+			unit_label      TEXT NOT NULL DEFAULT 'pages',
+			total_units     INTEGER NOT NULL DEFAULT 1,
+			completed_units INTEGER NOT NULL DEFAULT 0,
+			due_date        TEXT NOT NULL DEFAULT '',
+			exam_track_id   INTEGER NOT NULL DEFAULT 0,
+			est_min_per_unit INTEGER NOT NULL DEFAULT 0,
+			status          TEXT NOT NULL DEFAULT 'active',
+			link            TEXT NOT NULL DEFAULT '',
+			notes           TEXT NOT NULL DEFAULT '',
+			updated_at      TEXT NOT NULL DEFAULT ''
+		);`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS pinned_timeboxes (
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			date          TEXT NOT NULL,
+			start_min     INTEGER NOT NULL DEFAULT 0,
+			duration_min  INTEGER NOT NULL DEFAULT 30,
+			kind          TEXT NOT NULL DEFAULT 'hw',
+			ref_id        INTEGER NOT NULL DEFAULT 0,
+			subject       TEXT NOT NULL DEFAULT '',
+			title         TEXT NOT NULL DEFAULT '',
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`); err != nil {
 			return err
 		}

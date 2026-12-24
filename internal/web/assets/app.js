@@ -1938,6 +1938,109 @@
           state.reviewCardID = 0;
           state.reviewRevealed = false;
           break;
+        case "review-algo": {
+          const next = el.dataset.next === "fsrs6" ? "fsrs6" : "sm2";
+          await api("/api/v1/settings", {
+            method: "PATCH",
+            body: { review_algorithm: next },
+          });
+          showToast(
+            next === "fsrs6" ? "Switched to FSRS-6" : "Switched to SM-2",
+            "ok",
+          );
+          break;
+        }
+        case "planner-mode": {
+          state.plannerMode = el.dataset.mode === "timeline" ? "timeline" : "week";
+          try {
+            const rd = await api("/api/v1/reading");
+            state.readingItems = rd.items || [];
+          } catch (_) {}
+          renderView();
+          bindTimelineDrag();
+          return;
+        }
+        case "reading-prog": {
+          const delta = Number(el.dataset.delta) || 1;
+          await api(`/api/v1/reading/${id}/progress`, {
+            method: "POST",
+            body: { delta },
+          });
+          const rd = await api("/api/v1/reading");
+          state.readingItems = rd.items || [];
+          break;
+        }
+        case "reading-add": {
+          const title = window.prompt(getLang() === "ru" ? "Название книги/курса:" : "Book / course title:");
+          if (!title) return;
+          const total = Number(window.prompt(getLang() === "ru" ? "Всего страниц/уроков:" : "Total units:", "100")) || 100;
+          const subject = window.prompt(getLang() === "ru" ? "Предмет (опционально):" : "Subject (optional):", "") || "";
+          const due_date = window.prompt(getLang() === "ru" ? "Дедлайн YYYY-MM-DD (опционально):" : "Due date YYYY-MM-DD (optional):", "") || "";
+          await api("/api/v1/reading", {
+            method: "POST",
+            body: { title, total_units: total, subject, due_date },
+          });
+          const rd = await api("/api/v1/reading");
+          state.readingItems = rd.items || [];
+          break;
+        }
+        case "cal-rotate": {
+          const res = await api("/api/v1/calendar/rotate-token", { method: "POST" });
+          const feedURL = `${location.origin}${res.feed_path}`;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(feedURL);
+          }
+          showToast(getLang() === "ru" ? "ICS-ссылка скопирована" : "ICS feed URL copied", "ok");
+          return;
+        }
+        case "tb-pin": {
+          const blk = el.closest(".timeline-block");
+          const tl = el.closest("#day-timeline");
+          if (!blk || !tl) return;
+          await api("/api/v1/plan/timeboxes", {
+            method: "POST",
+            body: {
+              date: tl.dataset.date,
+              start_min: Number(blk.dataset.start) || 540,
+              duration_min: Number(blk.dataset.dur) || 30,
+              kind: blk.dataset.kind || "hw",
+              ref_id: Number(blk.dataset.ref) || 0,
+              subject: blk.dataset.subject || "",
+              title: blk.dataset.title || "",
+            },
+          });
+          break;
+        }
+        case "tb-unpin":
+          await api(`/api/v1/plan/timeboxes/${id}`, { method: "DELETE" });
+          break;
+        case "tb-shift": {
+          const blk = el.closest(".timeline-block");
+          const tl = el.closest("#day-timeline");
+          if (!blk || !tl) return;
+          const nextStart = Math.max(480, Math.min(1380, (Number(blk.dataset.start) || 540) + (Number(el.dataset.delta) || 0)));
+          const pid = Number(blk.dataset.pinnedId) || 0;
+          if (pid > 0) {
+            await api(`/api/v1/plan/timeboxes/${pid}`, {
+              method: "PATCH",
+              body: { start_min: nextStart },
+            });
+          } else {
+            await api("/api/v1/plan/timeboxes", {
+              method: "POST",
+              body: {
+                date: tl.dataset.date,
+                start_min: nextStart,
+                duration_min: Number(blk.dataset.dur) || 30,
+                kind: blk.dataset.kind || "hw",
+                ref_id: Number(blk.dataset.ref) || 0,
+                subject: blk.dataset.subject || "",
+                title: blk.dataset.title || "",
+              },
+            });
+          }
+          break;
+        }
         case "plan-budget":
           state.planBudget = Number(el.dataset.val) || 0;
           localStorage.setItem("ediary_plan_budget", String(state.planBudget));
@@ -2001,6 +2104,65 @@
     } catch (err) {
       if (err.message !== "Unauthorized") showToast(err.message, "err");
     }
+  }
+
+  function bindTimelineDrag() {
+    const tl = document.getElementById("day-timeline");
+    if (!tl || state.readOnly) return;
+    tl.querySelectorAll(".timeline-block").forEach((blk) => {
+      blk.addEventListener("pointerdown", (ev) => {
+        if (ev.target.closest("button")) return;
+        const isResize = !!ev.target.closest(".timeline-resize-handle");
+        const startY = ev.clientY;
+        const origStart = Number(blk.dataset.start) || 540;
+        const origDur = Number(blk.dataset.dur) || 30;
+        blk.setPointerCapture(ev.pointerId);
+        let curStart = origStart;
+        let curDur = origDur;
+        const onMove = (mv) => {
+          const deltaMin = Math.round(((mv.clientY - startY) / 44) * 60 / 15) * 15;
+          if (isResize) {
+            curDur = Math.max(15, Math.min(360, origDur + deltaMin));
+            blk.style.height = `${Math.max(24, (curDur / 60) * 44)}px`;
+          } else {
+            curStart = Math.max(480, Math.min(1380, origStart + deltaMin));
+            blk.style.top = `${Math.max(0, ((curStart - 480) / 60) * 44)}px`;
+          }
+        };
+        const onUp = async () => {
+          blk.removeEventListener("pointermove", onMove);
+          blk.removeEventListener("pointerup", onUp);
+          if (curStart === origStart && curDur === origDur) return;
+          const pid = Number(blk.dataset.pinnedId) || 0;
+          try {
+            if (pid > 0) {
+              await api(`/api/v1/plan/timeboxes/${pid}`, {
+                method: "PATCH",
+                body: { start_min: curStart, duration_min: curDur },
+              });
+            } else {
+              await api("/api/v1/plan/timeboxes", {
+                method: "POST",
+                body: {
+                  date: tl.dataset.date,
+                  start_min: curStart,
+                  duration_min: curDur,
+                  kind: blk.dataset.kind || "hw",
+                  ref_id: Number(blk.dataset.ref) || 0,
+                  subject: blk.dataset.subject || "",
+                  title: blk.dataset.title || "",
+                },
+              });
+            }
+            await refreshAll(true);
+          } catch (err) {
+            showToast(err.message, "err");
+          }
+        };
+        blk.addEventListener("pointermove", onMove);
+        blk.addEventListener("pointerup", onUp);
+      });
+    });
   }
 
   function wireEvents() {

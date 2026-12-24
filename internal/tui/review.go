@@ -455,7 +455,7 @@ func (o *reviewOverlay) rate(m *Model, cardID, rating int) {
 		return
 	}
 	m.commitUpdate(true, func(d *domain.Diary) (string, error) {
-		updated, ok := d.ReviewCardGradeSM2(cardID, rating, m.now())
+		updated, ok := d.ReviewCardGrade(cardID, rating, m.now())
 		if !ok {
 			return "", errRecordNotFound
 		}

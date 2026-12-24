@@ -35,26 +35,28 @@ type historyEntry struct {
 
 // DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
 type DiaryDiff struct {
-	GradesDelta        int  `json:"grades,omitzero"`
-	RemarksDelta       int  `json:"remarks,omitzero"`
-	AttendanceDelta    int  `json:"attendance,omitzero"`
-	HWDelta            int  `json:"hw,omitzero"`
-	ExamsDelta         int  `json:"exams,omitzero"`
-	LessonsDelta       int  `json:"lessons,omitzero"`
-	OverridesDelta     int  `json:"overrides,omitzero"`
-	BellsDelta         int  `json:"bells,omitzero"`
-	SubjectsDelta      int  `json:"subjects,omitzero"`
-	HolidaysDelta      int  `json:"holidays,omitzero"`
-	RangesDelta        int  `json:"ranges,omitzero"`
-	PrepTracksDelta    int  `json:"prep_tracks,omitzero"`
-	ReviewCardsDelta   int  `json:"review_cards,omitzero"`
-	SessionsDelta      int  `json:"sessions,omitzero"`
-	SnapshotsDelta     int  `json:"snapshots,omitzero"`
-	WeeklyReviewsDelta int  `json:"weekly_reviews,omitzero"`
-	TombstonesDelta    int  `json:"tombstones,omitzero"`
-	YearsDelta         int  `json:"years,omitzero"`
-	SettingsChanged    bool `json:"settings_changed,omitzero"`
-	ContentEdited      bool `json:"content_edited,omitzero"`
+	GradesDelta          int  `json:"grades,omitzero"`
+	RemarksDelta         int  `json:"remarks,omitzero"`
+	AttendanceDelta      int  `json:"attendance,omitzero"`
+	HWDelta              int  `json:"hw,omitzero"`
+	ExamsDelta           int  `json:"exams,omitzero"`
+	LessonsDelta         int  `json:"lessons,omitzero"`
+	OverridesDelta       int  `json:"overrides,omitzero"`
+	BellsDelta           int  `json:"bells,omitzero"`
+	SubjectsDelta        int  `json:"subjects,omitzero"`
+	HolidaysDelta        int  `json:"holidays,omitzero"`
+	RangesDelta          int  `json:"ranges,omitzero"`
+	PrepTracksDelta      int  `json:"prep_tracks,omitzero"`
+	ReviewCardsDelta     int  `json:"review_cards,omitzero"`
+	SessionsDelta        int  `json:"sessions,omitzero"`
+	SnapshotsDelta       int  `json:"snapshots,omitzero"`
+	WeeklyReviewsDelta   int  `json:"weekly_reviews,omitzero"`
+	ReadingItemsDelta    int  `json:"reading_items,omitzero"`
+	PinnedTimeboxesDelta int  `json:"pinned_timeboxes,omitzero"`
+	TombstonesDelta      int  `json:"tombstones,omitzero"`
+	YearsDelta           int  `json:"years,omitzero"`
+	SettingsChanged      bool `json:"settings_changed,omitzero"`
+	ContentEdited        bool `json:"content_edited,omitzero"`
 }
 
 func (d DiaryDiff) HasCountDeltas() bool {
@@ -62,7 +64,7 @@ func (d DiaryDiff) HasCountDeltas() bool {
 		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
 		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
 		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
-		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.TombstonesDelta != 0 || d.YearsDelta != 0
+		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.ReadingItemsDelta != 0 || d.PinnedTimeboxesDelta != 0 || d.TombstonesDelta != 0 || d.YearsDelta != 0
 }
 
 func (d DiaryDiff) IsEmpty() bool {
@@ -278,25 +280,27 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	yearConfigEdited := len(base.Years) == len(target.Years) && !slices.Equal(base.Years, target.Years)
 
 	diff := DiaryDiff{
-		GradesDelta:        len(target.Grades) - len(base.Grades),
-		RemarksDelta:       len(target.Remarks) - len(base.Remarks),
-		AttendanceDelta:    len(target.Attendance) - len(base.Attendance),
-		HWDelta:            len(target.Homeworks) - len(base.Homeworks),
-		ExamsDelta:         len(target.Exams) - len(base.Exams),
-		LessonsDelta:       len(target.Schedule) - len(base.Schedule),
-		OverridesDelta:     len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
-		BellsDelta:         len(target.BellSchedule) - len(base.BellSchedule),
-		SubjectsDelta:      len(target.Subjects) - len(base.Subjects),
-		HolidaysDelta:      len(target.Holidays) - len(base.Holidays),
-		RangesDelta:        len(target.PeriodRanges) - len(base.PeriodRanges),
-		PrepTracksDelta:    len(target.ExamPrepTracks) - len(base.ExamPrepTracks),
-		ReviewCardsDelta:   len(target.ReviewCards) - len(base.ReviewCards),
-		SessionsDelta:      len(target.StudySessions) - len(base.StudySessions),
-		SnapshotsDelta:     len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
-		WeeklyReviewsDelta: len(target.WeeklyReviews) - len(base.WeeklyReviews),
-		TombstonesDelta:    len(target.Tombstones) - len(base.Tombstones),
-		YearsDelta:         len(target.Years) - len(base.Years),
-		SettingsChanged:    base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
+		GradesDelta:          len(target.Grades) - len(base.Grades),
+		RemarksDelta:         len(target.Remarks) - len(base.Remarks),
+		AttendanceDelta:      len(target.Attendance) - len(base.Attendance),
+		HWDelta:              len(target.Homeworks) - len(base.Homeworks),
+		ExamsDelta:           len(target.Exams) - len(base.Exams),
+		LessonsDelta:         len(target.Schedule) - len(base.Schedule),
+		OverridesDelta:       len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
+		BellsDelta:           len(target.BellSchedule) - len(base.BellSchedule),
+		SubjectsDelta:        len(target.Subjects) - len(base.Subjects),
+		HolidaysDelta:        len(target.Holidays) - len(base.Holidays),
+		RangesDelta:          len(target.PeriodRanges) - len(base.PeriodRanges),
+		PrepTracksDelta:      len(target.ExamPrepTracks) - len(base.ExamPrepTracks),
+		ReviewCardsDelta:     len(target.ReviewCards) - len(base.ReviewCards),
+		SessionsDelta:        len(target.StudySessions) - len(base.StudySessions),
+		SnapshotsDelta:       len(target.PeriodSnapshots) - len(base.PeriodSnapshots),
+		WeeklyReviewsDelta:   len(target.WeeklyReviews) - len(base.WeeklyReviews),
+		ReadingItemsDelta:    len(target.ReadingItems) - len(base.ReadingItems),
+		PinnedTimeboxesDelta: len(target.PinnedTimeboxes) - len(base.PinnedTimeboxes),
+		TombstonesDelta:      len(target.Tombstones) - len(base.Tombstones),
+		YearsDelta:           len(target.Years) - len(base.Years),
+		SettingsChanged:      base.Owner != target.Owner || !base.Settings.Equal(target.Settings) || yearConfigEdited,
 	}
 
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
@@ -315,7 +319,9 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 			!reviewCardsEqual(base.ReviewCards, target.ReviewCards) ||
 			!sessionsEqual(base.StudySessions, target.StudySessions) ||
 			!snapshotsEqual(base.PeriodSnapshots, target.PeriodSnapshots) ||
-			!weeklyReviewsEqual(base.WeeklyReviews, target.WeeklyReviews)
+			!weeklyReviewsEqual(base.WeeklyReviews, target.WeeklyReviews) ||
+			!slices.Equal(base.ReadingItems, target.ReadingItems) ||
+			!slices.Equal(base.PinnedTimeboxes, target.PinnedTimeboxes)
 	}
 	return diff
 }

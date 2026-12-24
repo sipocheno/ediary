@@ -17,7 +17,7 @@
 
 ---
 
-No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v15`) or JSON file.
+No cloud accounts, no telemetry, no Node build step, and no C compiler required (`CGO_ENABLED=0`). Your grades, schedule, tasks, flashcards, reading progress, and focus sessions stay on your machine inside a single SQLite WAL database (`diary.db`, `schema v16`) or JSON file.
 
 ## Highlights
 
@@ -192,7 +192,7 @@ Environment overrides:
 
 ```text
 cmd/ediary/            # CLI entry point, flags, onboarding & recovery startup
-internal/domain/       # Core Diary aggregate (schema v14), Value100 math, Cloze/Cram SM-2 v2, health, WeekStudyPlan
+internal/domain/       # Core Diary aggregate (schema v16), Value100 math, SM-2 v2 + FSRS-6 (fsrs.go), Reading Pacer (reading.go), PinnedTimebox, TimeCalibration, Forecast, WeeklyReview, Wrapped, WeekStudyPlan
 internal/service/      # Shared client-agnostic operations (grades, timer, undo, planner)
 internal/storage/      # SQLite WAL store, JSON store, AES-256-GCM backups, CSV/ICS/HTML/Obsidian/ZIP
 internal/tui/          # Bubble Tea v2 TUI, overlays, 16+ themes, viewCache
@@ -224,7 +224,8 @@ Connect any MCP-compatible AI assistant or IDE (Claude Desktop, Cursor, Gemini C
 ./ediary -mcp -mcp-write -db /path/to/diary.db
 ```
 
-- **10 read-only tools:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards`, `search_diary`.
+- **12 read-only tools:** `get_summary`, `get_health_and_insights`, `list_grades`, `list_homeworks`, `list_exams`, `get_schedule`, `get_week_plan`, `calc_what_if`, `list_review_cards` (with `retrievability`, `stability`, `difficulty`, `algorithm`), `search_diary`, `get_workload_forecast`, `list_reading`.
+- **9 write tools (only with `-mcp-write`):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `quick_command_batch`, `log_reading_progress`, `undo_last`.
 - **7 write tools (`-mcp-write` only):** `add_grade`, `add_homework`, `toggle_homework`, `add_review_card`, `log_study_session`, `quick_command`, `undo_last`.
 - **5 resources:** `ediary://summary`, `ediary://schedule/today`, `ediary://plan/week`, `ediary://review/due`, `ediary://exams/tracks`.
 - **3 prompts:** `weekly_study_coach`, `exam_prep_audit`, `flashcards_from_notes`.
