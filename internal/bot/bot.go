@@ -153,7 +153,12 @@ func (b *Bot) getSession(chatID int64) *chatSession {
 	sess, existed := b.sessions.Get(chatID)
 	if !existed {
 		if rawP, err := b.store.GetBotState(chatPeriodKey(chatID)); err == nil && rawP != "" {
-			if p, errP := strconv.Atoi(strings.TrimSpace(rawP)); errP == nil && p >= 0 && p <= 4 {
+			if p, errP := strconv.Atoi(strings.TrimSpace(rawP)); errP == nil && p >= 0 {
+				if d, _, lErr := b.store.Reload(); lErr == nil && d != nil {
+					if maxP := d.ActiveYearConfig().PeriodCount(); p > maxP {
+						p = 0
+					}
+				}
 				sess.period = p
 			}
 		}

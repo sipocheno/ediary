@@ -72,7 +72,7 @@ func (s *Server) handleQuickCmd(w http.ResponseWriter, r *http.Request) {
 			GradingScale:      d.ActiveYearConfig().GradingScale,
 			Subjects:          d.UniqueSubjects(),
 			DefaultExamKind:   tr.Nav.DefaultKind,
-			WeightForCategory: s.cfg.DefaultWeightForCategory,
+			WeightForCategory: s.currentConfig().DefaultWeightForCategory,
 			Now:               now,
 			Catalog:           tr,
 			AllowBareVerb:     true,
@@ -100,7 +100,7 @@ func (s *Server) handleQuickCmd(w http.ResponseWriter, r *http.Request) {
 			GradingScale:      d.ActiveYearConfig().GradingScale,
 			Subjects:          d.UniqueSubjects(),
 			DefaultExamKind:   tr.Nav.DefaultKind,
-			WeightForCategory: s.cfg.DefaultWeightForCategory,
+			WeightForCategory: s.currentConfig().DefaultWeightForCategory,
 			Now:               now,
 			Catalog:           tr,
 			AllowBareVerb:     true,
@@ -248,10 +248,11 @@ func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query().Get("q")
+	cfg := s.currentConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"records":        d.FilterAttendance(period, q),
-		"summary":        d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
-		"warn_threshold": s.cfg.AttendanceWarnThreshold,
+		"summary":        d.AttendanceAnalyticsWithThreshold(period, cfg.AttendanceWarnThreshold),
+		"warn_threshold": cfg.AttendanceWarnThreshold,
 	})
 }
 
@@ -649,6 +650,6 @@ func (s *Server) handleGetHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dailyGoal, weeklyGoal := s.effectiveFocusGoals(d)
-	report := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, s.cfg.AttendanceWarnThreshold, s.now())
+	report := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, s.currentConfig().AttendanceWarnThreshold, s.now())
 	writeJSON(w, http.StatusOK, report)
 }

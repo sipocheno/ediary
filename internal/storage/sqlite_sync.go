@@ -493,82 +493,37 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// review_cards (backward-compatible with unmigrated v13 read-only databases)
-	rcCols, err := tableColumnsTx(tx, "review_cards")
-	if err != nil {
+	// review_cards (schema v18 — no legacy v13-v17 compatibility branches)
+	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state FROM review_cards ORDER BY id ASC`); err != nil {
 		return nil, nil, 0, false, err
-	}
-	hasV14RC := rcCols["deck"] && rcCols["tags"] && rcCols["exam_track_id"] && rcCols["topic_id"] && rcCols["lapses"] && rcCols["total_reviews"]
-	rcHasUpd := rcCols["updated_at"]
-	rcHasFSRS := rcCols["scheduler"] && rcCols["stability"] && rcCols["difficulty"] && rcCols["card_state"]
-	if hasV14RC {
-		rcQ := `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`
-		if rcHasUpd && rcHasFSRS {
-			rcQ = `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state FROM review_cards ORDER BY id ASC`
-		} else if rcHasUpd {
-			rcQ = `SELECT id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at FROM review_cards ORDER BY id ASC`
-		}
-		if rows, err := tx.Query(rcQ); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var rc domain.ReviewCard
-				var tagsJSON, lastStr, createdStr, updStr string
-				if rcHasUpd && rcHasFSRS {
-					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr, &updStr, &rc.Scheduler, &rc.Stability, &rc.Difficulty, &rc.State)
-				} else if rcHasUpd {
-					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr, &updStr)
-				} else {
-					err = rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr)
-				}
-				if err != nil {
-					return nil, nil, 0, false, err
-				}
-				if tagsJSON != "" && tagsJSON != "[]" {
-					if err := json.Unmarshal([]byte(tagsJSON), &rc.Tags); err != nil {
-						return nil, nil, 0, false, fmt.Errorf("%w: decode review card #%d tags: %v", ErrDatabaseCorrupted, rc.ID, err)
-					}
-				}
-				if t, err := parseStoredTime(lastStr); err == nil {
-					rc.LastReview = t
-				}
-				if t, err := parseStoredTime(createdStr); err == nil {
-					rc.CreatedAt = t
-				}
-				if updStr != "" {
-					if t, err := parseStoredTime(updStr); err == nil {
-						rc.UpdatedAt = t
-					}
-				}
-				d.ReviewCards = append(d.ReviewCards, rc)
-			}
-			if err := rows.Err(); err != nil {
-				return nil, nil, 0, false, err
-			}
-		}
 	} else {
-		if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, interval_days, ease_factor, repetitions, next_review, last_review, created_at FROM review_cards ORDER BY id ASC`); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var rc domain.ReviewCard
-				var lastStr, createdStr string
-				if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.NextReview, &lastStr, &createdStr); err != nil {
-					return nil, nil, 0, false, err
-				}
-				if t, err := parseStoredTime(lastStr); err == nil {
-					rc.LastReview = t
-				}
-				if t, err := parseStoredTime(createdStr); err == nil {
-					rc.CreatedAt = t
-				}
-				d.ReviewCards = append(d.ReviewCards, rc)
-			}
-			if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var rc domain.ReviewCard
+			var tagsJSON, lastStr, createdStr, updStr string
+			if err := rows.Scan(&rc.ID, &rc.AcademicYear, &rc.SubjectID, &rc.Subject, &rc.Deck, &tagsJSON, &rc.Prompt, &rc.Answer, &rc.SourceGradeID, &rc.SourceExamID, &rc.SourcePrepTrackID, &rc.SourceMockID, &rc.ExamTrackID, &rc.TopicID, &rc.IntervalDays, &rc.EaseFactor, &rc.Repetitions, &rc.Lapses, &rc.TotalReviews, &rc.NextReview, &lastStr, &createdStr, &updStr, &rc.Scheduler, &rc.Stability, &rc.Difficulty, &rc.State); err != nil {
 				return nil, nil, 0, false, err
 			}
+			if tagsJSON != "" && tagsJSON != "[]" {
+				if err := json.Unmarshal([]byte(tagsJSON), &rc.Tags); err != nil {
+					return nil, nil, 0, false, fmt.Errorf("%w: decode review card #%d tags: %v", ErrDatabaseCorrupted, rc.ID, err)
+				}
+			}
+			if t, err := parseStoredTime(lastStr); err == nil {
+				rc.LastReview = t
+			}
+			if t, err := parseStoredTime(createdStr); err == nil {
+				rc.CreatedAt = t
+			}
+			if updStr != "" {
+				if t, err := parseStoredTime(updStr); err == nil {
+					rc.UpdatedAt = t
+				}
+			}
+			d.ReviewCards = append(d.ReviewCards, rc)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
 		}
 	}
 
@@ -647,134 +602,100 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// weekly_reviews (backward-compatible with unmigrated v13/v14 read-only databases)
-	var wrTable string
-	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'weekly_reviews'`).Scan(&wrTable)
-	if wrTable == "weekly_reviews" {
-		wrCols, err := tableColumnsTx(tx, "weekly_reviews")
-		if err != nil {
-			return nil, nil, 0, false, err
-		}
-		q := `SELECT id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note FROM weekly_reviews ORDER BY week_start DESC, id DESC`
-		hasUpd := wrCols["updated_at"]
-		if hasUpd {
-			q = `SELECT id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at FROM weekly_reviews ORDER BY week_start DESC, id DESC`
-		}
-		if rows, err := tx.Query(q); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var wr domain.WeeklyReview
-				var compStr, updStr string
-				if hasUpd {
-					err = rows.Scan(
-						&wr.ID, &wr.AcademicYear, &wr.WeekStart, &compStr,
-						&wr.HealthScore, &wr.FocusMinutes, &wr.GradesCount,
-						&wr.DoneHomeworks, &wr.OverdueResolved, &wr.WinNote, &wr.FocusNote, &updStr,
-					)
-				} else {
-					err = rows.Scan(
-						&wr.ID, &wr.AcademicYear, &wr.WeekStart, &compStr,
-						&wr.HealthScore, &wr.FocusMinutes, &wr.GradesCount,
-						&wr.DoneHomeworks, &wr.OverdueResolved, &wr.WinNote, &wr.FocusNote,
-					)
-				}
-				if err != nil {
-					return nil, nil, 0, false, err
-				}
-				if t, err := parseStoredTime(compStr); err == nil {
-					wr.CompletedAt = t
-				}
-				if updStr != "" {
-					if t, err := parseStoredTime(updStr); err == nil {
-						wr.UpdatedAt = t
-					}
-				}
-				d.WeeklyReviews = append(d.WeeklyReviews, wr)
-			}
-			if err := rows.Err(); err != nil {
+	// weekly_reviews (schema v18)
+	if rows, err := tx.Query(`SELECT id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at FROM weekly_reviews ORDER BY week_start DESC, id DESC`); err != nil {
+		return nil, nil, 0, false, err
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var wr domain.WeeklyReview
+			var compStr, updStr string
+			if err := rows.Scan(
+				&wr.ID, &wr.AcademicYear, &wr.WeekStart, &compStr,
+				&wr.HealthScore, &wr.FocusMinutes, &wr.GradesCount,
+				&wr.DoneHomeworks, &wr.OverdueResolved, &wr.WinNote, &wr.FocusNote, &updStr,
+			); err != nil {
 				return nil, nil, 0, false, err
 			}
+			if t, err := parseStoredTime(compStr); err == nil {
+				wr.CompletedAt = t
+			}
+			if updStr != "" {
+				if t, err := parseStoredTime(updStr); err == nil {
+					wr.UpdatedAt = t
+				}
+			}
+			d.WeeklyReviews = append(d.WeeklyReviews, wr)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
 		}
 	}
 
-	// reading_items (backward-compatible with unmigrated v13/v14/v15 read-only databases)
-	var riTable string
-	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'reading_items'`).Scan(&riTable)
-	if riTable == "reading_items" {
-		if rows, err := tx.Query(`SELECT id, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at FROM reading_items ORDER BY id ASC`); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var r domain.ReadingItem
-				var updStr string
-				if err := rows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Title, &r.Kind, &r.UnitLabel, &r.TotalUnits, &r.CompletedUnits, &r.DueDate, &r.ExamTrackID, &r.EstMinPerUnit, &r.Status, &r.Link, &r.Notes, &updStr); err != nil {
-					return nil, nil, 0, false, err
-				}
-				if updStr != "" {
-					if t, err := parseStoredTime(updStr); err == nil {
-						r.UpdatedAt = t
-					}
-				}
-				d.ReadingItems = append(d.ReadingItems, r)
-			}
-			if err := rows.Err(); err != nil {
+	// reading_items (schema v18)
+	if rows, err := tx.Query(`SELECT id, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at FROM reading_items ORDER BY id ASC`); err != nil {
+		return nil, nil, 0, false, err
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var r domain.ReadingItem
+			var updStr string
+			if err := rows.Scan(&r.ID, &r.AcademicYear, &r.Subject, &r.Title, &r.Kind, &r.UnitLabel, &r.TotalUnits, &r.CompletedUnits, &r.DueDate, &r.ExamTrackID, &r.EstMinPerUnit, &r.Status, &r.Link, &r.Notes, &updStr); err != nil {
 				return nil, nil, 0, false, err
 			}
+			if updStr != "" {
+				if t, err := parseStoredTime(updStr); err == nil {
+					r.UpdatedAt = t
+				}
+			}
+			d.ReadingItems = append(d.ReadingItems, r)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
 		}
 	}
 
-	// pinned_timeboxes (backward-compatible with unmigrated v13/v14/v15 read-only databases)
-	var ptTable string
-	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pinned_timeboxes'`).Scan(&ptTable)
-	if ptTable == "pinned_timeboxes" {
-		if rows, err := tx.Query(`SELECT id, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at FROM pinned_timeboxes ORDER BY date ASC, start_min ASC, id ASC`); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var p domain.PinnedTimebox
-				var updStr string
-				if err := rows.Scan(&p.ID, &p.AcademicYear, &p.Date, &p.StartMin, &p.DurationMin, &p.Kind, &p.RefID, &p.Subject, &p.Title, &updStr); err != nil {
-					return nil, nil, 0, false, err
-				}
-				if updStr != "" {
-					if t, err := parseStoredTime(updStr); err == nil {
-						p.UpdatedAt = t
-					}
-				}
-				d.PinnedTimeboxes = append(d.PinnedTimeboxes, p)
-			}
-			if err := rows.Err(); err != nil {
+	// pinned_timeboxes (schema v18)
+	if rows, err := tx.Query(`SELECT id, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at FROM pinned_timeboxes ORDER BY date ASC, start_min ASC, id ASC`); err != nil {
+		return nil, nil, 0, false, err
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var p domain.PinnedTimebox
+			var updStr string
+			if err := rows.Scan(&p.ID, &p.AcademicYear, &p.Date, &p.StartMin, &p.DurationMin, &p.Kind, &p.RefID, &p.Subject, &p.Title, &updStr); err != nil {
 				return nil, nil, 0, false, err
 			}
+			if updStr != "" {
+				if t, err := parseStoredTime(updStr); err == nil {
+					p.UpdatedAt = t
+				}
+			}
+			d.PinnedTimeboxes = append(d.PinnedTimeboxes, p)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
 		}
 	}
 
-	// sync_tombstones (backward-compatible with unmigrated v13/v14 read-only databases)
-	var tbTable string
-	_ = tx.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_tombstones'`).Scan(&tbTable)
-	if tbTable == "sync_tombstones" {
-		if rows, err := tx.Query(`SELECT entity_type, entity_id, deleted_at FROM sync_tombstones ORDER BY entity_type ASC, entity_id ASC`); err != nil {
-			return nil, nil, 0, false, err
-		} else {
-			defer rows.Close()
-			for rows.Next() {
-				var tb domain.SyncTombstone
-				var delStr string
-				if err := rows.Scan(&tb.EntityType, &tb.EntityID, &delStr); err != nil {
-					return nil, nil, 0, false, err
-				}
-				if t, err := parseStoredTime(delStr); err == nil {
-					tb.DeletedAt = t
-				}
-				d.Tombstones = append(d.Tombstones, tb)
-			}
-			if err := rows.Err(); err != nil {
+	// sync_tombstones (schema v18)
+	if rows, err := tx.Query(`SELECT entity_type, entity_id, deleted_at FROM sync_tombstones ORDER BY entity_type ASC, entity_id ASC`); err != nil {
+		return nil, nil, 0, false, err
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var tb domain.SyncTombstone
+			var delStr string
+			if err := rows.Scan(&tb.EntityType, &tb.EntityID, &delStr); err != nil {
 				return nil, nil, 0, false, err
 			}
+			if t, err := parseStoredTime(delStr); err == nil {
+				tb.DeletedAt = t
+			}
+			d.Tombstones = append(d.Tombstones, tb)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
 		}
 	}
 

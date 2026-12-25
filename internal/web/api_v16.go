@@ -14,7 +14,8 @@ import (
 )
 
 func (s *Server) calendarToken() string {
-	tok, _ := s.cfg.ResolveCalendarToken()
+	cfg := s.currentConfig()
+	tok, _ := cfg.ResolveCalendarToken()
 	return tok
 }
 

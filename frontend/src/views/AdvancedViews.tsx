@@ -633,8 +633,8 @@ export function AdvancedView({
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-2 text-xs text-[var(--muted)] tabular-nums">
-                    <span>Темы: {topicCount}</span>
-                    <span>• Пробники: {mockCount}</span>
+                    <span>{tr.advanced.topicsCount}: {topicCount}</span>
+                    <span>• {tr.advanced.mocksCount}: {mockCount}</span>
                     {typeof trItem.target_score === "number" && trItem.target_score > 0 && (
                       <span>
                         • {tr.grades.target}: {trItem.target_score}/{trItem.max_score ?? 100}

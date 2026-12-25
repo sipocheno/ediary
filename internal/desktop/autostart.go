@@ -71,13 +71,14 @@ func SetAutostart(enabled bool) error {
 </plist>
 `, esc)
 	case "linux":
+		esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`", `%`, `%%`).Replace(bin)
 		content = fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=ediary
 Exec="%s"
 Terminal=false
 X-GNOME-Autostart-enabled=true
-`, bin)
+`, esc)
 	}
 	return os.WriteFile(p, []byte(content), 0o644)
 }

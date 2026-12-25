@@ -176,7 +176,7 @@ export function ScheduleView({
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs text-[var(--muted)]">Day</label>
+              <label className="text-xs text-[var(--muted)]">{tr.schedule.dayLabel}</label>
               <select className="input mt-1" value={day} onChange={(e) => setDay(Number(e.target.value))}>
                 {tr.schedule.weekdaysFull.map((name, i) => (
                   <option key={i} value={i}>

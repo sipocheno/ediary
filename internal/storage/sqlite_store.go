@@ -1090,7 +1090,7 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 	return result.Clone(), nil
 }
 
-// ── UndoStore implementation (persistent undo_log with diff_json in SQLite v13) ──
+// ── UndoStore implementation (persistent undo_log with diff_json in SQLite v18) ──
 
 func pushUndoBlobTx(tx *connTx, origin, label string, diff domain.DiaryDiff, blob []byte, createdAt time.Time) error {
 	if len(blob) == 0 {

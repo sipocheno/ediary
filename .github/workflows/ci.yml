@@ -108,6 +108,16 @@ jobs:
         if: runner.os != 'Windows'
         run: go test -race -count=1 ./...
 
+      - name: Go vet (CLI & desktop)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+            export CGO_CFLAGS="-mmacosx-version-min=13.0"
+            export CGO_LDFLAGS="-mmacosx-version-min=13.0"
+          fi
+          go vet -tags desktop ./internal/desktop/... ./cmd/ediary/...
+
       - name: Pure-Go Headless CLI Build & Smoke Test
         shell: bash
         run: |

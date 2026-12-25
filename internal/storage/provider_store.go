@@ -9,7 +9,7 @@ import (
 	"ediary/internal/domain"
 )
 
-// ProviderAccount describes a connected external school e-diary account stored in SQLite v17.
+// ProviderAccount describes a connected external school e-diary account stored in SQLite v18.
 // Secrets (tokens/cookies) are NEVER stored in this table — see internal/secrets.
 type ProviderAccount struct {
 	ID                int64     `json:"id"`
@@ -61,7 +61,7 @@ type SyncLinkPlan struct {
 	SkipUndo    bool
 }
 
-// ProviderStore manages external e-diary provider accounts and deduplication links in SQLite v17.
+// ProviderStore manages external e-diary provider accounts and deduplication links in SQLite v18.
 type ProviderStore interface {
 	ListProviderAccounts() ([]ProviderAccount, error)
 	GetProviderAccount(id int64) (ProviderAccount, bool, error)

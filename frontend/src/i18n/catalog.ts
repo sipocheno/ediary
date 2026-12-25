@@ -154,6 +154,7 @@ export const MESSAGES = {
       weekdaysFull: ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"],
       addLesson: "Добавить урок",
       startTime: "Начало",
+      dayLabel: "День недели",
     },
     settings: {
       title: "Настройки",
@@ -286,6 +287,8 @@ export const MESSAGES = {
       rateEasy: "Легко",
       examPresetsTitle: "Пресеты ЕГЭ и ОГЭ (в 1 клик)",
       presetAdded: "добавлен",
+      topicsCount: "Темы",
+      mocksCount: "Пробники",
       restDay: "Выходной день",
       freeDay: "Свободный день",
       weekdaysShort: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"],
@@ -471,6 +474,7 @@ export const MESSAGES = {
       weekdaysFull: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
       addLesson: "Add lesson",
       startTime: "Start",
+      dayLabel: "Day",
     },
     settings: {
       title: "Settings",
@@ -603,6 +607,8 @@ export const MESSAGES = {
       rateEasy: "Easy",
       examPresetsTitle: "EGE & OGE Presets (1 click)",
       presetAdded: "added",
+      topicsCount: "Topics",
+      mocksCount: "Mocks",
       restDay: "Rest day",
       freeDay: "Free day",
       weekdaysShort: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],

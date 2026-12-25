@@ -105,8 +105,12 @@ func ParseAuthInput(raw string) (Session, error) {
 	}
 
 	// Handle direct Cookie header paste ("X-JWT-Token=...; foo=bar")
-	if sess.Token == "" && strings.Contains(normalized, "=") && !strings.HasPrefix(strings.ToLower(normalized), "curl ") {
-		if strings.HasPrefix(strings.ToLower(normalized), "cookie:") {
+	lowNorm := strings.ToLower(normalized)
+	if sess.Token == "" && strings.Contains(normalized, "=") &&
+		!strings.HasPrefix(lowNorm, "curl ") &&
+		!strings.HasPrefix(lowNorm, "authorization:") &&
+		!strings.HasPrefix(lowNorm, "bearer ") {
+		if strings.HasPrefix(lowNorm, "cookie:") {
 			normalized = strings.TrimSpace(normalized[len("cookie:"):])
 		}
 		mergeCookies(normalized)
@@ -127,8 +131,15 @@ func ParseAuthInput(raw string) (Session, error) {
 	}
 
 	if len(cookieMap) > 0 {
-		// Ensure X-JWT-Token is present in cookie string too.
-		if _, ok := cookieMap["X-JWT-Token"]; !ok {
+		// Ensure X-JWT-Token is present in cookie string (case-insensitive check).
+		hasJWT := false
+		for k := range cookieMap {
+			if strings.EqualFold(k, "X-JWT-Token") {
+				hasJWT = true
+				break
+			}
+		}
+		if !hasJWT {
 			cookieMap["X-JWT-Token"] = sess.Token
 		}
 		parts := make([]string, 0, len(cookieMap))

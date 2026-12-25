@@ -48,7 +48,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "6.1.0"
+		opts.Version = "6.1.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now

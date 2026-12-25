@@ -28,7 +28,7 @@ func (s *Server) handleGetGuidedWeeklyReview(w http.ResponseWriter, r *http.Requ
 	snap := d.BuildWeeklyReviewSnapshot(domain.WeeklyReviewSnapshotOptions{
 		Period:           period,
 		IncludeDrafts:    includeDrafts,
-		AttWarnThreshold: s.cfg.AttendanceWarnThreshold,
+		AttWarnThreshold: s.currentConfig().AttendanceWarnThreshold,
 		PlanOptions:      planOpts,
 	}, s.now())
 	writeJSON(w, http.StatusOK, snap)

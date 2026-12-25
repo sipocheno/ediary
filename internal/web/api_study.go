@@ -30,7 +30,7 @@ func (s *Server) handleGetFocus(w http.ResponseWriter, r *http.Request) {
 		"sessions":      d.RecentStudySessions(r.URL.Query().Get("q")),
 		"heatmap":       d.StudyHeatmap(now, 12, strings.TrimSpace(r.URL.Query().Get("subject"))),
 		"day_plan":      d.PlanStudyDay(now, period, includeDrafts),
-		"presets":       service.DefaultPresets(s.cfg.PomodoroPresets),
+		"presets":       service.DefaultPresets(s.currentConfig().PomodoroPresets),
 		"server_now":    now,
 	})
 }
@@ -86,7 +86,7 @@ func (s *Server) handlePostPlanStart(w http.ResponseWriter, r *http.Request) {
 			statusErr = http.StatusConflict
 			return wErr
 		}
-		if err := service.StartPlannedBlockTimer(d, s.cfg.PomodoroPresets, blk, now); err != nil {
+		if err := service.StartPlannedBlockTimer(d, s.currentConfig().PomodoroPresets, blk, now); err != nil {
 			statusErr = serviceErrHTTPStatus(err)
 			return err
 		}
@@ -222,7 +222,7 @@ func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err := s.store.Update(func(d *domain.Diary) error {
 			d.SetViewYear(d.OperationalYear())
-			timerOut = service.StartTimer(d, s.cfg.PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
+			timerOut = service.StartTimer(d, s.currentConfig().PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
 			return nil
 		})
 		if err != nil {
@@ -239,7 +239,7 @@ func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 				if req.PresetIdx != nil {
 					pIdx = *req.PresetIdx
 				}
-				timerOut = service.StartTimer(d, s.cfg.PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
+				timerOut = service.StartTimer(d, s.currentConfig().PomodoroPresets, pIdx, req.Subject, req.TargetKind, req.TargetID, req.TargetTitle, now)
 			}
 			return nil
 		})
@@ -270,7 +270,7 @@ func (s *Server) handleFocusTimer(w http.ResponseWriter, r *http.Request) {
 	case "finish":
 		_, err := s.store.UpdateWithMeta(domain.OriginWeb, "Web: finish Pomodoro", func(d *domain.Diary) error {
 			d.SetViewYear(d.OperationalYear())
-			logged, _, loggedM, _ = service.FinishTimer(d, s.cfg.PomodoroPresets, "Pomodoro (Web)", now)
+			logged, _, loggedM, _ = service.FinishTimer(d, s.currentConfig().PomodoroPresets, "Pomodoro (Web)", now)
 			return nil
 		})
 		if err != nil {
@@ -650,7 +650,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	data, filename, contentType, err := storage.ExportBytes(d, format, storage.ExportOptions{
 		Period:                  period,
 		IncludeDrafts:           includeDrafts,
-		AttendanceWarnThreshold: s.cfg.AttendanceWarnThreshold,
+		AttendanceWarnThreshold: s.currentConfig().AttendanceWarnThreshold,
 		Now:                     s.now(),
 	}, tr)
 	if err != nil {

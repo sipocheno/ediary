@@ -1,6 +1,6 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v6.1.0** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v6.1.1** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
@@ -21,7 +21,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 - **Architecture & compatibility (clean schema v18):** No backward compatibility or legacy SQLite migration chains (`v13`→`v17`) are maintained. `OpenSQLite` initializes a fresh `v18` schema and automatically quarantines any incompatible older DB file (`user_version != 0 && != 18`); `OpenSQLiteReadOnly` rejects incompatible DBs.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v6.1.0)
+## Architecture Overview (v6.1.1)
 
 | Path | Responsibility |
 | :--- | :--- |
@@ -34,7 +34,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 | `internal/updater/` | 24h-cached GitHub Releases auto-updater with silent offline fallback and OS/arch asset matching. |
 | `internal/service/` | Client-agnostic business logic shared across Desktop, Web UI, TUI, Bot, CLI, and MCP: grades/timer/undo helpers, `provider_sync.go` (non-destructive merge engine + period re-bucketing + contextual grade/final-grade notifications + background poller), `planner.go`, `weekly_review.go`, `mock_pipeline.go`, `cards_io.go`, `obsidian_sync.go`. |
 | `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 18`, fresh schema init + auto-quarantine of incompatible older DBs, WAL mode + `CheckpointWAL`, `BEGIN IMMEDIATE` writes, `final_grades`, `hw_attachments` with 15 MB/file & 200 MB LRU cache, `undo_log`, `provider_accounts`, `external_links`, `weekly_reviews`, `reading_items`, `pinned_timeboxes`, `sync_tombstones`), `SwitchableStore` (isolated multi-profile DBs), JSON export/import, AES-256-GCM backups & encrypted LWW folder sync (`sync_enc.go`), GFS backup rotation, and `QuarantineCorrupted`/`RestoreQuarantined`. |
-| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.1.0 breakdown, radar, final-grades, periods, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
+| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.1.1 breakdown, radar, final-grades, periods, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
 | `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (`day_plan.go`, `weekly_review.go`, `wrapped.go`, `batch_quickcmd.go`, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json`, and `viewCache`. |
 | `internal/bot/` | Telegram Bot client (built-in RFC 1928/1929 `socks5://` & `socks5h://` proxy with optional auth), pairing/auth, inline menus, wizards, slash commands, provider sync notifications, and tracked reminder scheduler (`scheduler.go`). |
 | `internal/mcp/` | Local stdio MCP server on `encoding/json/v2` + `encoding/json/jsontext` (JSON-RPC 2.0, `protocolVersion` negotiation, read-only by default, `-mcp-write` opts into `[MCP]` undo-logged mutations, strict `stdout` hygiene). |
@@ -94,7 +94,7 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`6.1.0`** (`schema v18`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `frontend/package.json`, `build/windows/installer.nsi`, release workflow defaults, UI version pills, and docs).
+Current target release: **`6.1.1`** (`schema v18`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `frontend/package.json`, `build/windows/installer.nsi`, release workflow defaults, UI version pills, and docs).
 
 - **CI (`.github/workflows/ci.yml`):** Runs on `ubuntu-latest`, `macos-latest`, `windows-latest` using the latest stable action versions — frontend checks/build, Go formatting/vet/`check-json-v2`/`test-race`, plus both `build-cli` (`CGO_ENABLED=0`) and `build-desktop`.
 - **Releases (`.github/workflows/release.yml`):**

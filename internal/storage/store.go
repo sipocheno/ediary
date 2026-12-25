@@ -76,7 +76,7 @@ type RestoreUndoResult struct {
 	Popped   int
 }
 
-// UndoStore manages the persistent cross-process undo_log table in SQLite v13.
+// UndoStore manages the persistent cross-process undo_log table in SQLite v18.
 type UndoStore interface {
 	UndoCount() (int, error)
 	ListUndoMeta(limit int) ([]domain.UndoMeta, error)
@@ -95,7 +95,7 @@ type BotUser struct {
 	PairedAt  time.Time `json:"paired_at"`
 }
 
-// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v13
+// BotStore manages Telegram bot pairing and daemon state tables inside SQLite v18
 // without touching domain.Diary, diary_revision, or undo_log.
 type BotStore interface {
 	ListBotUsers() ([]BotUser, error)

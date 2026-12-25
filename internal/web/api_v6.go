@@ -642,6 +642,10 @@ func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
 		return
 	}
+	if _, err := s.registry.Get(strings.ToLower(strings.TrimSpace(req.Provider))); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Неизвестный провайдер")
+		return
+	}
 	if req.PollIntervalMin <= 0 {
 		req.PollIntervalMin = 30
 	}
@@ -653,7 +657,10 @@ func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 			if profName == "" {
 				profName = strings.ToUpper(req.Provider)
 			}
-			_, _ = s.ensureAndSwitchProfile(profID, profName, "synced", req.Provider)
+			if _, err := s.ensureAndSwitchProfile(profID, profName, "synced", req.Provider); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 			ps = s.providerStore()
 		}
 	}
@@ -721,7 +728,11 @@ func (s *Server) handlePatchProviderAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	acct, found, err := ps.GetProviderAccount(id)
-	if err != nil || !found {
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
 		writeJSONError(w, http.StatusNotFound, "Аккаунт не найден")
 		return
 	}
@@ -864,7 +875,10 @@ func (s *Server) handleProviderRollback(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		UndoID int64 `json:"undo_id"`
 	}
-	_ = decodeJSONBody(r, &req)
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
+		return
+	}
 	res, err := us.RestoreUndo(storage.RestoreUndoOptions{
 		TargetID:       req.UndoID,
 		ExpectedOrigin: domain.OriginSync,
@@ -952,9 +966,6 @@ func (s *Server) handleSetLAN(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	s.updateConfig(func(c *config.Config) {
-		c.Desktop.LanAccess = req.Enabled
-	})
 	lanURL := ""
 	qr := ""
 	if s.desktop.OnToggleLAN != nil {
@@ -968,6 +979,9 @@ func (s *Server) handleSetLAN(w http.ResponseWriter, r *http.Request) {
 			qr, _ = EncodeQRDataURL(lanURL, 260)
 		}
 	}
+	s.updateConfig(func(c *config.Config) {
+		c.Desktop.LanAccess = req.Enabled
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"enabled": req.Enabled,
@@ -984,11 +998,13 @@ func (s *Server) handleSetAutostart(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	if s.desktop.OnSetAutostart != nil {
-		if err := s.desktop.OnSetAutostart(req.Enabled); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "Не удалось обновить автозапуск")
-			return
-		}
+	if s.desktop.OnSetAutostart == nil {
+		writeJSONError(w, http.StatusNotImplemented, "Автозапуск недоступен в этом режиме")
+		return
+	}
+	if err := s.desktop.OnSetAutostart(req.Enabled); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Не удалось обновить автозапуск")
+		return
 	}
 	s.updateConfig(func(c *config.Config) {
 		c.Desktop.LaunchAtLogin = req.Enabled

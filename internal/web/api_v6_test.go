@@ -31,7 +31,7 @@ func TestWebV6EndpointsAndDesktopAutoAuth(t *testing.T) {
 		Config: cfg,
 		Token:  "test-bearer-token-v6",
 		Desktop: DesktopHooks{
-			Version:          "6.1.0",
+			Version:          "6.1.1",
 			DesktopMode:      true,
 			AutoAuthLoopback: true,
 			ConfigPath:       cfgPath,
@@ -196,7 +196,7 @@ func TestProfileIsolationBetweenLocalAndSyncedDBs(t *testing.T) {
 		Config: config.Default(),
 		Token:  "tok-prof",
 		Desktop: DesktopHooks{
-			Version:          "6.1.0",
+			Version:          "6.1.1",
 			DesktopMode:      true,
 			AutoAuthLoopback: true,
 			BaseDBPath:       baseDB,

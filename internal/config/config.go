@@ -381,7 +381,10 @@ func (c *Config) Normalize() {
 	if len(c.CategoryWeights) == 0 {
 		c.CategoryWeights = def.CategoryWeights
 	} else {
-		clean := make(map[string]float64, len(c.CategoryWeights))
+		clean := make(map[string]float64, len(def.CategoryWeights)+len(c.CategoryWeights))
+		for k, v := range def.CategoryWeights {
+			clean[k] = v
+		}
 		for k, v := range c.CategoryWeights {
 			cat := domain.NormalizeGradeCategory(k)
 			if cat == domain.GradeCatNone || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -391,11 +394,7 @@ func (c *Config) Normalize() {
 				clean[cat] = domain.NormalizeWeight(v)
 			}
 		}
-		if len(clean) == 0 {
-			c.CategoryWeights = def.CategoryWeights
-		} else {
-			c.CategoryWeights = clean
-		}
+		c.CategoryWeights = clean
 	}
 	if c.FocusGoalDailyMin < 0 || c.FocusGoalDailyMin > 1440 {
 		c.FocusGoalDailyMin = def.FocusGoalDailyMin

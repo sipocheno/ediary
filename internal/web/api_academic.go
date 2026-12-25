@@ -22,8 +22,9 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now()
 	tr := i18n.Get(d.Settings.Language)
-	sum := storage.BuildConsoleSummaryJSON(d, period, now, includeDrafts, s.cfg.AttendanceWarnThreshold, tr)
-	dash := d.DashboardWithWarnThreshold(period, now, includeDrafts, s.cfg.AttendanceWarnThreshold)
+	cfg := s.currentConfig()
+	sum := storage.BuildConsoleSummaryJSON(d, period, now, includeDrafts, cfg.AttendanceWarnThreshold, tr)
+	dash := d.DashboardWithWarnThreshold(period, now, includeDrafts, cfg.AttendanceWarnThreshold)
 	yc := d.EffectiveYearConfig(period)
 
 	pCount := yc.PeriodCount()
@@ -35,7 +36,7 @@ func (s *Server) handleGetSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dailyGoal, weeklyGoal := s.effectiveFocusGoals(d)
-	health := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, s.cfg.AttendanceWarnThreshold, now)
+	health := d.ComputeAcademicHealth(period, includeDrafts, dailyGoal, weeklyGoal, cfg.AttendanceWarnThreshold, now)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":          sum,
 		"goal_progress":    d.ComputeFocusGoalProgress(now, dailyGoal, weeklyGoal),
@@ -130,7 +131,7 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		"scale_a":        scaleA,
 		"scale_b":        scaleB,
 		"categories":     d.CategoryStats(period, subj, includeDrafts),
-		"attendance":     d.AttendanceAnalyticsWithThreshold(period, s.cfg.AttendanceWarnThreshold),
+		"attendance":     d.AttendanceAnalyticsWithThreshold(period, s.currentConfig().AttendanceWarnThreshold),
 		"scale":          yc.GradingScale,
 		"scale_spec":     yc.ScaleSpec(),
 		"thresholds":     yc.Thresholds,
@@ -234,7 +235,7 @@ func (s *Server) parseGradeInput(d *domain.Diary, req gradePayload, now time.Tim
 			return domain.GradeInput{}, http.StatusBadRequest, fmt.Errorf("weight must be between %.1f and %.1f", domain.MinWeight, domain.MaxWeight)
 		}
 		weight = domain.NormalizeWeight(*req.Weight)
-	} else if defW := s.cfg.DefaultWeightForCategory(cat); defW > 0 {
+	} else if defW := s.currentConfig().DefaultWeightForCategory(cat); defW > 0 {
 		weight = defW
 	}
 

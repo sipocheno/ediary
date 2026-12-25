@@ -160,7 +160,7 @@ func (s *Server) handlePostQuickCmdBatch(w http.ResponseWriter, r *http.Request)
 		GradingScale:      d.ActiveYearConfig().GradingScale,
 		Subjects:          d.UniqueSubjects(),
 		DefaultExamKind:   tr.Nav.DefaultKind,
-		WeightForCategory: s.cfg.DefaultWeightForCategory,
+		WeightForCategory: s.currentConfig().DefaultWeightForCategory,
 		Now:               now,
 		Catalog:           tr,
 		AllowBareVerb:     true,

@@ -157,7 +157,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "6.1.0"
+		ver = "6.1.1"
 	}
 	opts.Desktop.Version = ver
 
@@ -413,7 +413,8 @@ func (s *Server) effectiveFocusGoals(d *domain.Diary) (daily, weekly int) {
 	if d != nil {
 		return d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin
 	}
-	return s.cfg.FocusGoalDailyMin, s.cfg.FocusGoalWeeklyMin
+	cfg := s.currentConfig()
+	return cfg.FocusGoalDailyMin, cfg.FocusGoalWeeklyMin
 }
 
 func (s *Server) tokenMatches(cand string) bool {
@@ -604,7 +605,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// Support both legacy flat /assets/app.js and Vite /assets/<chunk>.js layouts.
+	// Static Vite asset bundle served from /assets/<chunk>.
 	raw, err := embeddedAssets.ReadFile("assets/" + rel)
 	if err != nil {
 		raw, err = embeddedAssets.ReadFile("assets/assets/" + rel)
