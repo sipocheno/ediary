@@ -10,23 +10,53 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
+	"ediary/internal/providers"
+	"ediary/internal/secrets"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 )
 
 const sessionCookieName = "ediary_session"
 
-//go:embed assets/*
+//go:embed all:assets
 var embeddedAssets embed.FS
+
+// DesktopHooks supplies optional native desktop shell callbacks when running inside Wails v3.
+type DesktopHooks struct {
+	Version            string
+	DesktopMode        bool
+	AutoAuthLoopback   bool
+	ConfigPath         string
+	Secrets            secrets.Store
+	Registry           *providers.Registry
+	Scheduler          *service.SyncScheduler
+	OnConfigChanged    func(cfg config.Config)
+	OnOpenNativeAuth   func(providerID string) error
+	OnInstallCLI       func() (string, error)
+	OnSetAutostart     func(enabled bool) error
+	IsAutostartEnabled func() bool
+	OnToggleLAN        func(enabled bool) (string, error)
+	GetLANStatus       func() (enabled bool, lanURL string, qrDataURL string)
+	GetDoctorReport    func() (any, error)
+	GetMCPConfig       func() (string, error)
+	OnTelegramAction   func(action string, payload map[string]any) (any, error)
+	BaseDBPath         string
+	OnSwitchProfile    func(profileID string) error
+	OnClearAuthCookies func(providerID string) error
+	OnCheckUpdates     func(force bool) any
+}
 
 // Options configures the local HTTP dashboard and JSON REST API server.
 type Options struct {
@@ -38,11 +68,13 @@ type Options struct {
 	PollInterval time.Duration
 	PingInterval time.Duration
 	ShowQR       bool
+	Desktop      DesktopHooks
 }
 
 // Server serves the embedded dashboard and authenticated /api/v1 JSON + SSE endpoints.
 type Server struct {
 	store        storage.Store
+	cfgMu        sync.RWMutex
 	cfg          config.Config
 	addr         string
 	token        string
@@ -53,6 +85,10 @@ type Server struct {
 	showQR       bool
 	broker       *sseBroker
 	mux          *http.ServeMux
+	desktop      DesktopHooks
+	registry     *providers.Registry
+	secrets      secrets.Store
+	scheduler    *service.SyncScheduler
 }
 
 // GenerateToken returns a cryptographically random 32-byte hex Bearer token.
@@ -111,6 +147,20 @@ func New(opts Options) (*Server, error) {
 		pingInt = 25 * time.Second
 	}
 
+	reg := opts.Desktop.Registry
+	if reg == nil {
+		reg = providers.NewDefaultRegistry()
+	}
+	sec := opts.Desktop.Secrets
+	if sec == nil {
+		sec = secrets.NewDefault(opts.Desktop.ConfigPath)
+	}
+	ver := strings.TrimSpace(opts.Desktop.Version)
+	if ver == "" {
+		ver = "6.1.0"
+	}
+	opts.Desktop.Version = ver
+
 	s := &Server{
 		store:        opts.Store,
 		cfg:          opts.Config,
@@ -123,6 +173,10 @@ func New(opts Options) (*Server, error) {
 		showQR:       opts.ShowQR,
 		broker:       newSSEBroker(opts.Store, pollInt),
 		mux:          http.NewServeMux(),
+		desktop:      opts.Desktop,
+		registry:     reg,
+		secrets:      sec,
+		scheduler:    opts.Desktop.Scheduler,
 	}
 	s.registerRoutes()
 	return s, nil
@@ -219,7 +273,7 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -227,11 +281,17 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
-	s.mux.HandleFunc("GET /assets/{file}", s.handleAsset)
+	s.mux.HandleFunc("GET /manifest.json", s.handleStaticRootFile("manifest.json", "application/manifest+json; charset=utf-8"))
+	s.mux.HandleFunc("GET /icon.svg", s.handleStaticRootFile("icon.svg", "image/svg+xml"))
+	s.mux.HandleFunc("GET /assets/{file...}", s.handleAsset)
 
 	// Session cookie exchange (keeps secrets out of URLs & localStorage).
 	s.mux.HandleFunc("POST /api/v1/auth", s.checkCSRF(s.handleAuth))
 	s.mux.HandleFunc("POST /api/v1/logout", s.checkCSRF(s.handleLogout))
+
+	// v6.1.0 App, Config, Onboarding, Providers, Final Grades, Presets, Attachments, Cloud Sync & Updates API
+	s.registerV6Routes()
+	s.registerV61Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))
@@ -456,40 +516,106 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
+	if r.URL.Path != "/" && strings.HasPrefix(r.URL.Path, "/api/") {
 		http.NotFound(w, r)
 		return
+	}
+	if r.URL.Path != "/" {
+		// Try serving root static file first, otherwise SPA fallback to index.html.
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if !strings.Contains(clean, "..") {
+			if raw, err := embeddedAssets.ReadFile("assets/" + clean); err == nil {
+				w.Header().Set("Content-Type", detectAssetContentType(clean))
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = w.Write(raw)
+				return
+			}
+		}
 	}
 	raw, err := embeddedAssets.ReadFile("assets/index.html")
 	if err != nil {
 		http.Error(w, "dashboard asset missing", http.StatusInternalServerError)
 		return
 	}
+	// Desktop loopback auto-auth: require both loopback peer AND loopback Host header (prevents DNS rebinding).
+	if s.desktop.AutoAuthLoopback && isLoopbackRemote(r.RemoteAddr) && isLoopbackHost(r.Host) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     sessionCookieName,
+			Value:    s.token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(raw)
 }
 
-func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
-	file := path.Base(strings.TrimSpace(r.PathValue("file")))
-	var ct string
-	switch file {
-	case "styles.css":
-		ct = "text/css; charset=utf-8"
-	case "i18n.js", "charts.js", "views.js", "app.js", "sw.js":
-		ct = "application/javascript; charset=utf-8"
-	case "manifest.json":
-		ct = "application/manifest+json; charset=utf-8"
-	case "icon.svg":
-		ct = "image/svg+xml"
+func (s *Server) handleStaticRootFile(name, ct string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		raw, err := embeddedAssets.ReadFile("assets/" + name)
+		if err != nil {
+			http.NotFound(w, nil)
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(raw)
+	}
+}
+
+func detectAssetContentType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".woff2":
+		return "font/woff2"
+	case ".html":
+		return "text/html; charset=utf-8"
 	default:
+		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(r.PathValue("file"))), "/")
+	if rel == "" || strings.Contains(rel, "..") {
 		http.NotFound(w, r)
 		return
 	}
-	raw, err := embeddedAssets.ReadFile("assets/" + file)
+	// Support both legacy flat /assets/app.js and Vite /assets/<chunk>.js layouts.
+	raw, err := embeddedAssets.ReadFile("assets/" + rel)
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		raw, err = embeddedAssets.ReadFile("assets/assets/" + rel)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	ct := detectAssetContentType(rel)
+	if path.Base(rel) == "manifest.json" {
+		ct = "application/manifest+json; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "no-store")
@@ -551,6 +677,19 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func isLoopbackHost(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {

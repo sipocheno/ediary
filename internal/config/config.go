@@ -27,6 +27,9 @@ const (
 	EnvWebToken = "EDIARY_WEB_TOKEN"
 	// EnvCalendarToken overrides web.calendar_token from config.json (isolated read-only ICS feed).
 	EnvCalendarToken = "EDIARY_CALENDAR_TOKEN"
+	// UI mode constants (progressive disclosure).
+	UIModeSimple   = "simple"
+	UIModeAdvanced = "advanced"
 
 	DefaultTelegramAPIBaseURL  = "https://api.telegram.org"
 	DefaultTelegramPollTimeout = 30
@@ -70,21 +73,72 @@ type WebConfig struct {
 	CalendarToken string `json:"calendar_token,omitempty"`
 }
 
+// DesktopConfig stores native desktop shell preferences editable from Settings.
+type DesktopConfig struct {
+	LaunchAtLogin  bool `json:"launch_at_login,omitzero"`
+	MinimizeToTray bool `json:"minimize_to_tray"`
+	Notifications  bool `json:"notifications"`
+	LanAccess      bool `json:"lan_access,omitzero"`
+	LanPort        int  `json:"lan_port,omitzero"`
+}
+
+// ProviderConfig stores per-provider sync preferences and optional fallback credentials
+// (used ONLY when the OS keyring is unavailable; never written into diary.db).
+type ProviderConfig struct {
+	PollIntervalMin int    `json:"poll_interval_min,omitzero"`
+	PauseNight      bool   `json:"pause_night,omitzero"`
+	PauseHolidays   bool   `json:"pause_holidays,omitzero"`
+	Token           string `json:"token,omitempty"`
+	Cookies         string `json:"cookies,omitempty"`
+	UserAgent       string `json:"user_agent,omitempty"`
+}
+
+// DefaultDesktopConfig returns beginner-friendly desktop defaults.
+func DefaultDesktopConfig() DesktopConfig {
+	return DesktopConfig{
+		LaunchAtLogin:  false,
+		MinimizeToTray: true,
+		Notifications:  true,
+		LanAccess:      false,
+		LanPort:        8765,
+	}
+}
+
+// ProfileEntry describes an isolated diary profile backed by its own SQLite database file.
+// Local/demo profiles and synced e-diary profiles never mix grades or homework.
+type ProfileEntry struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"` // "local" | "synced"
+	Provider string `json:"provider,omitempty"`
+	DBPath   string `json:"db_path"`
+}
+
 // Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.
 type Config struct {
-	DefaultDB               string             `json:"default_db"`
-	Timezone                string             `json:"timezone,omitempty"`
-	PomodoroPresets         []PomodoroPreset   `json:"pomodoro_presets"`
-	AttendanceWarnThreshold int                `json:"attendance_warn_threshold"`
-	CategoryWeights         map[string]float64 `json:"category_weights"`
-	FocusGoalDailyMin       int                `json:"focus_goal_daily_min"`
-	FocusGoalWeeklyMin      int                `json:"focus_goal_weekly_min"`
-	RestWeekdays            []int              `json:"rest_weekdays"`
-	ConfirmDestructive      bool               `json:"confirm_destructive"`
-	AutoBackupDaily         bool               `json:"auto_backup_daily,omitzero"`
-	OnEventHook             string             `json:"on_event_hook,omitempty"`
-	Telegram                TelegramConfig     `json:"telegram"`
-	Web                     WebConfig          `json:"web"`
+	DefaultDB               string                    `json:"default_db"`
+	ActiveProfileID         string                    `json:"active_profile_id,omitempty"`
+	Profiles                []ProfileEntry            `json:"profiles,omitempty"`
+	Timezone                string                    `json:"timezone,omitempty"`
+	UIMode                  string                    `json:"ui_mode,omitempty"`
+	EnabledModules          map[string]bool           `json:"enabled_modules,omitempty"`
+	OnboardingDone          bool                      `json:"onboarding_done,omitzero"`
+	Theme                   string                    `json:"theme,omitempty"`
+	PomodoroPresets         []PomodoroPreset          `json:"pomodoro_presets"`
+	AttendanceWarnThreshold int                       `json:"attendance_warn_threshold"`
+	CategoryWeights         map[string]float64        `json:"category_weights"`
+	FocusGoalDailyMin       int                       `json:"focus_goal_daily_min"`
+	FocusGoalWeeklyMin      int                       `json:"focus_goal_weekly_min"`
+	RestWeekdays            []int                     `json:"rest_weekdays"`
+	ConfirmDestructive      bool                      `json:"confirm_destructive"`
+	AutoBackupDaily         bool                      `json:"auto_backup_daily,omitzero"`
+	CloudSyncDir            string                    `json:"cloud_sync_dir,omitempty"`
+	CheckUpdates            bool                      `json:"check_updates"`
+	OnEventHook             string                    `json:"on_event_hook,omitempty"`
+	Telegram                TelegramConfig            `json:"telegram"`
+	Web                     WebConfig                 `json:"web"`
+	Desktop                 DesktopConfig             `json:"desktop"`
+	Providers               map[string]ProviderConfig `json:"providers,omitempty"`
 }
 
 // LoadStatus describes how Config was loaded for diagnostics in Settings, CLI stderr, and TUI status bar.
@@ -119,6 +173,8 @@ func DefaultWebConfig() WebConfig {
 func Default() Config {
 	return Config{
 		DefaultDB: "diary.db",
+		UIMode:    UIModeSimple,
+		Theme:     "auto",
 		PomodoroPresets: []PomodoroPreset{
 			{Work: 25, Break: 5},
 			{Work: 50, Break: 10},
@@ -126,7 +182,7 @@ func Default() Config {
 		},
 		AttendanceWarnThreshold: domain.AttendanceUnexcusedWarnThreshold,
 		CategoryWeights: map[string]float64{
-			domain.GradeCatHW:        0.5,
+			domain.GradeCatHW:        1.0,
 			domain.GradeCatClasswork: 1.0,
 			domain.GradeCatQuiz:      1.5,
 			domain.GradeCatTest:      2.0,
@@ -137,8 +193,10 @@ func Default() Config {
 		RestWeekdays:       []int{6}, // Sunday protected from streak decay by default
 		ConfirmDestructive: true,
 		AutoBackupDaily:    true,
+		CheckUpdates:       true,
 		Telegram:           DefaultTelegramConfig(),
 		Web:                DefaultWebConfig(),
+		Desktop:            DefaultDesktopConfig(),
 	}
 }
 
@@ -405,6 +463,40 @@ func (c *Config) Normalize() {
 	}
 	c.Web.Addr = addr
 	c.Web.Token = strings.TrimSpace(c.Web.Token)
+	c.Web.CalendarToken = strings.TrimSpace(c.Web.CalendarToken)
+
+	if strings.EqualFold(strings.TrimSpace(c.UIMode), UIModeAdvanced) {
+		c.UIMode = UIModeAdvanced
+	} else {
+		c.UIMode = UIModeSimple
+	}
+	c.Theme = strings.TrimSpace(c.Theme)
+	if c.Theme == "" {
+		c.Theme = "auto"
+	}
+	if c.Desktop.LanPort < 0 || c.Desktop.LanPort > 65535 {
+		c.Desktop.LanPort = 8765
+	}
+	if c.Desktop.LanPort == 0 {
+		c.Desktop.LanPort = 8765
+	}
+	if len(c.Providers) > 0 {
+		clean := make(map[string]ProviderConfig, len(c.Providers))
+		for k, v := range c.Providers {
+			pk := strings.ToLower(strings.TrimSpace(k))
+			if pk == "" {
+				continue
+			}
+			if v.PollIntervalMin < 0 || v.PollIntervalMin > 1440 {
+				v.PollIntervalMin = 30
+			}
+			v.Token = strings.TrimSpace(v.Token)
+			v.Cookies = strings.TrimSpace(v.Cookies)
+			v.UserAgent = strings.TrimSpace(v.UserAgent)
+			clean[pk] = v
+		}
+		c.Providers = clean
+	}
 }
 
 // Parse decodes raw JSON into a validated Config merged on top of Default().
@@ -644,7 +736,13 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	def := Default()
 	var parsed struct {
 		DefaultDB               *string            `json:"default_db"`
+		ActiveProfileID         *string            `json:"active_profile_id"`
+		Profiles                []ProfileEntry     `json:"profiles"`
 		Timezone                *string            `json:"timezone"`
+		UIMode                  *string            `json:"ui_mode"`
+		EnabledModules          map[string]bool    `json:"enabled_modules"`
+		OnboardingDone          *bool              `json:"onboarding_done"`
+		Theme                   *string            `json:"theme"`
 		PomodoroPresets         []PomodoroPreset   `json:"pomodoro_presets"`
 		AttendanceWarnThreshold *int               `json:"attendance_warn_threshold"`
 		CategoryWeights         map[string]float64 `json:"category_weights"`
@@ -653,6 +751,8 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		RestWeekdays            *[]int             `json:"rest_weekdays"`
 		ConfirmDestructive      *bool              `json:"confirm_destructive"`
 		AutoBackupDaily         *bool              `json:"auto_backup_daily"`
+		CloudSyncDir            *string            `json:"cloud_sync_dir"`
+		CheckUpdates            *bool              `json:"check_updates"`
 		OnEventHook             *string            `json:"on_event_hook"`
 		Telegram                *struct {
 			Token          *string `json:"token"`
@@ -668,9 +768,18 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			} `json:"reminders"`
 		} `json:"telegram"`
 		Web *struct {
-			Addr  *string `json:"addr"`
-			Token *string `json:"token"`
+			Addr          *string `json:"addr"`
+			Token         *string `json:"token"`
+			CalendarToken *string `json:"calendar_token"`
 		} `json:"web"`
+		Desktop *struct {
+			LaunchAtLogin  *bool `json:"launch_at_login"`
+			MinimizeToTray *bool `json:"minimize_to_tray"`
+			Notifications  *bool `json:"notifications"`
+			LanAccess      *bool `json:"lan_access"`
+			LanPort        *int  `json:"lan_port"`
+		} `json:"desktop"`
+		Providers map[string]ProviderConfig `json:"providers"`
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -686,6 +795,25 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		if db := strings.TrimSpace(*parsed.DefaultDB); db != "" {
 			cfg.DefaultDB = db
 		}
+	}
+	if parsed.ActiveProfileID != nil {
+		cfg.ActiveProfileID = strings.TrimSpace(*parsed.ActiveProfileID)
+	}
+	if len(parsed.Profiles) > 0 {
+		clean := make([]ProfileEntry, 0, len(parsed.Profiles))
+		for _, p := range parsed.Profiles {
+			p.ID = strings.TrimSpace(p.ID)
+			p.Name = strings.TrimSpace(p.Name)
+			p.DBPath = strings.TrimSpace(p.DBPath)
+			p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
+			if p.Kind != "synced" {
+				p.Kind = "local"
+			}
+			if p.ID != "" && p.DBPath != "" {
+				clean = append(clean, p)
+			}
+		}
+		cfg.Profiles = clean
 	}
 
 	if parsed.Timezone != nil {
@@ -761,6 +889,12 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	}
 	if parsed.AutoBackupDaily != nil {
 		cfg.AutoBackupDaily = *parsed.AutoBackupDaily
+	}
+	if parsed.CloudSyncDir != nil {
+		cfg.CloudSyncDir = strings.TrimSpace(*parsed.CloudSyncDir)
+	}
+	if parsed.CheckUpdates != nil {
+		cfg.CheckUpdates = *parsed.CheckUpdates
 	}
 
 	if parsed.OnEventHook != nil {
@@ -840,6 +974,58 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		}
 		if w.Token != nil {
 			cfg.Web.Token = strings.TrimSpace(*w.Token)
+		}
+		if w.CalendarToken != nil {
+			cfg.Web.CalendarToken = strings.TrimSpace(*w.CalendarToken)
+		}
+	}
+	if parsed.UIMode != nil {
+		if strings.EqualFold(strings.TrimSpace(*parsed.UIMode), UIModeAdvanced) {
+			cfg.UIMode = UIModeAdvanced
+		} else {
+			cfg.UIMode = UIModeSimple
+		}
+	}
+	if len(parsed.EnabledModules) > 0 {
+		cfg.EnabledModules = make(map[string]bool, len(parsed.EnabledModules))
+		for k, v := range parsed.EnabledModules {
+			cfg.EnabledModules[strings.ToLower(strings.TrimSpace(k))] = v
+		}
+	}
+	if parsed.OnboardingDone != nil {
+		cfg.OnboardingDone = *parsed.OnboardingDone
+	}
+	if parsed.Theme != nil && strings.TrimSpace(*parsed.Theme) != "" {
+		cfg.Theme = strings.TrimSpace(*parsed.Theme)
+	}
+	if dsk := parsed.Desktop; dsk != nil {
+		if dsk.LaunchAtLogin != nil {
+			cfg.Desktop.LaunchAtLogin = *dsk.LaunchAtLogin
+		}
+		if dsk.MinimizeToTray != nil {
+			cfg.Desktop.MinimizeToTray = *dsk.MinimizeToTray
+		}
+		if dsk.Notifications != nil {
+			cfg.Desktop.Notifications = *dsk.Notifications
+		}
+		if dsk.LanAccess != nil {
+			cfg.Desktop.LanAccess = *dsk.LanAccess
+		}
+		if dsk.LanPort != nil && *dsk.LanPort >= 1 && *dsk.LanPort <= 65535 {
+			cfg.Desktop.LanPort = *dsk.LanPort
+		}
+	}
+	if len(parsed.Providers) > 0 {
+		cfg.Providers = make(map[string]ProviderConfig, len(parsed.Providers))
+		for k, v := range parsed.Providers {
+			pk := strings.ToLower(strings.TrimSpace(k))
+			if pk == "" {
+				continue
+			}
+			v.Token = strings.TrimSpace(v.Token)
+			v.Cookies = strings.TrimSpace(v.Cookies)
+			v.UserAgent = strings.TrimSpace(v.UserAgent)
+			cfg.Providers[pk] = v
 		}
 	}
 

@@ -36,6 +36,7 @@ type historyEntry struct {
 // DiaryDiff summarizes structural differences between two Diary snapshots (target minus base).
 type DiaryDiff struct {
 	GradesDelta          int  `json:"grades,omitzero"`
+	FinalGradesDelta     int  `json:"final_grades,omitzero"`
 	RemarksDelta         int  `json:"remarks,omitzero"`
 	AttendanceDelta      int  `json:"attendance,omitzero"`
 	HWDelta              int  `json:"hw,omitzero"`
@@ -60,7 +61,7 @@ type DiaryDiff struct {
 }
 
 func (d DiaryDiff) HasCountDeltas() bool {
-	return d.GradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
+	return d.GradesDelta != 0 || d.FinalGradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
 		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
 		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
 		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
@@ -106,6 +107,23 @@ func gradesEqual(a, b []Grade) bool {
 	return true
 }
 
+func finalGradesEqual(a, b []FinalGrade) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
+			a[i].Kind != b[i].Kind || a[i].Period != b[i].Period ||
+			a[i].Value100 != b[i].Value100 || a[i].RawValue != b[i].RawValue ||
+			a[i].Source != b[i].Source || a[i].Comment != b[i].Comment ||
+			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
+			return false
+		}
+	}
+	return true
+}
+
 func remarksEqual(a, b []Remark) bool {
 	if len(a) != len(b) {
 		return false
@@ -114,6 +132,7 @@ func remarksEqual(a, b []Remark) bool {
 		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Period != b[i].Period || a[i].Text != b[i].Text ||
+			a[i].Topic != b[i].Topic ||
 			a[i].Resolved != b[i].Resolved || !a[i].Date.Equal(b[i].Date) {
 			return false
 		}
@@ -147,7 +166,7 @@ func homeworksEqual(a, b []Homework) bool {
 			a[i].Task != b[i].Task || a[i].DueDate != b[i].DueDate ||
 			a[i].Priority != b[i].Priority || a[i].Done != b[i].Done ||
 			a[i].Recurrence != b[i].Recurrence || a[i].EstMinutes != b[i].EstMinutes ||
-			a[i].Link != b[i].Link || !a[i].Created.Equal(b[i].Created) ||
+			a[i].Link != b[i].Link || a[i].Notes != b[i].Notes || !a[i].Created.Equal(b[i].Created) ||
 			!slices.Equal(a[i].Tags, b[i].Tags) || !slices.Equal(a[i].Subtasks, b[i].Subtasks) {
 			return false
 		}
@@ -213,6 +232,8 @@ func reviewCardsEqual(a, b []ReviewCard) bool {
 			a[i].ExamTrackID != b[i].ExamTrackID || a[i].TopicID != b[i].TopicID ||
 			a[i].IntervalDays != b[i].IntervalDays || a[i].EaseFactor != b[i].EaseFactor ||
 			a[i].Repetitions != b[i].Repetitions || a[i].Lapses != b[i].Lapses ||
+			a[i].Scheduler != b[i].Scheduler || a[i].Stability != b[i].Stability ||
+			a[i].Difficulty != b[i].Difficulty || a[i].State != b[i].State ||
 			a[i].TotalReviews != b[i].TotalReviews || a[i].NextReview != b[i].NextReview ||
 			!a[i].LastReview.Equal(b[i].LastReview) || !a[i].CreatedAt.Equal(b[i].CreatedAt) {
 			return false
@@ -281,6 +302,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 
 	diff := DiaryDiff{
 		GradesDelta:          len(target.Grades) - len(base.Grades),
+		FinalGradesDelta:     len(target.FinalGrades) - len(base.FinalGrades),
 		RemarksDelta:         len(target.Remarks) - len(base.Remarks),
 		AttendanceDelta:      len(target.Attendance) - len(base.Attendance),
 		HWDelta:              len(target.Homeworks) - len(base.Homeworks),
@@ -306,6 +328,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 	if !diff.HasCountDeltas() && !diff.SettingsChanged {
 		diff.ContentEdited = !subjectsEqual(base.Subjects, target.Subjects) ||
 			!gradesEqual(base.Grades, target.Grades) ||
+			!finalGradesEqual(base.FinalGrades, target.FinalGrades) ||
 			!remarksEqual(base.Remarks, target.Remarks) ||
 			!attendanceEqual(base.Attendance, target.Attendance) ||
 			!homeworksEqual(base.Homeworks, target.Homeworks) ||

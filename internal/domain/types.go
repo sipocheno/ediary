@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean SQLite/JSON schema (user_version = 16).
-	CurrentSchemaVersion = 16
+	// CurrentSchemaVersion identifies the clean SQLite/JSON schema (user_version = 18).
+	// Legacy migrations (v13-v17) are removed in v6.1.0; incompatible DBs are safely quarantined.
+	CurrentSchemaVersion = 18
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -405,7 +406,7 @@ func NormalizeGradeCategory(s string) string {
 func DefaultWeightForCategory(cat string) float64 {
 	switch NormalizeGradeCategory(cat) {
 	case GradeCatHW:
-		return 0.5
+		return 1.0
 	case GradeCatClasswork:
 		return 1.0
 	case GradeCatQuiz:
@@ -594,10 +595,11 @@ func DefaultBellSchedule(year string) []BellSlot {
 	}
 }
 
-// PeriodRange defines exact start and end dates for one academic period in a year.
+// PeriodRange defines exact start and end dates (and optional portal display name) for one academic period.
 type PeriodRange struct {
 	AcademicYear string `json:"academic_year"`
 	Period       int    `json:"period"`
+	Name         string `json:"name,omitempty"`
 	StartDate    string `json:"start_date"` // YYYY-MM-DD
 	EndDate      string `json:"end_date"`   // YYYY-MM-DD
 }
@@ -1000,6 +1002,7 @@ type Remark struct {
 	Subject      string    `json:"subject"`
 	Period       int       `json:"period"`
 	Text         string    `json:"text"`
+	Topic        string    `json:"topic,omitempty"`
 	Resolved     bool      `json:"resolved,omitzero"`
 	Date         time.Time `json:"date"`
 	UpdatedAt    time.Time `json:"updated_at,omitzero"`
@@ -1011,6 +1014,7 @@ type RemarkInput struct {
 	Subject      string
 	Period       int
 	Text         string
+	Topic        string
 	Resolved     bool
 	Date         time.Time
 }
@@ -1108,6 +1112,7 @@ type Homework struct {
 	EstMinutes   int       `json:"est_minutes,omitzero"` // 0 = unset, 1..1440
 	Tags         []string  `json:"tags,omitempty"`
 	Link         string    `json:"link,omitempty"`
+	Notes        string    `json:"notes,omitempty"`
 	Subtasks     []Subtask `json:"subtasks,omitempty"`
 	Created      time.Time `json:"created"`
 	UpdatedAt    time.Time `json:"updated_at,omitzero"`
@@ -1140,6 +1145,7 @@ type HomeworkInput struct {
 	EstMinutes   int
 	Tags         []string
 	Link         string
+	Notes        string
 }
 
 // SubtaskProgress returns the number of completed subtasks and total subtasks.

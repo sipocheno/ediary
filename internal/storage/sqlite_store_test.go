@@ -420,8 +420,16 @@ func TestSQLiteUnsupportedSchemaVersionError(t *testing.T) {
 	}
 	_ = rawDB.Close()
 
-	if _, err := OpenSQLite(oldPath, "en"); !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("expected ErrUnsupportedSchema for user_version=12, got %v", err)
+	if _, err := OpenSQLiteReadOnly(oldPath); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("expected ErrUnsupportedSchema for RO user_version=12, got %v", err)
+	}
+	recreated, err := OpenSQLite(oldPath, "en")
+	if err != nil {
+		t.Fatalf("expected OpenSQLite to quarantine legacy user_version=12 and recreate fresh DB, got %v", err)
+	}
+	defer recreated.Close()
+	if ver, _ := recreated.schemaVersion(); ver != domain.CurrentSchemaVersion {
+		t.Fatalf("expected fresh schema v%d, got v%d", domain.CurrentSchemaVersion, ver)
 	}
 }
 

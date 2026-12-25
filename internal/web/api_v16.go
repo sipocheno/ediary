@@ -76,8 +76,9 @@ func (s *Server) handleRotateCalendarToken(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.cfg.Web.CalendarToken = tok
-	_, _ = config.Save(s.cfg)
+	s.updateConfig(func(c *config.Config) {
+		c.Web.CalendarToken = tok
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"calendar_token": tok,
 		"feed_path":      "/api/v1/calendar.ics?token=" + tok,

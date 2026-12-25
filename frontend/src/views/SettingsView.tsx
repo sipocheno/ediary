@@ -1,0 +1,1170 @@
+import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  History,
+  Laptop,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Smartphone,
+  Terminal,
+  Trash2,
+  Upload,
+  Wrench,
+} from "lucide-react";
+import {
+  api,
+  type AppInfo,
+  type ExternalProfile,
+  type ProviderAccount,
+  type ProviderDescriptor,
+} from "../api/client";
+import type { Catalog, Lang } from "../i18n/catalog";
+import { BUILTIN_THEMES } from "../themes/themes";
+import { Modal, ToggleSwitch } from "../components/Modal";
+
+type SettingsTab =
+  | "general"
+  | "providers"
+  | "desktop"
+  | "phone"
+  | "telegram"
+  | "data"
+  | "dev";
+
+const MODULE_KEYS = [
+  "analytics",
+  "planner",
+  "focus",
+  "exams",
+  "cards",
+  "reading",
+  "weekly",
+  "wrapped",
+  "attendance",
+  "history",
+] as const;
+
+export function SettingsView({
+  tr,
+  lang,
+  appInfo,
+  activeProfileId,
+  periodMode = "quarters",
+  initialTab = "general",
+  onLangChange,
+  onThemeChange,
+  onRefreshInfo,
+  onReloadDiary,
+  onToast,
+}: {
+  tr: Catalog;
+  lang: Lang;
+  appInfo: AppInfo;
+  activeProfileId?: string;
+  periodMode?: string;
+  initialTab?: SettingsTab;
+  onLangChange: (l: Lang) => void;
+  onThemeChange: (t: string) => void;
+  onRefreshInfo: () => void;
+  onReloadDiary: () => void;
+  onToast: (msg: string, tone?: "default" | "ok" | "error") => void;
+}) {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [owner, setOwner] = useState(appInfo.owner);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [providers, setProviders] = useState<ProviderDescriptor[]>([]);
+  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
+  const [syncHistory, setSyncHistory] = useState<Array<{ id: number; label: string; created_at: string }>>([]);
+  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [altInput, setAltInput] = useState("");
+  const [altOpen, setAltOpen] = useState(false);
+  const [altProvider, setAltProvider] = useState("spb");
+  const [mesContour, setMesContour] = useState("https://school.mos.ru");
+  const [mesCustomURL, setMesCustomURL] = useState("");
+  const [profiles, setProfiles] = useState<ExternalProfile[]>([]);
+  const [lan, setLan] = useState({
+    enabled: appInfo.desktop.lan_access,
+    url: appInfo.desktop.lan_url ?? "",
+    qr: appInfo.desktop.lan_qr ?? "",
+  });
+  const [tgToken, setTgToken] = useState("");
+  const [tgStatus, setTgStatus] = useState<{
+    configured?: boolean;
+    token_masked?: string;
+    pair_code?: string;
+    users?: Array<{ user_id: number; username?: string; first_name?: string }>;
+  }>({});
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [mcpConfig, setMcpConfig] = useState("");
+  const [doctorOut, setDoctorOut] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [cloudDir, setCloudDir] = useState("");
+  const [cloudPass, setCloudPass] = useState("");
+  const [icsStatus, setIcsStatus] = useState<{ enabled?: boolean; url?: string }>({});
+
+  const loadProviders = async () => {
+    try {
+      const res = await api<{ providers: ProviderDescriptor[]; accounts: ProviderAccount[] }>(
+        "/api/v1/providers",
+      );
+      setProviders(res.providers ?? []);
+      setAccounts(res.accounts ?? []);
+      if (res.accounts?.[0]) {
+        const hist = await api<{ items: Array<{ id: number; label: string; created_at: string }> }>(
+          `/api/v1/providers/accounts/${res.accounts[0].id}/history`,
+        );
+        setSyncHistory(hist.items ?? []);
+      } else {
+        setSyncHistory([]);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setOwner(appInfo.owner);
+  }, [appInfo.owner]);
+
+  useEffect(() => {
+    if (tab === "providers") void loadProviders();
+    if (tab === "phone") {
+      api<{ enabled: boolean; url: string; qr: string }>("/api/v1/desktop/lan")
+        .then(setLan)
+        .catch(() => {});
+    }
+    if (tab === "telegram") {
+      api<typeof tgStatus>("/api/v1/telegram/status")
+        .then(setTgStatus)
+        .catch(() => {});
+    }
+    if (tab === "dev") {
+      api<{ config: string }>("/api/v1/desktop/mcp-config")
+        .then((r) => setMcpConfig(r.config ?? ""))
+        .catch(() => {});
+    }
+    if (tab === "data") {
+      api<{ dir?: string }>("/api/v1/sync/cloud")
+        .then((r) => setCloudDir(r.dir ?? ""))
+        .catch(() => {});
+      api<{ enabled?: boolean; url?: string }>("/api/v1/calendar/status")
+        .then(setIcsStatus)
+        .catch(() => {});
+    }
+  }, [tab, activeProfileId]);
+
+  const patchConfig = async (patch: Record<string, unknown>) => {
+    try {
+      await api("/api/v1/config", { method: "PATCH", body: JSON.stringify(patch) });
+      onRefreshInfo();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const syncAccount = async (id: number) => {
+    setSyncingId(id);
+    try {
+      await api(`/api/v1/providers/accounts/${id}/sync`, { method: "POST" });
+      await loadProviders();
+      onReloadDiary();
+      onToast(tr.syncedJustNow, "ok");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const rollbackSync = async (acctId: number, undoId: number) => {
+    try {
+      await api(`/api/v1/providers/accounts/${acctId}/rollback`, {
+        method: "POST",
+        body: JSON.stringify({ undo_id: undoId }),
+      });
+      await loadProviders();
+      onReloadDiary();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const disconnectAccount = async (id: number) => {
+    if (!window.confirm(tr.settings.disconnectConfirm)) return;
+    try {
+      await api(`/api/v1/providers/accounts/${id}`, { method: "DELETE" });
+      await loadProviders();
+      onRefreshInfo();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const resolvedMesBaseURL =
+    mesContour === "custom" ? mesCustomURL.trim() : mesContour;
+
+  const connectProvider = async (providerID: string) => {
+    try {
+      const payload =
+        providerID === "mes" && resolvedMesBaseURL
+          ? { base_url: resolvedMesBaseURL }
+          : {};
+      const res = await api<{ desktop_only?: boolean; opened?: boolean }>(
+        `/api/v1/providers/${providerID}/connect`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (res.desktop_only) {
+        setAltProvider(providerID);
+        setAltOpen(true);
+      } else {
+        onToast(tr.settings.signInOpened);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+      setAltProvider(providerID);
+      setAltOpen(true);
+    }
+  };
+
+  const submitAltAuth = async () => {
+    try {
+      const payload: Record<string, string> = { input: altInput };
+      if (altProvider === "mes" && resolvedMesBaseURL) {
+        payload.base_url = resolvedMesBaseURL;
+      }
+      const res = await api<{ profiles: ExternalProfile[] }>(
+        `/api/v1/providers/${altProvider}/auth`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+      if (res.profiles?.length === 1) {
+        await addProfile(res.profiles[0], altProvider);
+      } else {
+        setProfiles(res.profiles ?? []);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const addProfile = async (p: ExternalProfile, providerID = altProvider) => {
+    await api("/api/v1/providers/accounts", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: providerID,
+        external_account_id: p.external_id,
+        display_name: p.full_name,
+        school: p.school ?? "",
+        class_name: p.class_name ?? "",
+        sync_now: true,
+      }),
+    });
+    setAltOpen(false);
+    setAltInput("");
+    setProfiles([]);
+    await loadProviders();
+    onRefreshInfo();
+    onReloadDiary();
+  };
+
+  const toggleLAN = async (enabled: boolean) => {
+    try {
+      const res = await api<{ enabled: boolean; url: string; qr: string }>(
+        "/api/v1/desktop/lan",
+        { method: "POST", body: JSON.stringify({ enabled }) },
+      );
+      setLan(res);
+      onRefreshInfo();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const toggleAutostart = async (enabled: boolean) => {
+    try {
+      await api("/api/v1/desktop/autostart", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      onRefreshInfo();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const saveTelegram = async () => {
+    try {
+      await api("/api/v1/telegram/configure", {
+        method: "POST",
+        body: JSON.stringify({ action: "save", token: tgToken }),
+      });
+      setTgToken("");
+      const st = await api<typeof tgStatus>("/api/v1/telegram/status");
+      setTgStatus(st);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Wrench }> = [
+    { id: "general", label: tr.settings.tabs.general, icon: Wrench },
+    { id: "providers", label: tr.settings.tabs.providers, icon: RefreshCw },
+    { id: "desktop", label: tr.settings.tabs.desktop, icon: Laptop },
+    { id: "phone", label: tr.settings.tabs.phone, icon: Smartphone },
+    { id: "telegram", label: tr.settings.tabs.telegram, icon: Send },
+    { id: "data", label: tr.settings.tabs.data, icon: Database },
+    { id: "dev", label: tr.settings.tabs.dev, icon: Terminal },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <h1 className="text-2xl font-bold tracking-tight">{tr.settings.title}</h1>
+
+      <div className="flex flex-wrap gap-1.5 rounded-2xl bg-[var(--surface-2)] p-1.5">
+        {tabs.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`btn !px-3 !py-1.5 !text-xs ${
+                active ? "bg-[var(--surface)] shadow-sm text-[var(--text)]" : "btn-ghost"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "general" && (
+        <div className="space-y-4">
+          <div className="card space-y-3 p-5">
+            <div>
+              <div className="font-semibold">{tr.settings.profilesTitle}</div>
+              <div className="text-xs text-[var(--muted)]">{tr.settings.profilesDesc}</div>
+            </div>
+            <div className="space-y-2">
+              {(appInfo.profiles ?? []).map((p) => {
+                const active = p.id === (appInfo.active_profile_id ?? "local");
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm ${
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]/40"
+                        : "border-[var(--border)]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate font-medium">{p.name}</span>
+                        <span className="badge bg-[var(--surface-2)] text-[var(--muted)] !text-[10px]">
+                          {p.kind === "synced" ? tr.settings.profileSynced : tr.settings.profileLocal}
+                        </span>
+                      </div>
+                    </div>
+                    {active ? (
+                      <span className="badge bg-[var(--ok-soft)] text-[var(--ok)]">
+                        {tr.settings.profileActive}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-secondary !px-2.5 !py-1 !text-xs"
+                        onClick={async () => {
+                          try {
+                            await api("/api/v1/profiles/switch", {
+                              method: "POST",
+                              body: JSON.stringify({ id: p.id }),
+                            });
+                            onRefreshInfo();
+                            onReloadDiary();
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                          }
+                        }}
+                      >
+                        {tr.settings.profileSwitch}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex gap-2 pt-1">
+              <input
+                className="input !py-1.5 !text-xs"
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+                placeholder={tr.settings.profileNewPlaceholder}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary !py-1.5 !text-xs"
+                disabled={!newProfileName.trim()}
+                onClick={async () => {
+                  try {
+                    await api("/api/v1/profiles", {
+                      method: "POST",
+                      body: JSON.stringify({ name: newProfileName.trim() }),
+                    });
+                    setNewProfileName("");
+                    onRefreshInfo();
+                    onReloadDiary();
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                  }
+                }}
+              >
+                {tr.settings.profileCreate}
+              </button>
+            </div>
+          </div>
+
+          <div className="card space-y-4 p-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-medium text-[var(--muted)]">{tr.settings.owner}</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    className="input"
+                    value={owner}
+                    onChange={(e) => setOwner(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void patchConfig({ owner })}
+                  >
+                    {tr.save}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-[var(--muted)]">{tr.settings.language}</label>
+                <div className="mt-1 flex gap-2">
+                  <button
+                    type="button"
+                    className={`btn flex-1 ${lang === "ru" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => onLangChange("ru")}
+                  >
+                    Русский
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn flex-1 ${lang === "en" ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => onLangChange("en")}
+                  >
+                    English
+                  </button>
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-medium text-[var(--muted)]">
+                  {tr.settings.periodModeLabel}
+                </label>
+                <div className="mt-1 grid grid-cols-3 gap-2">
+                  {[
+                    ["quarters", tr.settings.periodQuarters],
+                    ["trimesters", tr.settings.periodTrimesters],
+                    ["semesters", tr.settings.periodSemesters],
+                  ].map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`btn !py-1.5 !text-xs ${
+                        periodMode === id ? "btn-primary" : "btn-secondary"
+                      }`}
+                      onClick={async () => {
+                        await patchConfig({ period_mode: id });
+                        onReloadDiary();
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-[var(--muted)]">{tr.settings.theme}</label>
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <button
+                  type="button"
+                  onClick={() => onThemeChange("auto")}
+                  className={`rounded-xl border px-3 py-2 text-left text-xs font-medium ${
+                    appInfo.theme === "auto"
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                      : "border-[var(--border)] hover:bg-[var(--surface-2)]"
+                  }`}
+                >
+                  {tr.settings.themeAuto}
+                </button>
+                {BUILTIN_THEMES.map((th) => (
+                  <button
+                    key={th.id}
+                    type="button"
+                    onClick={() => onThemeChange(th.id)}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium ${
+                      appInfo.theme === th.id
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "border-[var(--border)] hover:bg-[var(--surface-2)]"
+                    }`}
+                  >
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                      style={{ background: th.vars["--accent"] }}
+                    />
+                    <span className="truncate">{th.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="card space-y-4 p-5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="font-semibold">{tr.settings.advancedMode}</div>
+                <div className="text-xs text-[var(--muted)]">
+                  {appInfo.ui_mode === "advanced"
+                    ? tr.settings.advancedModeDesc
+                    : tr.settings.simpleModeDesc}
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={appInfo.ui_mode === "advanced"}
+                onChange={(checked) =>
+                  void patchConfig({ ui_mode: checked ? "advanced" : "simple" })
+                }
+              />
+            </div>
+
+            {appInfo.ui_mode === "advanced" && (
+              <div className="border-t border-[var(--border)] pt-4">
+                <div className="mb-2 text-xs font-medium text-[var(--muted)]">
+                  {tr.settings.modules}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {MODULE_KEYS.map((key) => {
+                    const enabled = appInfo.enabled_modules?.[key] ?? true;
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between rounded-xl bg-[var(--surface-2)]/60 px-3 py-2 text-sm"
+                      >
+                        <span>{tr.nav[key]}</span>
+                        <ToggleSwitch
+                          checked={enabled}
+                          onChange={(next) =>
+                            void patchConfig({
+                              enabled_modules: { ...appInfo.enabled_modules, [key]: next },
+                            })
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "providers" && (
+        <div className="space-y-4">
+          {accounts.map((acct) => (
+            <div key={acct.id} className="card space-y-4 p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-semibold">{acct.display_name}</h3>
+                    <span
+                      className={`badge ${
+                        acct.status === "connected"
+                          ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                          : "bg-[var(--danger-soft)] text-[var(--danger)]"
+                      }`}
+                    >
+                      {acct.status === "connected" ? (
+                        <CheckCircle2 className="h-3 w-3" />
+                      ) : null}
+                      {acct.status === "expired" ? tr.sessionExpired : acct.provider.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-xs text-[var(--muted)]">
+                    {[acct.school, acct.class_name].filter(Boolean).join(" • ")}
+                  </div>
+                  <div className="mt-1 text-xs text-[var(--muted)] tabular-nums">
+                    {tr.settings.lastSync}:{" "}
+                    {acct.last_sync_at
+                      ? new Date(acct.last_sync_at).toLocaleString()
+                      : tr.settings.neverSynced}
+                  </div>
+                  {acct.last_error && (
+                    <div className="mt-2 text-xs text-[var(--danger)]">{acct.last_error}</div>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={syncingId === acct.id}
+                    className="btn btn-primary !text-xs"
+                    onClick={() => void syncAccount(acct.id)}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingId === acct.id ? "animate-spin" : ""}`} />
+                    {syncingId === acct.id ? tr.syncing : tr.syncNow}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary !text-xs"
+                    onClick={() => void connectProvider(acct.provider)}
+                  >
+                    {tr.signInAgain}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost !text-xs"
+                    onClick={async () => {
+                      await api(`/api/v1/providers/${acct.provider}/clear-cookies`, { method: "POST" }).catch(() => {});
+                      void connectProvider(acct.provider);
+                    }}
+                  >
+                    {tr.settings.anotherAccount}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger !text-xs"
+                    onClick={() => void disconnectAccount(acct.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {tr.settings.disconnect}
+                  </button>
+                </div>
+              </div>
+
+              {syncHistory.length > 0 && (
+                <div className="border-t border-[var(--border)] pt-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+                    <History className="h-3.5 w-3.5" />
+                    {tr.settings.syncHistory}
+                  </div>
+                  <div className="space-y-1.5">
+                    {syncHistory.slice(0, 5).map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between rounded-lg bg-[var(--surface-2)]/60 px-3 py-1.5 text-xs"
+                      >
+                        <span className="truncate">{h.label}</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost !px-2 !py-0.5 !text-xs"
+                          onClick={() => void rollbackSync(acct.id, h.id)}
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {tr.settings.rollbackSync}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+
+          <div className="card p-5">
+            <h2 className="mb-3 text-sm font-semibold">{tr.settings.providersTitle}</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {providers.map((p) => {
+                const isActive = p.status === "active";
+                return (
+                  <div
+                    key={p.id}
+                    className={`rounded-xl border p-4 ${
+                      isActive
+                        ? "border-[var(--accent)]/60"
+                        : "border-[var(--border)] bg-[var(--surface-2)]/40 opacity-85"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">{p.name[lang] ?? p.name.ru}</div>
+                        <div className="text-xs text-[var(--muted)]">{p.regions[lang] ?? p.regions.ru}</div>
+                      </div>
+                      {!isActive && (
+                        <span className="badge bg-[var(--surface-2)] text-[var(--muted)]">
+                          {tr.comingSoon}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--muted)]">
+                      {isActive
+                        ? p.description[lang] ?? p.description.ru
+                        : p.coming_soon_msg?.[lang] ?? tr.onboarding.csvHint}
+                    </p>
+                    {isActive && p.id === "mes" && (
+                      <div className="mt-2.5 space-y-2">
+                        <label className="block text-[11px] font-medium text-[var(--muted)]">
+                          {tr.settings.mesContour}
+                        </label>
+                        <select
+                          className="input !py-1 !text-xs"
+                          value={mesContour}
+                          onChange={(e) => setMesContour(e.target.value)}
+                        >
+                          <option value="https://school.mos.ru">{tr.settings.mesMoscow}</option>
+                          <option value="https://myschool.mosreg.ru">{tr.settings.mesMosReg}</option>
+                          <option value="custom">{tr.settings.mesCustom}</option>
+                        </select>
+                        {mesContour === "custom" && (
+                          <input
+                            className="input !py-1 !text-xs"
+                            value={mesCustomURL}
+                            onChange={(e) => setMesCustomURL(e.target.value)}
+                            placeholder={tr.settings.mesCustomPlaceholder}
+                          />
+                        )}
+                      </div>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {isActive ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-primary !py-1.5 !text-xs"
+                            onClick={() => void connectProvider(p.id)}
+                          >
+                            {tr.connect}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost !py-1.5 !text-xs"
+                            onClick={() => {
+                              setAltProvider(p.id);
+                              setAltOpen(true);
+                            }}
+                          >
+                            {tr.onboarding.altLogin}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-secondary !py-1 !text-xs"
+                          onClick={() => setCsvOpen(true)}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          {tr.onboarding.importCsv}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "desktop" && (
+        <div className="card divide-y divide-[var(--border)] p-5">
+          <div className="flex items-center justify-between gap-4 pb-4">
+            <div className="text-sm font-medium">{tr.settings.autostart}</div>
+            <ToggleSwitch
+              checked={appInfo.desktop.launch_at_login}
+              onChange={(v) => void toggleAutostart(v)}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="text-sm font-medium">{tr.settings.minimizeToTray}</div>
+            <ToggleSwitch
+              checked={appInfo.desktop.minimize_to_tray}
+              onChange={(v) => void patchConfig({ minimize_to_tray: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="text-sm font-medium">{tr.settings.notifications}</div>
+            <ToggleSwitch
+              checked={appInfo.desktop.notifications}
+              onChange={(v) => void patchConfig({ notifications: v })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="text-sm font-medium">{tr.settings.checkUpdates}</div>
+            <ToggleSwitch
+              checked={appInfo.check_updates ?? true}
+              onChange={(v) => void patchConfig({ check_updates: v })}
+            />
+          </div>
+          <div className="pt-4">
+            <button
+              type="button"
+              className="btn btn-secondary !text-xs"
+              onClick={async () => {
+                try {
+                  const res = await api<{ available?: boolean; latest_version?: string }>(
+                    "/api/v1/updates?force=1",
+                  );
+                  if (res.available) {
+                    onToast(`${tr.settings.updateAvailable}: v${res.latest_version}`, "ok");
+                  } else {
+                    onToast(tr.settings.upToDate, "ok");
+                  }
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                }
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {tr.settings.checkUpdatesNow}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === "phone" && (
+        <div className="card space-y-4 p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="font-semibold">{tr.settings.lanTitle}</h2>
+              <p className="mt-1 text-sm text-[var(--muted)]">{tr.settings.lanDesc}</p>
+            </div>
+            <ToggleSwitch checked={lan.enabled} onChange={(v) => void toggleLAN(v)} />
+          </div>
+          {lan.enabled && lan.qr && (
+            <div className="flex flex-col items-center gap-3 rounded-2xl bg-[var(--surface-2)] p-6">
+              <img src={lan.qr} alt="LAN QR" className="h-52 w-52 rounded-xl bg-white p-2 shadow" />
+              <div className="text-xs text-[var(--muted)]">{tr.settings.lanReady}</div>
+              <code className="max-w-full truncate rounded-lg bg-[var(--surface)] px-3 py-1.5 text-xs">
+                {lan.url}
+              </code>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "telegram" && (
+        <div className="card space-y-4 p-5">
+          <h2 className="font-semibold">{tr.settings.tgTitle}</h2>
+          <ol className="space-y-1 text-sm text-[var(--muted)]">
+            <li>{tr.settings.tgStep1}</li>
+            <li>{tr.settings.tgStep2}</li>
+          </ol>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="password"
+              className="input flex-1 min-w-56"
+              value={tgToken}
+              onChange={(e) => setTgToken(e.target.value)}
+              placeholder={tgStatus.token_masked || "123456:ABC-DEF..."}
+            />
+            <button type="button" className="btn btn-primary" onClick={() => void saveTelegram()}>
+              {tr.settings.tgSave}
+            </button>
+          </div>
+          {tgStatus.pair_code && (
+            <div className="rounded-xl bg-[var(--accent-soft)] p-3 text-sm">
+              {tr.settings.tgPairCode}:{" "}
+              <strong className="font-mono tabular-nums">{tgStatus.pair_code}</strong>
+            </div>
+          )}
+          <div className="border-t border-[var(--border)] pt-3">
+            <div className="text-xs font-medium text-[var(--muted)]">{tr.settings.tgUsers}</div>
+            {(tgStatus.users?.length ?? 0) === 0 ? (
+              <p className="mt-1 text-sm text-[var(--muted)]">{tr.settings.tgNoUsers}</p>
+            ) : (
+              <ul className="mt-2 space-y-1 text-sm">
+                {tgStatus.users?.map((u) => (
+                  <li key={u.user_id}>
+                    {u.first_name} {u.username ? `@${u.username}` : ""}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "data" && (
+        <div className="card space-y-4 p-5">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={async () => {
+                try {
+                  await api("/api/v1/backup", { method: "POST" });
+                  onToast(tr.settings.backupDone, "ok");
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                }
+              }}
+            >
+              <Database className="h-4 w-4" />
+              {tr.settings.backupNow}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => setCsvOpen(true)}>
+              <Upload className="h-4 w-4" />
+              {tr.onboarding.importCsv}
+            </button>
+          </div>
+          <div className="border-t border-[var(--border)] pt-4">
+            <div className="mb-2 text-xs font-medium text-[var(--muted)]">{tr.settings.exportTitle}</div>
+            <div className="flex flex-wrap gap-2">
+              {["html", "md", "json", "ics", "csv"].map((fmt) => (
+                <a
+                  key={fmt}
+                  href={`/api/v1/export?format=${fmt}`}
+                  className="btn btn-secondary !py-1.5 !text-xs"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {fmt.toUpperCase()}
+                </a>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-3 border-t border-[var(--border)] pt-4">
+            <div className="text-sm font-semibold">{tr.settings.cloudSyncTitle}</div>
+            <p className="text-xs text-[var(--muted)]">{tr.settings.cloudSyncDesc}</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                className="input !py-1.5 !text-xs"
+                value={cloudDir}
+                onChange={(e) => setCloudDir(e.target.value)}
+                placeholder={tr.settings.cloudDirPlaceholder}
+              />
+              <input
+                type="password"
+                className="input !py-1.5 !text-xs"
+                value={cloudPass}
+                onChange={(e) => setCloudPass(e.target.value)}
+                placeholder={tr.settings.cloudPassPlaceholder}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary !py-1.5 !text-xs"
+              onClick={async () => {
+                try {
+                  await api("/api/v1/sync/cloud", {
+                    method: "POST",
+                    body: JSON.stringify({ dir: cloudDir, passphrase: cloudPass }),
+                  });
+                  onReloadDiary();
+                  onToast(tr.settings.cloudSyncDone, "ok");
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                }
+              }}
+            >
+              {tr.settings.cloudSyncBtn}
+            </button>
+          </div>
+          <div className="space-y-2 border-t border-[var(--border)] pt-4">
+            <div className="text-sm font-semibold">{tr.settings.icsTitle}</div>
+            <p className="text-xs text-[var(--muted)]">{tr.settings.icsDesc}</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn btn-secondary !py-1.5 !text-xs"
+                onClick={async () => {
+                  try {
+                    await api("/api/v1/calendar/rotate-token", { method: "POST" });
+                    const st = await api<{ enabled?: boolean; url?: string }>("/api/v1/calendar/status");
+                    setIcsStatus(st);
+                    onToast(tr.settings.icsUpdated, "ok");
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                  }
+                }}
+              >
+                {icsStatus.enabled ? tr.settings.icsRotate : tr.settings.icsCreate}
+              </button>
+              {icsStatus.url && (
+                <button
+                  type="button"
+                  className="btn btn-ghost !py-1.5 !text-xs"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(icsStatus.url ?? "");
+                    onToast(tr.settings.copied, "ok");
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {tr.settings.copy}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "dev" && (
+        <div className="card space-y-4 p-5">
+          <h2 className="font-semibold">{tr.settings.devTitle}</h2>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={async () => {
+                try {
+                  const res = await api<{ path: string }>("/api/v1/desktop/install-cli", {
+                    method: "POST",
+                  });
+                  onToast(`${tr.settings.installCLIDone}: ${res.path}`, "ok");
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                }
+              }}
+            >
+              <Terminal className="h-4 w-4" />
+              {tr.settings.installCLI}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={async () => {
+                const rep = await api("/api/v1/desktop/doctor");
+                setDoctorOut(JSON.stringify(rep, null, 2));
+              }}
+            >
+              {tr.settings.doctor}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={async () => {
+                try {
+                  const dump = await api("/api/v1/providers/spb/dump", { method: "POST" });
+                  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "ediary-spb-anonymized-dump.json";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  onToast(tr.settings.dumpDownloaded, "ok");
+                } catch (err) {
+                  onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                }
+              }}
+            >
+              <Download className="h-4 w-4" />
+              {tr.settings.dumpApiBtn}
+            </button>
+          </div>
+
+          {mcpConfig && (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-xs font-medium text-[var(--muted)]">{tr.settings.mcpConfig}</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost !px-2 !py-1 !text-xs"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(mcpConfig);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1800);
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {copied ? tr.settings.copied : tr.settings.copy}
+                </button>
+              </div>
+              <pre className="overflow-x-auto rounded-xl bg-[var(--surface-2)] p-3 font-mono text-xs">
+                {mcpConfig}
+              </pre>
+            </div>
+          )}
+
+          {doctorOut && (
+            <pre className="overflow-x-auto rounded-xl bg-[var(--surface-2)] p-3 font-mono text-xs">
+              {doctorOut}
+            </pre>
+          )}
+        </div>
+      )}
+
+      <Modal open={altOpen} title={tr.onboarding.altLogin} onClose={() => setAltOpen(false)}>
+        <p className="text-xs text-[var(--muted)]">{tr.onboarding.altLoginDesc}</p>
+        <textarea
+          className="input mt-3 min-h-28 font-mono text-xs"
+          value={altInput}
+          onChange={(e) => setAltInput(e.target.value)}
+        />
+        {profiles.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {profiles.map((p) => (
+              <button
+                key={p.external_id}
+                type="button"
+                className="btn btn-secondary w-full justify-between"
+                onClick={() => void addProfile(p)}
+              >
+                <span>{p.full_name}</span>
+                <span className="text-xs text-[var(--muted)]">{p.class_name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={() => setAltOpen(false)}>
+            {tr.cancel}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void submitAltAuth()}>
+            {tr.connect}
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={csvOpen} title={tr.settings.csvImportTitle} onClose={() => setCsvOpen(false)}>
+        <textarea
+          className="input min-h-40 font-mono text-xs"
+          value={csvText}
+          onChange={(e) => setCsvText(e.target.value)}
+          placeholder={tr.settings.csvImportPlaceholder}
+        />
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={() => setCsvOpen(false)}>
+            {tr.cancel}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={async () => {
+              try {
+                await api("/api/v1/import/csv", {
+                  method: "POST",
+                  body: JSON.stringify({ content: csvText }),
+                });
+                setCsvOpen(false);
+                setCsvText("");
+                onReloadDiary();
+              } catch (err) {
+                onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+              }
+            }}
+          >
+            {tr.settings.csvImportBtn}
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

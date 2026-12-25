@@ -239,6 +239,9 @@ func (s *Server) toolGetHealthAndInsights(_ context.Context, args jsontext.Value
 	if err != nil {
 		return errorToolResult(err.Error()), nil
 	}
+	if p.Period < 0 || p.Period > d.ActiveYearConfig().PeriodCount() {
+		return errorToolResult(fmt.Sprintf("period must be between 0 and %d", d.ActiveYearConfig().PeriodCount())), nil
+	}
 	now := s.now()
 	health := d.ComputeAcademicHealth(p.Period, p.IncludeDrafts, d.Settings.FocusDailyGoalMin, d.Settings.FocusWeeklyGoalMin, s.cfg.AttendanceWarnThreshold, now)
 	insights := d.ComputeStudyInsights(now, p.Period, p.IncludeDrafts)

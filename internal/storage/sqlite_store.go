@@ -28,9 +28,9 @@ var sqliteBusyRetries = [...]time.Duration{
 	150 * time.Millisecond,
 }
 
-// SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), and Telegram bot
-// tables in SQLite (PRAGMA user_version = 14) using WAL mode, BEGIN DEFERRED reads,
-// BEGIN IMMEDIATE atomic writes with busy retries, and incremental per-table diffs.
+// SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), Telegram bot
+// tables, external e-diary sync tables, final grades, and homework attachments in SQLite
+// (PRAGMA user_version = 18) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -156,6 +156,20 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && path != ":memory:" {
+		// No legacy migrations in v6.1.0: safely quarantine incompatible older DB and start fresh.
+		_ = db.Close()
+		if _, qErr := QuarantineCorrupted(path); qErr != nil {
+			return nil, fmt.Errorf("quarantine incompatible schema v%d database: %w", ver, qErr)
+		}
+		existed = false
+		db, err = sql.Open("sqlite", dsn)
+		if err != nil {
+			return nil, err
+		}
+		configureSQLitePool(db)
+		s = &SQLiteStore{db: db, path: path, defaultLang: defaultLang}
+	}
 	if err := s.initSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -239,7 +253,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion && ver != 14 && ver != 13 {
+	if ver != domain.CurrentSchemaVersion {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -413,7 +427,7 @@ func (s *SQLiteStore) initSchema() error {
 	if err != nil {
 		return err
 	}
-	if ver != 0 && ver != 13 && ver != 14 && ver != domain.CurrentSchemaVersion {
+	if ver != 0 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
 	}
@@ -458,6 +472,7 @@ func (s *SQLiteStore) initSchema() error {
 		`CREATE TABLE IF NOT EXISTS period_ranges (
 			academic_year TEXT NOT NULL,
 			period        INTEGER NOT NULL,
+			name          TEXT NOT NULL DEFAULT '',
 			start_date    TEXT NOT NULL,
 			end_date      TEXT NOT NULL,
 			PRIMARY KEY (academic_year, period)
@@ -480,7 +495,21 @@ func (s *SQLiteStore) initSchema() error {
 			category      TEXT NOT NULL DEFAULT '',
 			comment       TEXT NOT NULL DEFAULT '',
 			draft         INTEGER NOT NULL DEFAULT 0,
-			date          TEXT NOT NULL
+			date          TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS final_grades (
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			subject_id    INTEGER NOT NULL DEFAULT 0,
+			subject       TEXT NOT NULL,
+			kind          TEXT NOT NULL DEFAULT 'period',
+			period        INTEGER NOT NULL DEFAULT 0,
+			value_100     INTEGER NOT NULL DEFAULT 0,
+			raw_value     TEXT NOT NULL DEFAULT '',
+			source        TEXT NOT NULL DEFAULT 'manual',
+			comment       TEXT NOT NULL DEFAULT '',
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS remarks (
 			id            INTEGER PRIMARY KEY,
@@ -489,8 +518,10 @@ func (s *SQLiteStore) initSchema() error {
 			subject       TEXT NOT NULL,
 			period        INTEGER NOT NULL,
 			text          TEXT NOT NULL DEFAULT '',
+			topic         TEXT NOT NULL DEFAULT '',
 			resolved      INTEGER NOT NULL DEFAULT 0,
-			date          TEXT NOT NULL
+			date          TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS attendance (
 			id            INTEGER PRIMARY KEY,
@@ -501,7 +532,8 @@ func (s *SQLiteStore) initSchema() error {
 			kind          TEXT NOT NULL DEFAULT 'absent',
 			lessons       INTEGER NOT NULL DEFAULT 1,
 			reason        TEXT NOT NULL DEFAULT '',
-			date          TEXT NOT NULL
+			date          TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
 			id            INTEGER PRIMARY KEY,
@@ -516,8 +548,22 @@ func (s *SQLiteStore) initSchema() error {
 			est_minutes   INTEGER NOT NULL DEFAULT 0,
 			tags          TEXT NOT NULL DEFAULT '[]',
 			link          TEXT NOT NULL DEFAULT '',
+			notes         TEXT NOT NULL DEFAULT '',
 			subtasks      TEXT NOT NULL DEFAULT '[]',
-			created       TEXT NOT NULL
+			created       TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS hw_attachments (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			homework_id  INTEGER NOT NULL,
+			name         TEXT NOT NULL,
+			mime_type    TEXT NOT NULL DEFAULT 'application/octet-stream',
+			size_bytes   INTEGER NOT NULL DEFAULT 0,
+			local_path   TEXT NOT NULL,
+			source_url   TEXT NOT NULL DEFAULT '',
+			source_kind  TEXT NOT NULL DEFAULT 'user',
+			last_access  TEXT NOT NULL DEFAULT '',
+			created_at   TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS schedule (
 			id            INTEGER PRIMARY KEY,
@@ -527,7 +573,8 @@ func (s *SQLiteStore) initSchema() error {
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
 			room          TEXT NOT NULL DEFAULT '',
-			week_parity   INTEGER NOT NULL DEFAULT 0
+			week_parity   INTEGER NOT NULL DEFAULT 0,
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS schedule_overrides (
 			id            INTEGER PRIMARY KEY,
@@ -559,7 +606,8 @@ func (s *SQLiteStore) initSchema() error {
 			room          TEXT NOT NULL DEFAULT '',
 			notes         TEXT NOT NULL DEFAULT '',
 			prepared      INTEGER NOT NULL DEFAULT 0,
-			created       TEXT NOT NULL
+			created       TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS exam_prep_tracks (
 			id            INTEGER PRIMARY KEY,
@@ -596,9 +644,14 @@ func (s *SQLiteStore) initSchema() error {
 			repetitions          INTEGER NOT NULL DEFAULT 0,
 			lapses               INTEGER NOT NULL DEFAULT 0,
 			total_reviews        INTEGER NOT NULL DEFAULT 0,
+			scheduler            TEXT NOT NULL DEFAULT '',
+			stability            REAL NOT NULL DEFAULT 0,
+			difficulty           REAL NOT NULL DEFAULT 0,
+			card_state           TEXT NOT NULL DEFAULT '',
 			next_review          TEXT NOT NULL,
 			last_review          TEXT NOT NULL DEFAULT '',
-			created_at           TEXT NOT NULL
+			created_at           TEXT NOT NULL,
+			updated_at           TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS study_sessions (
 			id            INTEGER PRIMARY KEY,
@@ -610,7 +663,37 @@ func (s *SQLiteStore) initSchema() error {
 			target_kind   TEXT NOT NULL DEFAULT '',
 			target_id     INTEGER NOT NULL DEFAULT 0,
 			target_title  TEXT NOT NULL DEFAULT '',
-			completed_at  TEXT NOT NULL
+			completed_at  TEXT NOT NULL,
+			updated_at    TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS reading_items (
+			id               INTEGER PRIMARY KEY,
+			academic_year    TEXT NOT NULL,
+			subject          TEXT NOT NULL DEFAULT '',
+			title            TEXT NOT NULL,
+			kind             TEXT NOT NULL DEFAULT 'book',
+			unit_label       TEXT NOT NULL DEFAULT 'pages',
+			total_units      INTEGER NOT NULL DEFAULT 1,
+			completed_units  INTEGER NOT NULL DEFAULT 0,
+			due_date         TEXT NOT NULL DEFAULT '',
+			exam_track_id    INTEGER NOT NULL DEFAULT 0,
+			est_min_per_unit INTEGER NOT NULL DEFAULT 0,
+			status           TEXT NOT NULL DEFAULT 'active',
+			link             TEXT NOT NULL DEFAULT '',
+			notes            TEXT NOT NULL DEFAULT '',
+			updated_at       TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS pinned_timeboxes (
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT NOT NULL,
+			date          TEXT NOT NULL,
+			start_min     INTEGER NOT NULL DEFAULT 0,
+			duration_min  INTEGER NOT NULL DEFAULT 30,
+			kind          TEXT NOT NULL DEFAULT 'hw',
+			ref_id        INTEGER NOT NULL DEFAULT 0,
+			subject       TEXT NOT NULL DEFAULT '',
+			title         TEXT NOT NULL DEFAULT '',
+			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS period_snapshots (
 			academic_year TEXT NOT NULL,
@@ -665,6 +748,36 @@ func (s *SQLiteStore) initSchema() error {
 			key   TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS provider_accounts (
+			id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+			provider            TEXT NOT NULL,
+			external_account_id TEXT NOT NULL DEFAULT '',
+			display_name        TEXT NOT NULL DEFAULT '',
+			school              TEXT NOT NULL DEFAULT '',
+			class_name          TEXT NOT NULL DEFAULT '',
+			enabled             INTEGER NOT NULL DEFAULT 1,
+			poll_interval_min   INTEGER NOT NULL DEFAULT 30,
+			pause_night         INTEGER NOT NULL DEFAULT 1,
+			pause_holidays      INTEGER NOT NULL DEFAULT 1,
+			status              TEXT NOT NULL DEFAULT 'connected',
+			last_sync_at        TEXT NOT NULL DEFAULT '',
+			last_error          TEXT NOT NULL DEFAULT '',
+			meta_json           TEXT NOT NULL DEFAULT '{}',
+			created_at          TEXT NOT NULL DEFAULT '',
+			updated_at          TEXT NOT NULL DEFAULT '',
+			UNIQUE(provider, external_account_id)
+		);`,
+		`CREATE TABLE IF NOT EXISTS external_links (
+			provider     TEXT NOT NULL,
+			account_id   INTEGER NOT NULL,
+			entity_type  TEXT NOT NULL,
+			external_id  TEXT NOT NULL,
+			local_id     INTEGER NOT NULL,
+			content_hash TEXT NOT NULL DEFAULT '',
+			synced_at    TEXT NOT NULL,
+			PRIMARY KEY (provider, account_id, entity_type, external_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_external_links_local ON external_links(provider, account_id, entity_type, local_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_subjects_year ON subjects(academic_year, name);`,
 		`CREATE INDEX IF NOT EXISTS idx_grades_year_period_date ON grades(academic_year, period, date);`,
 		`CREATE INDEX IF NOT EXISTS idx_remarks_year_period_date ON remarks(academic_year, period, date);`,
@@ -688,158 +801,16 @@ func (s *SQLiteStore) initSchema() error {
 		}
 	}
 
-	if ver == 13 {
-		if err := s.migrateV13ToV14(); err != nil {
-			return fmt.Errorf("migrate v13->v14: %w", classifySQLiteErr(err))
-		}
-		ver = 14
-	}
-	if ver == 14 || ver == 0 {
-		if err := s.migrateV14ToV15(); err != nil {
-			return fmt.Errorf("migrate v14->v15: %w", classifySQLiteErr(err))
-		}
-		ver = 15
-	}
-	if ver == 15 {
-		if err := s.migrateV15ToV16(); err != nil {
-			return fmt.Errorf("migrate v15->v16: %w", classifySQLiteErr(err))
+	if ver == 0 {
+		err = s.execWithBusyRetry(func() error {
+			_, execErr := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion))
+			return execErr
+		})
+		if err != nil {
+			return fmt.Errorf("set schema version: %w", classifySQLiteErr(err))
 		}
 	}
 	return nil
-}
-
-func (s *SQLiteStore) migrateV13ToV14() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withImmediateTxLocked(func(tx *connTx) error {
-		cols, err := tableColumnsTx(tx, "review_cards")
-		if err != nil {
-			return err
-		}
-		alters := []struct {
-			col string
-			sql string
-		}{
-			{"deck", `ALTER TABLE review_cards ADD COLUMN deck TEXT NOT NULL DEFAULT '';`},
-			{"tags", `ALTER TABLE review_cards ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';`},
-			{"exam_track_id", `ALTER TABLE review_cards ADD COLUMN exam_track_id INTEGER NOT NULL DEFAULT 0;`},
-			{"topic_id", `ALTER TABLE review_cards ADD COLUMN topic_id INTEGER NOT NULL DEFAULT 0;`},
-			{"lapses", `ALTER TABLE review_cards ADD COLUMN lapses INTEGER NOT NULL DEFAULT 0;`},
-			{"total_reviews", `ALTER TABLE review_cards ADD COLUMN total_reviews INTEGER NOT NULL DEFAULT 0;`},
-		}
-		for _, a := range alters {
-			if !cols[a.col] {
-				if _, err := tx.Exec(a.sql); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err := tx.Exec(`UPDATE review_cards SET exam_track_id = source_prep_track_id WHERE exam_track_id = 0 AND source_prep_track_id > 0;`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`PRAGMA user_version = 14;`); err != nil {
-			return err
-		}
-		return nil
-	})
-}
-
-func (s *SQLiteStore) migrateV14ToV15() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withImmediateTxLocked(func(tx *connTx) error {
-		tables := []string{
-			"grades", "remarks", "attendance", "homeworks", "exams",
-			"review_cards", "study_sessions", "schedule", "weekly_reviews",
-		}
-		for _, tbl := range tables {
-			cols, err := tableColumnsTx(tx, tbl)
-			if err != nil {
-				return err
-			}
-			if !cols["updated_at"] {
-				if _, err := tx.Exec("ALTER TABLE " + tbl + " ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';"); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS sync_tombstones (
-			entity_type TEXT NOT NULL,
-			entity_id   INTEGER NOT NULL,
-			deleted_at  TEXT NOT NULL,
-			PRIMARY KEY (entity_type, entity_id)
-		);`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`PRAGMA user_version = 15;`); err != nil {
-			return err
-		}
-		return nil
-	})
-}
-
-func (s *SQLiteStore) migrateV15ToV16() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withImmediateTxLocked(func(tx *connTx) error {
-		rcCols, err := tableColumnsTx(tx, "review_cards")
-		if err != nil {
-			return err
-		}
-		alters := []struct {
-			col string
-			sql string
-		}{
-			{"scheduler", `ALTER TABLE review_cards ADD COLUMN scheduler TEXT NOT NULL DEFAULT '';`},
-			{"stability", `ALTER TABLE review_cards ADD COLUMN stability REAL NOT NULL DEFAULT 0;`},
-			{"difficulty", `ALTER TABLE review_cards ADD COLUMN difficulty REAL NOT NULL DEFAULT 0;`},
-			{"card_state", `ALTER TABLE review_cards ADD COLUMN card_state TEXT NOT NULL DEFAULT '';`},
-		}
-		for _, a := range alters {
-			if !rcCols[a.col] {
-				if _, err := tx.Exec(a.sql); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS reading_items (
-			id              INTEGER PRIMARY KEY,
-			academic_year   TEXT NOT NULL,
-			subject         TEXT NOT NULL DEFAULT '',
-			title           TEXT NOT NULL,
-			kind            TEXT NOT NULL DEFAULT 'book',
-			unit_label      TEXT NOT NULL DEFAULT 'pages',
-			total_units     INTEGER NOT NULL DEFAULT 1,
-			completed_units INTEGER NOT NULL DEFAULT 0,
-			due_date        TEXT NOT NULL DEFAULT '',
-			exam_track_id   INTEGER NOT NULL DEFAULT 0,
-			est_min_per_unit INTEGER NOT NULL DEFAULT 0,
-			status          TEXT NOT NULL DEFAULT 'active',
-			link            TEXT NOT NULL DEFAULT '',
-			notes           TEXT NOT NULL DEFAULT '',
-			updated_at      TEXT NOT NULL DEFAULT ''
-		);`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS pinned_timeboxes (
-			id            INTEGER PRIMARY KEY,
-			academic_year TEXT NOT NULL,
-			date          TEXT NOT NULL,
-			start_min     INTEGER NOT NULL DEFAULT 0,
-			duration_min  INTEGER NOT NULL DEFAULT 30,
-			kind          TEXT NOT NULL DEFAULT 'hw',
-			ref_id        INTEGER NOT NULL DEFAULT 0,
-			subject       TEXT NOT NULL DEFAULT '',
-			title         TEXT NOT NULL DEFAULT '',
-			updated_at    TEXT NOT NULL DEFAULT ''
-		);`); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
-			return err
-		}
-		return nil
-	})
 }
 
 func (s *SQLiteStore) newCleanDiary(now time.Time) *domain.Diary {

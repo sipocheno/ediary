@@ -1,0 +1,16 @@
+version: '3'
+
+info:
+  companyName: "ediary"
+  productName: "ediary"
+  productIdentifier: "dev.ediary.app"
+  description: "Local-first academic diary and study planner"
+  copyright: "Copyright © 2026 ediary contributors"
+  version: "6.1.0"
+
+dev_mode:
+  root_path: .
+  executes:
+    - cmd: bun run build
+      dir: frontend
+      type: once

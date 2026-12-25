@@ -14,15 +14,17 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint & Mod Verify
+    name: Lint, Frontend & Mod Verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+
+      - uses: oven-sh/setup-bun@v2
 
       - name: Check gofmt
         run: |
@@ -49,28 +51,40 @@ jobs:
             exit 1
           fi
 
-      - name: Check Web JS syntax & smoke test
+      - name: Frontend check & production build
+        working-directory: frontend
         run: |
-          for f in internal/web/assets/*.js; do
-            echo "Checking $f..."
-            node --check "$f"
-          done
-          node scripts/smoke_web.mjs
+          bun install --frozen-lockfile
+          bun run check
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test & Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Install Linux WebKitGTK deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - name: Unit & Integration Tests
         if: runner.os != 'Linux'
@@ -84,7 +98,7 @@ jobs:
 
       - name: Upload Coverage Artifact
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-profile
           path: coverage.out
@@ -94,7 +108,7 @@ jobs:
         if: runner.os != 'Windows'
         run: go test -race -count=1 ./...
 
-      - name: Pure-Go Build & Smoke Test
+      - name: Pure-Go Headless CLI Build & Smoke Test
         shell: bash
         run: |
           EXT=""
@@ -102,28 +116,15 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "ediary${EXT}" ./cmd/ediary
           "./ediary${EXT}" -version
 
-  cross-build:
-    name: Cross-Compile Matrix
-    needs: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build all release targets (CGO_ENABLED=0)
+      - name: Desktop Build (Wails v3) & Smoke Test
         shell: bash
         run: |
-          set -euo pipefail
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
-            GOOS=${target%/*}
-            GOARCH=${target#*/}
-            EXT=""
-            if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
-            echo "Checking $GOOS/$GOARCH..."
-            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="-s -w" \
-              -o "/tmp/ediary-${GOOS}-${GOARCH}${EXT}" ./cmd/ediary
-          done
+          EXT=""
+          if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=13.0
+            export CGO_CFLAGS="-mmacosx-version-min=13.0"
+            export CGO_LDFLAGS="-mmacosx-version-min=13.0"
+          fi
+          go build -tags desktop -trimpath -ldflags="-s -w" -o "ediary-desktop${EXT}" ./cmd/ediary
+          "./ediary-desktop${EXT}" -version

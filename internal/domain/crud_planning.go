@@ -532,6 +532,7 @@ func (d *Diary) AddHomework(in HomeworkInput, now time.Time) int {
 		EstMinutes:   est,
 		Tags:         NormalizeTags(in.Tags),
 		Link:         strings.TrimSpace(in.Link),
+		Notes:        strings.TrimSpace(in.Notes),
 		Created:      now,
 		UpdatedAt:    now.UTC(),
 	})
@@ -553,6 +554,9 @@ func (d *Diary) UpdateHomeworkByID(id int, in HomeworkInput, now time.Time) bool
 			d.Homeworks[i].EstMinutes = max(0, min(1440, in.EstMinutes))
 			d.Homeworks[i].Tags = NormalizeTags(in.Tags)
 			d.Homeworks[i].Link = strings.TrimSpace(in.Link)
+			if in.Notes != "" {
+				d.Homeworks[i].Notes = strings.TrimSpace(in.Notes)
+			}
 			d.Homeworks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true

@@ -1,15 +1,28 @@
 # Build artifacts & release archives
 /ediary
 /ediary.exe
+/ediary-desktop
+/ediary-desktop.exe
+*.app/
+*.dmg
+*.AppImage
+*.deb
 bin/
 dist/
+
+# Frontend dependencies & build caches
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
 
 # Test & coverage outputs
 coverage.out
 *.test
 *.out
 
-# Diary databases & backups
+# Diary databases, isolated profiles & backups
 *.db
 *.db-wal
 *.db-shm
@@ -18,6 +31,7 @@ coverage.out
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
+profiles/
 .ediary_backups/
 .ediary-tmp-*
 diary_data.json
@@ -28,10 +42,18 @@ ediary_calendar_*.ics
 *.csv
 *.ics
 *.zip
+
+# Logs & local environment secrets
+*.log
+.env
+.env.*
+!.env.example
+
 # Chat handoff context bundles
 ediary_codebase.txt
 ediary_part*.txt
 ediary_context.txt
+
 # OS & editor files
 .DS_Store
 Thumbs.db

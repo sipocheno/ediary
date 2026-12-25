@@ -123,6 +123,24 @@ func (b *sseBroker) broadcastIfChanged(rev int64) {
 	}
 }
 
+// forceReload resets cached revision after a profile DB switch and notifies all SSE subscribers.
+func (b *sseBroker) forceReload() {
+	rev, err := b.store.DiaryRevision()
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastRev = rev
+	b.hasRev = true
+	for ch := range b.subs {
+		select {
+		case ch <- rev:
+		default:
+		}
+	}
+}
+
 func (b *sseBroker) watchLoop(ctx context.Context) {
 	ticker := time.NewTicker(b.pollInterval)
 	defer ticker.Stop()

@@ -18,6 +18,7 @@ var allDiaryTableNames = []string{
 	"period_ranges",
 	"holidays",
 	"grades",
+	"final_grades",
 	"remarks",
 	"attendance",
 	"homeworks",
@@ -140,13 +141,13 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 	}
 
 	// period_ranges
-	if rows, err := tx.Query(`SELECT academic_year, period, start_date, end_date FROM period_ranges ORDER BY academic_year ASC, period ASC`); err != nil {
+	if rows, err := tx.Query(`SELECT academic_year, period, name, start_date, end_date FROM period_ranges ORDER BY academic_year ASC, period ASC`); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
 		for rows.Next() {
 			var pr domain.PeriodRange
-			if err := rows.Scan(&pr.AcademicYear, &pr.Period, &pr.StartDate, &pr.EndDate); err != nil {
+			if err := rows.Scan(&pr.AcademicYear, &pr.Period, &pr.Name, &pr.StartDate, &pr.EndDate); err != nil {
 				return nil, nil, 0, false, err
 			}
 			d.PeriodRanges = append(d.PeriodRanges, pr)
@@ -215,17 +216,31 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// remarks
-	rmCols, err := tableColumnsTx(tx, "remarks")
-	if err != nil {
+	// final_grades
+	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, kind, period, value_100, raw_value, source, comment, updated_at FROM final_grades ORDER BY id ASC`); err != nil {
 		return nil, nil, 0, false, err
+	} else {
+		defer rows.Close()
+		for rows.Next() {
+			var fg domain.FinalGrade
+			var updStr string
+			if err := rows.Scan(&fg.ID, &fg.AcademicYear, &fg.SubjectID, &fg.Subject, &fg.Kind, &fg.Period, &fg.Value100, &fg.RawValue, &fg.Source, &fg.Comment, &updStr); err != nil {
+				return nil, nil, 0, false, err
+			}
+			if updStr != "" {
+				if t, tErr := parseStoredTime(updStr); tErr == nil {
+					fg.UpdatedAt = t
+				}
+			}
+			d.FinalGrades = append(d.FinalGrades, fg)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, nil, 0, false, err
+		}
 	}
-	rmHasUpd := rmCols["updated_at"]
-	rmQ := `SELECT id, academic_year, subject_id, subject, period, text, resolved, date FROM remarks ORDER BY id ASC`
-	if rmHasUpd {
-		rmQ = `SELECT id, academic_year, subject_id, subject, period, text, resolved, date, updated_at FROM remarks ORDER BY id ASC`
-	}
-	if rows, err := tx.Query(rmQ); err != nil {
+
+	// remarks
+	if rows, err := tx.Query(`SELECT id, academic_year, subject_id, subject, period, text, topic, resolved, date, updated_at FROM remarks ORDER BY id ASC`); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
@@ -233,12 +248,7 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 			var r domain.Remark
 			var resolved int
 			var dateStr, updStr string
-			if rmHasUpd {
-				err = rows.Scan(&r.ID, &r.AcademicYear, &r.SubjectID, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr, &updStr)
-			} else {
-				err = rows.Scan(&r.ID, &r.AcademicYear, &r.SubjectID, &r.Subject, &r.Period, &r.Text, &resolved, &dateStr)
-			}
-			if err != nil {
+			if err := rows.Scan(&r.ID, &r.AcademicYear, &r.SubjectID, &r.Subject, &r.Period, &r.Text, &r.Topic, &resolved, &dateStr, &updStr); err != nil {
 				return nil, nil, 0, false, err
 			}
 			r.Resolved = resolved != 0
@@ -298,15 +308,7 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 	}
 
 	// homeworks
-	hwCols, err := tableColumnsTx(tx, "homeworks")
-	if err != nil {
-		return nil, nil, 0, false, err
-	}
-	hwHasUpd := hwCols["updated_at"]
-	hwQ := `SELECT id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, subtasks, created FROM homeworks ORDER BY id ASC`
-	if hwHasUpd {
-		hwQ = `SELECT id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, subtasks, created, updated_at FROM homeworks ORDER BY id ASC`
-	}
+	hwQ := `SELECT id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, subtasks, created, updated_at FROM homeworks ORDER BY id ASC`
 	if rows, err := tx.Query(hwQ); err != nil {
 		return nil, nil, 0, false, err
 	} else {
@@ -315,12 +317,7 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 			var h domain.Homework
 			var prio, done int
 			var tagsJSON, subJSON, createdStr, updStr string
-			if hwHasUpd {
-				err = rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &subJSON, &createdStr, &updStr)
-			} else {
-				err = rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &subJSON, &createdStr)
-			}
-			if err != nil {
+			if err := rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &h.Notes, &subJSON, &createdStr, &updStr); err != nil {
 				return nil, nil, 0, false, err
 			}
 			h.Priority = prio != 0
@@ -1041,13 +1038,48 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		equal:      func(a, b domain.PeriodRange) bool { return a == b },
 		deleteSQL:  `DELETE FROM period_ranges WHERE academic_year = ? AND period = ?`,
 		deleteArgs: func(k yearPeriodKey) []any { return []any{k.year, k.period} },
-		upsertSQL: `INSERT INTO period_ranges(academic_year, period, start_date, end_date)
-			VALUES(?, ?, ?, ?)
+		upsertSQL: `INSERT INTO period_ranges(academic_year, period, name, start_date, end_date)
+			VALUES(?, ?, ?, ?, ?)
 			ON CONFLICT(academic_year, period) DO UPDATE SET
+				name       = excluded.name,
 				start_date = excluded.start_date,
 				end_date   = excluded.end_date`,
 		upsertArgs: func(p domain.PeriodRange) ([]any, error) {
-			return []any{p.AcademicYear, p.Period, p.StartDate, p.EndDate}, nil
+			return []any{p.AcademicYear, p.Period, p.Name, p.StartDate, p.EndDate}, nil
+		},
+	}); err != nil {
+		return err
+	}
+
+	if err := syncTableTx(tx, prev.FinalGrades, cur.FinalGrades, tableSyncSpec[domain.FinalGrade, int]{
+		key: func(f domain.FinalGrade) int { return f.ID },
+		equal: func(a, b domain.FinalGrade) bool {
+			return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.SubjectID == b.SubjectID &&
+				a.Subject == b.Subject && a.Kind == b.Kind && a.Period == b.Period &&
+				a.Value100 == b.Value100 && a.RawValue == b.RawValue && a.Source == b.Source &&
+				a.Comment == b.Comment && a.UpdatedAt.Equal(b.UpdatedAt)
+		},
+		deleteSQL:  `DELETE FROM final_grades WHERE id = ?`,
+		deleteArgs: func(k int) []any { return []any{k} },
+		upsertSQL: `INSERT INTO final_grades(id, academic_year, subject_id, subject, kind, period, value_100, raw_value, source, comment, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				academic_year = excluded.academic_year,
+				subject_id    = excluded.subject_id,
+				subject       = excluded.subject,
+				kind          = excluded.kind,
+				period        = excluded.period,
+				value_100     = excluded.value_100,
+				raw_value     = excluded.raw_value,
+				source        = excluded.source,
+				comment       = excluded.comment,
+				updated_at    = excluded.updated_at`,
+		upsertArgs: func(f domain.FinalGrade) ([]any, error) {
+			upd := ""
+			if !f.UpdatedAt.IsZero() {
+				upd = f.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+			return []any{f.ID, f.AcademicYear, f.SubjectID, f.Subject, f.Kind, f.Period, f.Value100, f.RawValue, f.Source, f.Comment, upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1117,18 +1149,19 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		equal: func(a, b domain.Remark) bool {
 			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
-				a.Period == b.Period && a.Text == b.Text && a.Resolved == b.Resolved && a.Date.Equal(b.Date) && a.UpdatedAt.Equal(b.UpdatedAt)
+				a.Period == b.Period && a.Text == b.Text && a.Topic == b.Topic && a.Resolved == b.Resolved && a.Date.Equal(b.Date) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM remarks WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO remarks(id, academic_year, subject_id, subject, period, text, resolved, date, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO remarks(id, academic_year, subject_id, subject, period, text, topic, resolved, date, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
 				period        = excluded.period,
 				text          = excluded.text,
+				topic         = excluded.topic,
 				resolved      = excluded.resolved,
 				date          = excluded.date,
 				updated_at    = excluded.updated_at`,
@@ -1137,7 +1170,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !r.UpdatedAt.IsZero() {
 				upd = r.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{r.ID, r.AcademicYear, r.SubjectID, r.Subject, r.Period, r.Text, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano), upd}, nil
+			return []any{r.ID, r.AcademicYear, r.SubjectID, r.Subject, r.Period, r.Text, r.Topic, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1183,13 +1216,13 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Task == b.Task && a.DueDate == b.DueDate && a.Priority == b.Priority &&
 				a.Done == b.Done && a.Recurrence == b.Recurrence && a.EstMinutes == b.EstMinutes &&
-				a.Link == b.Link && slices.Equal(a.Tags, b.Tags) &&
+				a.Link == b.Link && a.Notes == b.Notes && slices.Equal(a.Tags, b.Tags) &&
 				slices.Equal(a.Subtasks, b.Subtasks) && a.Created.Equal(b.Created) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM homeworks WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO homeworks(id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, subtasks, created, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO homeworks(id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, subtasks, created, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
@@ -1202,6 +1235,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				est_minutes   = excluded.est_minutes,
 				tags          = excluded.tags,
 				link          = excluded.link,
+				notes         = excluded.notes,
 				subtasks      = excluded.subtasks,
 				created       = excluded.created,
 				updated_at    = excluded.updated_at`,
@@ -1229,7 +1263,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			return []any{
 				h.ID, h.AcademicYear, h.SubjectID, h.Subject, h.Task, h.DueDate,
 				boolToInt(h.Priority), boolToInt(h.Done), domain.NormalizeRecurrence(h.Recurrence),
-				h.EstMinutes, tagsJSON, h.Link, subJSON, h.Created.Format(time.RFC3339Nano), upd,
+				h.EstMinutes, tagsJSON, h.Link, h.Notes, subJSON, h.Created.Format(time.RFC3339Nano), upd,
 			}, nil
 		},
 	}); err != nil {

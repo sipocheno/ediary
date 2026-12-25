@@ -1,15 +1,6 @@
 "use strict";
-const CACHE = "ediary-shell-v2";
-const SHELL = [
-  "/",
-  "/assets/styles.css",
-  "/assets/i18n.js",
-  "/assets/charts.js",
-  "/assets/views.js",
-  "/assets/app.js",
-  "/assets/manifest.json",
-  "/assets/icon.svg",
-];
+const CACHE = "ediary-shell-v6";
+const SHELL = ["/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
@@ -27,12 +18,11 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  // Never cache private API responses, SSE streams, or URLs containing bearer/calendar tokens.
+  // NEVER cache API responses, SSE streams, or URLs containing tokens.
   if (
     e.request.method !== "GET" ||
     url.pathname.startsWith("/api/") ||
-    url.searchParams.has("token") ||
-    url.hash.includes("token=")
+    url.searchParams.has("token")
   ) {
     return;
   }

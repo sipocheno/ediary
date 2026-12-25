@@ -1,11 +1,24 @@
 package web
 
 import (
+	"encoding/base64"
 	"net"
 	"strings"
 
 	qrcode "github.com/skip2/go-qrcode"
 )
+
+// EncodeQRDataURL generates a PNG data URL suitable for rendering inline inside <img> tags.
+func EncodeQRDataURL(content string, size int) (string, error) {
+	if size <= 0 {
+		size = 240
+	}
+	png, err := qrcode.Encode(content, qrcode.Medium, size)
+	if err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), nil
+}
 
 // DetectLANIP returns the first non-loopback IPv4 address suitable for opening the Web UI from a phone.
 // Falls back to empty string if no LAN interface is found.

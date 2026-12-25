@@ -86,11 +86,40 @@ func TestWebAuthQueryTokenRestrictionAndAssets(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.Local)
 	srv, ts, _ := newTestWebServer(t, now)
 
-	// All 5 modular frontend assets serve with 200.
-	for _, f := range []string{"styles.css", "i18n.js", "charts.js", "views.js", "app.js"} {
-		resp, _ := doReq(t, http.MethodGet, ts.URL+"/assets/"+f, "", nil)
+	// Verify built Vite SPA shell, PWA assets, and safe Service Worker.
+	idxResp, idxRaw := doReq(t, http.MethodGet, ts.URL+"/", "", nil)
+	if idxResp.StatusCode != http.StatusOK || !strings.Contains(string(idxRaw), "id=\"root\"") {
+		t.Fatalf("GET / failed: %d", idxResp.StatusCode)
+	}
+	for _, f := range []string{"/manifest.json", "/icon.svg", "/sw.js"} {
+		resp, raw := doReq(t, http.MethodGet, ts.URL+f, "", nil)
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET /assets/%s returned %d", f, resp.StatusCode)
+			t.Fatalf("GET %s returned %d", f, resp.StatusCode)
+		}
+		if f == "/sw.js" && !strings.Contains(string(raw), `"/api/"`) {
+			t.Fatalf("sw.js must explicitly skip caching /api/ routes")
+		}
+	}
+	// Verify every hashed asset referenced by index.html serves with 200.
+	idxStr := string(idxRaw)
+	for _, attr := range []string{`src="/assets/`, `href="/assets/`} {
+		pos := 0
+		for {
+			i := strings.Index(idxStr[pos:], attr)
+			if i < 0 {
+				break
+			}
+			start := pos + i + len(attr) - len("/assets/")
+			end := strings.IndexByte(idxStr[start:], '"')
+			if end < 0 {
+				break
+			}
+			assetURL := ts.URL + idxStr[start:start+end]
+			resp, _ := doReq(t, http.MethodGet, assetURL, "", nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s returned %d", assetURL, resp.StatusCode)
+			}
+			pos = start + end
 		}
 	}
 

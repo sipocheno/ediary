@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,99 +14,259 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify Release Candidate
+  build-cli:
+    name: Build Headless CLI Archives
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify modules, gofmt & vet
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
         run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go mod verify
-          go vet ./...
+          bun install --frozen-lockfile
+          bun run build
 
-      - name: Check Web JS syntax
-        run: |
-          for f in internal/web/assets/*.js; do
-            echo "Checking $f..."
-            node --check "$f"
-          done
-
-      - name: Run race-detector test suite
-        run: go test -race -count=1 ./...
-
-  release:
-    name: Build & Publish GitHub Release
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Build & package cross-platform archives
+      - name: Build cross-platform CLI archives (CGO_ENABLED=0)
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.0"; fi
           mkdir -p dist
-
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             GOOS=${target%/*}
             GOARCH=${target#*/}
             STAGE="dist/stage-${GOOS}-${GOARCH}"
             mkdir -p "${STAGE}"
-
             BIN="ediary"
             if [ "$GOOS" = "windows" ]; then BIN="ediary.exe"; fi
-
-            echo "Building ${GOOS}/${GOARCH}..."
             CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="-s -w" \
               -o "${STAGE}/${BIN}" ./cmd/ediary
-            cp README.md "${STAGE}/README.md"
-
+            cp README.md README.ru.md "${STAGE}/"
             BASE="ediary-${TAG}-${GOOS}-${GOARCH}"
             if [ "$GOOS" = "windows" ]; then
-              (cd "${STAGE}" && zip -q "../${BASE}.zip" "${BIN}" README.md)
+              (cd "${STAGE}" && zip -q "../${BASE}.zip" "${BIN}" README.md README.ru.md)
             else
-              tar -C "${STAGE}" -czf "dist/${BASE}.tar.gz" "${BIN}" README.md
+              tar -C "${STAGE}" -czf "dist/${BASE}.tar.gz" "${BIN}" README.md README.ru.md
             fi
             rm -rf "${STAGE}"
           done
 
-          (cd dist && sha256sum ediary-* > checksums.txt)
-          cat dist/checksums.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-dist
+          path: dist/*
 
-      - name: Detect prerelease tag
-        id: meta
+  build-desktop-macos:
+    name: Desktop macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build ediary.app and package .dmg
+        env:
+          GOARCH: ${{ matrix.arch }}
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         shell: bash
         run: |
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.0"; fi
+          mkdir -p dist/ediary.app/Contents/MacOS dist/ediary.app/Contents/Resources dist/dmg
+          CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH}" MACOSX_DEPLOYMENT_TARGET=13.0 \
+            CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
+            go build -tags desktop -trimpath -ldflags="-s -w" \
+            -o dist/ediary.app/Contents/MacOS/ediary ./cmd/ediary
+          cp build/darwin/Info.plist dist/ediary.app/Contents/Info.plist
+
+          if [ -n "${APPLE_CERT_P12}" ] && [ -n "${APPLE_CERT_PASSWORD}" ] && [ -n "${APPLE_TEAM_ID}" ]; then
+            echo "Developer ID credentials detected — signing and notarizing..."
+            KEYCHAIN="${RUNNER_TEMP}/build.keychain-db"
+            CERT="${RUNNER_TEMP}/cert.p12"
+            echo "${APPLE_CERT_P12}" | base64 --decode > "${CERT}"
+            security create-keychain -p "buildpass" "${KEYCHAIN}"
+            security default-keychain -s "${KEYCHAIN}"
+            security unlock-keychain -p "buildpass" "${KEYCHAIN}"
+            security import "${CERT}" -k "${KEYCHAIN}" -P "${APPLE_CERT_PASSWORD}" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "buildpass" "${KEYCHAIN}"
+            IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN}" | head -n1 | sed -n 's/.*"\(.*\)".*/\1/p')"
+            codesign --force --deep --options runtime --timestamp --sign "${IDENTITY}" dist/ediary.app
           else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "Using free ad-hoc code signature for Apple Silicon compatibility..."
+            codesign --force --deep --sign - dist/ediary.app
           fi
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          cp -R dist/ediary.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          DMG="dist/ediary-${TAG}-darwin-${GOARCH}.dmg"
+          hdiutil create -volname "ediary" -srcfolder dist/dmg -ov -format UDZO "${DMG}"
+
+          if [ -n "${APPLE_ID}" ] && [ -n "${APPLE_APP_PASSWORD}" ] && [ -n "${APPLE_TEAM_ID}" ] && [ -n "${APPLE_CERT_P12}" ]; then
+            xcrun notarytool submit "${DMG}" --apple-id "${APPLE_ID}" --team-id "${APPLE_TEAM_ID}" --password "${APPLE_APP_PASSWORD}" --wait
+            xcrun stapler staple "${DMG}"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  build-desktop-windows:
+    name: Desktop Windows (amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build desktop executable and NSIS installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.0"; fi
+          VER="${TAG#v}"
+          mkdir -p dist
+          go build -tags desktop -trimpath -ldflags="-s -w -H windowsgui" \
+            -o "dist/ediary-${TAG}-windows-amd64-desktop.exe" ./cmd/ediary
+          if ! command -v makensis >/dev/null 2>&1; then
+            choco install nsis -y --no-progress
+            export PATH="/c/Program Files (x86)/NSIS:${PATH}"
+          fi
+          makensis -DVERSION="${VER}" build/windows/installer.nsi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows
+          path: dist/*.exe
+
+  build-desktop-linux:
+    name: Desktop Linux (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Linux WebKitGTK & packaging deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev dpkg-dev
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build desktop archive and .deb package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.0"; fi
+          VER="${TAG#v}"
+          mkdir -p dist/stage
+          go build -tags desktop -trimpath -ldflags="-s -w" -o dist/stage/ediary-desktop ./cmd/ediary
+          cp README.md README.ru.md dist/stage/
+          tar -C dist/stage -czf "dist/ediary-${TAG}-linux-amd64-desktop.tar.gz" ediary-desktop README.md README.ru.md
+
+          PKG="dist/deb/ediary_${VER}_amd64"
+          mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/bin" "${PKG}/usr/share/applications" "${PKG}/usr/share/icons/hicolor/scalable/apps"
+          cp dist/stage/ediary-desktop "${PKG}/usr/bin/ediary-desktop"
+          chmod 755 "${PKG}/usr/bin/ediary-desktop"
+          if [ -f frontend/public/icon.svg ]; then
+            cp frontend/public/icon.svg "${PKG}/usr/share/icons/hicolor/scalable/apps/ediary.svg"
+          fi
+          cat > "${PKG}/usr/share/applications/ediary.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=ediary
+          Comment=Local-first academic diary and study planner
+          Exec=/usr/bin/ediary-desktop
+          Icon=ediary
+          Terminal=false
+          Type=Application
+          Categories=Education;Office;
+          EOF
+          cat > "${PKG}/DEBIAN/control" <<EOF
+          Package: ediary
+          Version: ${VER}
+          Section: education
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libwebkit2gtk-4.1-0
+          Maintainer: ediary contributors <noreply@ediary.dev>
+          Description: Local-first academic diary and study planner
+          EOF
+          dpkg-deb --build "${PKG}" "dist/ediary-${TAG}-linux-amd64.deb"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-cli, build-desktop-macos, build-desktop-windows, build-desktop-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          files: |
-            dist/ediary-*.tar.gz
-            dist/ediary-*.zip
-            dist/checksums.txt
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: release-assets/*

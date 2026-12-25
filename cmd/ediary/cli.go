@@ -23,7 +23,9 @@ import (
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
 	"ediary/internal/mcp"
+	"ediary/internal/providers"
 	"ediary/internal/quickcmd"
+	"ediary/internal/secrets"
 	"ediary/internal/service"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
@@ -70,6 +72,9 @@ type cliOptions struct {
 	doctorNet    bool
 	serviceCmd   string
 	serviceMode  string
+	runTUI       bool
+	providerAuth string
+	providerDump string
 	version      bool
 }
 
@@ -117,6 +122,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.doctorNet, "doctor-net", false, "include live Telegram getMe connectivity check in -doctor")
 	fs.StringVar(&opts.serviceCmd, "service", "", "manage user daemon service: install, status, or uninstall")
 	fs.StringVar(&opts.serviceMode, "service-mode", "daemon", "mode for -service install: daemon, web, or bot")
+	fs.BoolVar(&opts.runTUI, "tui", false, "force interactive terminal UI (bypasses desktop GUI)")
+	fs.StringVar(&opts.providerAuth, "provider-auth", "", "connect or refresh an e-diary provider token/cURL (e.g. spb, mes)")
+	fs.StringVar(&opts.providerDump, "provider-dump", "", "export PII-scrubbed anonymized API dump JSON for provider (e.g. spb)")
 	fs.BoolVar(&opts.version, "version", false, "print ediary version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -137,6 +145,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if opts.runMCP {
 		hasConflict := opts.runWeb || opts.runBot || opts.daemon || opts.botPair || opts.botStatus || opts.botUnpair ||
+			opts.runTUI || opts.providerAuth != "" || opts.providerDump != "" ||
 			opts.summary || opts.week || opts.exportPath != "" || opts.wrappedPath != "" || opts.exportCards != "" ||
 			opts.importPath != "" || opts.importCards != "" || opts.quickAdd != "" ||
 			opts.backup || opts.restore != "" || opts.mcpConfig
@@ -209,11 +218,135 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if opts.quickAdd != "" || opts.importPath != "" || opts.importCards != "" || opts.backup || opts.restore != "" {
 		return runWriteCLI(opts, dbPath, appCfg, nowFn, stdout, stderr)
 	}
+	if opts.providerAuth != "" {
+		return runProviderAuthCLI(opts.providerAuth, opts.configPath, dbPath, stdout, stderr)
+	}
+	if opts.providerDump != "" {
+		return runProviderDumpCLI(opts.providerDump, opts.configPath, dbPath, stdout, stderr)
+	}
 	if opts.daemon || opts.runBot || opts.runWeb || opts.botPair {
 		return runServices(opts, dbPath, appCfg, nowFn, stdout, stderr)
 	}
 
+	if isDesktopBuild && !opts.runTUI && len(args) == 0 {
+		return runDesktopGUI(dbPath, appCfg, cfgStatus, nowFn, stderr)
+	}
+
 	return runTUI(opts, dbPath, appCfg, cfgStatus, nowFn, stderr)
+}
+
+func runProviderAuthCLI(providerID, configPath, dbPath string, stdout, stderr io.Writer) int {
+	id := strings.ToLower(strings.TrimSpace(providerID))
+	reg := providers.NewDefaultRegistry()
+	prov, err := reg.Get(id)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	if prov.Descriptor().Status == providers.StatusComingSoon {
+		fmt.Fprintf(stderr, "Provider %q is coming soon. For now, import grades via -import <file.csv>.\n", id)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Paste X-JWT-Token, Cookie header, or Copy as cURL for %s, then press Enter:\n", prov.Descriptor().Name["en"])
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+	if err != nil {
+		fmt.Fprintf(stderr, "Error reading input: %v\n", err)
+		return 1
+	}
+	sess, err := providers.ParseAuthInput(string(raw))
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	profiles, err := prov.ListProfiles(ctx, sess, func(updated providers.Session) { sess = updated })
+	if err != nil {
+		fmt.Fprintf(stderr, "Auth check failed: %v\n", err)
+		return 1
+	}
+	sec := secrets.NewDefault(configPath)
+	backend, err := sec.SetProviderToken(id, sess.Token, sess.Cookies, sess.UserAgent)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error saving credentials: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Saved session for %s (backend=%s). Found %d profile(s).\n", id, backend, len(profiles))
+	if len(profiles) > 0 {
+		store, oErr := storage.Open(dbPath, "ru")
+		if oErr == nil {
+			defer store.Close()
+			if ps, ok := store.(storage.ProviderStore); ok {
+				p := profiles[0]
+				_, _ = ps.UpsertProviderAccount(storage.ProviderAccount{
+					Provider:          id,
+					ExternalAccountID: p.ExternalID,
+					DisplayName:       p.FullName,
+					School:            p.School,
+					ClassName:         p.ClassName,
+					Enabled:           true,
+					PollIntervalMin:   30,
+					PauseNight:        true,
+					PauseHolidays:     true,
+					Status:            "connected",
+				})
+				fmt.Fprintf(stdout, "Connected profile: %s (%s %s)\n", p.FullName, p.School, p.ClassName)
+			}
+		}
+	}
+	return 0
+}
+
+func runProviderDumpCLI(providerID, configPath, dbPath string, stdout, stderr io.Writer) int {
+	id := strings.ToLower(strings.TrimSpace(providerID))
+	reg := providers.NewDefaultRegistry()
+	prov, err := reg.Get(id)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	dumper, ok := prov.(providers.AnonymizedDumper)
+	if !ok {
+		fmt.Fprintf(stderr, "Provider %q does not support anonymized dump yet\n", id)
+		return 1
+	}
+	sec := secrets.NewDefault(configPath)
+	tok, cookies, ua, _, _ := sec.GetProviderToken(id)
+	if tok == "" && cookies == "" {
+		fmt.Fprintf(stderr, "No saved session for %s. Run -provider-auth %s first.\n", id, id)
+		return 1
+	}
+	var profile providers.ExternalProfile
+	if st, err := storage.OpenReadOnly(dbPath); err == nil {
+		if ps, ok := st.(storage.ProviderStore); ok {
+			if accts, _ := ps.ListProviderAccounts(); len(accts) > 0 {
+				for _, a := range accts {
+					if a.Provider == id {
+						profile.ExternalID = a.ExternalAccountID
+						break
+					}
+				}
+			}
+		}
+		_ = st.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dump, err := dumper.DumpAnonymized(ctx, profile, providers.FetchOptions{
+		Session: providers.Session{Token: tok, Cookies: cookies, UserAgent: ua},
+		Now:     time.Now(),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "Dump error: %v\n", err)
+		return 1
+	}
+	raw, err := json.Marshal(dump, jsontext.WithIndent("  "))
+	if err != nil {
+		fmt.Fprintf(stderr, "Marshal error: %v\n", err)
+		return 1
+	}
+	_, _ = stdout.Write(append(raw, '\n'))
+	return 0
 }
 
 func runSyncCLI(opts cliOptions, dbPath string, nowFn func() time.Time, stdout, stderr io.Writer) int {

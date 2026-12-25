@@ -666,6 +666,7 @@ func (d *Diary) AddRemark(in RemarkInput, now time.Time) int {
 		Subject:      subj.Name,
 		Period:       period,
 		Text:         strings.TrimSpace(in.Text),
+		Topic:        strings.TrimSpace(in.Topic),
 		Resolved:     in.Resolved,
 		Date:         date,
 		UpdatedAt:    now.UTC(),
@@ -687,6 +688,9 @@ func (d *Diary) UpdateRemarkByID(id int, in RemarkInput, now time.Time) bool {
 				d.Remarks[i].Period = in.Period
 			}
 			d.Remarks[i].Text = strings.TrimSpace(in.Text)
+			if strings.TrimSpace(in.Topic) != "" {
+				d.Remarks[i].Topic = strings.TrimSpace(in.Topic)
+			}
 			d.Remarks[i].Resolved = in.Resolved
 			if !in.Date.IsZero() {
 				d.Remarks[i].Date = in.Date
