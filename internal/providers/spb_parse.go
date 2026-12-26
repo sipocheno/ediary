@@ -544,6 +544,14 @@ func classifySPBEstimateMultiple(rawVal, typeName, typeCode string) (kind string
 	tn := strings.ToLower(strings.TrimSpace(typeName))
 	tc := strings.ToLower(strings.TrimSpace(typeCode))
 
+	// Check remark classification FIRST so remarks with value "-", "—", "0", "!", or empty value
+	// are NEVER swallowed by the generic non-numeric skip switch below.
+	if upper == "!" || upper == "ЗАМ" || upper == "ЗАМ." || upper == "ЗАМЕЧАНИЕ" || upper == "REMARK" ||
+		strings.Contains(tn, "замечан") || strings.Contains(tc, "remark") ||
+		strings.Contains(tn, "поведен") || strings.Contains(tc, "behavior") || strings.Contains(tc, "behaviour") {
+		return "remark", nil, ""
+	}
+
 	switch upper {
 	case "Н", "N", "ОТ", "ПР":
 		return "attendance", nil, domain.AttendAbsent
@@ -569,10 +577,6 @@ func classifySPBEstimateMultiple(rawVal, typeName, typeCode string) (kind string
 			return "attendance", nil, domain.AttendLate
 		}
 		return "attendance", nil, domain.AttendAbsent
-	}
-
-	if strings.Contains(tn, "замечан") || strings.Contains(tc, "remark") {
-		return "remark", nil, ""
 	}
 
 	// Support double grades such as "5/4" or "4 / 5".
@@ -791,7 +795,7 @@ func parseSPBEstimateTablePage(raw jsontext.Value, page int, fallbackNow time.Ti
 		rawVal := extractRawEstimateValue(item)
 		typeName := firstNonEmpty(item, "estimate_type_name", "type_name")
 		typeCode := firstNonEmpty(item, "estimate_type_code", "type_code")
-		comment := firstNonEmpty(item, "estimate_comment", "comment", "note")
+		comment := firstNonEmpty(item, "estimate_comment", "comment", "comment_text", "estimate_remark", "remark_comment", "teacher_comment", "note", "text", "description", "reason", "message")
 		dateStr := normalizeSPBDate(firstNonEmpty(item, "date", "lesson_date", "estimate_date", "datetime_from", "created_at", "updated_at"))
 		if dateStr == "" {
 			dateStr = fallbackDate
@@ -806,7 +810,10 @@ func parseSPBEstimateTablePage(raw jsontext.Value, page int, fallbackNow time.Ti
 		if periodIdx == 0 {
 			periodIdx = inferPeriodIndexFromName(firstNonEmpty(item, "period_name", "estimate_type_name", "type_name"))
 		}
-		topic := firstNonEmpty(item, "topic", "lesson_topic", "content_name")
+		topic := firstNonEmpty(item, "topic", "lesson_topic", "content_name", "theme")
+		if lMap := asMap(item["lesson"]); lMap != nil && topic == "" {
+			topic = firstNonEmpty(lMap, "topic", "content_name", "theme", "name")
+		}
 		lessonID := firstNonEmpty(item, "lesson_id")
 
 		// Strictly separate final/attestation grades (quarter/semester/trimester/year/final)
@@ -846,6 +853,18 @@ func parseSPBEstimateTablePage(raw jsontext.Value, page int, fallbackNow time.Ti
 		}
 
 		kind, vals100, attKind := classifySPBEstimateMultiple(rawVal, typeName, typeCode)
+		isRemarkFlag := parseBoolField(item["is_remark"]) || parseBoolField(item["is_warning"])
+		if isRemarkFlag && kind != "grade" {
+			kind = "remark"
+		}
+		// If portal sends a row with NO numeric grade and NO attendance mark, but carries a
+		// teacher comment (not a pass/exempt code like "З", "ЗАЧ", "ОСВ", "Н/А"), treat it as a remark!
+		if kind == "skip" && comment != "" {
+			up := strings.ToUpper(strings.TrimSpace(rawVal))
+			if up == "" || up == "-" || up == "—" || up == "!" || up == "?" {
+				kind = "remark"
+			}
+		}
 		switch kind {
 		case "grade":
 			cat, catWeight := mapSPBCategoryAndWeight(typeName, typeCode)
@@ -896,37 +915,77 @@ func parseSPBEstimateTablePage(raw jsontext.Value, page int, fallbackNow time.Ti
 				PeriodIndex: periodIdx,
 			})
 		case "remark":
-			if comment == "" {
-				comment = rawVal
+			remText := strings.TrimSpace(comment)
+			if remText == "" {
+				remText = firstNonEmpty(item, "remark", "remark_text", "teacher_remark")
 			}
-			if comment == "" {
-				return
+			if remText == "" && rawVal != "!" && rawVal != "-" && rawVal != "—" && rawVal != "0" {
+				remText = strings.TrimSpace(rawVal)
 			}
-			if extID == "" {
-				extID = fmt.Sprintf("r-%s-%s-%s", subID, dateStr, rowKey)
+			if remText == "" && typeName != "" {
+				remText = strings.TrimSpace(typeName)
 			}
-			out.Remarks = append(out.Remarks, ExternalRemark{
-				ExternalID:  extID,
-				SubjectID:   subID,
-				SubjectName: subName,
-				Text:        comment,
-				Topic:       topic,
-				Date:        dateStr,
-				PeriodIndex: periodIdx,
-			})
+			if remText != "" {
+				rid := extID
+				if rid == "" {
+					rid = fmt.Sprintf("r-%s-%s-%s", subID, dateStr, rowKey)
+				}
+				out.Remarks = append(out.Remarks, ExternalRemark{
+					ExternalID:  rid,
+					SubjectID:   subID,
+					SubjectName: subName,
+					Text:        remText,
+					Topic:       topic,
+					Date:        dateStr,
+					PeriodIndex: periodIdx,
+				})
+			}
 		}
 
-		if remText := firstNonEmpty(item, "remark", "remark_text"); remText != "" {
-			rid := extID
-			if rid == "" {
-				rid = rowKey
+		// Extract explicit remark text fields attached to a grade/attendance row (skip if already consumed by case "remark").
+		if kind != "remark" {
+			if remText := firstNonEmpty(item, "remark", "remark_text", "teacher_remark"); remText != "" {
+				rid := extID
+				if rid == "" {
+					rid = rowKey
+				}
+				out.Remarks = append(out.Remarks, ExternalRemark{
+					ExternalID:  "rem-" + rid,
+					SubjectID:   subID,
+					SubjectName: subName,
+					Text:        remText,
+					Topic:       topic,
+					Date:        dateStr,
+					PeriodIndex: periodIdx,
+				})
+			}
+		}
+		// Extract nested remarks array attached to a row.
+		for ri, rAny := range asSlice(item["remarks"]) {
+			var rText, rExtID, rTopic string
+			switch rv := rAny.(type) {
+			case string:
+				rText = strings.TrimSpace(rv)
+			case map[string]any:
+				rText = firstNonEmpty(rv, "text", "comment", "remark", "remark_text", "description", "message")
+				rExtID = firstNonEmpty(rv, "id", "remark_id", "uuid")
+				rTopic = firstNonEmpty(rv, "topic", "lesson_topic", "content_name")
+			}
+			if rText == "" {
+				continue
+			}
+			if rExtID == "" {
+				rExtID = fmt.Sprintf("rems-%s-%s-%d", subID, rowKey, ri)
+			}
+			if rTopic == "" {
+				rTopic = topic
 			}
 			out.Remarks = append(out.Remarks, ExternalRemark{
-				ExternalID:  "rem-" + rid,
+				ExternalID:  rExtID,
 				SubjectID:   subID,
 				SubjectName: subName,
-				Text:        remText,
-				Topic:       topic,
+				Text:        rText,
+				Topic:       rTopic,
 				Date:        dateStr,
 				PeriodIndex: periodIdx,
 			})
@@ -977,10 +1036,10 @@ func parseSPBEstimateTablePage(raw jsontext.Value, page int, fallbackNow time.Ti
 	return out, hasMore, len(items), nil
 }
 
-func parseSPBLessons(raw jsontext.Value) ([]ExternalLesson, []ExternalHomework, []ExternalSubject, bool, error) {
+func parseSPBLessons(raw jsontext.Value) ([]ExternalLesson, []ExternalHomework, []ExternalSubject, []ExternalRemark, bool, error) {
 	root, err := decodeJSONMap(raw)
 	if err != nil {
-		return nil, nil, nil, false, fmt.Errorf("parse spb lessons: %w", err)
+		return nil, nil, nil, nil, false, fmt.Errorf("parse spb lessons: %w", err)
 	}
 	items, hasMore := extractItemsAndMore(root)
 
@@ -988,6 +1047,7 @@ func parseSPBLessons(raw jsontext.Value) ([]ExternalLesson, []ExternalHomework, 
 		lessons  []ExternalLesson
 		hws      []ExternalHomework
 		subjects []ExternalSubject
+		remarks  []ExternalRemark
 	)
 
 	for _, itemAny := range items {
@@ -1058,6 +1118,42 @@ func parseSPBLessons(raw jsontext.Value) ([]ExternalLesson, []ExternalHomework, 
 			})
 		}
 
+		// Extract attached lesson remarks / teacher comments (strictly isolated from grades).
+		if remText := firstNonEmpty(item, "remark", "remark_text", "teacher_comment", "lesson_comment", "comment"); remText != "" && subName != "" {
+			remarks = append(remarks, ExternalRemark{
+				ExternalID:  "lrem-" + lessonID,
+				SubjectID:   subID,
+				SubjectName: subName,
+				Text:        remText,
+				Topic:       topic,
+				Date:        dateStr,
+			})
+		}
+		for ri, rAny := range asSlice(item["remarks"]) {
+			var rText, rID string
+			switch rv := rAny.(type) {
+			case string:
+				rText = strings.TrimSpace(rv)
+			case map[string]any:
+				rText = firstNonEmpty(rv, "text", "comment", "remark", "remark_text", "description", "message")
+				rID = firstNonEmpty(rv, "id", "remark_id", "uuid")
+			}
+			if rText == "" || subName == "" {
+				continue
+			}
+			if rID == "" {
+				rID = fmt.Sprintf("lrems-%s-%d", lessonID, ri)
+			}
+			remarks = append(remarks, ExternalRemark{
+				ExternalID:  rID,
+				SubjectID:   subID,
+				SubjectName: subName,
+				Text:        rText,
+				Topic:       topic,
+				Date:        dateStr,
+			})
+		}
+
 		// Extract attached homework tasks (array "tasks" or string "homework"/"task").
 		tasks := asSlice(item["tasks"])
 		for ti, tAny := range tasks {
@@ -1107,5 +1203,5 @@ func parseSPBLessons(raw jsontext.Value) ([]ExternalLesson, []ExternalHomework, 
 		}
 	}
 
-	return lessons, hws, subjects, hasMore, nil
+	return lessons, hws, subjects, remarks, hasMore, nil
 }

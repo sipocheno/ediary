@@ -22,6 +22,7 @@ import (
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
+	"ediary/internal/logging"
 	"ediary/internal/notify"
 	"ediary/internal/providers"
 	"ediary/internal/secrets"
@@ -41,18 +42,29 @@ type Options struct {
 	NowFn      func() time.Time
 }
 
-// Run launches the native Wails v3 window, system tray, background sync poller,
-// and optional LAN phone server.
+// Run launches the native Wails v3 window, system tray, macOS menu bar, global quick-capture
+// mini-window, background sync poller, and optional LAN phone server.
 func Run(opts Options) error {
 	if opts.Store == nil {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "6.1.1"
+		opts.Version = "6.2.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
 	}
+
+	if lg, lErr := logging.Init(logging.DefaultDir()); lErr == nil {
+		defer lg.Close()
+		logging.Logf("info", "desktop", "starting ediary v%s (%s/%s)", opts.Version, runtime.GOOS, runtime.GOARCH)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logging.Logf("error", "desktop", "panic recovered: %v", r)
+			panic(r)
+		}
+	}()
 
 	reg := providers.NewDefaultRegistry()
 	sec := secrets.NewDefault(opts.ConfigPath)
@@ -61,9 +73,14 @@ func Run(opts Options) error {
 	var (
 		app            *application.App
 		mainWin        *application.WebviewWindow
+		captureWin     *application.WebviewWindow
 		localWS        *web.Server
+		localURL       string
 		quitting       atomic.Bool
+		appRunning     atomic.Bool
 		cfgMu          sync.Mutex
+		hotkeyMu       sync.Mutex
+		currentHotkey  string
 		lanLifecycleMu sync.Mutex
 		lanMu          sync.Mutex
 		trayMu         sync.Mutex
@@ -83,6 +100,109 @@ func Run(opts Options) error {
 		cfgMu.Lock()
 		currentCfg = cfg
 		cfgMu.Unlock()
+	}
+
+	checkpointStore := func() {
+		type checkpointer interface {
+			CheckpointWAL(mode string) error
+		}
+		if sw, ok := opts.Store.(*storage.SwitchableStore); ok {
+			if cp, ok := sw.Inner().(checkpointer); ok {
+				_ = cp.CheckpointWAL("PASSIVE")
+			}
+			return
+		}
+		if cp, ok := opts.Store.(checkpointer); ok {
+			_ = cp.CheckpointWAL("PASSIVE")
+		}
+	}
+
+	showMainWindow := func() {
+		application.InvokeAsync(func() {
+			if app != nil {
+				app.Show()
+			}
+			if mainWin != nil {
+				if mainWin.IsMinimised() {
+					mainWin.UnMinimise()
+				}
+				mainWin.Show()
+				mainWin.Focus()
+			}
+		})
+	}
+
+	sendUIAction := func(action map[string]any) {
+		showMainWindow()
+		if localWS != nil {
+			localWS.BroadcastAction(action)
+		}
+	}
+
+	toggleQuickCapture := func() {
+		if app == nil || localURL == "" {
+			return
+		}
+		application.InvokeAsync(func() {
+			if captureWin == nil {
+				captureWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
+					Name:        "quick-capture",
+					Title:       "ediary — Быстрый захват",
+					Width:       460,
+					Height:      210,
+					MinWidth:    380,
+					MinHeight:   170,
+					AlwaysOnTop: true,
+					URL:         localURL + "?capture=1",
+					Mac: application.MacWindow{
+						TitleBar: application.MacTitleBar{
+							AppearsTransparent: true,
+							HideTitle:          true,
+							FullSizeContent:    true,
+						},
+					},
+				})
+				captureWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+					if !quitting.Load() {
+						e.Cancel()
+						captureWin.Hide()
+					}
+				})
+			}
+			if captureWin.IsVisible() {
+				captureWin.Hide()
+				return
+			}
+			captureWin.Center()
+			captureWin.Show()
+			captureWin.Focus()
+		})
+	}
+
+	registerGlobalHotkey := func(next string) error {
+		hotkeyMu.Lock()
+		defer hotkeyMu.Unlock()
+		if app == nil || app.GlobalShortcut == nil {
+			currentHotkey = strings.TrimSpace(next)
+			return nil
+		}
+		next = strings.TrimSpace(next)
+		if currentHotkey != "" {
+			_ = app.GlobalShortcut.Unregister(currentHotkey)
+			currentHotkey = ""
+		}
+		if next == "" {
+			return nil
+		}
+		if err := app.GlobalShortcut.Register(next, func() {
+			toggleQuickCapture()
+		}); err != nil {
+			logging.Logf("warn", "hotkey", "failed to register %q (accessibility_trusted=%v): %v", next, IsAccessibilityTrusted(), err)
+			return fmt.Errorf("не удалось зарегистрировать горячую клавишу %q: %w", next, err)
+		}
+		logging.Logf("info", "hotkey", "registered %q", next)
+		currentHotkey = next
+		return nil
 	}
 
 	baseDBPath := strings.TrimSpace(opts.BaseDBPath)
@@ -108,7 +228,6 @@ func Run(opts Options) error {
 			Provider: providerID,
 			DBPath:   profDB,
 		}
-		// Persist profile entry and ensure local profile exists in config.json.
 		cfg := getCfg()
 		hasLocal := false
 		found := false
@@ -168,37 +287,76 @@ func Run(opts Options) error {
 				rebuildTrayMenu()
 			}
 			if err != nil || !getCfg().Desktop.Notifications {
+				if err != nil {
+					logging.Logf("error", "sync", "background sync failed: %v", err)
+				}
 				return
 			}
+			privacy := getCfg().PrivacyMode
 			if len(res.NewGrades) > 0 {
 				g := res.NewGrades[0]
 				title := "ediary — новая оценка"
-				body := fmt.Sprintf("%s: %s", g.Subject, g.RawValue)
-				if g.Weight > 0 && g.Weight != 1 {
-					body += fmt.Sprintf(" (вес %g)", g.Weight)
-				}
-				if g.BeforeAvg > 0 && g.AfterAvg > 0 {
-					body += fmt.Sprintf(" · средний %.2f → %.2f", g.BeforeAvg, g.AfterAvg)
-				}
-				if g.NeededForNext > 0 && g.NextTarget > 0 {
-					body += fmt.Sprintf(" · до %d нужно ещё %d", g.NextTarget/100, g.NeededForNext)
-				}
-				if len(res.NewGrades) > 1 {
-					body += fmt.Sprintf(" (+%d ещё)", len(res.NewGrades)-1)
+				var body string
+				if privacy {
+					body = fmt.Sprintf("Новая оценка: %s", g.Subject)
+					if len(res.NewGrades) > 1 {
+						body += fmt.Sprintf(" (+%d ещё)", len(res.NewGrades)-1)
+					}
+				} else {
+					body = fmt.Sprintf("%s: %s", g.Subject, g.RawValue)
+					if g.Weight > 0 && g.Weight != 1 {
+						body += fmt.Sprintf(" (вес %g)", g.Weight)
+					}
+					if g.BeforeAvg > 0 && g.AfterAvg > 0 {
+						body += fmt.Sprintf(" · средний %.2f → %.2f", g.BeforeAvg, g.AfterAvg)
+					}
+					if g.NeededForNext > 0 && g.NextTarget > 0 {
+						body += fmt.Sprintf(" · до %d нужно ещё %d", g.NextTarget/100, g.NeededForNext)
+					}
+					if len(res.NewGrades) > 1 {
+						body += fmt.Sprintf(" (+%d ещё)", len(res.NewGrades)-1)
+					}
 				}
 				notify.Send(title, body)
 			} else if len(res.ChangedGrades) > 0 {
 				cg := res.ChangedGrades[0]
-				if cg.Deleted {
+				if privacy {
+					notify.Send("ediary — оценка обновлена", fmt.Sprintf("Обновлена оценка: %s", cg.Subject))
+				} else if cg.Deleted {
 					notify.Send("ediary — оценка удалена", fmt.Sprintf("%s: %s (%s)", cg.Subject, cg.OldVal, cg.Date))
 				} else {
 					notify.Send("ediary — оценка изменена", fmt.Sprintf("%s: %s → %s (%s)", cg.Subject, cg.OldVal, cg.NewVal, cg.Date))
 				}
 			} else if len(res.NewFinalGrades) > 0 {
 				fg := res.NewFinalGrades[0]
-				notify.Send("ediary — итоговая оценка", fmt.Sprintf("%s: %s (%s)", fg.Subject, fg.RawValue, fg.Comment))
+				if privacy {
+					notify.Send("ediary — итоговая оценка", fmt.Sprintf("Итоговая оценка: %s", fg.Subject))
+				} else {
+					notify.Send("ediary — итоговая оценка", fmt.Sprintf("%s: %s (%s)", fg.Subject, fg.RawValue, fg.Comment))
+				}
 			}
 		})
+	}
+
+	triggerSyncAll := func() {
+		if ps == nil || scheduler == nil {
+			sendUIAction(map[string]any{"action": "navigate", "tab": "settings", "settings_tab": "providers"})
+			return
+		}
+		go func() {
+			accts, _ := ps.ListProviderAccounts()
+			for _, a := range accts {
+				if a.Enabled {
+					_, _ = scheduler.SyncNow(context.Background(), a.ID, false)
+				}
+			}
+			if localWS != nil {
+				localWS.ForceReloadSSE()
+			}
+			if rebuildTrayMenu != nil {
+				rebuildTrayMenu()
+			}
+		}()
 	}
 
 	lanToken, _ = web.GenerateToken()
@@ -272,6 +430,21 @@ func Run(opts Options) error {
 		return u, nil
 	}
 
+	cookieDomainsFor := func(providerID string) []string {
+		switch providerID {
+		case providers.ProviderMES:
+			return []string{"mos.ru", "mosreg.ru"}
+		case providers.ProviderDnevnikRU:
+			return []string{"dnevnik.ru"}
+		case providers.ProviderEljur:
+			return []string{"eljur.ru"}
+		case providers.ProviderNetCity:
+			return []string{"egov66.ru"}
+		default:
+			return []string{"petersburgedu.ru"}
+		}
+	}
+
 	tryApplyCookies := func(providerID string, prov providers.Provider, cookies string) bool {
 		if cookies == "" {
 			return false
@@ -292,7 +465,6 @@ func Run(opts Options) error {
 		_, _ = sec.SetProviderToken(providerID, sess.Token, sess.Cookies, sess.UserAgent)
 		if ps != nil {
 			p := profiles[0]
-			// Isolate portal grades inside a dedicated synced profile DB so local/demo data never mixes!
 			if sErr := switchToSyncedProfile(providerID, p.ExternalID, p.FullName); sErr != nil {
 				return false
 			}
@@ -308,7 +480,6 @@ func Run(opts Options) error {
 				PauseHolidays:     true,
 				Status:            "connected",
 			})
-			// Immediately notify the UI so onboarding/login state updates WITHOUT waiting or restarting!
 			if localWS != nil {
 				localWS.ForceReloadSSE()
 			}
@@ -340,73 +511,85 @@ func Run(opts Options) error {
 		if desc.Status == providers.StatusComingSoon || desc.LoginURL == "" {
 			return providers.ErrProviderComingSoon
 		}
-		cookieDomain := "petersburgedu.ru"
-		if providerID == providers.ProviderMES {
-			cookieDomain = "mos.ru"
-		}
-		// Fast path: reuse persistent cookie store immediately if session is already valid!
-		if existingCookies, cErr := ReadPortalCookies(cookieDomain); cErr == nil && tryApplyCookies(providerID, prov, existingCookies) {
-			return nil
-		}
-		if providerID == providers.ProviderMES {
-			if existingCookies, cErr := ReadPortalCookies("mosreg.ru"); cErr == nil && tryApplyCookies(providerID, prov, existingCookies) {
+		domains := cookieDomainsFor(providerID)
+		for _, dom := range domains {
+			if existingCookies, cErr := ReadPortalCookies(dom); cErr == nil && tryApplyCookies(providerID, prov, existingCookies) {
 				return nil
 			}
 		}
 
-		authWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:   "ediary-auth-" + providerID,
-			Title:  "Вход — " + desc.Name["ru"],
-			Width:  980,
-			Height: 720,
-			URL:    desc.LoginURL,
-		})
-		authWin.Show()
-
+		var authWin *application.WebviewWindow
 		var finishOnce sync.Once
+		var closedByUs atomic.Bool
 		var checking atomic.Bool
 		stopCh := make(chan struct{})
+		closeStop := func() {
+			finishOnce.Do(func() {
+				close(stopCh)
+			})
+		}
+
+		// Always create and show AppKit windows on the main thread to avoid macOS SIGTRAP.
+		application.InvokeSync(func() {
+			authWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
+				Name:   "ediary-auth-" + providerID,
+				Title:  "Вход — " + desc.Name["ru"],
+				Width:  980,
+				Height: 720,
+				URL:    desc.LoginURL,
+			})
+			authWin.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+				closeStop()
+			})
+			authWin.Show()
+		})
+
 		checkCookies := func() {
 			if !checking.CompareAndSwap(false, true) {
 				return
 			}
 			defer checking.Store(false)
-			cookies, cErr := ReadPortalCookies(cookieDomain)
-			ok := cErr == nil && tryApplyCookies(providerID, prov, cookies)
-			if !ok && providerID == providers.ProviderMES {
-				if altCookies, altErr := ReadPortalCookies("mosreg.ru"); altErr == nil {
-					ok = tryApplyCookies(providerID, prov, altCookies)
+			ok := false
+			for _, dom := range domains {
+				if cookies, cErr := ReadPortalCookies(dom); cErr == nil && tryApplyCookies(providerID, prov, cookies) {
+					ok = true
+					break
 				}
 			}
 			if !ok {
 				return
 			}
-			finishOnce.Do(func() {
-				close(stopCh)
-				authWin.Close()
+			closeStop()
+			if closedByUs.CompareAndSwap(false, true) {
+				// Close auth window and bring main window forward asynchronously on the main thread
+				// (outside finishOnce.Do to avoid deadlocking with WindowClosing!).
+				application.InvokeAsync(func() {
+					if authWin != nil {
+						authWin.Close()
+					}
+					if mainWin != nil {
+						if mainWin.IsMinimised() {
+							mainWin.UnMinimise()
+						}
+						mainWin.Show()
+						mainWin.Focus()
+					}
+					if app != nil {
+						app.Show()
+					}
+				})
 				if rebuildTrayMenu != nil {
 					rebuildTrayMenu()
 				}
-				if mainWin != nil {
-					mainWin.Show()
-					mainWin.Focus()
-				}
-			})
+			}
 		}
 
-		// Trigger cookie check immediately after every page navigation finish AND on close!
-		if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "darwin" && authWin != nil {
 			authWin.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(_ *application.WindowEvent) {
 				go checkCookies()
 			})
 		}
-		authWin.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
-			finishOnce.Do(func() {
-				close(stopCh)
-			})
-		})
 
-		// Fast 450ms background polling while the login window is open.
 		go func() {
 			checkCookies()
 			ticker := time.NewTicker(450 * time.Millisecond)
@@ -427,7 +610,6 @@ func Run(opts Options) error {
 		return nil
 	}
 
-	// Internal loopback server for the desktop WebView (auto-auth cookie on loopback only!).
 	var err error
 	localWS, err = web.New(web.Options{
 		Store:  opts.Store,
@@ -445,15 +627,14 @@ func Run(opts Options) error {
 			Scheduler:        scheduler,
 			OnConfigChanged: func(cfg config.Config) {
 				setCfg(cfg)
+				if rebuildTrayMenu != nil {
+					rebuildTrayMenu()
+				}
 			},
 			OnOpenNativeAuth: openAuthWindow,
 			OnClearAuthCookies: func(providerID string) error {
-				switch providerID {
-				case providers.ProviderMES:
-					ClearPortalCookies("mos.ru")
-					ClearPortalCookies("mosreg.ru")
-				default:
-					ClearPortalCookies("petersburgedu.ru")
+				for _, dom := range cookieDomainsFor(providerID) {
+					ClearPortalCookies(dom)
 				}
 				ClearPortalCookies("gosuslugi.ru")
 				return nil
@@ -463,6 +644,49 @@ func Run(opts Options) error {
 					return updater.UpdateInfo{Available: false, CurrentVersion: opts.Version, LatestVersion: opts.Version}
 				}
 				return updChecker.Check(context.Background(), force)
+			},
+			OnDownloadUpdate: func(forceCheck bool) (any, error) {
+				info := updChecker.Check(context.Background(), forceCheck)
+				if !info.Available {
+					return updChecker.Progress(), fmt.Errorf("no update available")
+				}
+				return updChecker.Download(context.Background(), info)
+			},
+			GetUpdateProgress: func() any {
+				return updChecker.Progress()
+			},
+			OnInstallUpdate: func(filePath string) error {
+				if strings.TrimSpace(filePath) == "" {
+					filePath = updChecker.Progress().FilePath
+				}
+				if err := updChecker.Install(filePath); err != nil {
+					return err
+				}
+				go func() {
+					time.Sleep(400 * time.Millisecond)
+					quitting.Store(true)
+					checkpointStore()
+					if app != nil {
+						app.Quit()
+					}
+				}()
+				return nil
+			},
+			OnSetQuickCaptureHotkey: registerGlobalHotkey,
+			OnOpenQuickCapture: func() error {
+				toggleQuickCapture()
+				return nil
+			},
+			GetAccessibilityStatus: func() (bool, bool) {
+				return AccessibilitySupported(), IsAccessibilityTrusted()
+			},
+			OpenAccessibilitySettings: OpenAccessibilitySettings,
+			OnQuit: func() {
+				quitting.Store(true)
+				checkpointStore()
+				if app != nil {
+					app.Quit()
+				}
 			},
 			OnInstallCLI:   InstallCLIInPATH,
 			OnSetAutostart: SetAutostart,
@@ -541,18 +765,35 @@ func Run(opts Options) error {
 		go scheduler.Start(schedCtx)
 	}
 
-	localURL := "http://" + ln.Addr().String() + "/"
+	localURL = "http://" + ln.Addr().String() + "/"
+
+	quitApp := func() {
+		quitting.Store(true)
+		cancelSched()
+		stopLAN()
+		checkpointStore()
+		if app != nil {
+			app.Quit()
+		}
+	}
 
 	app = application.New(application.Options{
 		Name:        "ediary",
 		Description: "Local-first academic diary and study planner",
+		Icon:        appIconPNG,
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		ShouldQuit: func() bool {
+			quitting.Store(true)
+			checkpointStore()
+			return true
 		},
 		OnShutdown: func() {
 			quitting.Store(true)
 			cancelSched()
 			stopLAN()
+			checkpointStore()
 		},
 	})
 
@@ -574,7 +815,7 @@ func Run(opts Options) error {
 		},
 	})
 
-	// Hide to tray instead of quitting when MinimizeToTray is enabled.
+	// Hide to tray instead of quitting when MinimizeToTray is enabled (unless quitting explicitly).
 	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !quitting.Load() && getCfg().Desktop.MinimizeToTray {
 			e.Cancel()
@@ -582,15 +823,47 @@ func Run(opts Options) error {
 		}
 	})
 
-	// Informative System Tray / menu bar popover menu.
-	tray = app.SystemTray.New()
-	trayIcon := buildTrayIconPNG()
-	if runtime.GOOS == "darwin" {
-		tray.SetTemplateIcon(trayIcon)
-	} else {
-		tray.SetIcon(trayIcon)
+	// Register configured global hotkey for Quick Capture (default CmdOrCtrl+Shift+E).
+	if hk := strings.TrimSpace(getCfg().Desktop.QuickCaptureHotkey); hk != "" {
+		if AccessibilitySupported() && !IsAccessibilityTrusted() {
+			logging.Logf("warn", "hotkey", "macOS Accessibility permission not granted; global hotkey %q may be unavailable", hk)
+		} else if err := registerGlobalHotkey(hk); err != nil {
+			logging.Logf("warn", "hotkey", "initial hotkey register error: %v", err)
+		}
 	}
+
+	// Informative System Tray / menu bar popover menu (Template Image on macOS, color ICO/PNG on Windows/Linux).
+	tray = app.SystemTray.New()
+	tray.SetIconPosition(application.NSImageOnly)
+	applyTrayIcon := func() {
+		if tray == nil {
+			return
+		}
+		trayIcon := buildTrayIconPNG()
+		if len(trayIcon) == 0 {
+			logging.Logf("error", "tray", "embedded tray icon is empty for %s", runtime.GOOS)
+			return
+		}
+		if runtime.GOOS == "darwin" {
+			tray.SetTemplateIcon(trayIcon)
+		} else {
+			tray.SetIcon(trayIcon)
+		}
+		tray.SetIconPosition(application.NSImageOnly)
+		logging.Logf("info", "tray", "applied tray icon (%s, %d bytes)", runtime.GOOS, len(trayIcon))
+	}
+	applyTrayIcon()
 	tray.SetTooltip("ediary — Учебный дневник")
+
+	// Re-apply icon and ensure visibility after the native event loop is ready (prevents macOS 27 race).
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		appRunning.Store(true)
+		applyTrayIcon()
+		if tray != nil {
+			tray.Show()
+		}
+		logging.Logf("info", "desktop", "application started, tray shown")
+	})
 
 	rebuildTrayMenu = func() {
 		trayMu.Lock()
@@ -598,6 +871,7 @@ func Run(opts Options) error {
 		if tray == nil {
 			return
 		}
+		privacy := getCfg().PrivacyMode
 		m := application.NewMenu()
 		if d, err := opts.Store.Load(); err == nil && d != nil {
 			now := opts.NowFn()
@@ -610,75 +884,128 @@ func Run(opts Options) error {
 			default:
 				m.Add("Сегодня уроков нет").SetEnabled(false)
 			}
-			shown := 0
-			for _, hw := range d.Homeworks {
-				if hw.Done || hw.AcademicYear != d.ActiveYear() {
+			// Show today's extracurricular activities ("My Activities").
+			todayWD := (int(now.Weekday()) + 6) % 7
+			for _, act := range d.ActivitiesForYear(d.ActiveYear()) {
+				if !act.Enabled || act.Day != todayWD {
 					continue
 				}
-				hwID := hw.ID
-				label := hw.Subject + ": " + hw.Task
-				if len([]rune(label)) > 36 {
-					label = string([]rune(label)[:35]) + "…"
-				}
-				m.Add("• " + label).OnClick(func(_ *application.Context) {
-					_, _ = opts.Store.Update(func(dd *domain.Diary) error {
-						dd.ToggleHomeworkByID(hwID, opts.NowFn())
-						return nil
-					})
-					if localWS != nil {
-						localWS.ForceReloadSSE()
+				m.Add(fmt.Sprintf("• %s — %s", act.StartTime, act.Title)).SetEnabled(false)
+			}
+			if privacy {
+				m.Add("🔒 Режим приватности активен").SetEnabled(false)
+			} else {
+				shown := 0
+				for _, hw := range d.Homeworks {
+					if hw.Done || hw.AcademicYear != d.ActiveYear() {
+						continue
 					}
-					rebuildTrayMenu()
-				})
-				shown++
-				if shown >= 3 {
-					break
+					hwID := hw.ID
+					label := hw.Subject + ": " + hw.Task
+					if len([]rune(label)) > 36 {
+						label = string([]rune(label)[:35]) + "…"
+					}
+					m.Add("☐ " + label).OnClick(func(_ *application.Context) {
+						_, _ = opts.Store.Update(func(dd *domain.Diary) error {
+							dd.ToggleHomeworkByID(hwID, opts.NowFn())
+							return nil
+						})
+						if localWS != nil {
+							localWS.ForceReloadSSE()
+						}
+						rebuildTrayMenu()
+					})
+					shown++
+					if shown >= 3 {
+						break
+					}
 				}
 			}
 			m.AddSeparator()
 		}
 		m.Add("Открыть ediary").OnClick(func(_ *application.Context) {
-			mainWin.Show()
-			mainWin.Focus()
+			showMainWindow()
+		})
+		m.Add("Быстрый захват…").OnClick(func(_ *application.Context) {
+			toggleQuickCapture()
 		})
 		m.Add("Синхронизировать").OnClick(func(_ *application.Context) {
-			if ps == nil || scheduler == nil {
-				return
-			}
-			go func() {
-				accts, _ := ps.ListProviderAccounts()
-				for _, a := range accts {
-					if a.Enabled {
-						_, _ = scheduler.SyncNow(context.Background(), a.ID, false)
-					}
-				}
-				rebuildTrayMenu()
-			}()
+			triggerSyncAll()
 		})
 		m.AddSeparator()
 		m.Add("Выйти").OnClick(func(_ *application.Context) {
-			quitting.Store(true)
-			app.Quit()
+			quitApp()
 		})
-		tray.SetMenu(m)
+		if appRunning.Load() {
+			application.InvokeAsync(func() {
+				if tray != nil {
+					tray.SetMenu(m)
+				}
+			})
+		} else {
+			// Set directly before app.Run() so s.menu is populated atomically prior to tray.Run().
+			tray.SetMenu(m)
+		}
 	}
 	rebuildTrayMenu()
 
-	// Native app menu.
+	// Complete Native Application Menu Bar (macOS & cross-platform).
 	appMenu := application.NewMenu()
 	if runtime.GOOS == "darwin" {
 		m := appMenu.AddSubmenu("ediary")
-		m.AddRole(application.About)
+		m.Add("О программе ediary").OnClick(func(_ *application.Context) {
+			sendUIAction(map[string]any{"action": "about"})
+		})
+		m.Add("Проверить обновления…").OnClick(func(_ *application.Context) {
+			sendUIAction(map[string]any{"action": "check_updates"})
+		})
 		m.AddSeparator()
 		m.Add("Настройки…").SetAccelerator("CmdOrCtrl+,").OnClick(func(_ *application.Context) {
-			mainWin.Show()
-			mainWin.Focus()
+			sendUIAction(map[string]any{"action": "navigate", "tab": "settings", "settings_tab": "general"})
 		})
 		m.AddSeparator()
 		m.AddRole(application.Hide)
-		m.AddRole(application.Quit)
+		m.AddRole(application.HideOthers)
+		m.AddRole(application.ShowAll)
+		m.AddSeparator()
+		m.Add("Завершить ediary").SetAccelerator("CmdOrCtrl+Q").OnClick(func(_ *application.Context) {
+			quitApp()
+		})
 	}
-	editMenu := appMenu.AddSubmenu("Edit")
+
+	fileMenu := appMenu.AddSubmenu("Файл")
+	fileMenu.Add("Синхронизировать сейчас").SetAccelerator("CmdOrCtrl+Shift+S").OnClick(func(_ *application.Context) {
+		triggerSyncAll()
+		sendUIAction(map[string]any{"action": "sync"})
+	})
+	fileMenu.Add("Командная палитра…").SetAccelerator("CmdOrCtrl+K").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "palette"})
+	})
+	fileMenu.Add("Быстрый захват…").SetAccelerator("CmdOrCtrl+Shift+E").OnClick(func(_ *application.Context) {
+		toggleQuickCapture()
+	})
+	fileMenu.AddSeparator()
+	fileMenu.Add("Импорт…").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "settings", "settings_tab": "data"})
+	})
+	fileMenu.Add("Экспорт…").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "settings", "settings_tab": "data"})
+	})
+	fileMenu.Add("Создать резервную копию").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "backup"})
+	})
+	fileMenu.AddSeparator()
+	fileMenu.Add("Закрыть окно").SetAccelerator("CmdOrCtrl+W").OnClick(func(_ *application.Context) {
+		if mainWin != nil {
+			if getCfg().Desktop.MinimizeToTray {
+				mainWin.Hide()
+			} else {
+				mainWin.Close()
+			}
+		}
+	})
+
+	editMenu := appMenu.AddSubmenu("Правка")
 	editMenu.AddRole(application.Undo)
 	editMenu.AddRole(application.Redo)
 	editMenu.AddSeparator()
@@ -686,10 +1013,58 @@ func Run(opts Options) error {
 	editMenu.AddRole(application.Copy)
 	editMenu.AddRole(application.Paste)
 	editMenu.AddRole(application.SelectAll)
-	app.Menu.Set(appMenu)
 
-	// Silence unused helper check if strings unused.
-	_ = strings.TrimSpace
+	viewMenu := appMenu.AddSubmenu("Вид")
+	viewMenu.Add("Обзор").SetAccelerator("CmdOrCtrl+1").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "overview"})
+	})
+	viewMenu.Add("Оценки").SetAccelerator("CmdOrCtrl+2").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "grades"})
+	})
+	viewMenu.Add("Домашние задания").SetAccelerator("CmdOrCtrl+3").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "homework"})
+	})
+	viewMenu.Add("Расписание").SetAccelerator("CmdOrCtrl+4").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "navigate", "tab": "schedule"})
+	})
+	viewMenu.AddSeparator()
+	viewMenu.Add("Переключить Простой / Расширенный режим").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "toggle_mode"})
+	})
+	viewMenu.Add("Режим приватности (скрыть оценки)").SetAccelerator("CmdOrCtrl+Shift+P").OnClick(func(_ *application.Context) {
+		sendUIAction(map[string]any{"action": "toggle_privacy"})
+	})
+	viewMenu.AddSeparator()
+	viewMenu.AddRole(application.ToggleFullscreen)
+
+	winMenu := appMenu.AddSubmenu("Окно")
+	winMenu.AddRole(application.Minimise)
+	winMenu.AddRole(application.Zoom)
+	winMenu.AddSeparator()
+	winMenu.Add("Показать главное окно").OnClick(func(_ *application.Context) {
+		showMainWindow()
+	})
+	if runtime.GOOS == "darwin" {
+		winMenu.AddSeparator()
+		winMenu.AddRole(application.Front)
+	}
+
+	helpMenu := appMenu.AddSubmenu("Справка")
+	helpMenu.Add("Руководство пользователя").OnClick(func(_ *application.Context) {
+		_ = notify.OpenURL("https://github.com/" + updater.DefaultRepo + "/blob/main/USER_GUIDE.md")
+	})
+	helpMenu.Add("Сообщить о проблеме…").OnClick(func(_ *application.Context) {
+		_ = notify.OpenURL(web.BuildIssueURL(opts.Version))
+	})
+	helpMenu.AddSeparator()
+	helpMenu.Add("Открыть папку данных").OnClick(func(_ *application.Context) {
+		dir := filepath.Dir(opts.Store.Path())
+		if dir != "" && dir != "." {
+			_ = notify.OpenURL(dir)
+		}
+	})
+
+	app.Menu.Set(appMenu)
 
 	return app.Run()
 }

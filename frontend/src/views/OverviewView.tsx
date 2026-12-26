@@ -134,7 +134,7 @@ export function OverviewView({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="card p-4">
           <div className="text-xs text-[var(--muted)]">{tr.overview.avgGrade}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{formatAvg(avg)}</div>
+          <div className="privacy-sensitive mt-1 text-2xl font-bold tabular-nums">{formatAvg(avg)}</div>
         </div>
         <div className="card p-4">
           <div className="text-xs text-[var(--muted)]">{tr.overview.activeHW}</div>
@@ -279,7 +279,7 @@ export function OverviewView({
                     </div>
                   </div>
                   <span
-                    className={`badge h-8 min-w-8 justify-center text-sm tabular-nums ${gradeColorClass(g.value_100)}`}
+                    className={`privacy-sensitive badge h-8 min-w-8 justify-center text-sm tabular-nums ${gradeColorClass(g.value_100)}`}
                   >
                     {formatGradeVal(g.value_100)}
                   </span>
@@ -318,13 +318,20 @@ export function OverviewView({
 
       {(recentRemarks?.length ?? 0) > 0 && (
         <div className="card border-[var(--warn)]/40 bg-[var(--warn-soft)]/25 p-4">
-          <div className="mb-2 text-sm font-semibold text-[var(--warn)]">
-            ! {tr.overview.remarksTitle} ({recentRemarks?.length})
+          <div className="mb-2 flex items-center justify-between text-sm font-semibold text-[var(--warn)]">
+            <span>! {tr.overview.remarksTitle} ({recentRemarks?.length})</span>
+            <button
+              type="button"
+              className="btn btn-ghost !px-2 !py-0.5 !text-xs"
+              onClick={() => onNavigate("grades")}
+            >
+              {tr.grades.title} →
+            </button>
           </div>
-          <ul className="space-y-1.5 text-sm">
+          <ul className="privacy-sensitive space-y-1.5 text-sm">
             {recentRemarks?.slice(0, 4).map((rm) => (
               <li key={rm.id} className="flex flex-wrap items-baseline justify-between gap-2">
-                <span>
+                <span className="selectable">
                   <strong>{rm.subject}:</strong> {rm.text}
                 </span>
                 <span className="text-xs text-[var(--muted)] tabular-nums">{rm.date?.slice(0, 10)}</span>

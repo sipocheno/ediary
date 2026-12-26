@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, Calculator, Info, Plus, RotateCcw } from "lucide-react";
+import { AlertCircle, Calculator, Info, Plus, Printer, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../api/client";
-import type { Catalog } from "../i18n/catalog";
+import type { Catalog, Lang } from "../i18n/catalog";
 import {
   computeWeightedAverage,
   formatAvg,
@@ -9,6 +9,7 @@ import {
   gradeColorClass,
   type GradeItem,
 } from "../utils/grades";
+import { printGradesReport } from "../utils/exportPrint";
 import { EmptyState, Modal } from "../components/Modal";
 
 export interface PeriodMeta {
@@ -63,6 +64,9 @@ interface BreakdownPayload {
 
 export function GradesView({
   tr,
+  lang = "ru",
+  owner = "",
+  academicYear = "",
   grades,
   remarks,
   finalGrades,
@@ -72,6 +76,9 @@ export function GradesView({
   onToast,
 }: {
   tr: Catalog;
+  lang?: Lang;
+  owner?: string;
+  academicYear?: string;
   grades: GradeItem[];
   remarks: RemarkItem[];
   finalGrades: FinalGradeItem[];
@@ -90,6 +97,7 @@ export function GradesView({
   const [weight, setWeight] = useState("1");
   const [comment, setComment] = useState("");
   const [selectedRemark, setSelectedRemark] = useState<RemarkItem | null>(null);
+  const [subjectCard, setSubjectCard] = useState<string | null>(null);
   const [breakdown, setBreakdown] = useState<BreakdownPayload | null>(null);
   const [finalEdit, setFinalEdit] = useState<{ subject: string; kind: "period" | "year"; period: number; raw: string } | null>(null);
 
@@ -225,11 +233,6 @@ export function GradesView({
               {filtered.length}
             </span>
           )}
-          {filteredRemarks.length > 0 && (
-            <span className="badge bg-[var(--warn-soft)] text-[var(--warn)] tabular-nums">
-              ! {filteredRemarks.length}
-            </span>
-          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-xl bg-[var(--surface-2)] p-1 text-xs">
@@ -265,6 +268,24 @@ export function GradesView({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            className="btn btn-secondary !px-2.5 !py-1.5 !text-xs"
+            title={lang === "ru" ? "Печать ведомости / PDF" : "Print Grade Report / PDF"}
+            onClick={() =>
+              printGradesReport({
+                owner,
+                academicYear,
+                periodLabel: validPeriod === 0 ? tr.grades.allPeriods : activePeriodLabel,
+                grades: filtered,
+                finalGrades,
+                remarks: filteredRemarks,
+                lang,
+              })
+            }
+          >
+            <Printer className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             className="btn btn-primary !py-1.5 !text-xs"
@@ -321,8 +342,16 @@ export function GradesView({
                     key={sub}
                     className="border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--surface-2)]/40"
                   >
-                    <td className="px-4 py-3 font-medium">{sub}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setSubjectCard(sub)}
+                        className="text-left hover:text-[var(--accent)] hover:underline"
+                      >
+                        {sub}
+                      </button>
+                    </td>
+                    <td className="privacy-sensitive px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
                         {list.map((g, i) => (
                           <span
@@ -344,7 +373,7 @@ export function GradesView({
                             type="button"
                             title={`${rm.date?.slice(0, 10)}: ${rm.text}`}
                             onClick={() => setSelectedRemark(rm)}
-                            className="badge cursor-pointer border border-[var(--warn)]/40 bg-[var(--warn-soft)] text-[var(--warn)] hover:brightness-95"
+                            className="badge cursor-pointer bg-[var(--warn-soft)] text-[var(--warn)] tabular-nums hover:brightness-95"
                           >
                             !
                           </button>
@@ -383,7 +412,7 @@ export function GradesView({
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="privacy-sensitive px-4 py-3 text-right">
                       <button
                         type="button"
                         onClick={() => void openBreakdown(sub)}
@@ -575,14 +604,86 @@ export function GradesView({
               <span>{selectedRemark.date?.slice(0, 10)}</span>
               {selectedRemark.topic && <span>• {selectedRemark.topic}</span>}
             </div>
-            <div className="rounded-xl bg-[var(--warn-soft)]/50 p-4 leading-relaxed">
+            <div className="rounded-xl bg-[var(--warn-soft)]/50 p-4 leading-relaxed selectable">
               {selectedRemark.text}
             </div>
-            <p className="text-xs text-[var(--muted)]">
-              {tr.grades.remarkNoEffect}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-[var(--muted)]">
+                {tr.grades.remarkNoEffect}
+              </p>
+              <button
+                type="button"
+                className="btn btn-ghost !p-1.5 text-[var(--danger)]"
+                title={tr.delete}
+                onClick={async () => {
+                  await api(`/api/v1/remarks/${selectedRemark.id}`, { method: "DELETE" }).catch(() => {});
+                  setSelectedRemark(null);
+                  onReload();
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
+      </Modal>
+
+      {/* Subject detail card modal showing grades & remarks together */}
+      <Modal
+        open={subjectCard !== null}
+        title={subjectCard ?? ""}
+        onClose={() => setSubjectCard(null)}
+        maxWidth="max-w-lg"
+      >
+        {subjectCard && (() => {
+          const entry = bySubject.find(([s]) => s === subjectCard)?.[1] ?? { grades: [], remarks: [] };
+          const avg = computeWeightedAverage(entry.grades);
+          return (
+            <div className="space-y-4 text-sm">
+              <div className="flex items-center justify-between rounded-xl bg-[var(--surface-2)]/70 px-4 py-3">
+                <span className="text-[var(--muted)]">{tr.grades.average}</span>
+                <span className="privacy-sensitive text-xl font-bold tabular-nums">{formatAvg(avg)}</span>
+              </div>
+              {entry.grades.length > 0 && (
+                <div>
+                  <div className="mb-2 text-xs font-medium text-[var(--muted)]">{tr.grades.marks}</div>
+                  <div className="privacy-sensitive flex flex-wrap gap-1.5">
+                    {entry.grades.map((g, i) => (
+                      <span
+                        key={g.id ?? i}
+                        title={`${g.date?.slice(0, 10) ?? ""} ${g.comment ?? ""} ×${g.weight}`.trim()}
+                        className={`badge tabular-nums ${gradeColorClass(g.value_100)}`}
+                      >
+                        {formatGradeVal(g.value_100)}
+                        {g.weight !== 1 && <span className="text-[10px] opacity-75">×{g.weight}</span>}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs font-medium text-[var(--muted)]">
+                  <span>! {tr.overview.remarksTitle} ({entry.remarks.length})</span>
+                </div>
+                {entry.remarks.length === 0 ? (
+                  <p className="text-xs text-[var(--muted)]">—</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {entry.remarks.map((rm) => (
+                      <li key={rm.id} className="rounded-xl border border-[var(--warn)]/35 bg-[var(--warn-soft)]/30 p-3">
+                        <div className="mb-1 flex justify-between gap-2 text-[11px] text-[var(--muted)] tabular-nums">
+                          <span>{rm.date?.slice(0, 10)}</span>
+                          {rm.topic && <span className="truncate">{rm.topic}</span>}
+                        </div>
+                        <div className="selectable privacy-sensitive">{rm.text}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Transparent 1:1 average breakdown modal */}

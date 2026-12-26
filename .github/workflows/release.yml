@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.1"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.2.1"; fi
           mkdir -p dist
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             GOOS=${target%/*}
@@ -96,13 +96,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.1"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.2.1"; fi
           mkdir -p dist/ediary.app/Contents/MacOS dist/ediary.app/Contents/Resources dist/dmg
           CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH}" MACOSX_DEPLOYMENT_TARGET=13.0 \
             CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
             go build -tags desktop -trimpath -ldflags="-s -w" \
             -o dist/ediary.app/Contents/MacOS/ediary ./cmd/ediary
           cp build/darwin/Info.plist dist/ediary.app/Contents/Info.plist
+          if [ -f build/appicon.icns ]; then
+            cp build/appicon.icns dist/ediary.app/Contents/Resources/appicon.icns
+          fi
 
           if [ -n "${APPLE_CERT_P12}" ] && [ -n "${APPLE_CERT_PASSWORD}" ] && [ -n "${APPLE_TEAM_ID}" ]; then
             echo "Developer ID credentials detected — signing and notarizing..."
@@ -123,6 +126,10 @@ jobs:
 
           cp -R dist/ediary.app dist/dmg/
           ln -s /Applications dist/dmg/Applications
+          if [ -f build/darwin/dmg-background.png ]; then
+            mkdir -p dist/dmg/.background
+            cp build/darwin/dmg-background.png dist/dmg/.background/background.png
+          fi
           DMG="dist/ediary-${TAG}-darwin-${GOARCH}.dmg"
           hdiutil create -volname "ediary" -srcfolder dist/dmg -ov -format UDZO "${DMG}"
 
@@ -159,7 +166,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.1"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.2.1"; fi
           VER="${TAG#v}"
           mkdir -p dist
           go build -tags desktop -trimpath -ldflags="-s -w -H windowsgui" \
@@ -199,11 +206,11 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
-      - name: Build desktop archive and .deb package
+      - name: Build desktop archive, .deb, and .AppImage packages
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.1.1"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.2.1"; fi
           VER="${TAG#v}"
           mkdir -p dist/stage
           go build -tags desktop -trimpath -ldflags="-s -w" -o dist/stage/ediary-desktop ./cmd/ediary
@@ -211,11 +218,14 @@ jobs:
           tar -C dist/stage -czf "dist/ediary-${TAG}-linux-amd64-desktop.tar.gz" ediary-desktop README.md README.ru.md
 
           PKG="dist/deb/ediary_${VER}_amd64"
-          mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/bin" "${PKG}/usr/share/applications" "${PKG}/usr/share/icons/hicolor/scalable/apps"
+          mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/bin" "${PKG}/usr/share/applications" "${PKG}/usr/share/icons/hicolor/scalable/apps" "${PKG}/usr/share/icons/hicolor/512x512/apps"
           cp dist/stage/ediary-desktop "${PKG}/usr/bin/ediary-desktop"
           chmod 755 "${PKG}/usr/bin/ediary-desktop"
           if [ -f frontend/public/icon.svg ]; then
             cp frontend/public/icon.svg "${PKG}/usr/share/icons/hicolor/scalable/apps/ediary.svg"
+          fi
+          if [ -f frontend/public/icon-512.png ]; then
+            cp frontend/public/icon-512.png "${PKG}/usr/share/icons/hicolor/512x512/apps/ediary.png"
           fi
           cat > "${PKG}/usr/share/applications/ediary.desktop" <<'EOF'
           [Desktop Entry]
@@ -239,12 +249,33 @@ jobs:
           EOF
           dpkg-deb --build "${PKG}" "dist/ediary-${TAG}-linux-amd64.deb"
 
+          # Build AppImage (x86_64)
+          APPDIR="dist/AppDir"
+          mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/icons/hicolor/512x512/apps"
+          cp dist/stage/ediary-desktop "${APPDIR}/usr/bin/ediary-desktop"
+          chmod 755 "${APPDIR}/usr/bin/ediary-desktop"
+          cp "${PKG}/usr/share/applications/ediary.desktop" "${APPDIR}/ediary.desktop"
+          if [ -f frontend/public/icon-512.png ]; then
+            cp frontend/public/icon-512.png "${APPDIR}/ediary.png"
+            cp frontend/public/icon-512.png "${APPDIR}/usr/share/icons/hicolor/512x512/apps/ediary.png"
+          fi
+          cat > "${APPDIR}/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/ediary-desktop" "$@"
+          EOF
+          chmod 755 "${APPDIR}/AppRun"
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool "${APPDIR}" "dist/ediary-${TAG}-linux-amd64.AppImage"
+
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux
           path: |
             dist/*.tar.gz
             dist/*.deb
+            dist/*.AppImage
 
   publish:
     name: Publish GitHub Release

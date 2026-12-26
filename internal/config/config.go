@@ -75,11 +75,12 @@ type WebConfig struct {
 
 // DesktopConfig stores native desktop shell preferences editable from Settings.
 type DesktopConfig struct {
-	LaunchAtLogin  bool `json:"launch_at_login,omitzero"`
-	MinimizeToTray bool `json:"minimize_to_tray"`
-	Notifications  bool `json:"notifications"`
-	LanAccess      bool `json:"lan_access,omitzero"`
-	LanPort        int  `json:"lan_port,omitzero"`
+	LaunchAtLogin      bool   `json:"launch_at_login,omitzero"`
+	MinimizeToTray     bool   `json:"minimize_to_tray"`
+	Notifications      bool   `json:"notifications"`
+	LanAccess          bool   `json:"lan_access,omitzero"`
+	LanPort            int    `json:"lan_port,omitzero"`
+	QuickCaptureHotkey string `json:"quick_capture_hotkey,omitempty"`
 }
 
 // ProviderConfig stores per-provider sync preferences and optional fallback credentials
@@ -96,11 +97,12 @@ type ProviderConfig struct {
 // DefaultDesktopConfig returns beginner-friendly desktop defaults.
 func DefaultDesktopConfig() DesktopConfig {
 	return DesktopConfig{
-		LaunchAtLogin:  false,
-		MinimizeToTray: true,
-		Notifications:  true,
-		LanAccess:      false,
-		LanPort:        8765,
+		LaunchAtLogin:      false,
+		MinimizeToTray:     true,
+		Notifications:      true,
+		LanAccess:          false,
+		LanPort:            8765,
+		QuickCaptureHotkey: "CmdOrCtrl+Shift+E",
 	}
 }
 
@@ -134,6 +136,9 @@ type Config struct {
 	AutoBackupDaily         bool                      `json:"auto_backup_daily,omitzero"`
 	CloudSyncDir            string                    `json:"cloud_sync_dir,omitempty"`
 	CheckUpdates            bool                      `json:"check_updates"`
+	PrivacyMode             bool                      `json:"privacy_mode,omitzero"`
+	PinHash                 string                    `json:"pin_hash,omitempty"`
+	PinRecoveryHash         string                    `json:"pin_recovery_hash,omitempty"`
 	OnEventHook             string                    `json:"on_event_hook,omitempty"`
 	Telegram                TelegramConfig            `json:"telegram"`
 	Web                     WebConfig                 `json:"web"`
@@ -752,6 +757,9 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		AutoBackupDaily         *bool              `json:"auto_backup_daily"`
 		CloudSyncDir            *string            `json:"cloud_sync_dir"`
 		CheckUpdates            *bool              `json:"check_updates"`
+		PrivacyMode             *bool              `json:"privacy_mode"`
+		PinHash                 *string            `json:"pin_hash"`
+		PinRecoveryHash         *string            `json:"pin_recovery_hash"`
 		OnEventHook             *string            `json:"on_event_hook"`
 		Telegram                *struct {
 			Token          *string `json:"token"`
@@ -772,11 +780,12 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			CalendarToken *string `json:"calendar_token"`
 		} `json:"web"`
 		Desktop *struct {
-			LaunchAtLogin  *bool `json:"launch_at_login"`
-			MinimizeToTray *bool `json:"minimize_to_tray"`
-			Notifications  *bool `json:"notifications"`
-			LanAccess      *bool `json:"lan_access"`
-			LanPort        *int  `json:"lan_port"`
+			LaunchAtLogin      *bool   `json:"launch_at_login"`
+			MinimizeToTray     *bool   `json:"minimize_to_tray"`
+			Notifications      *bool   `json:"notifications"`
+			LanAccess          *bool   `json:"lan_access"`
+			LanPort            *int    `json:"lan_port"`
+			QuickCaptureHotkey *string `json:"quick_capture_hotkey"`
 		} `json:"desktop"`
 		Providers map[string]ProviderConfig `json:"providers"`
 	}
@@ -997,6 +1006,15 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	if parsed.Theme != nil && strings.TrimSpace(*parsed.Theme) != "" {
 		cfg.Theme = strings.TrimSpace(*parsed.Theme)
 	}
+	if parsed.PrivacyMode != nil {
+		cfg.PrivacyMode = *parsed.PrivacyMode
+	}
+	if parsed.PinHash != nil {
+		cfg.PinHash = strings.TrimSpace(*parsed.PinHash)
+	}
+	if parsed.PinRecoveryHash != nil {
+		cfg.PinRecoveryHash = strings.TrimSpace(*parsed.PinRecoveryHash)
+	}
 	if dsk := parsed.Desktop; dsk != nil {
 		if dsk.LaunchAtLogin != nil {
 			cfg.Desktop.LaunchAtLogin = *dsk.LaunchAtLogin
@@ -1012,6 +1030,9 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		}
 		if dsk.LanPort != nil && *dsk.LanPort >= 1 && *dsk.LanPort <= 65535 {
 			cfg.Desktop.LanPort = *dsk.LanPort
+		}
+		if dsk.QuickCaptureHotkey != nil {
+			cfg.Desktop.QuickCaptureHotkey = strings.TrimSpace(*dsk.QuickCaptureHotkey)
 		}
 	}
 	if len(parsed.Providers) > 0 {

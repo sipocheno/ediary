@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the clean SQLite/JSON schema (user_version = 18).
-	// Legacy migrations (v13-v17) are removed in v6.1.0; incompatible DBs are safely quarantined.
-	CurrentSchemaVersion = 18
+	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 19).
+	// Forward migrations are maintained starting from v18 -> v19; older (< v18) DBs are quarantined.
+	CurrentSchemaVersion = 19
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1

@@ -964,6 +964,39 @@ func BuildLiveICSBytes(d *domain.Diary, includeReading bool, now time.Time, tr i
 		}
 	}
 
+	// Personal extracurricular activities ("My Activities") for the next 28 days.
+	year := d.ActiveYear()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	for _, act := range d.ActivitiesForYear(year) {
+		if !act.Enabled {
+			continue
+		}
+		var sh, sm int
+		if _, err := fmt.Sscanf(act.StartTime, "%d:%d", &sh, &sm); err != nil {
+			continue
+		}
+		dur := act.DurationMin()
+		// Find next matching weekday on or after today.
+		targetWD := (act.Day + 1) % 7 // 0=Mon->time.Monday(1), 6=Sun->time.Sunday(0)
+		offset := (targetWD - int(today.Weekday()) + 7) % 7
+		first := today.AddDate(0, 0, offset).Add(time.Duration(sh*60+sm) * time.Minute)
+		end := first.Add(time.Duration(dur) * time.Minute)
+		writeICSLine(&extra, "BEGIN:VEVENT")
+		writeICSLine(&extra, fmt.Sprintf("UID:ediary-activity-%d@ediary.local", act.ID))
+		writeICSLine(&extra, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+		writeICSLine(&extra, fmt.Sprintf("DTSTART:%s", first.Format("20060102T150405")))
+		writeICSLine(&extra, fmt.Sprintf("DTEND:%s", end.Format("20060102T150405")))
+		writeICSLine(&extra, "RRULE:FREQ=WEEKLY;COUNT=12")
+		writeICSLine(&extra, fmt.Sprintf("SUMMARY:%s", escapeICS(act.Title)))
+		if act.Location != "" {
+			writeICSLine(&extra, fmt.Sprintf("LOCATION:%s", escapeICS(act.Location)))
+		}
+		if act.Notes != "" {
+			writeICSLine(&extra, fmt.Sprintf("DESCRIPTION:%s", escapeICS(act.Notes)))
+		}
+		writeICSLine(&extra, "END:VEVENT")
+	}
+
 	// Optional Reading Pacer deadlines.
 	if includeReading {
 		for _, ri := range d.FilterReadingItems(domain.ReadingStatusActive, "") {

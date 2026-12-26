@@ -202,6 +202,22 @@ func (d *Diary) ComputeWeekPlan(opts WeekPlanOptions, period int, includeDrafts 
 		}
 
 		avail := max(0, endLimit-startMin)
+		// Subtract enabled extracurricular activities ("My Activities") overlapping the study window as busy slots.
+		for _, act := range d.Activities {
+			if !act.Enabled || act.Day != wd || (act.AcademicYear != "" && act.AcademicYear != year) {
+				continue
+			}
+			actStart, ok1 := parseClockMinutes(act.StartTime)
+			if !ok1 {
+				continue
+			}
+			actEnd := actStart + act.DurationMin()
+			ovStart := max(startMin, actStart)
+			ovEnd := min(endLimit, actEnd)
+			if ovEnd > ovStart {
+				avail = max(0, avail-(ovEnd-ovStart))
+			}
+		}
 		capMin := min(budget, avail)
 		if i == 0 {
 			capMin = max(0, min(budget-study.TodayMinutes, avail))

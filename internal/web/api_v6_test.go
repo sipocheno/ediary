@@ -107,13 +107,57 @@ func TestWebV6EndpointsAndDesktopAutoAuth(t *testing.T) {
 		t.Fatalf("unexpected providers: %+v", pBody.Providers)
 	}
 
-	// 3. Coming soon provider auth returns 501 cleanly (dnevnikru is coming_soon; mes is now active in v6.1.0).
-	csReq := httptest.NewRequest(http.MethodPost, "/api/v1/providers/dnevnikru/auth", bytes.NewBufferString(`{"input":"abc"}`))
+	// 3. Beta provider (dnevnikru) validates auth input cleanly (returns 400 on invalid token format instead of 501).
+	csReq := httptest.NewRequest(http.MethodPost, "/api/v1/providers/dnevnikru/auth", bytes.NewBufferString(`{"input":""}`))
 	csReq.AddCookie(sessionCookie)
 	csRec := httptest.NewRecorder()
 	handler.ServeHTTP(csRec, csReq)
-	if csRec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for coming_soon provider, got %d", csRec.Code)
+	if csRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty auth input on active beta provider, got %d", csRec.Code)
+	}
+
+	// 3b. Test v6.2.0 endpoints: activities CRUD, attestat calculator, privacy & PIN, issue URL.
+	actCreate := httptest.NewRequest(http.MethodPost, "/api/v1/activities", bytes.NewBufferString(`{"title":"Репетитор по математике","category":"tutor","day":1,"start_time":"17:00","end_time":"18:30"}`))
+	actCreate.AddCookie(sessionCookie)
+	actRec := httptest.NewRecorder()
+	handler.ServeHTTP(actRec, actCreate)
+	if actRec.Code != http.StatusCreated || !strings.Contains(actRec.Body.String(), "Репетитор") {
+		t.Fatalf("POST /api/v1/activities failed: %d %s", actRec.Code, actRec.Body.String())
+	}
+	attReq := httptest.NewRequest(http.MethodGet, "/api/v1/attestat?grade=11", nil)
+	attReq.AddCookie(sessionCookie)
+	attRec := httptest.NewRecorder()
+	handler.ServeHTTP(attRec, attReq)
+	if attRec.Code != http.StatusOK || !strings.Contains(attRec.Body.String(), `"grade_level":11`) {
+		t.Fatalf("GET /api/v1/attestat failed: %d %s", attRec.Code, attRec.Body.String())
+	}
+	pinSet := httptest.NewRequest(http.MethodPost, "/api/v1/privacy/pin", bytes.NewBufferString(`{"new_pin":"4321"}`))
+	pinSet.AddCookie(sessionCookie)
+	pinRec := httptest.NewRecorder()
+	handler.ServeHTTP(pinRec, pinSet)
+	if pinRec.Code != http.StatusOK || !strings.Contains(pinRec.Body.String(), `"has_pin":true`) {
+		t.Fatalf("POST /api/v1/privacy/pin failed: %d %s", pinRec.Code, pinRec.Body.String())
+	}
+	pinBad := httptest.NewRequest(http.MethodPost, "/api/v1/privacy/verify", bytes.NewBufferString(`{"pin":"0000"}`))
+	pinBad.AddCookie(sessionCookie)
+	pinBadRec := httptest.NewRecorder()
+	handler.ServeHTTP(pinBadRec, pinBad)
+	if pinBadRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong PIN, got %d", pinBadRec.Code)
+	}
+	pinGood := httptest.NewRequest(http.MethodPost, "/api/v1/privacy/verify", bytes.NewBufferString(`{"pin":"4321"}`))
+	pinGood.AddCookie(sessionCookie)
+	pinGoodRec := httptest.NewRecorder()
+	handler.ServeHTTP(pinGoodRec, pinGood)
+	if pinGoodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid PIN, got %d", pinGoodRec.Code)
+	}
+	repReq := httptest.NewRequest(http.MethodGet, "/api/v1/app/report-issue-url", nil)
+	repReq.AddCookie(sessionCookie)
+	repRec := httptest.NewRecorder()
+	handler.ServeHTTP(repRec, repReq)
+	if repRec.Code != http.StatusOK || !strings.Contains(repRec.Body.String(), "github.com") {
+		t.Fatalf("GET /api/v1/app/report-issue-url failed: %d %s", repRec.Code, repRec.Body.String())
 	}
 
 	// 4. GET /api/v1/config must never leak Telegram/Web/Provider secrets.

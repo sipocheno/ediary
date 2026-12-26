@@ -76,6 +76,9 @@ export interface AppInfo {
   ui_mode: "simple" | "advanced";
   enabled_modules?: Record<string, boolean>;
   check_updates?: boolean;
+  privacy_mode?: boolean;
+  has_pin?: boolean;
+  has_recovery?: boolean;
   active_profile_id?: string;
   profiles?: ProfileEntry[];
   desktop: {
@@ -85,8 +88,22 @@ export interface AppInfo {
     lan_access: boolean;
     lan_url?: string;
     lan_qr?: string;
+    quick_capture_hotkey?: string;
   };
   providers_count: number;
+}
+
+export interface ActivityItem {
+  id: number;
+  title: string;
+  category: string;
+  day: number;
+  start_time: string;
+  end_time?: string;
+  location?: string;
+  color?: string;
+  notes?: string;
+  enabled: boolean;
 }
 
 export interface ProviderDescriptor {
@@ -96,6 +113,7 @@ export interface ProviderDescriptor {
   login_url?: string;
   supports_esia?: boolean;
   supports_csv?: boolean;
+  beta?: boolean;
   name: Record<string, string>;
   short_name: Record<string, string>;
   regions: Record<string, string>;

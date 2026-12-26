@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ type sseBroker struct {
 
 	mu          sync.Mutex
 	subs        map[chan int64]struct{}
+	actionSubs  map[chan string]struct{}
 	lastRev     int64
 	hasRev      bool
 	watchCancel context.CancelFunc
@@ -31,18 +33,21 @@ func newSSEBroker(store storage.Store, pollInterval time.Duration) *sseBroker {
 		store:        store,
 		pollInterval: pollInterval,
 		subs:         make(map[chan int64]struct{}),
+		actionSubs:   make(map[chan string]struct{}),
 	}
 }
 
-func (b *sseBroker) subscribe() (ch chan int64, initRev int64) {
+func (b *sseBroker) subscribe() (ch chan int64, actCh chan string, initRev int64) {
 	ch = make(chan int64, 4)
+	actCh = make(chan string, 16)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed {
 		close(ch)
-		return ch, b.lastRev
+		close(actCh)
+		return ch, actCh, b.lastRev
 	}
 	if !b.hasRev {
 		if rev, err := b.store.DiaryRevision(); err == nil {
@@ -52,22 +57,27 @@ func (b *sseBroker) subscribe() (ch chan int64, initRev int64) {
 	}
 	initRev = b.lastRev
 	b.subs[ch] = struct{}{}
+	b.actionSubs[actCh] = struct{}{}
 
 	if b.watchCancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		b.watchCancel = cancel
 		go b.watchLoop(ctx)
 	}
-	return ch, initRev
+	return ch, actCh, initRev
 }
 
-func (b *sseBroker) unsubscribe(ch chan int64) {
+func (b *sseBroker) unsubscribe(ch chan int64, actCh chan string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if _, ok := b.subs[ch]; ok {
 		delete(b.subs, ch)
 		close(ch)
+	}
+	if _, ok := b.actionSubs[actCh]; ok {
+		delete(b.actionSubs, actCh)
+		close(actCh)
 	}
 	if len(b.subs) == 0 && b.watchCancel != nil {
 		b.watchCancel()
@@ -86,6 +96,38 @@ func (b *sseBroker) closeAll() {
 	for ch := range b.subs {
 		delete(b.subs, ch)
 		close(ch)
+	}
+	for ach := range b.actionSubs {
+		delete(b.actionSubs, ach)
+		close(ach)
+	}
+}
+
+// broadcastAction pushes a typed UI action JSON payload to every connected SSE client.
+func (b *sseBroker) broadcastAction(payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	msg := string(raw)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	for ach := range b.actionSubs {
+		select {
+		case ach <- msg:
+		default:
+			select {
+			case <-ach:
+			default:
+			}
+			select {
+			case ach <- msg:
+			default:
+			}
+		}
 	}
 }
 
@@ -170,8 +212,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch, initRev := s.broker.subscribe()
-	defer s.broker.unsubscribe(ch)
+	ch, actCh, initRev := s.broker.subscribe()
+	defer s.broker.unsubscribe(ch, actCh)
 
 	if _, err := fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", initRev); err != nil {
 		return
@@ -196,6 +238,14 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if _, err := fmt.Fprintf(w, "event: revision\ndata: {\"revision\":%d}\n\n", rev); err != nil {
+				return
+			}
+			flusher.Flush()
+		case msg, open := <-actCh:
+			if !open {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "event: action\ndata: %s\n\n", msg); err != nil {
 				return
 			}
 			flusher.Flush()

@@ -819,9 +819,17 @@ func ApplySyncBundle(store storage.ProviderStore, accountID int64, bundle provid
 			}
 			dt := parseDateInLoc(er.Date, now)
 			period := inferPeriodForDate(d, year, dt, er.PeriodIndex)
-			hash := hashContent(subName, er.Text, dt.Format("2006-01-02"))
+			if period > 0 && d.IsPeriodFrozenForYear(year, period) {
+				res.SkippedFrozen++
+				continue
+			}
+			hash := hashContent(subName, er.Text, er.Topic, fmt.Sprintf("%d", period), dt.Format("2006-01-02"))
 			if l, ok := getLink("remark", er.ExternalID); ok {
 				if idx := findRemIdx(l.LocalID); idx >= 0 {
+					if d.Remarks[idx].Period > 0 && d.IsPeriodFrozenForYear(year, d.Remarks[idx].Period) {
+						res.SkippedFrozen++
+						continue
+					}
 					if l.ContentHash != hash {
 						// Preserve local Resolved flag!
 						d.UpdateRemarkByID(l.LocalID, domain.RemarkInput{

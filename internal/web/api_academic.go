@@ -501,6 +501,7 @@ func (s *Server) handlePostRemark(w http.ResponseWriter, r *http.Request) {
 		Subject string `json:"subject"`
 		Period  int    `json:"period"`
 		Text    string `json:"text"`
+		Topic   string `json:"topic"`
 		Date    string `json:"date"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
@@ -534,6 +535,7 @@ func (s *Server) handlePostRemark(w http.ResponseWriter, r *http.Request) {
 			Subject: req.Subject,
 			Period:  req.Period,
 			Text:    req.Text,
+			Topic:   req.Topic,
 			Date:    remDate,
 		}, now)
 		created, _ = d.GetRemarkByID(id)

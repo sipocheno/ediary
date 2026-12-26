@@ -11,7 +11,8 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     name: "Light",
     isDark: false,
     vars: {
-      "--bg": "#f6f7fb",
+      "--bg": "#f5f6fa",
+      "--sidebar-bg": "#eef0f6",
       "--surface": "#ffffff",
       "--surface-2": "#f1f3f8",
       "--surface-hover": "#e7ebf3",
@@ -35,6 +36,7 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     isDark: true,
     vars: {
       "--bg": "#0b1020",
+      "--sidebar-bg": "#0f1528",
       "--surface": "#12182b",
       "--surface-2": "#1a2238",
       "--surface-hover": "#232d48",
@@ -437,6 +439,9 @@ export function applyTheme(themeId: string): ThemeDef {
   const root = document.documentElement;
   for (const [k, v] of Object.entries(def.vars)) {
     root.style.setProperty(k, v);
+  }
+  if (!def.vars["--sidebar-bg"]) {
+    root.style.setProperty("--sidebar-bg", def.vars["--surface"] ?? def.vars["--bg"]);
   }
   root.dataset.theme = def.id;
   root.style.colorScheme = def.isDark ? "dark" : "light";

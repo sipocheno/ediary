@@ -36,6 +36,7 @@ type ProviderDescriptor struct {
 	LoginURL      string            `json:"login_url,omitempty"`
 	SupportsESIA  bool              `json:"supports_esia,omitzero"`
 	SupportsCSV   bool              `json:"supports_csv,omitzero"`
+	Beta          bool              `json:"beta,omitzero"`
 	Name          map[string]string `json:"name"`
 	ShortName     map[string]string `json:"short_name"`
 	Regions       map[string]string `json:"regions"`

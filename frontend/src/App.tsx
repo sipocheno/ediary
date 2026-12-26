@@ -1,11 +1,15 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AlertCircle,
+  Award,
   BarChart3,
   BookMarked,
   CalendarDays,
   CalendarRange,
   CheckSquare,
   ClipboardList,
+  Eye,
+  EyeOff,
   GraduationCap,
   History,
   Home,
@@ -15,18 +19,24 @@ import {
   Settings,
   Sparkles,
   Timer,
+  WifiOff,
 } from "lucide-react";
 import {
   api,
   bootstrapHashAuth,
+  type ActivityItem,
   type AppInfo,
   type ProviderAccount,
 } from "./api/client";
 import { MESSAGES, type Lang } from "./i18n/catalog";
 import { applyTheme } from "./themes/themes";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
-import { ToastStack, type ToastItem } from "./components/Modal";
+import { Modal, ToastStack, type ToastItem } from "./components/Modal";
 import { Onboarding } from "./components/Onboarding";
+import { QuickCaptureApp } from "./components/QuickCapture";
+import { PrivacyPinGate } from "./components/PrivacyGate";
+import { AttestatView } from "./components/AttestatView";
+import { RemarksView } from "./components/RemarksView";
 import { OverviewView, type RadarItem, type SummaryPayload } from "./views/OverviewView";
 import {
   GradesView,
@@ -39,6 +49,11 @@ import { ScheduleView, type LessonItem } from "./views/ScheduleView";
 import { SettingsView } from "./views/SettingsView";
 import { AdvancedView } from "./views/AdvancedViews";
 import type { GradeItem } from "./utils/grades";
+import {
+  formatSnapshotTimestamp,
+  loadOfflineSnapshot,
+  saveOfflineSnapshot,
+} from "./utils/offlineCache";
 
 type TabId =
   | "overview"
@@ -47,6 +62,8 @@ type TabId =
   | "schedule"
   | "settings"
   | "analytics"
+  | "attestat"
+  | "remarks"
   | "planner"
   | "focus"
   | "exams"
@@ -56,6 +73,15 @@ type TabId =
   | "wrapped"
   | "attendance"
   | "history";
+
+type SettingsTab =
+  | "general"
+  | "providers"
+  | "desktop"
+  | "phone"
+  | "telegram"
+  | "data"
+  | "dev";
 
 class ViewErrorBoundary extends Component<
   { fallbackTitle: string; retryLabel: string; resetKey: string; children: ReactNode },
@@ -95,11 +121,19 @@ class ViewErrorBoundary extends Component<
 }
 
 export function App() {
+  const isCaptureWindow =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("capture") === "1";
+
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [lang, setLang] = useState<Lang>("ru");
   const [tab, setTab] = useState<TabId>("overview");
-  const [settingsSubTab, setSettingsSubTab] = useState<"general" | "providers">("general");
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsTab>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [privacyMode, setPrivacyMode] = useState(false);
+  const [pinUnlocked, setPinUnlocked] = useState(false);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
   const [summary, setSummary] = useState<SummaryPayload | null>(null);
   const [grades, setGrades] = useState<GradeItem[]>([]);
   const [remarks, setRemarks] = useState<RemarkItem[]>([]);
@@ -110,8 +144,20 @@ export function App() {
   const [radarPeriodName, setRadarPeriodName] = useState("");
   const [homeworks, setHomeworks] = useState<HomeworkItem[]>([]);
   const [lessons, setLessons] = useState<LessonItem[]>([]);
+  const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
-  const [updateInfo, setUpdateInfo] = useState<{ available?: boolean; latest_version?: string; download_url?: string; release_url?: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{
+    available?: boolean;
+    latest_version?: string;
+    download_url?: string;
+    release_url?: string;
+  } | null>(null);
+  const [dlState, setDlState] = useState<{
+    state?: string;
+    percent?: number;
+    file_path?: string;
+    verified?: boolean;
+  }>({});
   const [syncing, setSyncing] = useState(false);
   const [authError, setAuthError] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -134,11 +180,37 @@ export function App() {
     [tr.undo],
   );
 
+  // Sync Privacy Mode blur attribute onto <body>.
+  useEffect(() => {
+    document.body.dataset.privacy = privacyMode ? "true" : "false";
+  }, [privacyMode]);
+
+  // Disable default browser context menu inside the production desktop window
+  // (keeping it enabled inside text inputs for spellcheck/paste).
+  const isDesktop = Boolean(appInfo?.desktop_mode);
+  useEffect(() => {
+    if (!isDesktop) return;
+    const onCtx = (e: MouseEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onCtx);
+    return () => window.removeEventListener("contextmenu", onCtx);
+  }, [isDesktop]);
+
   const loadInfo = useCallback(async () => {
     try {
       const info = await api<AppInfo>("/api/v1/app/info");
       setAppInfo(info);
       setLang(info.language === "en" ? "en" : "ru");
+      setPrivacyMode(Boolean(info.privacy_mode));
       applyTheme(info.theme || "auto");
       setAuthError(false);
     } catch (err) {
@@ -150,30 +222,58 @@ export function App() {
 
   const loadDiary = useCallback(async () => {
     try {
-      const [sumRes, grRes, hwRes, scRes, prRes, perRes, fgRes, radRes] = await Promise.all([
+      const [sumRes, grRes, hwRes, scRes, actRes, prRes, perRes, fgRes, radRes] = await Promise.all([
         api<SummaryPayload>("/api/v1/summary"),
         api<{ grades?: GradeItem[]; remarks?: RemarkItem[] }>("/api/v1/grades"),
         api<{ homeworks?: HomeworkItem[] }>("/api/v1/homeworks"),
         api<{ days?: LessonItem[][] }>("/api/v1/schedule"),
+        api<{ activities?: ActivityItem[] }>("/api/v1/activities").catch(() => ({ activities: [] })),
         api<{ accounts?: ProviderAccount[] }>("/api/v1/providers"),
         api<{ period_mode?: string; periods?: PeriodMeta[] }>("/api/v1/periods"),
         api<{ final_grades?: FinalGradeItem[] }>("/api/v1/final-grades"),
         api<{ period_name?: string; items?: RadarItem[] }>("/api/v1/radar"),
       ]);
+      const flatLessons = Array.isArray(scRes.days) ? scRes.days.flat() : [];
       setSummary(sumRes);
       setGrades(grRes.grades ?? []);
       setRemarks(grRes.remarks ?? []);
       setHomeworks(hwRes.homeworks ?? []);
-      const flatLessons = Array.isArray(scRes.days) ? scRes.days.flat() : [];
       setLessons(flatLessons);
+      setActivities(actRes.activities ?? []);
       setAccounts(prRes.accounts ?? []);
       setPeriodMode(perRes.period_mode ?? "quarters");
       setPeriods(perRes.periods ?? []);
       setFinalGrades(fgRes.final_grades ?? []);
       setRadar(radRes.items ?? []);
       setRadarPeriodName(radRes.period_name ?? "");
+      setOfflineSavedAt(null);
+      void saveOfflineSnapshot({
+        savedAt: new Date().toISOString(),
+        summary: sumRes,
+        grades: grRes.grades ?? [],
+        remarks: grRes.remarks ?? [],
+        finalGrades: fgRes.final_grades ?? [],
+        periods: perRes.periods ?? [],
+        periodMode: perRes.period_mode ?? "quarters",
+        homeworks: hwRes.homeworks ?? [],
+        lessons: flatLessons,
+        activities: actRes.activities ?? [],
+      });
     } catch {
-      // ignore transient errors during initial boot
+      // Offline PWA fallback: hydrate latest read-only snapshot from IndexedDB.
+      const snap = await loadOfflineSnapshot();
+      if (snap) {
+        setSummary(snap.summary as SummaryPayload | null);
+        setGrades(snap.grades as GradeItem[]);
+        setRemarks(snap.remarks as RemarkItem[]);
+        setFinalGrades(snap.finalGrades as FinalGradeItem[]);
+        setPeriods(snap.periods as PeriodMeta[]);
+        setPeriodMode(snap.periodMode || "quarters");
+        setHomeworks(snap.homeworks as HomeworkItem[]);
+        setLessons(snap.lessons as LessonItem[]);
+        setActivities(snap.activities as ActivityItem[]);
+        setOfflineSavedAt(snap.savedAt);
+      }
     }
   }, []);
 
@@ -181,14 +281,15 @@ export function App() {
     (async () => {
       await bootstrapHashAuth();
       await loadInfo();
-      await loadDiary();
-      api<NonNullable<typeof updateInfo>>("/api/v1/updates")
-        .then(setUpdateInfo)
-        .catch(() => {});
+      if (!isCaptureWindow) {
+        await loadDiary();
+        api<NonNullable<typeof updateInfo>>("/api/v1/updates")
+          .then(setUpdateInfo)
+          .catch(() => {});
+      }
     })();
-  }, [loadInfo, loadDiary]);
+  }, [loadInfo, loadDiary, isCaptureWindow]);
 
-  // Listen to OS color scheme changes when theme is "auto".
   const themeSetting = appInfo?.theme;
   useEffect(() => {
     if (themeSetting !== "auto") return;
@@ -199,10 +300,47 @@ export function App() {
     return () => mq.removeEventListener("change", onChange);
   }, [themeSetting]);
 
-  // SSE live reload with named "revision" event support and automatic reconnect on wake.
+  const handleTogglePrivacy = useCallback(() => {
+    setPrivacyMode((prev) => {
+      const next = !prev;
+      void api("/api/v1/privacy/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: next }),
+      }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleToggleMode = useCallback(() => {
+    const next = appInfo?.ui_mode === "advanced" ? "simple" : "advanced";
+    void api("/api/v1/config", { method: "PATCH", body: JSON.stringify({ ui_mode: next }) })
+      .then(() => loadInfo())
+      .catch(() => pushToast(tr.errors.generic, "error"));
+  }, [appInfo?.ui_mode, loadInfo, pushToast, tr.errors.generic]);
+
+  const handleQuickSync = useCallback(async () => {
+    const acct = accounts[0];
+    if (!acct) {
+      setSettingsSubTab("providers");
+      setTab("settings");
+      return;
+    }
+    setSyncing(true);
+    try {
+      await api(`/api/v1/providers/accounts/${acct.id}/sync`, { method: "POST" });
+      await loadDiary();
+      pushToast(tr.syncedJustNow, "ok");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    } finally {
+      setSyncing(false);
+    }
+  }, [accounts, loadDiary, pushToast, tr.errors.generic, tr.syncedJustNow]);
+
+  // SSE live reload + native macOS Application Menu action handler.
   const isReady = appInfo !== null;
   useEffect(() => {
-    if (!isReady || authError) return;
+    if (!isReady || authError || isCaptureWindow) return;
     let es: EventSource | null = null;
     let initSkipped = false;
     const onUpdate = () => {
@@ -213,12 +351,63 @@ export function App() {
       void loadInfo();
       void loadDiary();
     };
+    const onAction = (ev: MessageEvent) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as {
+          action?: string;
+          tab?: TabId;
+          settings_tab?: SettingsTab;
+        };
+        switch (msg.action) {
+          case "about":
+            setAboutOpen(true);
+            break;
+          case "check_updates":
+            api<NonNullable<typeof updateInfo>>("/api/v1/updates?force=1")
+              .then((res) => {
+                setUpdateInfo(res);
+                if (res.available) {
+                  pushToast(`${tr.settings.updateAvailable}: v${res.latest_version}`, "ok");
+                } else {
+                  pushToast(tr.settings.upToDate, "ok");
+                }
+              })
+              .catch(() => pushToast(tr.errors.generic, "error"));
+            break;
+          case "navigate":
+            if (msg.settings_tab) setSettingsSubTab(msg.settings_tab);
+            if (msg.tab) setTab(msg.tab);
+            break;
+          case "palette":
+            setPaletteOpen(true);
+            break;
+          case "sync":
+            void loadDiary();
+            pushToast(tr.syncedJustNow, "ok");
+            break;
+          case "backup":
+            api("/api/v1/backup", { method: "POST" })
+              .then(() => pushToast(tr.settings.backupDone, "ok"))
+              .catch(() => pushToast(tr.errors.generic, "error"));
+            break;
+          case "toggle_mode":
+            handleToggleMode();
+            break;
+          case "toggle_privacy":
+            handleTogglePrivacy();
+            break;
+        }
+      } catch {
+        // ignore malformed action payloads
+      }
+    };
     const connect = () => {
       es?.close();
       initSkipped = false;
       try {
         es = new EventSource("/api/v1/events");
         es.addEventListener("revision", onUpdate);
+        es.addEventListener("action", onAction as EventListener);
         es.onmessage = onUpdate;
       } catch {
         // ignore if SSE unavailable
@@ -239,24 +428,49 @@ export function App() {
       document.removeEventListener("visibilitychange", onResume);
       es?.close();
     };
-  }, [isReady, authError, loadInfo, loadDiary]);
+  }, [
+    isReady,
+    authError,
+    isCaptureWindow,
+    loadInfo,
+    loadDiary,
+    handleToggleMode,
+    handleTogglePrivacy,
+    pushToast,
+    tr.errors.generic,
+    tr.settings.backupDone,
+    tr.settings.upToDate,
+    tr.settings.updateAvailable,
+    tr.syncedJustNow,
+  ]);
 
-  // Keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+Z.
+  // Keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+P, Cmd/Ctrl+1..4.
   useEffect(() => {
+    if (isCaptureWindow) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const mod = e.metaKey || e.ctrlKey;
+      const inInput =
+        e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+      } else if (mod && e.key === ",") {
         e.preventDefault();
         setSettingsSubTab("general");
         setTab("settings");
-      } else if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "z" &&
-        !e.shiftKey &&
-        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
-      ) {
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        handleTogglePrivacy();
+      } else if (mod && !e.shiftKey && ["1", "2", "3", "4"].includes(e.key)) {
+        const map: Record<string, TabId> = {
+          "1": "overview",
+          "2": "grades",
+          "3": "homework",
+          "4": "schedule",
+        };
+        e.preventDefault();
+        setTab(map[e.key]);
+      } else if (mod && e.key.toLowerCase() === "z" && !e.shiftKey && !inInput) {
         e.preventDefault();
         api("/api/v1/undo", { method: "POST", body: JSON.stringify({}) })
           .then(() => {
@@ -268,13 +482,12 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [loadDiary, pushToast, tr.undo]);
+  }, [isCaptureWindow, loadDiary, pushToast, tr.undo, handleTogglePrivacy]);
 
   const handleToggleHW = async (id: number) => {
     const prev = homeworks;
     const target = homeworks.find((h) => h.id === id);
     const markingDone = !target?.done;
-    // Optimistic UI update.
     setHomeworks((cur) => cur.map((h) => (h.id === id ? { ...h, done: !h.done } : h)));
     try {
       await api(`/api/v1/homeworks/${id}/toggle`, { method: "POST" });
@@ -308,28 +521,15 @@ export function App() {
     );
   };
 
-  const handleQuickSync = async () => {
-    const acct = accounts[0];
-    if (!acct) {
-      setSettingsSubTab("providers");
-      setTab("settings");
-      return;
-    }
-    setSyncing(true);
-    try {
-      await api(`/api/v1/providers/accounts/${acct.id}/sync`, { method: "POST" });
-      await loadDiary();
-      pushToast(tr.syncedJustNow, "ok");
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : tr.errors.generic, "error");
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const coreNav: Array<{ id: TabId; label: string; icon: typeof Home }> = [
+  const coreNav: Array<{ id: TabId; label: string; icon: typeof Home; badge?: number }> = [
     { id: "overview", label: tr.nav.overview, icon: Home },
     { id: "grades", label: tr.nav.grades, icon: GraduationCap },
+    {
+      id: "remarks",
+      label: lang === "ru" ? "Замечания" : "Remarks",
+      icon: AlertCircle,
+      badge: remarks.length > 0 ? remarks.length : undefined,
+    },
     { id: "homework", label: tr.nav.homework, icon: CheckSquare },
     { id: "schedule", label: tr.nav.schedule, icon: CalendarDays },
   ];
@@ -339,6 +539,7 @@ export function App() {
     const mods = appInfo.enabled_modules ?? {};
     const list: Array<{ id: TabId; label: string; icon: typeof Home }> = [
       { id: "analytics", label: tr.nav.analytics, icon: BarChart3 },
+      { id: "attestat", label: lang === "ru" ? "Аттестат" : "Certificate", icon: Award },
       { id: "planner", label: tr.nav.planner, icon: CalendarRange },
       { id: "focus", label: tr.nav.focus, icon: Timer },
       { id: "exams", label: tr.nav.exams, icon: GraduationCap },
@@ -350,7 +551,7 @@ export function App() {
       { id: "history", label: tr.nav.history, icon: History },
     ];
     return list.filter((it) => mods[it.id] !== false);
-  }, [appInfo, tr]);
+  }, [appInfo, tr, lang]);
 
   const paletteItems: PaletteItem[] = [
     ...coreNav.map((n) => ({
@@ -359,17 +560,43 @@ export function App() {
       group: tr.palette.goTo,
       action: () => setTab(n.id),
     })),
-    ...advancedNav.map((n) => ({
-      id: `nav-${n.id}`,
-      label: n.label,
+    {
+      id: "nav-attestat",
+      label: lang === "ru" ? "Калькулятор аттестата и медали" : "Certificate & Medal Calculator",
       group: tr.palette.goTo,
-      action: () => setTab(n.id),
-    })),
+      action: () => setTab("attestat"),
+    },
+    {
+      id: "nav-remarks",
+      label: lang === "ru" ? "Замечания (!)" : "Remarks (!)",
+      group: tr.palette.goTo,
+      action: () => setTab("remarks"),
+    },
+    ...advancedNav
+      .filter((n) => n.id !== "attestat" && n.id !== "remarks")
+      .map((n) => ({
+        id: `nav-${n.id}`,
+        label: n.label,
+        group: tr.palette.goTo,
+        action: () => setTab(n.id),
+      })),
     {
       id: "nav-settings",
       label: tr.nav.settings,
       group: tr.palette.goTo,
       action: () => setTab("settings"),
+    },
+    {
+      id: "act-privacy",
+      label: privacyMode
+        ? lang === "ru"
+          ? "Показать оценки"
+          : "Show grades"
+        : lang === "ru"
+          ? "Скрыть оценки (приватность)"
+          : "Hide grades (privacy)",
+      group: tr.palette.quickAction,
+      action: handleTogglePrivacy,
     },
     {
       id: "act-sync",
@@ -381,12 +608,7 @@ export function App() {
       id: "act-mode",
       label: appInfo?.ui_mode === "advanced" ? tr.settings.simpleMode : tr.settings.advancedMode,
       group: tr.palette.quickAction,
-      action: () => {
-        const next = appInfo?.ui_mode === "advanced" ? "simple" : "advanced";
-        void api("/api/v1/config", { method: "PATCH", body: JSON.stringify({ ui_mode: next }) })
-          .then(() => loadInfo())
-          .catch(() => pushToast(tr.errors.generic, "error"));
-      },
+      action: handleToggleMode,
     },
     {
       id: "act-backup",
@@ -400,9 +622,14 @@ export function App() {
     },
   ];
 
+  // Compact Quick Capture floating mini-window.
+  if (isCaptureWindow) {
+    return <QuickCaptureApp lang={lang} />;
+  }
+
   if (authError) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-6 text-center">
+      <div className="flex h-screen w-screen items-center justify-center p-6 text-center">
         <div className="card max-w-sm p-6">
           <h1 className="text-lg font-semibold">{tr.errors.authRequired}</h1>
           <p className="mt-2 text-sm text-[var(--muted)]">{tr.settings.lanDesc}</p>
@@ -413,10 +640,14 @@ export function App() {
 
   if (!appInfo) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex h-screen w-screen items-center justify-center">
         <div className="text-sm text-[var(--muted)]">{tr.loading}</div>
       </div>
     );
+  }
+
+  if (appInfo.has_pin && !pinUnlocked) {
+    return <PrivacyPinGate lang={lang} onUnlock={() => setPinUnlocked(true)} />;
   }
 
   if (appInfo.onboarding_needed) {
@@ -441,38 +672,119 @@ export function App() {
     );
   }
 
+  const handleOneClickUpdate = async () => {
+    setDlState({ state: "downloading", percent: 0 });
+    try {
+      const res = await api<{ progress?: { state?: string; percent?: number; file_path?: string; verified?: boolean } }>(
+        "/api/v1/updates/download",
+        { method: "POST" },
+      );
+      if (res.progress) {
+        setDlState(res.progress);
+      }
+    } catch {
+      setDlState({ state: "error" });
+      if (updateInfo?.download_url || updateInfo?.release_url) {
+        window.open(updateInfo.download_url || updateInfo.release_url, "_blank", "noreferrer");
+      }
+    }
+  };
+
   return (
-    <div className="flex min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-[var(--sidebar-w)] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] sm:flex">
-        {/* Titlebar drag area (leaves room for macOS traffic lights in desktop mode) */}
-        <div
-          className={`drag-region flex items-center gap-2.5 px-4 pb-3 ${
-            appInfo.desktop_mode ? "pt-10" : "pt-4"
-          }`}
-        >
-          <img src="/icon.svg" alt="ediary" className="no-drag h-8 w-8 rounded-lg" />
-          <div className="min-w-0">
-            <div className="truncate text-sm font-bold leading-tight">ediary</div>
-            <div className="truncate text-[11px] text-[var(--muted)]">v{appInfo.version}</div>
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      {/* Strictly fixed-height Desktop Sidebar: never jumps when switching tabs */}
+      <aside className="hidden h-full w-[var(--sidebar-w)] shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--sidebar-bg)] sm:flex">
+        {/* Top fixed block: traffic lights spacing + logo + profile switcher + search */}
+        <div className="shrink-0">
+          <div
+            className={`drag-region flex items-center justify-between gap-2 px-4 pb-2.5 ${
+              appInfo.desktop_mode ? "pt-10" : "pt-4"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img src="/icon.svg" alt="ediary" className="no-drag h-8 w-8 shrink-0 rounded-lg" />
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold leading-tight">ediary</div>
+                <div className="truncate text-[11px] text-[var(--muted)]">v{appInfo.version}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleTogglePrivacy}
+              className={`no-drag btn btn-ghost !p-1.5 ${privacyMode ? "text-[var(--accent)]" : ""}`}
+              title={
+                privacyMode
+                  ? lang === "ru"
+                    ? "Показать оценки (⌘⇧P)"
+                    : "Show grades (⌘⇧P)"
+                  : lang === "ru"
+                    ? "Скрыть оценки (⌘⇧P)"
+                    : "Hide grades (⌘⇧P)"
+              }
+              aria-label="Toggle privacy mode"
+            >
+              {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+
+          {(appInfo.profiles?.length ?? 0) > 1 && (
+            <div className="px-3 pb-2">
+              <select
+                aria-label="Profile"
+                className="input !py-1.5 !text-xs"
+                value={appInfo.active_profile_id ?? "local"}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  void api("/api/v1/profiles/switch", {
+                    method: "POST",
+                    body: JSON.stringify({ id: nextId }),
+                  })
+                    .then(() => {
+                      setSummary(null);
+                      setGrades([]);
+                      setRemarks([]);
+                      setFinalGrades([]);
+                      setPeriods([]);
+                      setRadar([]);
+                      setHomeworks([]);
+                      setLessons([]);
+                      setActivities([]);
+                      setAccounts([]);
+                      void loadInfo();
+                      void loadDiary();
+                    })
+                    .catch((err) =>
+                      pushToast(err instanceof Error ? err.message : tr.errors.generic, "error"),
+                    );
+                }}
+              >
+                {appInfo.profiles?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.kind === "synced" ? "● " : "○ "}
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="px-3 pb-2">
+            <button
+              type="button"
+              className="btn btn-secondary w-full justify-between !px-3 !py-1.5 !text-xs text-[var(--muted)]"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <span className="flex items-center gap-2">
+                <Search className="h-3.5 w-3.5" />
+                {tr.search}
+              </span>
+              <kbd className="rounded bg-[var(--surface)] px-1 text-[10px]">⌘K</kbd>
+            </button>
           </div>
         </div>
 
-        <div className="px-3 pb-2">
-          <button
-            type="button"
-            className="btn btn-secondary w-full justify-between !px-3 !py-1.5 !text-xs text-[var(--muted)]"
-            onClick={() => setPaletteOpen(true)}
-          >
-            <span className="flex items-center gap-2">
-              <Search className="h-3.5 w-3.5" />
-              {tr.search}
-            </span>
-            <kbd className="rounded bg-[var(--surface)] px-1 text-[10px]">⌘K</kbd>
-          </button>
-        </div>
-
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
+        {/* Middle scrollable navigation list */}
+        <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-1.5">
           {coreNav.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -488,7 +800,12 @@ export function App() {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className="flex-1 truncate text-left">{item.label}</span>
+                {item.badge !== undefined && (
+                  <span className="badge bg-[var(--warn-soft)] text-[var(--warn)] !px-1.5 !py-0 !text-[10px] tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -518,44 +835,8 @@ export function App() {
           )}
         </nav>
 
-        <div className="space-y-1 border-t border-[var(--border)] p-3">
-          {(appInfo.profiles?.length ?? 0) > 1 && (
-            <select
-              aria-label="Profile"
-              className="input !py-1.5 !text-xs"
-              value={appInfo.active_profile_id ?? "local"}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                void api("/api/v1/profiles/switch", {
-                  method: "POST",
-                  body: JSON.stringify({ id: nextId }),
-                })
-                  .then(() => {
-                    setSummary(null);
-                    setGrades([]);
-                    setRemarks([]);
-                    setFinalGrades([]);
-                    setPeriods([]);
-                    setRadar([]);
-                    setHomeworks([]);
-                    setLessons([]);
-                    setAccounts([]);
-                    void loadInfo();
-                    void loadDiary();
-                  })
-                  .catch((err) =>
-                    pushToast(err instanceof Error ? err.message : tr.errors.generic, "error"),
-                  );
-              }}
-            >
-              {appInfo.profiles?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.kind === "synced" ? "● " : "○ "}
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
+        {/* Bottom pinned block: sync status + Settings */}
+        <div className="mt-auto shrink-0 space-y-1 border-t border-[var(--border)] p-3">
           <button
             type="button"
             onClick={() => void handleQuickSync()}
@@ -590,115 +871,174 @@ export function App() {
         </div>
       </aside>
 
-      {/* Main content area */}
+      {/* Main content: sole vertical scroll container with stable scrollbar gutter */}
       <main
-        className={`min-w-0 flex-1 overflow-y-auto px-4 pb-24 sm:px-8 sm:pb-10 ${
-          appInfo.desktop_mode ? "pt-11" : "pt-6"
+        className={`main-scroll h-full min-w-0 flex-1 overflow-y-auto px-4 pb-24 sm:px-8 sm:pb-10 ${
+          appInfo.desktop_mode ? "pt-10" : "pt-6"
         }`}
       >
         <div className="mx-auto max-w-5xl">
-          {updateInfo?.available && (
-            <div className="card mb-4 flex flex-wrap items-center justify-between gap-2 border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-4 py-2.5 text-sm">
-              <span>{tr.settings.updateAvailable}: ediary v{updateInfo.latest_version}</span>
-              <a
-                href={updateInfo.download_url || updateInfo.release_url}
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-primary !py-1 !text-xs"
-              >
-                {tr.settings.downloadUpdate}
-              </a>
+          {offlineSavedAt && (
+            <div className="card mb-4 flex items-center gap-2 border-[var(--warn)]/40 bg-[var(--warn-soft)]/40 px-4 py-2 text-xs text-[var(--warn)]">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {lang === "ru"
+                  ? `Офлайн-просмотр (обновлено ${formatSnapshotTimestamp(offlineSavedAt, lang)})`
+                  : `Offline view (updated ${formatSnapshotTimestamp(offlineSavedAt, lang)})`}
+              </span>
             </div>
           )}
+
+          {updateInfo?.available && (
+            <div className="card mb-4 flex flex-wrap items-center justify-between gap-2 border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 px-4 py-2.5 text-sm">
+              <span>
+                {tr.settings.updateAvailable}: ediary v{updateInfo.latest_version}
+                {dlState.state === "downloading" ? ` (${dlState.percent ?? 0}%)` : ""}
+                {dlState.state === "ready" && dlState.verified ? " • SHA-256 ✓" : ""}
+              </span>
+              {dlState.state === "ready" && dlState.file_path ? (
+                <button
+                  type="button"
+                  className="btn btn-primary !py-1 !text-xs"
+                  onClick={() => {
+                    void api("/api/v1/updates/install", {
+                      method: "POST",
+                      body: JSON.stringify({ file_path: dlState.file_path }),
+                    }).catch(() => {
+                      window.open(updateInfo.download_url || updateInfo.release_url, "_blank", "noreferrer");
+                    });
+                  }}
+                >
+                  {lang === "ru" ? "Установить и перезапустить" : "Install & Restart"}
+                </button>
+              ) : appInfo.desktop_mode ? (
+                <button
+                  type="button"
+                  disabled={dlState.state === "downloading"}
+                  className="btn btn-primary !py-1 !text-xs"
+                  onClick={() => void handleOneClickUpdate()}
+                >
+                  {dlState.state === "downloading"
+                    ? `${lang === "ru" ? "Загрузка" : "Downloading"}…`
+                    : tr.settings.downloadUpdate}
+                </button>
+              ) : (
+                <a
+                  href={updateInfo.download_url || updateInfo.release_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-primary !py-1 !text-xs"
+                >
+                  {tr.settings.downloadUpdate}
+                </a>
+              )}
+            </div>
+          )}
+
           <ViewErrorBoundary
             fallbackTitle={tr.errors.generic}
             retryLabel={tr.retry}
             resetKey={tab}
           >
             {tab === "overview" && (
-            <OverviewView
-              tr={tr}
-              summary={summary}
-              recentGrades={grades
-                .slice()
-                .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))}
-              recentRemarks={remarks}
-              upcomingHW={homeworks.filter((h) => !h.done)}
-              radar={radar}
-              radarPeriodName={radarPeriodName}
-              providersCount={accounts.length}
-              onNavigate={(next) => setTab(next as TabId)}
-              onToggleHW={(id) => void handleToggleHW(id)}
-              onOpenConnect={() => {
-                setSettingsSubTab("providers");
-                setTab("settings");
-              }}
-            />
-          )}
-          {tab === "grades" && (
-            <GradesView
-              tr={tr}
-              grades={grades}
-              remarks={remarks}
-              finalGrades={finalGrades}
-              periods={periods}
-              periodMode={periodMode}
-              onReload={() => void loadDiary()}
-              onToast={(msg, tone) => pushToast(msg, tone)}
-            />
-          )}
-          {tab === "homework" && (
-            <HomeworkView
-              tr={tr}
-              items={homeworks}
-              onReload={() => void loadDiary()}
-              onToggleHW={(id) => void handleToggleHW(id)}
-              onToast={(msg, tone) => pushToast(msg, tone)}
-            />
-          )}
-          {tab === "schedule" && (
-            <ScheduleView
-              tr={tr}
-              lessons={lessons}
-              onReload={() => void loadDiary()}
-              onToast={(msg, tone) => pushToast(msg, tone)}
-            />
-          )}
-          {tab === "settings" && (
-            <SettingsView
-              tr={tr}
-              lang={lang}
-              appInfo={appInfo}
-              activeProfileId={appInfo.active_profile_id ?? "local"}
-              periodMode={periodMode}
-              initialTab={settingsSubTab}
-              onLangChange={(l) => void handleLangChange(l)}
-              onThemeChange={(t) => void handleThemeChange(t)}
-              onRefreshInfo={() => void loadInfo()}
-              onReloadDiary={() => void loadDiary()}
-              onToast={(msg, tone) => pushToast(msg, tone)}
-            />
-          )}
-          {[
-            "analytics",
-            "planner",
-            "focus",
-            "exams",
-            "cards",
-            "reading",
-            "weekly",
-            "wrapped",
-            "attendance",
-            "history",
-          ].includes(tab) && (
-            <AdvancedView
-              view={tab}
-              tr={tr}
-              remarks={remarks}
-              onReload={() => void loadDiary()}
-              onToast={(msg, tone) => pushToast(msg, tone)}
-            />
-          )}
+              <OverviewView
+                tr={tr}
+                summary={summary}
+                recentGrades={grades
+                  .slice()
+                  .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))}
+                recentRemarks={remarks}
+                upcomingHW={homeworks.filter((h) => !h.done)}
+                radar={radar}
+                radarPeriodName={radarPeriodName}
+                providersCount={accounts.length}
+                onNavigate={(next) => setTab(next as TabId)}
+                onToggleHW={(id) => void handleToggleHW(id)}
+                onOpenConnect={() => {
+                  setSettingsSubTab("providers");
+                  setTab("settings");
+                }}
+              />
+            )}
+            {tab === "grades" && (
+              <GradesView
+                tr={tr}
+                lang={lang}
+                owner={summary?.summary?.owner ?? appInfo.owner}
+                academicYear={summary?.summary?.academic_year ?? ""}
+                grades={grades}
+                remarks={remarks}
+                finalGrades={finalGrades}
+                periods={periods}
+                periodMode={periodMode}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {tab === "homework" && (
+              <HomeworkView
+                tr={tr}
+                items={homeworks}
+                onReload={() => void loadDiary()}
+                onToggleHW={(id) => void handleToggleHW(id)}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {tab === "schedule" && (
+              <ScheduleView
+                tr={tr}
+                lang={lang}
+                owner={summary?.summary?.owner ?? appInfo.owner}
+                lessons={lessons}
+                activities={activities}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {tab === "attestat" && <AttestatView lang={lang} />}
+            {tab === "remarks" && (
+              <RemarksView
+                lang={lang}
+                remarks={remarks}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {tab === "settings" && (
+              <SettingsView
+                tr={tr}
+                lang={lang}
+                appInfo={appInfo}
+                activeProfileId={appInfo.active_profile_id ?? "local"}
+                periodMode={periodMode}
+                initialTab={settingsSubTab}
+                onLangChange={(l) => void handleLangChange(l)}
+                onThemeChange={(t) => void handleThemeChange(t)}
+                onRefreshInfo={() => void loadInfo()}
+                onReloadDiary={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {[
+              "analytics",
+              "planner",
+              "focus",
+              "exams",
+              "cards",
+              "reading",
+              "weekly",
+              "wrapped",
+              "attendance",
+              "history",
+            ].includes(tab) && (
+              <AdvancedView
+                view={tab}
+                tr={tr}
+                remarks={remarks}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
           </ViewErrorBoundary>
         </div>
       </main>
@@ -736,6 +1076,49 @@ export function App() {
           {tr.nav.settings}
         </button>
       </nav>
+
+      {/* About ediary Modal */}
+      <Modal
+        open={aboutOpen}
+        title={lang === "ru" ? "О программе ediary" : "About ediary"}
+        onClose={() => setAboutOpen(false)}
+        maxWidth="max-w-sm"
+      >
+        <div className="space-y-4 text-center">
+          <img src="/icon.svg" alt="ediary" className="mx-auto h-16 w-16 rounded-2xl shadow-sm" />
+          <div>
+            <div className="text-lg font-bold">ediary</div>
+            <div className="text-xs text-[var(--muted)] tabular-nums">
+              v{appInfo.version}
+            </div>
+          </div>
+          <p className="text-xs leading-relaxed text-[var(--muted)]">
+            {lang === "ru"
+              ? "Локальный учебный дневник и планировщик учёбы. Все ваши данные хранятся прямо на вашем устройстве."
+              : "Local-first academic diary and study planner. All your data stays on your device."}
+          </p>
+          <div className="flex justify-center gap-2">
+            <a
+              href="https://github.com/sipocheno/ediary"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-secondary !text-xs"
+            >
+              GitHub
+            </a>
+            <button
+              type="button"
+              className="btn btn-primary !text-xs"
+              onClick={async () => {
+                const res = await api<{ url: string }>("/api/v1/app/report-issue-url").catch(() => null);
+                if (res?.url) window.open(res.url, "_blank", "noreferrer");
+              }}
+            >
+              {lang === "ru" ? "Сообщить о проблеме" : "Report issue"}
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       <CommandPalette
         open={paletteOpen}

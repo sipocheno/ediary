@@ -18,14 +18,15 @@ func NewRegistry() *Registry {
 	}
 }
 
-// NewDefaultRegistry returns the standard registry with SPB and MES active and other portals as coming_soon placeholders.
+// NewDefaultRegistry returns the standard registry with SPB, MES, and beta portals
+// (Dnevnik.ru, ElJur, NetCity).
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(NewSPBProvider(""))
 	r.Register(NewMESProvider(""))
-	for _, ph := range newPlaceholderProviders() {
-		r.Register(ph)
-	}
+	r.Register(NewDnevnikRUProvider(""))
+	r.Register(NewEljurProvider(""))
+	r.Register(NewNetCityProvider(""))
 	return r
 }
 

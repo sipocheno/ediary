@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -75,6 +76,7 @@ type cliOptions struct {
 	runTUI       bool
 	providerAuth string
 	providerDump string
+	resetPIN     bool
 	version      bool
 }
 
@@ -125,6 +127,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.runTUI, "tui", false, "force interactive terminal UI (bypasses desktop GUI)")
 	fs.StringVar(&opts.providerAuth, "provider-auth", "", "connect or refresh an e-diary provider token/cURL (e.g. spb, mes)")
 	fs.StringVar(&opts.providerDump, "provider-dump", "", "export PII-scrubbed anonymized API dump JSON for provider (e.g. spb)")
+	fs.BoolVar(&opts.resetPIN, "reset-pin", false, "clear local PIN lock hash in config.json (never touches diary.db)")
 	fs.BoolVar(&opts.version, "version", false, "print ediary version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -137,6 +140,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if opts.version {
 		fmt.Fprintf(stdout, "ediary v%s (schema v%d)\n", tui.Version, domain.CurrentSchemaVersion)
 		return 0
+	}
+	if opts.resetPIN {
+		return runResetPINCLI(opts.configPath, os.Stdin, stdout, stderr)
 	}
 
 	if opts.mcpWrite && !opts.runMCP {
@@ -233,6 +239,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runTUI(opts, dbPath, appCfg, cfgStatus, nowFn, stderr)
+}
+
+func runResetPINCLI(configPath string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var (
+		cfg config.Config
+		st  config.LoadStatus
+	)
+	if strings.TrimSpace(configPath) != "" {
+		cfg, st = config.LoadFromWithStatus(storage.ExpandUserPath(configPath))
+	} else {
+		cfg, st = config.LoadWithStatus()
+	}
+	if cfg.PinHash == "" && cfg.PinRecoveryHash == "" {
+		fmt.Fprintln(stdout, "Local PIN lock is not configured; nothing to reset.")
+		return 0
+	}
+	fmt.Fprintf(stdout, "Reset local PIN lock in %s? Your diary database will NOT be modified. [y/N]: ", st.Path)
+	line, _ := bufio.NewReader(stdin).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		fmt.Fprintln(stdout, "Aborted.")
+		return 0
+	}
+	cfg.PinHash = ""
+	cfg.PinRecoveryHash = ""
+	var err error
+	if strings.TrimSpace(configPath) != "" {
+		err = config.SaveTo(st.Path, cfg)
+	} else {
+		_, err = config.Save(cfg)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error saving config: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "Local PIN lock has been cleared. Your diary data is untouched.")
+	return 0
 }
 
 func runProviderAuthCLI(providerID, configPath, dbPath string, stdout, stderr io.Writer) int {

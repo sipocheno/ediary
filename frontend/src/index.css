@@ -1,13 +1,14 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #f6f7fb;
+  --bg: #f5f6fa;
+  --sidebar-bg: #eef0f6;
   --surface: #ffffff;
   --surface-2: #f1f3f8;
-  --surface-hover: #e9edf5;
-  --border: #e3e7f0;
+  --surface-hover: #e7ebf3;
+  --border: #e2e6ef;
   --text: #111827;
-  --muted: #64748b;
+  --muted: #5b6474;
   --accent: #4f46e5;
   --accent-text: #ffffff;
   --accent-soft: #eef2ff;
@@ -19,7 +20,7 @@
   --danger-soft: #fee2e2;
   --sidebar-w: 248px;
   --radius: 14px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.08);
 }
 
@@ -31,7 +32,9 @@ html,
 body,
 #root {
   height: 100%;
+  width: 100%;
   margin: 0;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
@@ -39,8 +42,54 @@ body,
   text-rendering: optimizeLegibility;
 }
 
+/* Native desktop feel: prevent accidental selection on UI chrome, keep it on real content */
+aside,
+nav,
+header,
+button,
+.btn,
+.badge,
+label,
+h1,
+h2,
+h3,
+th {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+select,
+td,
+p,
+.selectable,
+pre,
+code {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Consistent Lucide icon stroke weight across the app */
+svg.lucide {
+  stroke-width: 1.75;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.main-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* Privacy Mode blur toggle */
+body[data-privacy="true"] .privacy-sensitive {
+  filter: blur(7px);
+  transition: filter 160ms ease;
+}
+body[data-privacy="true"] .privacy-sensitive:hover {
+  filter: blur(0);
 }
 
 .drag-region {
@@ -168,23 +217,31 @@ body,
   }
 }
 
-/* Custom sleek scrollbars */
+/* Thin translucent native-style scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 30%, transparent) transparent;
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
+  background: color-mix(in srgb, var(--muted) 28%, transparent);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
 }
 
-/* Focus visible rings for accessibility */
+/* Focus visible only on keyboard navigation, never on mouse click */
+:focus {
+  outline: none;
+}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

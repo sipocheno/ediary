@@ -3,46 +3,51 @@
 package desktop
 
 import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/png"
+	_ "embed"
+	"runtime"
 )
 
-// buildTrayIconPNG draws a crisp 36x36 monochrome menu-bar icon (open diary/book)
-// suitable for macOS template images and Windows/Linux system trays.
-func buildTrayIconPNG() []byte {
-	const size = 36
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	ink := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
-	set := func(x, y int) {
-		if x >= 0 && y >= 0 && x < size && y < size {
-			img.SetNRGBA(x, y, ink)
-		}
-	}
-	fill := func(x0, y0, x1, y1 int) {
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				set(x, y)
-			}
-		}
-	}
-	// Outer rounded book frame.
-	fill(8, 6, 28, 9)   // top bar
-	fill(8, 27, 28, 30) // bottom bar
-	fill(6, 8, 9, 28)   // left spine
-	fill(27, 8, 30, 28) // right border
-	// Bookmark / inner lines.
-	fill(12, 13, 24, 15)
-	fill(12, 18, 24, 20)
-	fill(12, 23, 20, 25)
-	// Corner smoothing dots.
-	set(7, 7)
-	set(28, 7)
-	set(7, 28)
-	set(28, 28)
+//go:embed assets/tray-template.png
+var trayTemplatePNG []byte
 
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
+//go:embed assets/tray-template@2x.png
+var trayTemplate2xPNG []byte
+
+//go:embed assets/appicon.png
+var appIconPNG []byte
+
+//go:embed assets/appicon.ico
+var appIconICO []byte
+
+// buildMacTrayIconPNG returns the Retina-ready monochrome template PNG for the macOS menu bar.
+func buildMacTrayIconPNG() []byte {
+	if len(trayTemplate2xPNG) > 0 {
+		return trayTemplate2xPNG
+	}
+	return trayTemplatePNG
+}
+
+// buildTrayIconPNG returns the best raster tray icon for the given OS:
+//   - macOS: monochrome transparent black template PNG (for SetTemplateIcon)
+//   - Windows: multi-resolution color ICO (visible on both light and dark taskbars)
+//   - Linux/other: color PNG (visible on both light and dark panels)
+func buildTrayIconPNGForOS(goos string) []byte {
+	switch goos {
+	case "darwin":
+		return buildMacTrayIconPNG()
+	case "windows":
+		if len(appIconICO) > 0 {
+			return appIconICO
+		}
+		return appIconPNG
+	default:
+		if len(appIconPNG) > 0 {
+			return appIconPNG
+		}
+		return buildMacTrayIconPNG()
+	}
+}
+
+func buildTrayIconPNG() []byte {
+	return buildTrayIconPNGForOS(runtime.GOOS)
 }

@@ -106,6 +106,30 @@ export function SettingsView({
   const [cloudDir, setCloudDir] = useState("");
   const [cloudPass, setCloudPass] = useState("");
   const [icsStatus, setIcsStatus] = useState<{ enabled?: boolean; url?: string }>({});
+  const [hotkey, setHotkey] = useState(appInfo.desktop.quick_capture_hotkey ?? "CmdOrCtrl+Shift+E");
+  const [curPin, setCurPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [updBusy, setUpdBusy] = useState(false);
+  const [accessStatus, setAccessStatus] = useState<{ supported: boolean; trusted: boolean; os: string } | null>(null);
+  const [bundlePass, setBundlePass] = useState("");
+  const [bundleBusy, setBundleBusy] = useState(false);
+  const [bundlePreview, setBundlePreview] = useState<{
+    dataB64: string;
+    passphrase: string;
+    manifest: { app_version: string; schema_version: number; created_at: string; profiles_count: number; encrypted?: boolean };
+  } | null>(null);
+  const [bundleRestorePass, setBundleRestorePass] = useState("");
+  const [bundlePendingB64, setBundlePendingB64] = useState<string | null>(null);
+
+  const checkAccessibility = async () => {
+    try {
+      const res = await api<{ supported: boolean; trusted: boolean; os: string }>("/api/v1/desktop/accessibility");
+      setAccessStatus(res);
+    } catch {
+      // ignore
+    }
+  };
 
   const loadProviders = async () => {
     try {
@@ -151,6 +175,9 @@ export function SettingsView({
       api<{ config: string }>("/api/v1/desktop/mcp-config")
         .then((r) => setMcpConfig(r.config ?? ""))
         .catch(() => {});
+    }
+    if (tab === "desktop") {
+      void checkAccessibility();
     }
     if (tab === "data") {
       api<{ dir?: string }>("/api/v1/sync/cloud")
@@ -708,11 +735,15 @@ export function SettingsView({
                         <div className="font-semibold">{p.name[lang] ?? p.name.ru}</div>
                         <div className="text-xs text-[var(--muted)]">{p.regions[lang] ?? p.regions.ru}</div>
                       </div>
-                      {!isActive && (
+                      {!isActive ? (
                         <span className="badge bg-[var(--surface-2)] text-[var(--muted)]">
                           {tr.comingSoon}
                         </span>
-                      )}
+                      ) : p.beta ? (
+                        <span className="badge bg-[var(--warn-soft)] text-[var(--warn)]">
+                          {lang === "ru" ? "Бета" : "Beta"}
+                        </span>
+                      ) : null}
                     </div>
                     <p className="mt-2 text-xs text-[var(--muted)]">
                       {isActive
@@ -813,13 +844,190 @@ export function SettingsView({
               onChange={(v) => void patchConfig({ check_updates: v })}
             />
           </div>
-          <div className="pt-4">
+          <div className="space-y-2 py-4">
+            <div className="text-sm font-medium">
+              {lang === "ru" ? "Горячая клавиша быстрого захвата" : "Quick Capture global hotkey"}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                className="input max-w-xs font-mono text-xs"
+                value={hotkey}
+                onChange={(e) => setHotkey(e.target.value)}
+                placeholder="CmdOrCtrl+Shift+E"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary !py-1.5 !text-xs"
+                onClick={() => void patchConfig({ quick_capture_hotkey: hotkey.trim() })}
+              >
+                {tr.save}
+              </button>
+            </div>
+            {accessStatus?.supported && !accessStatus.trusted && (
+              <div className="mt-2 space-y-2 rounded-xl border border-[var(--warn)]/40 bg-[var(--warn-soft)]/40 p-3 text-xs">
+                <div className="font-semibold text-[var(--warn)]">
+                  {lang === "ru"
+                    ? "Нужно разрешение «Универсальный доступ» на macOS"
+                    : "macOS Accessibility permission required"}
+                </div>
+                <ol className="list-decimal space-y-1 pl-4 text-[var(--muted)]">
+                  <li>
+                    {lang === "ru"
+                      ? "Нажмите «Открыть настройки доступа» и включите переключатель рядом с ediary."
+                      : "Click “Open Accessibility Settings” and toggle on ediary."}
+                  </li>
+                  <li>
+                    {lang === "ru"
+                      ? "Вернитесь сюда и нажмите «Проверить снова»."
+                      : "Return here and click “Check again”."}
+                  </li>
+                </ol>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    className="btn btn-secondary !py-1 !text-xs"
+                    onClick={async () => {
+                      await api("/api/v1/desktop/accessibility/open", { method: "POST" }).catch(() => {});
+                    }}
+                  >
+                    {lang === "ru" ? "Открыть настройки доступа" : "Open Accessibility Settings"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost !py-1 !text-xs"
+                    onClick={() => void checkAccessibility()}
+                  >
+                    {lang === "ru" ? "Проверить снова" : "Check again"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="space-y-2 py-4">
+            <div className="text-sm font-medium">
+              {lang === "ru" ? "Локальный PIN-код (защита на общем ПК)" : "Local PIN lock (shared computer)"}
+            </div>
+            <p className="text-xs text-[var(--muted)]">
+              {appInfo.has_pin
+                ? lang === "ru"
+                  ? "PIN-код включён (хранится в хэшированном виде)."
+                  : "PIN lock is enabled (stored hashed)."
+                : lang === "ru"
+                  ? "Не задан — вход без пароля."
+                  : "Not set — unlocks immediately."}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {appInfo.has_pin && (
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  className="input max-w-36 !py-1.5 !text-xs"
+                  value={curPin}
+                  onChange={(e) => setCurPin(e.target.value)}
+                  placeholder={lang === "ru" ? "Текущий PIN" : "Current PIN"}
+                />
+              )}
+              <input
+                type="password"
+                inputMode="numeric"
+                className="input max-w-36 !py-1.5 !text-xs"
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value)}
+                placeholder={lang === "ru" ? "Новый PIN (4–16)" : "New PIN (4–16)"}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary !py-1.5 !text-xs"
+                onClick={async () => {
+                  try {
+                    const res = await api<{ recovery_code?: string }>("/api/v1/privacy/pin", {
+                      method: "POST",
+                      body: JSON.stringify({ current_pin: curPin, new_pin: newPin }),
+                    });
+                    setCurPin("");
+                    setNewPin("");
+                    if (res.recovery_code) {
+                      setRecoveryCode(res.recovery_code);
+                    }
+                    onRefreshInfo();
+                    onToast(lang === "ru" ? "PIN обновлён" : "PIN updated", "ok");
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                  }
+                }}
+              >
+                {tr.save}
+              </button>
+              {appInfo.has_pin && (
+                <button
+                  type="button"
+                  className="btn btn-danger !py-1.5 !text-xs"
+                  onClick={async () => {
+                    try {
+                      await api("/api/v1/privacy/pin", {
+                        method: "POST",
+                        body: JSON.stringify({ current_pin: curPin, new_pin: "" }),
+                      });
+                      setCurPin("");
+                      setRecoveryCode("");
+                      onRefreshInfo();
+                      onToast(lang === "ru" ? "PIN отключён" : "PIN removed", "ok");
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    }
+                  }}
+                >
+                  {tr.delete}
+                </button>
+              )}
+            </div>
+            {recoveryCode && (
+              <div className="mt-2 space-y-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 p-3 text-xs">
+                <div className="font-semibold">
+                  {lang === "ru"
+                    ? "Сохраните одноразовый код восстановления PIN:"
+                    : "Save your one-time PIN recovery code:"}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded-lg bg-[var(--surface)] px-2.5 py-1 font-mono text-sm font-bold tracking-wider">
+                    {recoveryCode}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary !py-1 !text-xs"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(recoveryCode);
+                      onToast(tr.settings.copied, "ok");
+                    }}
+                  >
+                    <Copy className="h-3 w-3" />
+                    {tr.settings.copy}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost !py-1 !text-xs"
+                    onClick={() => setRecoveryCode("")}
+                  >
+                    {tr.close}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Показывается только один раз. Если забудете PIN, введите этот код на экране блокировки или выполните ediary -reset-pin."
+                    : "Shown once. If you forget your PIN, enter this code on the lock screen or run ediary -reset-pin."}
+                </p>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2 pt-4">
             <button
               type="button"
+              disabled={updBusy}
               className="btn btn-secondary !text-xs"
               onClick={async () => {
+                setUpdBusy(true);
                 try {
-                  const res = await api<{ available?: boolean; latest_version?: string }>(
+                  const res = await api<{ available?: boolean; latest_version?: string; download_url?: string }>(
                     "/api/v1/updates?force=1",
                   );
                   if (res.available) {
@@ -829,11 +1037,53 @@ export function SettingsView({
                   }
                 } catch (err) {
                   onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                } finally {
+                  setUpdBusy(false);
                 }
               }}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className={`h-3.5 w-3.5 ${updBusy ? "animate-spin" : ""}`} />
               {tr.settings.checkUpdatesNow}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost !text-xs"
+              onClick={async () => {
+                try {
+                  const res = await api<{ content: string }>("/api/v1/diagnostics/log");
+                  await navigator.clipboard?.writeText(res.content ?? "");
+                  onToast(
+                    lang === "ru" ? "Диагностический лог скопирован" : "Diagnostic log copied",
+                    "ok",
+                  );
+                } catch {
+                  onToast(tr.errors.generic, "error");
+                }
+              }}
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {lang === "ru" ? "Скопировать диагностический лог" : "Copy diagnostic log"}
+            </button>
+            <a
+              href="/api/v1/diagnostics/log/download"
+              className="btn btn-ghost !text-xs"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {lang === "ru" ? "Сохранить лог в файл" : "Save log to file"}
+            </a>
+            <button
+              type="button"
+              className="btn btn-ghost !text-xs"
+              onClick={async () => {
+                try {
+                  const res = await api<{ url: string }>("/api/v1/app/report-issue-url");
+                  window.open(res.url, "_blank", "noreferrer");
+                } catch {
+                  onToast(tr.errors.generic, "error");
+                }
+              }}
+            >
+              {lang === "ru" ? "Сообщить о проблеме…" : "Report an issue…"}
             </button>
           </div>
         </div>
@@ -857,6 +1107,18 @@ export function SettingsView({
               </code>
             </div>
           )}
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--muted)]">
+            <summary className="cursor-pointer font-medium text-[var(--text)]">
+              {lang === "ru"
+                ? "Доступ из школы (вне домашнего Wi-Fi)"
+                : "Access from school (outside home Wi-Fi)"}
+            </summary>
+            <p className="mt-2 leading-relaxed">
+              {lang === "ru"
+                ? "В школе PWA сначала откроет последний сохранённый снимок (офлайн-режим). Если нужен живой доступ к домашнему ПК без проброса портов — установите бесплатный Tailscale на компьютер и телефон и открывайте адрес ПК из сети Tailscale."
+                : "At school, the PWA opens your latest offline snapshot immediately. If you want live access to your home computer without port forwarding, install free Tailscale on both devices and open your PC's Tailscale address."}
+            </p>
+          </details>
         </div>
       )}
 
@@ -976,6 +1238,209 @@ export function SettingsView({
             >
               {tr.settings.cloudSyncBtn}
             </button>
+          </div>
+          <div className="space-y-3 border-t border-[var(--border)] pt-4">
+            <div className="text-sm font-semibold">
+              {lang === "ru" ? "Переезд на другой компьютер" : "Move to a new computer"}
+            </div>
+            <p className="text-xs text-[var(--muted)]">
+              {lang === "ru"
+                ? "Собирает все профили, локальные вложения и настройки (без токенов и паролей) в один переносной архив с проверкой целостности."
+                : "Packs all profiles, local attachments, and settings (excluding tokens and passwords) into one checksummed portable archive."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                className="input max-w-56 !py-1.5 !text-xs"
+                value={bundlePass}
+                onChange={(e) => setBundlePass(e.target.value)}
+                placeholder={
+                  lang === "ru"
+                    ? "Пароль шифрования (необязательно)"
+                    : "Encryption password (optional)"
+                }
+              />
+              <button
+                type="button"
+                disabled={bundleBusy}
+                className="btn btn-secondary !py-1.5 !text-xs"
+                onClick={async () => {
+                  setBundleBusy(true);
+                  try {
+                    const res = await fetch("/api/v1/bundle/export", {
+                      method: "POST",
+                      credentials: "same-origin",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ passphrase: bundlePass }),
+                    });
+                    if (!res.ok) {
+                      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+                      throw new Error(errData.error || `HTTP ${res.status}`);
+                    }
+                    const blob = await res.blob();
+                    const cd = res.headers.get("Content-Disposition") ?? "";
+                    const m = cd.match(/filename="([^"]+)"/);
+                    const fname = m?.[1] || (bundlePass ? "ediary.ediary-bundle.enc" : "ediary.ediary-bundle.zip");
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = fname;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    onToast(lang === "ru" ? "Архив сохранён" : "Bundle saved", "ok");
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                  } finally {
+                    setBundleBusy(false);
+                  }
+                }}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {lang === "ru" ? "Сохранить всё в один файл" : "Save everything to one file"}
+              </button>
+              <label className="btn btn-secondary cursor-pointer !py-1.5 !text-xs">
+                <Upload className="h-3.5 w-3.5" />
+                {lang === "ru" ? "Восстановить из файла" : "Restore from file"}
+                <input
+                  type="file"
+                  accept=".zip,.enc"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = async () => {
+                      const raw = typeof reader.result === "string" ? reader.result : "";
+                      const b64 = raw.includes(",") ? raw.split(",")[1] : raw;
+                      try {
+                        const res = await api<{
+                          manifest: {
+                            app_version: string;
+                            schema_version: number;
+                            created_at: string;
+                            profiles_count: number;
+                            encrypted?: boolean;
+                          };
+                        }>("/api/v1/bundle/preview", {
+                          method: "POST",
+                          body: JSON.stringify({ data_b64: b64, passphrase: bundleRestorePass }),
+                        });
+                        setBundlePendingB64(null);
+                        setBundlePreview({ dataB64: b64, passphrase: bundleRestorePass, manifest: res.manifest });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : tr.errors.generic;
+                        if (msg.toLowerCase().includes("passphrase") || msg.toLowerCase().includes("encrypted")) {
+                          setBundlePendingB64(b64);
+                          onToast(
+                            lang === "ru" ? "Архив зашифрован — введите пароль" : "Archive is encrypted — enter password",
+                            "default",
+                          );
+                        } else {
+                          onToast(msg, "error");
+                        }
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+              </label>
+            </div>
+            {bundlePendingB64 && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[var(--surface-2)] p-3 text-xs">
+                <input
+                  type="password"
+                  className="input max-w-52 !py-1 !text-xs"
+                  value={bundleRestorePass}
+                  onChange={(e) => setBundleRestorePass(e.target.value)}
+                  placeholder={lang === "ru" ? "Пароль от архива" : "Archive password"}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary !py-1 !text-xs"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{
+                        manifest: {
+                          app_version: string;
+                          schema_version: number;
+                          created_at: string;
+                          profiles_count: number;
+                          encrypted?: boolean;
+                        };
+                      }>("/api/v1/bundle/preview", {
+                        method: "POST",
+                        body: JSON.stringify({ data_b64: bundlePendingB64, passphrase: bundleRestorePass }),
+                      });
+                      setBundlePreview({
+                        dataB64: bundlePendingB64,
+                        passphrase: bundleRestorePass,
+                        manifest: res.manifest,
+                      });
+                      setBundlePendingB64(null);
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    }
+                  }}
+                >
+                  {lang === "ru" ? "Открыть архив" : "Open archive"}
+                </button>
+              </div>
+            )}
+            {bundlePreview && (
+              <div className="space-y-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/35 p-3 text-xs">
+                <div className="font-semibold">
+                  {lang === "ru" ? "Проверка архива пройдена" : "Archive verified"}
+                </div>
+                <div className="text-[var(--muted)] tabular-nums">
+                  {lang === "ru"
+                    ? `Профилей: ${bundlePreview.manifest.profiles_count} · Дата: ${new Date(bundlePreview.manifest.created_at).toLocaleString()} · Версия: v${bundlePreview.manifest.app_version}`
+                    : `Profiles: ${bundlePreview.manifest.profiles_count} · Date: ${new Date(bundlePreview.manifest.created_at).toLocaleString()} · Version: v${bundlePreview.manifest.app_version}`}
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Перед заменой автоматически создастся страховочная копия текущих данных."
+                    : "An automatic safety backup of current data will be created before restoring."}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={bundleBusy}
+                    className="btn btn-primary !py-1 !text-xs"
+                    onClick={async () => {
+                      setBundleBusy(true);
+                      try {
+                        await api("/api/v1/bundle/restore", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            data_b64: bundlePreview.dataB64,
+                            passphrase: bundlePreview.passphrase,
+                          }),
+                        });
+                        setBundlePreview(null);
+                        setBundleRestorePass("");
+                        onRefreshInfo();
+                        onReloadDiary();
+                        onToast(lang === "ru" ? "Данные восстановлены" : "Data restored", "ok");
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                      } finally {
+                        setBundleBusy(false);
+                      }
+                    }}
+                  >
+                    {lang === "ru" ? "Подтвердить восстановление" : "Confirm restore"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost !py-1 !text-xs"
+                    onClick={() => setBundlePreview(null)}
+                  >
+                    {tr.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           <div className="space-y-2 border-t border-[var(--border)] pt-4">
             <div className="text-sm font-semibold">{tr.settings.icsTitle}</div>

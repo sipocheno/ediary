@@ -486,7 +486,7 @@ func (s *Server) handleProviderDump(w http.ResponseWriter, r *http.Request) {
 	}
 	dumper, ok := prov.(providers.AnonymizedDumper)
 	if !ok {
-		writeJSONError(w, http.StatusNotImplemented, "Дамп пока поддерживается только для spb")
+		writeJSONError(w, http.StatusNotImplemented, "Дамп недоступен для этого провайдера")
 		return
 	}
 	tok, cookies, ua, _, _ := s.secrets.GetProviderToken(id)

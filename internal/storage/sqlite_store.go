@@ -29,8 +29,8 @@ var sqliteBusyRetries = [...]time.Duration{
 }
 
 // SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), Telegram bot
-// tables, external e-diary sync tables, final grades, and homework attachments in SQLite
-// (PRAGMA user_version = 18) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
+// tables, external e-diary sync tables, final grades, activities, and homework attachments in SQLite
+// (PRAGMA user_version = 19) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -156,8 +156,8 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && path != ":memory:" {
-		// No legacy migrations in v6.1.0: safely quarantine incompatible older DB and start fresh.
+	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && path != ":memory:" {
+		// Forward migrations are maintained starting from v18 -> v19; safely quarantine older (< v18) or future incompatible DBs.
 		_ = db.Close()
 		if _, qErr := QuarantineCorrupted(path); qErr != nil {
 			return nil, fmt.Errorf("quarantine incompatible schema v%d database: %w", ver, qErr)
@@ -253,7 +253,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion {
+	if ver != domain.CurrentSchemaVersion && ver != 18 {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -427,6 +427,9 @@ func (s *SQLiteStore) initSchema() error {
 	if err != nil {
 		return err
 	}
+	if ver == 18 {
+		return s.migrateV18ToV19()
+	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -594,6 +597,20 @@ func (s *SQLiteStore) initSchema() error {
 			start_time    TEXT NOT NULL,
 			end_time      TEXT NOT NULL,
 			PRIMARY KEY (academic_year, lesson_number)
+		);`,
+		`CREATE TABLE IF NOT EXISTS activities (
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT    NOT NULL DEFAULT '',
+			title         TEXT    NOT NULL,
+			category      TEXT    NOT NULL DEFAULT 'club',
+			day           INTEGER NOT NULL DEFAULT 0,
+			start_time    TEXT    NOT NULL,
+			end_time      TEXT    NOT NULL DEFAULT '',
+			location      TEXT    NOT NULL DEFAULT '',
+			color         TEXT    NOT NULL DEFAULT '',
+			notes         TEXT    NOT NULL DEFAULT '',
+			enabled       INTEGER NOT NULL DEFAULT 1,
+			updated_at    TEXT    NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS exams (
 			id            INTEGER PRIMARY KEY,
@@ -789,6 +806,7 @@ func (s *SQLiteStore) initSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_review_year_next ON review_cards(academic_year, next_review);`,
 		`CREATE INDEX IF NOT EXISTS idx_study_sessions_year_date ON study_sessions(academic_year, completed_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_weekly_reviews_year_week ON weekly_reviews(academic_year, week_start);`,
+		`CREATE INDEX IF NOT EXISTS idx_activities_year_day_time ON activities(academic_year, day, start_time);`,
 	}
 
 	for _, q := range stmts {
@@ -811,6 +829,49 @@ func (s *SQLiteStore) initSchema() error {
 		}
 	}
 	return nil
+}
+
+// migrateV18ToV19 performs a safe transactional forward migration preserving all v18 user data
+// (homework notes, SM-2/FSRS-6 cards, exam prep tracks, final grades, remarks, focus history, profiles).
+func (s *SQLiteStore) migrateV18ToV19() error {
+	stmts := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`PRAGMA foreign_keys = ON;`,
+	}
+	for _, q := range stmts {
+		if err := s.execWithBusyRetry(func() error { _, e := s.db.Exec(q); return e }); err != nil {
+			return fmt.Errorf("migrate v18->v19 pragma: %w", classifySQLiteErr(err))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS activities (
+			id            INTEGER PRIMARY KEY,
+			academic_year TEXT    NOT NULL DEFAULT '',
+			title         TEXT    NOT NULL,
+			category      TEXT    NOT NULL DEFAULT 'club',
+			day           INTEGER NOT NULL DEFAULT 0,
+			start_time    TEXT    NOT NULL,
+			end_time      TEXT    NOT NULL DEFAULT '',
+			location      TEXT    NOT NULL DEFAULT '',
+			color         TEXT    NOT NULL DEFAULT '',
+			notes         TEXT    NOT NULL DEFAULT '',
+			enabled       INTEGER NOT NULL DEFAULT 1,
+			updated_at    TEXT    NOT NULL DEFAULT ''
+		);`); err != nil {
+			return fmt.Errorf("migrate v18->v19 create activities: %w", classifySQLiteErr(err))
+		}
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_year_day_time ON activities(academic_year, day, start_time);`); err != nil {
+			return fmt.Errorf("migrate v18->v19 index activities: %w", classifySQLiteErr(err))
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+			return fmt.Errorf("migrate v18->v19 set user_version: %w", classifySQLiteErr(err))
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteStore) newCleanDiary(now time.Time) *domain.Diary {

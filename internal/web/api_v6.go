@@ -151,15 +151,18 @@ func (s *Server) handleGetAppInfo(w http.ResponseWriter, r *http.Request) {
 		"ui_mode":           cfg.UIMode,
 		"enabled_modules":   cfg.EnabledModules,
 		"check_updates":     cfg.CheckUpdates,
+		"privacy_mode":      cfg.PrivacyMode,
+		"has_pin":           cfg.PinHash != "",
 		"active_profile_id": activeID,
 		"profiles":          profiles,
 		"desktop": map[string]any{
-			"launch_at_login":  autostart,
-			"minimize_to_tray": cfg.Desktop.MinimizeToTray,
-			"notifications":    cfg.Desktop.Notifications,
-			"lan_access":       lanEnabled,
-			"lan_url":          lanURL,
-			"lan_qr":           lanQR,
+			"launch_at_login":      autostart,
+			"minimize_to_tray":     cfg.Desktop.MinimizeToTray,
+			"notifications":        cfg.Desktop.Notifications,
+			"lan_access":           lanEnabled,
+			"lan_url":              lanURL,
+			"lan_qr":               lanQR,
+			"quick_capture_hotkey": cfg.Desktop.QuickCaptureHotkey,
 		},
 		"providers_count": len(accounts),
 	})
@@ -201,6 +204,13 @@ func (s *Server) listProfilesWithDefault(cfg config.Config) ([]config.ProfileEnt
 func (s *Server) ForceReloadSSE() {
 	if s.broker != nil {
 		s.broker.forceReload()
+	}
+}
+
+// BroadcastAction pushes a native menu / hotkey UI action to all connected web/desktop clients.
+func (s *Server) BroadcastAction(payload map[string]any) {
+	if s.broker != nil {
+		s.broker.broadcastAction(payload)
 	}
 }
 
@@ -419,24 +429,27 @@ func (s *Server) handleGetAppConfig(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		UIMode            *string         `json:"ui_mode"`
-		EnabledModules    map[string]bool `json:"enabled_modules"`
-		Theme             *string         `json:"theme"`
-		Language          *string         `json:"language"`
-		Owner             *string         `json:"owner"`
-		PeriodMode        *string         `json:"period_mode"`
-		OnboardingDone    *bool           `json:"onboarding_done"`
-		AutoBackupDaily   *bool           `json:"auto_backup_daily"`
-		CheckUpdates      *bool           `json:"check_updates"`
-		MinimizeToTray    *bool           `json:"minimize_to_tray"`
-		Notifications     *bool           `json:"notifications"`
-		FocusGoalDailyMin *int            `json:"focus_goal_daily_min"`
-		FocusGoalWeekMin  *int            `json:"focus_goal_weekly_min"`
+		UIMode             *string         `json:"ui_mode"`
+		EnabledModules     map[string]bool `json:"enabled_modules"`
+		Theme              *string         `json:"theme"`
+		Language           *string         `json:"language"`
+		Owner              *string         `json:"owner"`
+		PeriodMode         *string         `json:"period_mode"`
+		OnboardingDone     *bool           `json:"onboarding_done"`
+		AutoBackupDaily    *bool           `json:"auto_backup_daily"`
+		CheckUpdates       *bool           `json:"check_updates"`
+		PrivacyMode        *bool           `json:"privacy_mode"`
+		MinimizeToTray     *bool           `json:"minimize_to_tray"`
+		Notifications      *bool           `json:"notifications"`
+		QuickCaptureHotkey *string         `json:"quick_capture_hotkey"`
+		FocusGoalDailyMin  *int            `json:"focus_goal_daily_min"`
+		FocusGoalWeekMin   *int            `json:"focus_goal_weekly_min"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
 		return
 	}
+	var hotkeyErr error
 	cfg := s.updateConfig(func(c *config.Config) {
 		if req.UIMode != nil {
 			c.UIMode = *req.UIMode
@@ -461,11 +474,24 @@ func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 		if req.CheckUpdates != nil {
 			c.CheckUpdates = *req.CheckUpdates
 		}
+		if req.PrivacyMode != nil {
+			c.PrivacyMode = *req.PrivacyMode
+		}
 		if req.MinimizeToTray != nil {
 			c.Desktop.MinimizeToTray = *req.MinimizeToTray
 		}
 		if req.Notifications != nil {
 			c.Desktop.Notifications = *req.Notifications
+		}
+		if req.QuickCaptureHotkey != nil {
+			hk := strings.TrimSpace(*req.QuickCaptureHotkey)
+			if s.desktop.OnSetQuickCaptureHotkey != nil {
+				if err := s.desktop.OnSetQuickCaptureHotkey(hk); err != nil {
+					hotkeyErr = err
+					return
+				}
+			}
+			c.Desktop.QuickCaptureHotkey = hk
 		}
 		if req.FocusGoalDailyMin != nil {
 			c.FocusGoalDailyMin = *req.FocusGoalDailyMin
@@ -474,6 +500,10 @@ func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 			c.FocusGoalWeeklyMin = *req.FocusGoalWeekMin
 		}
 	})
+	if hotkeyErr != nil {
+		writeJSONError(w, http.StatusBadRequest, hotkeyErr.Error())
+		return
+	}
 	if req.Language != nil || req.Owner != nil || req.PeriodMode != nil || req.FocusGoalDailyMin != nil || req.FocusGoalWeekMin != nil {
 		now := s.now()
 		_, _ = s.store.Update(func(d *domain.Diary) error {

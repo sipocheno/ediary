@@ -96,7 +96,6 @@ interface HistoryEntryDTO {
 export function AdvancedView({
   view,
   tr,
-  remarks = [],
   onReload,
   onToast,
 }: {
@@ -1016,7 +1015,6 @@ export function AdvancedView({
   if (view === "attendance") {
     const records = Array.isArray(d.records) ? (d.records as AttendanceRecordDTO[]) : [];
     const summary = d.summary && typeof d.summary === "object" ? (d.summary as AttendanceSummaryDTO) : {};
-    const safeRemarks = Array.isArray(remarks) ? remarks : [];
     return (
       <div className="space-y-5">
         <h1 className="text-2xl font-bold tracking-tight">{tr.advanced.attendanceTitle}</h1>
@@ -1038,75 +1036,51 @@ export function AdvancedView({
             <div className="mt-1 text-2xl font-bold tabular-nums">{summary.late_count ?? 0}</div>
           </div>
         </div>
-        {records.length === 0 && safeRemarks.length === 0 ? (
+        {records.length === 0 ? (
           <EmptyState
             icon={<ClipboardList className="h-6 w-6" />}
             title={tr.advanced.emptyTitle}
             description={tr.advanced.emptyDesc}
           />
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="card p-4">
-              <h2 className="mb-3 text-sm font-semibold">{tr.advanced.absences}</h2>
-              {records.length === 0 ? (
-                <p className="text-xs text-[var(--muted)]">{tr.advanced.emptyTitle}</p>
-              ) : (
-                <div className="space-y-2">
-                  {records.map((r) => (
-                    <div
-                      key={r.id}
-                      className="flex items-center justify-between rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-sm"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <div className="truncate font-medium">{r.subject}</div>
-                        <div className="text-xs text-[var(--muted)] tabular-nums">
-                          {(r.date ?? "").slice(0, 10)}
-                          {r.reason ? ` • ${r.reason}` : ""}
-                        </div>
-                      </div>
-                      {(() => {
-                        const meta: Record<string, { label: string; bg: string; fg: string }> = {
-                          absent: { label: tr.advanced.absent, bg: "var(--danger-soft)", fg: "var(--danger)" },
-                          sick: { label: tr.advanced.sick, bg: "var(--warn-soft)", fg: "var(--warn)" },
-                          excused: { label: tr.advanced.excused, bg: "var(--ok-soft)", fg: "var(--ok)" },
-                          late: { label: tr.advanced.late, bg: "var(--accent-soft)", fg: "var(--accent)" },
-                        };
-                        const info = meta[r.kind?.toLowerCase()] ?? {
-                          label: r.kind,
-                          bg: "var(--warn-soft)",
-                          fg: "var(--warn)",
-                        };
-                        return (
-                          <span
-                            className="badge shrink-0"
-                            style={{ background: info.bg, color: info.fg }}
-                          >
-                            {info.label}
-                          </span>
-                        );
-                      })()}
+          <div className="card p-4">
+            <h2 className="mb-3 text-sm font-semibold">{tr.advanced.absences}</h2>
+            <div className="space-y-2">
+              {records.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-sm"
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="truncate font-medium">{r.subject}</div>
+                    <div className="text-xs text-[var(--muted)] tabular-nums">
+                      {(r.date ?? "").slice(0, 10)}
+                      {r.reason ? ` • ${r.reason}` : ""}
                     </div>
-                  ))}
+                  </div>
+                  {(() => {
+                    const meta: Record<string, { label: string; bg: string; fg: string }> = {
+                      absent: { label: tr.advanced.absent, bg: "var(--danger-soft)", fg: "var(--danger)" },
+                      sick: { label: tr.advanced.sick, bg: "var(--warn-soft)", fg: "var(--warn)" },
+                      excused: { label: tr.advanced.excused, bg: "var(--ok-soft)", fg: "var(--ok)" },
+                      late: { label: tr.advanced.late, bg: "var(--accent-soft)", fg: "var(--accent)" },
+                    };
+                    const info = meta[r.kind?.toLowerCase()] ?? {
+                      label: r.kind,
+                      bg: "var(--warn-soft)",
+                      fg: "var(--warn)",
+                    };
+                    return (
+                      <span
+                        className="badge shrink-0"
+                        style={{ background: info.bg, color: info.fg }}
+                      >
+                        {info.label}
+                      </span>
+                    );
+                  })()}
                 </div>
-              )}
-            </div>
-            <div className="card p-4">
-              <h2 className="mb-3 text-sm font-semibold">{tr.advanced.remarks}</h2>
-              {safeRemarks.length === 0 ? (
-                <p className="text-xs text-[var(--muted)]">{tr.advanced.emptyTitle}</p>
-              ) : (
-                <div className="space-y-2">
-                  {safeRemarks.map((r) => (
-                    <div key={r.id} className="rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-sm">
-                      <div className="flex justify-between gap-2 text-xs text-[var(--muted)]">
-                        <span className="truncate">{r.subject}</span>
-                        <span className="shrink-0 tabular-nums">{(r.date ?? "").slice(0, 10)}</span>
-                      </div>
-                      <div className="mt-1">{r.text}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              ))}
             </div>
           </div>
         )}

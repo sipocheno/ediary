@@ -57,6 +57,34 @@ jobs:
           bun install --frozen-lockfile
           bun run check
 
+      - name: Landing site check & build
+        run: |
+          mkdir -p site/public && cp frontend/public/icon.svg site/public/icon.svg
+          cd site && bun install --frozen-lockfile && bun run check
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install & build frontend
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bunx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: ./scripts/run-e2e.sh
+
   test:
     name: Test & Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

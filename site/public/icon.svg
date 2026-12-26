@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="pwa-bg" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+
+    <radialGradient id="pwa-shine" cx="28%" cy="14%" r="72%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="pwa-book" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+
+    <linearGradient id="pwa-spine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#DCE4F2"/>
+      <stop offset="100%" stop-color="#EEF2FF"/>
+    </linearGradient>
+
+    <linearGradient id="pwa-ribbon" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+
+    <clipPath id="pwa-book-clip">
+      <rect x="108" y="72" width="296" height="368" rx="40"/>
+    </clipPath>
+  </defs>
+
+  <rect x="0" y="0" width="512" height="512" rx="115" fill="url(#pwa-bg)"/>
+  <rect x="0" y="0" width="512" height="512" rx="115" fill="url(#pwa-shine)"/>
+
+  <rect x="108" y="72" width="296" height="368" rx="40" fill="url(#pwa-book)"/>
+
+  <g clip-path="url(#pwa-book-clip)">
+    <rect x="108" y="72" width="48" height="368" fill="url(#pwa-spine)"/>
+    <rect x="156" y="72" width="3" height="368" fill="#CBD5E1" fill-opacity="0.8"/>
+
+    <rect x="190" y="130" width="72" height="22" rx="11" fill="#C7D2FE"/>
+    <rect x="190" y="242" width="180" height="24" rx="12" fill="#4F46E5"/>
+    <rect x="190" y="294" width="142" height="24" rx="12" fill="#CBD5E1"/>
+    <rect x="190" y="346" width="104" height="24" rx="12" fill="#E2E8F0"/>
+  </g>
+
+  <path
+    d="M309 66 H355 A9 9 0 0 1 364 75 V196 L332 168 L300 196 V75 A9 9 0 0 1 309 66 Z"
+    fill="url(#pwa-ribbon)"
+  />
+</svg>

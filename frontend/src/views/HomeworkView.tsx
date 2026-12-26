@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { Check, CheckSquare, ExternalLink, Paperclip, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Check, CheckSquare, ExternalLink, Paperclip, Plus, Trash2, Upload, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Catalog } from "../i18n/catalog";
 import { groupHomeworks } from "../utils/grades";
@@ -26,11 +26,57 @@ export interface HWAttachmentItem {
   source?: string;
 }
 
+interface PendingUpload {
+  file: File;
+  previewUrl?: string;
+}
+
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+
 function toLocalISO(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function readFileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      resolve(result.includes(",") ? result.split(",")[1] : result);
+    };
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractClipboardFiles(e: ClipboardEvent | globalThis.ClipboardEvent): File[] {
+  const cd = e.clipboardData;
+  if (!cd) return [];
+  const files: File[] = [];
+  if (cd.files && cd.files.length > 0) {
+    for (let i = 0; i < cd.files.length; i++) {
+      files.push(cd.files[i]);
+    }
+    return files;
+  }
+  if (cd.items) {
+    for (let i = 0; i < cd.items.length; i++) {
+      const item = cd.items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) {
+          const name = f.name && f.name !== "image.png"
+            ? f.name
+            : `paste-${Date.now()}-${i}.${(f.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "")}`;
+          files.push(new File([f], name, { type: f.type || "image/png" }));
+        }
+      }
+    }
+  }
+  return files;
 }
 
 export function HomeworkView({
@@ -54,10 +100,23 @@ export function HomeworkView({
     d.setDate(d.getDate() + 1);
     return toLocalISO(d);
   });
+  const [pendingFiles, setPendingFiles] = useState<PendingUpload[]>([]);
+  const [addDragActive, setAddDragActive] = useState(false);
+
   const [notesModal, setNotesModal] = useState<{ id: number; subject: string; notes: string } | null>(null);
   const [attModal, setAttModal] = useState<{ id: number; subject: string } | null>(null);
   const [attachments, setAttachments] = useState<HWAttachmentItem[]>([]);
   const [previewAtt, setPreviewAtt] = useState<HWAttachmentItem | null>(null);
+  const [attDragActive, setAttDragActive] = useState(false);
+  const [cardDragId, setCardDragId] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      for (const pf of pendingFiles) {
+        if (pf.previewUrl) URL.revokeObjectURL(pf.previewUrl);
+      }
+    };
+  }, [pendingFiles]);
 
   const openAttachments = async (id: number, subjectName: string) => {
     setAttModal({ id, subject: subjectName });
@@ -69,32 +128,93 @@ export function HomeworkView({
     }
   };
 
-  const uploadAttachment = (file: File) => {
-    if (!attModal) return;
-    if (file.size > 15 * 1024 * 1024) {
+  const uploadAttachmentTo = async (hwId: number, file: File) => {
+    if (file.size > MAX_FILE_BYTES) {
       onToast(tr.homework.fileTooLarge, "error");
-      return;
+      return false;
     }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const b64 = result.includes(",") ? result.split(",")[1] : result;
-      try {
-        await api(`/api/v1/homeworks/${attModal.id}/attachments`, {
-          method: "POST",
-          body: JSON.stringify({
-            name: file.name,
-            mime_type: file.type || "application/octet-stream",
-            data_b64: b64,
-          }),
-        });
-        await openAttachments(attModal.id, attModal.subject);
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    try {
+      const b64 = await readFileBase64(file);
+      await api(`/api/v1/homeworks/${hwId}/attachments`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: file.name || `file-${Date.now()}`,
+          mime_type: file.type || "application/octet-stream",
+          data_b64: b64,
+        }),
+      });
+      return true;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+      return false;
+    }
+  };
+
+  const uploadManyTo = async (hwId: number, subjectName: string, files: File[], openAfter = false) => {
+    if (files.length === 0) return;
+    let okCount = 0;
+    for (const f of files) {
+      if (await uploadAttachmentTo(hwId, f)) okCount++;
+    }
+    if (okCount > 0) {
+      onToast(`${tr.homework.attachments}: +${okCount}`, "ok");
+      if (openAfter || attModal?.id === hwId) {
+        await openAttachments(hwId, subjectName);
+      }
+    }
+  };
+
+  const queuePendingFiles = (files: File[]) => {
+    const valid: PendingUpload[] = [];
+    for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) {
+        onToast(tr.homework.fileTooLarge, "error");
+        continue;
+      }
+      valid.push({
+        file,
+        previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+      });
+    }
+    if (valid.length > 0) {
+      setPendingFiles((prev) => [...prev, ...valid]);
+    }
+  };
+
+  const removePending = (idx: number) => {
+    setPendingFiles((prev) => {
+      const copy = [...prev];
+      const [removed] = copy.splice(idx, 1);
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+      return copy;
+    });
+  };
+
+  const clearPending = () => {
+    setPendingFiles((prev) => {
+      for (const pf of prev) {
+        if (pf.previewUrl) URL.revokeObjectURL(pf.previewUrl);
+      }
+      return [];
+    });
+  };
+
+  // Allow global Cmd/Ctrl+V paste while either the Add modal or Attachments modal is open.
+  useEffect(() => {
+    if (!addOpen && !attModal) return;
+    const onPaste = (e: globalThis.ClipboardEvent) => {
+      const files = extractClipboardFiles(e);
+      if (files.length === 0) return;
+      e.preventDefault();
+      if (attModal) {
+        void uploadManyTo(attModal.id, attModal.subject, files, true);
+      } else if (addOpen) {
+        queuePendingFiles(files);
       }
     };
-    reader.readAsDataURL(file);
-  };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  });
 
   const groups = useMemo(() => {
     const today = new Date();
@@ -106,7 +226,7 @@ export function HomeworkView({
   const submitHW = async () => {
     if (!subject.trim() || !task.trim()) return;
     try {
-      await api("/api/v1/homeworks", {
+      const created = await api<{ id?: number }>("/api/v1/homeworks", {
         method: "POST",
         body: JSON.stringify({
           subject: subject.trim(),
@@ -114,9 +234,15 @@ export function HomeworkView({
           due_date: dueDate,
         }),
       });
+      if (created?.id && pendingFiles.length > 0) {
+        for (const pf of pendingFiles) {
+          await uploadAttachmentTo(created.id, pf.file);
+        }
+      }
       setAddOpen(false);
       setSubject("");
       setTask("");
+      clearPending();
       onReload();
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
@@ -134,6 +260,16 @@ export function HomeworkView({
       onReload();
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const handleCardDrop = (e: DragEvent<HTMLDivElement>, hw: HomeworkItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCardDragId(null);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void uploadManyTo(hw.id, hw.subject, files, true);
     }
   };
 
@@ -160,75 +296,92 @@ export function HomeworkView({
           {headerAction}
         </div>
         <div className="card divide-y divide-[var(--border)]">
-          {list.map((hw) => (
-            <div key={hw.id} className="flex items-start gap-3 p-4">
-              <button
-                type="button"
-                onClick={() => onToggleHW(hw.id)}
-                className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--border)] transition-colors hover:border-[var(--accent)]"
-                style={
-                  hw.done
-                    ? { background: "var(--ok)", borderColor: "var(--ok)", color: "#fff" }
-                    : undefined
-                }
+          {list.map((hw) => {
+            const isDraggingOver = cardDragId === hw.id;
+            return (
+              <div
+                key={hw.id}
+                data-hw-card={hw.id}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (cardDragId !== hw.id) setCardDragId(hw.id);
+                }}
+                onDragLeave={() => {
+                  if (cardDragId === hw.id) setCardDragId(null);
+                }}
+                onDrop={(e) => handleCardDrop(e, hw)}
+                className={`flex items-start gap-3 p-4 transition-colors ${
+                  isDraggingOver ? "bg-[var(--accent-soft)]/60 ring-2 ring-inset ring-[var(--accent)]" : ""
+                }`}
               >
-                {hw.done && <Check className="h-3.5 w-3.5" />}
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--muted)]">{hw.subject}</span>
-                  <span className="text-xs text-[var(--muted)] tabular-nums">{hw.due_date}</span>
-                </div>
-                <div className={`mt-0.5 text-sm ${hw.done ? "line-through opacity-55" : ""}`}>
-                  {hw.task}
-                </div>
-                {hw.subtasks && hw.subtasks.length > 0 && (
-                  <ul className="mt-2 space-y-1 pl-1">
-                    {hw.subtasks.map((st) => (
-                      <li key={st.id} className="text-xs text-[var(--muted)]">
-                        {st.done ? "✓" : "○"} {st.title}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {hw.notes && (
-                  <p className="mt-1.5 rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs text-[var(--muted)]">
-                    {hw.notes}
-                  </p>
-                )}
-                <div className="mt-2 flex flex-wrap items-center gap-3">
-                  {hw.link && (
-                    <a
-                      href={hw.link}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      {tr.homework.openLink}
-                    </a>
+                <button
+                  type="button"
+                  onClick={() => onToggleHW(hw.id)}
+                  className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--border)] transition-colors hover:border-[var(--accent)]"
+                  style={
+                    hw.done
+                      ? { background: "var(--ok)", borderColor: "var(--ok)", color: "#fff" }
+                      : undefined
+                  }
+                >
+                  {hw.done && <Check className="h-3.5 w-3.5" />}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[var(--muted)]">{hw.subject}</span>
+                    <span className="text-xs text-[var(--muted)] tabular-nums">{hw.due_date}</span>
+                  </div>
+                  <div className={`mt-0.5 text-sm selectable ${hw.done ? "line-through opacity-55" : ""}`}>
+                    {hw.task}
+                  </div>
+                  {hw.subtasks && hw.subtasks.length > 0 && (
+                    <ul className="mt-2 space-y-1 pl-1">
+                      {hw.subtasks.map((st) => (
+                        <li key={st.id} className="text-xs text-[var(--muted)]">
+                          {st.done ? "✓" : "○"} {st.title}
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                  <button
-                    type="button"
-                    className="text-xs text-[var(--muted)] hover:text-[var(--text)]"
-                    onClick={() =>
-                      setNotesModal({ id: hw.id, subject: hw.subject, notes: hw.notes ?? "" })
-                    }
-                  >
-                    {hw.notes ? tr.homework.editNote : tr.homework.addNote}
-                  </button>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[var(--text)]"
-                    onClick={() => void openAttachments(hw.id, hw.subject)}
-                  >
-                    <Paperclip className="h-3 w-3" />
-                    {tr.homework.attachments}
-                  </button>
+                  {hw.notes && (
+                    <p className="mt-1.5 rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs text-[var(--muted)] selectable">
+                      {hw.notes}
+                    </p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                    {hw.link && (
+                      <a
+                        href={hw.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        {tr.homework.openLink}
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="text-xs text-[var(--muted)] hover:text-[var(--text)]"
+                      onClick={() =>
+                        setNotesModal({ id: hw.id, subject: hw.subject, notes: hw.notes ?? "" })
+                      }
+                    >
+                      {hw.notes ? tr.homework.editNote : tr.homework.addNote}
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[var(--text)]"
+                      onClick={() => void openAttachments(hw.id, hw.subject)}
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      {tr.homework.attachments}
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
     );
@@ -329,23 +482,59 @@ export function HomeworkView({
         onClose={() => {
           setAttModal(null);
           setPreviewAtt(null);
+          setAttDragActive(false);
         }}
       >
         {attModal && (
-          <div className="space-y-3">
-            <label className="btn btn-secondary w-full cursor-pointer justify-center !text-xs">
-              <Paperclip className="h-3.5 w-3.5" />
-              {tr.homework.attachFile}
+          <div
+            className="space-y-3"
+            onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+              const files = extractClipboardFiles(e);
+              if (files.length > 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                void uploadManyTo(attModal.id, attModal.subject, files, true);
+              }
+            }}
+          >
+            <label
+              data-testid="hw-att-dropzone"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setAttDragActive(true);
+              }}
+              onDragLeave={() => setAttDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setAttDragActive(false);
+                const files = Array.from(e.dataTransfer.files ?? []);
+                if (files.length > 0) {
+                  void uploadManyTo(attModal.id, attModal.subject, files, true);
+                }
+              }}
+              className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                attDragActive
+                  ? "border-[var(--accent)] bg-[var(--accent-soft)]/60"
+                  : "border-[var(--border)] bg-[var(--surface-2)]/40 hover:border-[var(--accent)]/60"
+              }`}
+            >
+              <Upload className="h-5 w-5 text-[var(--accent)]" />
+              <span className="text-xs font-medium">{tr.homework.attachFile}</span>
+              <span className="text-[11px] text-[var(--muted)]">{tr.homework.dropOrPasteHint}</span>
               <input
                 type="file"
+                multiple
                 className="hidden"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) uploadAttachment(file);
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length > 0) {
+                    void uploadManyTo(attModal.id, attModal.subject, files, true);
+                  }
                   e.target.value = "";
                 }}
               />
             </label>
+
             {attachments.length === 0 ? (
               <p className="py-3 text-center text-xs text-[var(--muted)]">
                 {tr.homework.noAttachments}
@@ -420,8 +609,27 @@ export function HomeworkView({
         )}
       </Modal>
 
-      <Modal open={addOpen} title={tr.homework.addHW} onClose={() => setAddOpen(false)}>
-        <div className="space-y-3">
+      <Modal
+        open={addOpen}
+        title={tr.homework.addHW}
+        onClose={() => {
+          setAddOpen(false);
+          setAddDragActive(false);
+        }}
+      >
+        <div
+          className="space-y-3"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setAddDragActive(true);
+          }}
+          onDragLeave={() => setAddDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setAddDragActive(false);
+            queuePendingFiles(Array.from(e.dataTransfer.files ?? []));
+          }}
+        >
           <div>
             <label className="text-xs text-[var(--muted)]">{tr.grades.subject}</label>
             <input
@@ -447,11 +655,63 @@ export function HomeworkView({
               onChange={(e) => setDueDate(e.target.value)}
             />
           </div>
+
+          <div
+            className={`rounded-xl border border-dashed p-3 transition-colors ${
+              addDragActive
+                ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
+                : "border-[var(--border)] bg-[var(--surface-2)]/30"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--muted)]">{tr.homework.dropOrPasteHint}</span>
+              <label className="btn btn-ghost cursor-pointer !px-2 !py-1 !text-xs">
+                <Paperclip className="h-3.5 w-3.5" />
+                {tr.homework.attachFile}
+                <input
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    queuePendingFiles(Array.from(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+            {pendingFiles.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {pendingFiles.map((pf, idx) => (
+                  <div
+                    key={`${pf.file.name}-${idx}`}
+                    className="relative flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px]"
+                  >
+                    {pf.previewUrl && (
+                      <img
+                        src={pf.previewUrl}
+                        alt={pf.file.name}
+                        className="h-8 w-8 rounded object-cover"
+                      />
+                    )}
+                    <span className="max-w-32 truncate">{pf.file.name}</span>
+                    <button
+                      type="button"
+                      className="text-[var(--muted)] hover:text-[var(--danger)]"
+                      onClick={() => removePending(idx)}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" className="btn btn-ghost" onClick={() => setAddOpen(false)}>
               {tr.cancel}
             </button>
-            <button type="button" className="btn btn-primary" onClick={submitHW}>
+            <button type="button" className="btn btn-primary" onClick={() => void submitHW()}>
               {tr.save}
             </button>
           </div>

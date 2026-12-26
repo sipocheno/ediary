@@ -441,7 +441,7 @@ func (p *SPBProvider) FetchBundle(ctx context.Context, profile ExternalProfile, 
 		if lErr != nil {
 			return SyncBundle{}, lErr
 		}
-		lessons, hws, subs, hasMore, pErr := parseSPBLessons(raw)
+		lessons, hws, subs, rems, hasMore, pErr := parseSPBLessons(raw)
 		if pErr != nil {
 			return SyncBundle{}, pErr
 		}
@@ -460,6 +460,13 @@ func (p *SPBProvider) FetchBundle(ctx context.Context, profile ExternalProfile, 
 			if hw.ExternalID != "" && !seenHW[hw.ExternalID] {
 				seenHW[hw.ExternalID] = true
 				bundle.Homeworks = append(bundle.Homeworks, hw)
+				newOnPage++
+			}
+		}
+		for _, rm := range rems {
+			if rm.ExternalID != "" && !seenRem[rm.ExternalID] {
+				seenRem[rm.ExternalID] = true
+				bundle.Remarks = append(bundle.Remarks, rm)
 				newOnPage++
 			}
 		}

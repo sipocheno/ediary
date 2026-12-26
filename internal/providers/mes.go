@@ -182,15 +182,17 @@ func (p *MESProvider) FetchBundle(ctx context.Context, profile ExternalProfile, 
 		bundle.AcademicYear = fmt.Sprintf("%d/%d", y, y+1)
 	}
 
-	// Marks (regular + final)
+	// Marks (regular + final + attendance + remarks)
 	if raw, err := p.getJSON(ctx, opts.Session, "/api/family/web/v1/marks", url.Values{
 		"student_id": {profile.ExternalID},
 		"from":       {dateFrom.Format("2006-01-02")},
 		"to":         {dateTo.Format("2006-01-02")},
 	}); err == nil {
-		grades, finals, periods, subs := parseMESMarks(raw)
+		grades, finals, att, rems, periods, subs := parseMESMarks(raw)
 		bundle.Grades = grades
 		bundle.FinalGrades = finals
+		bundle.Attendance = att
+		bundle.Remarks = rems
 		bundle.Periods = periods
 		bundle.Subjects = subs
 	} else {
@@ -211,11 +213,60 @@ func (p *MESProvider) FetchBundle(ctx context.Context, profile ExternalProfile, 
 		"student_id": {profile.ExternalID},
 		"date":       {now.Format("2006-01-02")},
 	}); err == nil {
-		bundle.Lessons = parseMESSchedule(raw)
+		ls, rems := parseMESSchedule(raw)
+		bundle.Lessons = ls
+		bundle.Remarks = append(bundle.Remarks, rems...)
 	}
 
 	bundle.PeriodMode = inferPeriodModeFromPeriods(bundle.Periods, profile.ClassName)
 	return bundle, nil
+}
+
+// DumpAnonymized fetches raw MES API responses and scrubs all PII for diagnostics/bug reports.
+func (p *MESProvider) DumpAnonymized(ctx context.Context, profile ExternalProfile, opts FetchOptions) (map[string]any, error) {
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	dateFrom := opts.DateFrom
+	dateTo := opts.DateTo
+	if dateFrom.IsZero() {
+		y := now.Year()
+		if now.Month() < time.September {
+			y--
+		}
+		dateFrom = time.Date(y, time.September, 1, 0, 0, 0, 0, now.Location())
+	}
+	if dateTo.IsZero() {
+		dateTo = now.AddDate(0, 0, 21)
+	}
+	dump := map[string]any{
+		"provider":     ProviderMES,
+		"generated_at": now.UTC().Format(time.RFC3339),
+		"date_from":    dateFrom.Format("2006-01-02"),
+		"date_to":      dateTo.Format("2006-01-02"),
+	}
+	if raw, err := p.getJSON(ctx, opts.Session, "/api/family/web/v1/profile", nil); err == nil {
+		dump["profile"] = ScrubJSONAnonymized(raw)
+	}
+	q := url.Values{
+		"student_id": {profile.ExternalID},
+		"from":       {dateFrom.Format("2006-01-02")},
+		"to":         {dateTo.Format("2006-01-02")},
+	}
+	if raw, err := p.getJSON(ctx, opts.Session, "/api/family/web/v1/marks", q); err == nil {
+		dump["marks"] = ScrubJSONAnonymized(raw)
+	}
+	if raw, err := p.getJSON(ctx, opts.Session, "/api/family/web/v1/homeworks", q); err == nil {
+		dump["homeworks"] = ScrubJSONAnonymized(raw)
+	}
+	if raw, err := p.getJSON(ctx, opts.Session, "/api/family/web/v1/schedule", url.Values{
+		"student_id": {profile.ExternalID},
+		"date":       {now.Format("2006-01-02")},
+	}); err == nil {
+		dump["schedule"] = ScrubJSONAnonymized(raw)
+	}
+	return dump, nil
 }
 
 func parseMESProfiles(raw jsontext.Value) ([]ExternalProfile, error) {
@@ -250,14 +301,16 @@ func parseMESProfiles(raw jsontext.Value) ([]ExternalProfile, error) {
 	return out, nil
 }
 
-func parseMESMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalFinalGrade, []ExternalPeriod, []ExternalSubject) {
+func parseMESMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalFinalGrade, []ExternalAttendance, []ExternalRemark, []ExternalPeriod, []ExternalSubject) {
 	root, err := decodeJSONMap(raw)
 	if err != nil {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	var (
 		grades  []ExternalGrade
 		finals  []ExternalFinalGrade
+		att     []ExternalAttendance
+		rems    []ExternalRemark
 		periods []ExternalPeriod
 		subs    []ExternalSubject
 	)
@@ -298,8 +351,11 @@ func parseMESMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalFinalGrade, [
 		extID := firstNonEmpty(m, "id")
 		rawVal := firstNonEmpty(m, "value", "mark")
 		isFinal := strings.EqualFold(asString(m["is_exam"]), "true") || strings.EqualFold(asString(m["is_final"]), "true")
-		controlForm := firstNonEmpty(m, "control_form_name", "comment")
+		controlForm := firstNonEmpty(m, "control_form_name")
+		comment := firstNonEmpty(m, "comment", "comment_text", "remark", "remark_text")
+		topic := firstNonEmpty(m, "topic", "lesson_topic", "content_name")
 		periodIdx := parseInt(m["period_number"])
+		dateStr := normalizeSPBDate(firstNonEmpty(m, "date", "created_at"))
 		if isFinal {
 			_, vals, _ := classifySPBEstimateMultiple(rawVal, "", "")
 			v100 := 0
@@ -318,16 +374,68 @@ func parseMESMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalFinalGrade, [
 				PeriodIndex: periodIdx,
 				Value100:    v100,
 				RawValue:    rawVal,
-				Comment:     controlForm,
+				Comment:     firstNonEmpty(m, "control_form_name", "comment"),
 			})
 			continue
 		}
-		_, vals, _ := classifySPBEstimateMultiple(rawVal, controlForm, "")
+		kind, vals, attKind := classifySPBEstimateMultiple(rawVal, controlForm, "")
+		if parseBoolField(m["is_remark"]) && kind != "grade" {
+			kind = "remark"
+		}
+		if kind == "skip" && comment != "" && (rawVal == "" || rawVal == "-" || rawVal == "—" || rawVal == "!") {
+			kind = "remark"
+		}
+		switch kind {
+		case "attendance":
+			aid := extID
+			if aid == "" {
+				aid = fmt.Sprintf("mes-att-%s-%s-%d", subID, dateStr, idx)
+			}
+			att = append(att, ExternalAttendance{
+				ExternalID:  aid,
+				SubjectID:   subID,
+				SubjectName: subName,
+				Kind:        attKind,
+				RawCode:     rawVal,
+				Date:        dateStr,
+				Lessons:     1,
+				Reason:      comment,
+				PeriodIndex: periodIdx,
+			})
+			continue
+		case "remark":
+			remText := comment
+			if remText == "" && rawVal != "!" && rawVal != "-" && rawVal != "—" {
+				remText = rawVal
+			}
+			if remText == "" {
+				remText = controlForm
+			}
+			if remText != "" {
+				rid := extID
+				if rid == "" {
+					rid = fmt.Sprintf("mes-rem-%s-%s-%d", subID, dateStr, idx)
+				}
+				rems = append(rems, ExternalRemark{
+					ExternalID:  rid,
+					SubjectID:   subID,
+					SubjectName: subName,
+					Text:        remText,
+					Topic:       topic,
+					Date:        dateStr,
+					PeriodIndex: periodIdx,
+				})
+			}
+			continue
+		}
 		wt, ok := extractEstimateWeight(m, nil)
 		if !ok {
 			wt = 1.0
 		}
-		dateStr := normalizeSPBDate(firstNonEmpty(m, "date", "created_at"))
+		fullComment := comment
+		if fullComment == "" {
+			fullComment = controlForm
+		}
 		for vi, v100 := range vals {
 			gid := extID
 			if gid == "" {
@@ -344,13 +452,29 @@ func parseMESMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalFinalGrade, [
 				RawValue:    rawVal,
 				Weight:      wt,
 				Category:    cat,
-				Comment:     controlForm,
+				Comment:     fullComment,
+				Date:        dateStr,
+				PeriodIndex: periodIdx,
+			})
+		}
+		// Extract explicit remark text attached to a numeric grade.
+		if remText := firstNonEmpty(m, "remark", "remark_text"); remText != "" {
+			rid := extID
+			if rid == "" {
+				rid = fmt.Sprintf("%s-%s-%d", subID, dateStr, idx)
+			}
+			rems = append(rems, ExternalRemark{
+				ExternalID:  "mes-rem-on-" + rid,
+				SubjectID:   subID,
+				SubjectName: subName,
+				Text:        remText,
+				Topic:       topic,
 				Date:        dateStr,
 				PeriodIndex: periodIdx,
 			})
 		}
 	}
-	return grades, finals, periods, subs
+	return grades, finals, att, rems, periods, subs
 }
 
 func parseMESHomeworks(raw jsontext.Value) []ExternalHomework {
@@ -390,12 +514,15 @@ func parseMESHomeworks(raw jsontext.Value) []ExternalHomework {
 	return out
 }
 
-func parseMESSchedule(raw jsontext.Value) []ExternalLesson {
+func parseMESSchedule(raw jsontext.Value) ([]ExternalLesson, []ExternalRemark) {
 	root, err := decodeJSONMap(raw)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var out []ExternalLesson
+	var (
+		out  []ExternalLesson
+		rems []ExternalRemark
+	)
 	for idx, itemAny := range asSlice(root["activities"]) {
 		m := asMap(itemAny)
 		if m == nil {
@@ -409,18 +536,30 @@ func parseMESSchedule(raw jsontext.Value) []ExternalLesson {
 		if subName == "" {
 			continue
 		}
+		id := firstNonEmpty(m, "id", fmt.Sprintf("ls-%d", idx))
+		dateStr := normalizeSPBDate(firstNonEmpty(m, "begin_utc", "date"))
+		subID := firstNonEmpty(m, "subject_id")
 		out = append(out, ExternalLesson{
-			ExternalID:   firstNonEmpty(m, "id", fmt.Sprintf("ls-%d", idx)),
-			Date:         normalizeSPBDate(firstNonEmpty(m, "begin_utc", "date")),
+			ExternalID:   id,
+			Date:         dateStr,
 			LessonNumber: parseInt(m["lesson_number"]),
 			StartTime:    normalizeSPBTime(firstNonEmpty(m, "begin_time", "start_time")),
 			EndTime:      normalizeSPBTime(firstNonEmpty(m, "end_time")),
-			SubjectID:    firstNonEmpty(m, "subject_id"),
+			SubjectID:    subID,
 			SubjectName:  subName,
 			Room:         firstNonEmpty(m, "room_number", "room"),
 		})
+		if remText := firstNonEmpty(m, "remark", "comment", "teacher_comment"); remText != "" {
+			rems = append(rems, ExternalRemark{
+				ExternalID:  "mes-lrem-" + id,
+				SubjectID:   subID,
+				SubjectName: subName,
+				Text:        remText,
+				Date:        dateStr,
+			})
+		}
 	}
 	_ = strconv.Itoa
 	_ = json.Marshal
-	return out
+	return out, rems
 }

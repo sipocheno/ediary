@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22">
+  <!-- Book outline -->
+  <rect x="3.5" y="2.5" width="15" height="17" rx="2.75" fill="none" stroke="#000000" stroke-width="1.75"/>
+  <!-- Spine -->
+  <line x1="7.25" y1="2.5" x2="7.25" y2="19.5" stroke="#000000" stroke-width="1.5"/>
+  <!-- Bookmark ribbon -->
+  <path d="M12 2.5 H16 V10 L14 8.3 L12 10 Z" fill="#000000"/>
+  <!-- Two clean lesson rows -->
+  <line x1="9.75" y1="13.5" x2="15.5" y2="13.5" stroke="#000000" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="9.75" y1="16.25" x2="13.5" y2="16.25" stroke="#000000" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

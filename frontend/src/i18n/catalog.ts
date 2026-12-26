@@ -141,6 +141,7 @@ export const MESSAGES = {
       deleteAttachment: "Удалить файл",
       noAttachments: "Прикреплённых файлов пока нет.",
       fileTooLarge: "Файл слишком большой (максимум 15 МБ).",
+      dropOrPasteHint: "Перетащите файлы сюда или вставьте картинку через Cmd/Ctrl+V",
     },
     schedule: {
       title: "Расписание",
@@ -461,6 +462,7 @@ export const MESSAGES = {
       deleteAttachment: "Delete file",
       noAttachments: "No attached files yet.",
       fileTooLarge: "File is too large (max 15 MB).",
+      dropOrPasteHint: "Drag files here or paste an image with Cmd/Ctrl+V",
     },
     schedule: {
       title: "Schedule",

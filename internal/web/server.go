@@ -35,27 +35,35 @@ var embeddedAssets embed.FS
 
 // DesktopHooks supplies optional native desktop shell callbacks when running inside Wails v3.
 type DesktopHooks struct {
-	Version            string
-	DesktopMode        bool
-	AutoAuthLoopback   bool
-	ConfigPath         string
-	Secrets            secrets.Store
-	Registry           *providers.Registry
-	Scheduler          *service.SyncScheduler
-	OnConfigChanged    func(cfg config.Config)
-	OnOpenNativeAuth   func(providerID string) error
-	OnInstallCLI       func() (string, error)
-	OnSetAutostart     func(enabled bool) error
-	IsAutostartEnabled func() bool
-	OnToggleLAN        func(enabled bool) (string, error)
-	GetLANStatus       func() (enabled bool, lanURL string, qrDataURL string)
-	GetDoctorReport    func() (any, error)
-	GetMCPConfig       func() (string, error)
-	OnTelegramAction   func(action string, payload map[string]any) (any, error)
-	BaseDBPath         string
-	OnSwitchProfile    func(profileID string) error
-	OnClearAuthCookies func(providerID string) error
-	OnCheckUpdates     func(force bool) any
+	Version                   string
+	DesktopMode               bool
+	AutoAuthLoopback          bool
+	ConfigPath                string
+	Secrets                   secrets.Store
+	Registry                  *providers.Registry
+	Scheduler                 *service.SyncScheduler
+	OnConfigChanged           func(cfg config.Config)
+	OnOpenNativeAuth          func(providerID string) error
+	OnInstallCLI              func() (string, error)
+	OnSetAutostart            func(enabled bool) error
+	IsAutostartEnabled        func() bool
+	OnToggleLAN               func(enabled bool) (string, error)
+	GetLANStatus              func() (enabled bool, lanURL string, qrDataURL string)
+	GetDoctorReport           func() (any, error)
+	GetMCPConfig              func() (string, error)
+	OnTelegramAction          func(action string, payload map[string]any) (any, error)
+	BaseDBPath                string
+	OnSwitchProfile           func(profileID string) error
+	OnClearAuthCookies        func(providerID string) error
+	OnCheckUpdates            func(force bool) any
+	OnDownloadUpdate          func(forceCheck bool) (any, error)
+	GetUpdateProgress         func() any
+	OnInstallUpdate           func(filePath string) error
+	OnSetQuickCaptureHotkey   func(hotkey string) error
+	OnOpenQuickCapture        func() error
+	GetAccessibilityStatus    func() (supported bool, trusted bool)
+	OpenAccessibilitySettings func() error
+	OnQuit                    func()
 }
 
 // Options configures the local HTTP dashboard and JSON REST API server.
@@ -157,7 +165,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "6.1.1"
+		ver = "6.2.1"
 	}
 	opts.Desktop.Version = ver
 
@@ -289,9 +297,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/auth", s.checkCSRF(s.handleAuth))
 	s.mux.HandleFunc("POST /api/v1/logout", s.checkCSRF(s.handleLogout))
 
-	// v6.1.0 App, Config, Onboarding, Providers, Final Grades, Presets, Attachments, Cloud Sync & Updates API
+	// v6.1.0 & v6.2.0 App, Config, Onboarding, Providers, Final Grades, Activities, Attestat, Privacy, Presets, Attachments, Cloud Sync & Updates API
 	s.registerV6Routes()
 	s.registerV61Routes()
+	s.registerV62Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))

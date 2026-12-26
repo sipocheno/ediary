@@ -2,8 +2,12 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +81,47 @@ func TestCheckerCachesAndParsesRelease(t *testing.T) {
 	_ = c.Check(context.Background(), true)
 	if hits != 2 {
 		t.Fatalf("expected 2 HTTP hits after force, got %d", hits)
+	}
+}
+
+func TestDownloadAndVerifySHA256(t *testing.T) {
+	payload := []byte("ediary-binary-test-payload-v620")
+	sumBytes := sha256.Sum256(payload)
+	goodSum := hex.EncodeToString(sumBytes[:])
+	badSum := strings.Repeat("0", 64)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/asset.dmg":
+			_, _ = w.Write(payload)
+		case "/good-sums.txt":
+			_, _ = w.Write([]byte(goodSum + "  ediary-v6.2.0-darwin-arm64.dmg\n"))
+		case "/bad-sums.txt":
+			_, _ = w.Write([]byte(badSum + "  ediary-v6.2.0-darwin-arm64.dmg\n"))
+		}
+	}))
+	defer srv.Close()
+
+	c := New("6.1.1", DefaultRepo)
+	prog, err := c.Download(context.Background(), UpdateInfo{
+		Available:    true,
+		AssetName:    "ediary-v6.2.0-darwin-arm64.dmg",
+		DownloadURL:  srv.URL + "/asset.dmg",
+		ChecksumsURL: srv.URL + "/good-sums.txt",
+	})
+	if err != nil || !prog.Verified || prog.State != "ready" {
+		t.Fatalf("expected verified ready download, got prog=%+v err=%v", prog, err)
+	}
+	if prog.FilePath != "" {
+		_ = os.Remove(prog.FilePath)
+	}
+
+	if _, err := c.Download(context.Background(), UpdateInfo{
+		Available:    true,
+		AssetName:    "ediary-v6.2.0-darwin-arm64.dmg",
+		DownloadURL:  srv.URL + "/asset.dmg",
+		ChecksumsURL: srv.URL + "/bad-sums.txt",
+	}); err == nil {
+		t.Fatalf("expected SHA-256 mismatch error")
 	}
 }

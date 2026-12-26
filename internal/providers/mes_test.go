@@ -33,7 +33,9 @@ func TestMESProviderFixturesAndAnonymize(t *testing.T) {
 			],
 			"payload": [
 				{"id": "m1", "subject_id": "s1", "subject_name": "Алгебра", "value": "5", "weight": 2, "control_form_name": "Контрольная работа", "date": "2026-10-12", "period_number": 1},
-				{"id": "m2", "subject_id": "s1", "subject_name": "Алгебра", "value": "4", "is_exam": true, "control_form_name": "За полугодие", "date": "2026-12-25", "period_number": 1}
+				{"id": "m2", "subject_id": "s1", "subject_name": "Алгебра", "value": "4", "is_exam": true, "control_form_name": "За полугодие", "date": "2026-12-25", "period_number": 1},
+				{"id": "m3", "subject_id": "s1", "subject_name": "Алгебра", "value": "!", "comment": "Не принес циркуль", "date": "2026-10-13", "period_number": 1},
+				{"id": "m4", "subject_id": "s1", "subject_name": "Алгебра", "value": "Н", "date": "2026-10-14", "period_number": 1}
 			]
 		}`))
 	})
@@ -78,6 +80,12 @@ func TestMESProviderFixturesAndAnonymize(t *testing.T) {
 	}
 	if len(bundle.FinalGrades) != 1 || bundle.FinalGrades[0].RawValue != "4" {
 		t.Fatalf("expected 1 isolated final grade, got %+v", bundle.FinalGrades)
+	}
+	if len(bundle.Remarks) != 1 || bundle.Remarks[0].Text != "Не принес циркуль" {
+		t.Fatalf("expected 1 isolated remark from MES, got %+v", bundle.Remarks)
+	}
+	if len(bundle.Attendance) != 1 || bundle.Attendance[0].Kind != domain.AttendAbsent {
+		t.Fatalf("expected 1 isolated attendance mark from MES, got %+v", bundle.Attendance)
 	}
 
 	// Verify PII scrubbing removes names, schools, comments, emails, phones, and tokens.

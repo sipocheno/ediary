@@ -26,6 +26,7 @@ type idCounters struct {
 	readingItem   int
 	pinnedTimebox int
 	finalGrade    int
+	activity      int
 }
 
 // Diary is the root aggregate holding all academic years, canonical subject directory,
@@ -47,6 +48,7 @@ type Diary struct {
 	Schedule          []Lesson           `json:"schedule"`
 	ScheduleOverrides []ScheduleOverride `json:"schedule_overrides,omitempty"`
 	BellSchedule      []BellSlot         `json:"bell_schedule,omitempty"`
+	Activities        []Activity         `json:"activities,omitempty"`
 	Exams             []Exam             `json:"exams"`
 	ExamPrepTracks    []ExamPrepTrack    `json:"exam_prep_tracks,omitempty"`
 	ReviewCards       []ReviewCard       `json:"review_cards,omitempty"`
@@ -152,6 +154,7 @@ func (d *Diary) Clone() *Diary {
 	cp.Schedule = slices.Clone(d.Schedule)
 	cp.ScheduleOverrides = slices.Clone(d.ScheduleOverrides)
 	cp.BellSchedule = slices.Clone(d.BellSchedule)
+	cp.Activities = slices.Clone(d.Activities)
 	cp.Exams = slices.Clone(d.Exams)
 	if len(d.ReviewCards) > 0 {
 		cp.ReviewCards = make([]ReviewCard, len(d.ReviewCards))

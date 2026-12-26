@@ -1,6 +1,6 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v6.1.1** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v6.2.1** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
@@ -8,7 +8,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 
 - **Desktop-first, zero-terminal default:** Double-clicking the installed app opens a native window with system tray / menu-bar support. No terminal commands, no manual `#token=...` URL copying, and no editing JSON files by hand.
 - **Progressive disclosure (Simple Mode by default):** New users start in Simple Mode showing only core daily workflows: **Overview**, **Grades** (with inline What-If calculator), **Homework**, **Schedule**, and **Settings**. Power-user modules (Exam Prep tracks, Pomodoro/Focus, SM-2/FSRS-6 cards, Reading Pacer, 7-day Adaptive Planner, Weekly Review, Wrapped, Syllabus Rubrics / Drop Lowest N, Period Freezing, Obsidian/LWW sync, MCP server, event hooks) remain available behind an **Advanced Mode** toggle (and granular module switches) in Settings.
-- **No technical jargon in GUI:** Keep internal concepts (`SQLite`, `WAL`, `schema v18`, `Value100`, `chmod 0600`, `external_links`, `tombstones`, `409 Conflict`, `Bearer token`, `stdio JSON-RPC`) out of user-facing screens. SQLite is the single default storage engine; JSON is export/import only. Present actionable, plain-language errors ("Retry", "Sign in again", "Restore backup").
+- **No technical jargon in GUI:** Keep internal concepts (`SQLite`, `WAL`, `schema v19`, `Value100`, `chmod 0600`, `external_links`, `tombstones`, `409 Conflict`, `Bearer token`, `stdio JSON-RPC`) out of user-facing screens. SQLite is the single default storage engine; JSON is export/import only. Present actionable, plain-language errors ("Retry", "Sign in again", "Restore backup").
 - **GUI management for services:** Autostart on login, minimize-to-tray, OS notifications, LAN phone access (in-app QR code), Telegram bot setup wizard, and advanced developer actions (install `ediary` CLI into PATH, copy MCP config, diagnostics) are all accessible from Settings.
 
 ## Core Constraints & Dependency Policy
@@ -18,34 +18,36 @@ Every architectural, UX, and documentation decision must serve the primary goal:
   - **Headless CLI build (`CGO_ENABLED=0`, `!desktop`):** Pure Go with zero GUI/CGo dependencies for servers, SSH, Docker, and terminal-first workflows (TUI, CLI, Web/PWA, Bot, MCP, provider sync via token/`cURL`).
 - **Always latest stable dependencies:** When adding or upgrading Go modules, Wails v3, frontend packages, or GitHub Actions, always select the latest stable releases (never legacy Wails v2 or deprecated action majors).
 - **Modern Web UI build pipeline:** Build the frontend with **Bun** + Vite 8 + TypeScript + React 19 + Tailwind CSS v4 + Lucide icons, producing a compact production bundle embedded into Go via `go:embed`. Preserve PWA support (`manifest.json` + `sw.js`) and ensure `sw.js` **never** caches `/api/*`.
-- **Architecture & compatibility (clean schema v18):** No backward compatibility or legacy SQLite migration chains (`v13`→`v17`) are maintained. `OpenSQLite` initializes a fresh `v18` schema and automatically quarantines any incompatible older DB file (`user_version != 0 && != 18`); `OpenSQLiteReadOnly` rejects incompatible DBs.
+- **Architecture & compatibility (forward migration from v18 → v19):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 19`). `OpenSQLiteReadOnly` accepts `v18` and `v19` cleanly.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v6.1.1)
+## Architecture Overview (v6.2.1)
 
 | Path | Responsibility |
 | :--- | :--- |
-| `cmd/ediary/` | Unified entry point with `desktop` / `!desktop` build tags: GUI launch on zero args in desktop builds, headless CLI/TUI/Bot/Web/MCP dispatch when flags are passed, onboarding and DB recovery flows. |
-| `internal/desktop/` | Wails v3 desktop host (`//go:build desktop`): main window, system tray / menu-bar, OS autostart, PATH symlink helper, and multi-window native auth WebView with persistent profile and `HttpOnly` cookie extraction. |
-| `frontend/` | Modern Web UI source (Vite + TypeScript + Tailwind CSS v4, Simple/Advanced modes, onboarding, e-diary sync UI, 15+ themes + `auto`, RU/EN i18n, mobile/PWA layout). Production dist is embedded into `internal/web/assets/`. |
-| `internal/domain/` | Core `Diary` aggregate (`schema v18`), exact integer hundredths grading (`Value100`), scales, periods (`Name`, auto-detected `PeriodMode`), isolated `FinalGrades`, `SubjectBreakdown`, `BorderlineItem` radar, `Remark.Topic`, `Homework.Notes`, **10 EGE + 5 OGE** `BuiltinExamPresets`, SM-2 v2 + FSRS-6, Reading Pacer, `PinnedTimebox`, focus analytics, `AcademicHealthReport`, `ComputeStudyInsights`, `TimeCalibration`, `WorkloadForecast`, `WeekStudyPlan`, `WeeklyReview`, and `WrappedReport`. |
-| `internal/providers/` | Modular Russian e-diary integration layer (`Provider`, `ProviderDescriptor`, `Registry`, `AnonymizedDumper`, normalized `SyncBundle` incl. `FinalGrades`, `ScrubJSONAnonymized`). **Active implementations:** `spb` ("Петербургское образование", `dnevnik2.petersburgedu.ru`, real API weights, final-grade separation, `DumpAnonymized`) and `mes` ("Моя школа" / МЭШ: `school.mos.ru`, `myschool.mosreg.ru`, custom URL). **Placeholders (`Status: coming_soon`):** `dnevnikru`, `eljur`, `netcity`. |
+| `cmd/ediary/` | Unified entry point with `desktop` / `!desktop` build tags: GUI launch on zero args in desktop builds, headless CLI/TUI/Bot/Web/MCP dispatch when flags are passed (incl. `-reset-pin`), onboarding and DB recovery flows. |
+| `internal/desktop/` | Wails v3 desktop host (`//go:build desktop`): main window, system tray / menu-bar (macOS template PNG + Windows/Linux color ICO/PNG + privacy masking), full macOS application menu bar, global Quick Capture mini-window + macOS `AXIsProcessTrusted` Accessibility check, OS autostart, PATH symlink helper, and multi-window native auth WebView with persistent profile and `HttpOnly` cookie extraction. |
+| `internal/logging/` | Bounded rotating local logger (2 MB × 3 files, `0600`) with automatic secret and PII redaction (`[REDACTED]`). |
+| `frontend/` | Modern Web UI source (Vite 8 + TypeScript + React 19 + Tailwind CSS v4, Simple/Advanced modes, onboarding, remarks tab & inline `!` pills, attestat/medal calculator, extracurricular activities, HW `Cmd/Ctrl+V` paste & DnD, Privacy Mode blur + PIN recovery screen, "Move to a new computer" bundle UI, diagnostic log buttons, e-diary sync UI, 18 themes + `auto`, RU/EN i18n, offline IndexedDB PWA). Production dist is embedded into `internal/web/assets/`. |
+| `site/` | Standalone interactive GitHub Pages landing (Vite 8 + React 19 + Tailwind CSS v4, live What-If hero mockup, theme switcher, Simple/Advanced toggle, OS-aware GitHub Releases download button, RU/EN) deployed via `.github/workflows/pages.yml`. |
+| `internal/domain/` | Core `Diary` aggregate (`schema v19`), exact integer hundredths grading (`Value100`), scales, periods (`Name`, auto-detected `PeriodMode`), isolated `FinalGrades`, `SubjectBreakdown`, `BorderlineItem` radar, `Remark.Topic`, `Homework.Notes`, `Activity` (extracurricular schedule), `ComputeAttestat` (9th/11th grade certificate & Gold/Silver medal calculator), **10 EGE + 5 OGE** `BuiltinExamPresets`, SM-2 v2 + FSRS-6, Reading Pacer, `PinnedTimebox`, focus analytics, `AcademicHealthReport`, `ComputeStudyInsights`, `TimeCalibration`, `WorkloadForecast`, `WeekStudyPlan`, `WeeklyReview`, and `WrappedReport`. |
+| `internal/providers/` | Modular Russian e-diary integration layer (`Provider`, `ProviderDescriptor`, `Registry`, `AnonymizedDumper`, normalized `SyncBundle` incl. `FinalGrades`, `ScrubJSONAnonymized`). **Stable:** `spb` (`dnevnik2.petersburgedu.ru`, real API weights, final-grade separation, remarks incl. lesson-attached, `DumpAnonymized`) and `mes` (`school.mos.ru`, `myschool.mosreg.ru`, custom URL). **Active Beta:** `dnevnikru`, `eljur`, `netcity`. |
 | `internal/secrets/` | Secure secret storage: OS keyring mirrored to atomic `0600` `secrets.json` (resilient across macOS ad-hoc CDHash rebuilds) + env var overrides (`EDIARY_SPB_TOKEN`, `EDIARY_MES_TOKEN`, `EDIARY_TG_TOKEN`, `EDIARY_WEB_TOKEN`, `EDIARY_SYNC_PASS`, `EDIARY_BACKUP_PASS`). Secrets are **never** written to `diary.db`. |
-| `internal/updater/` | 24h-cached GitHub Releases auto-updater with silent offline fallback and OS/arch asset matching. |
+| `internal/updater/` | 24h-cached GitHub Releases auto-updater with background download, `SHA256SUMS.txt` verification, progress tracking, and 1-click install/fallback. |
 | `internal/service/` | Client-agnostic business logic shared across Desktop, Web UI, TUI, Bot, CLI, and MCP: grades/timer/undo helpers, `provider_sync.go` (non-destructive merge engine + period re-bucketing + contextual grade/final-grade notifications + background poller), `planner.go`, `weekly_review.go`, `mock_pipeline.go`, `cards_io.go`, `obsidian_sync.go`. |
-| `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 18`, fresh schema init + auto-quarantine of incompatible older DBs, WAL mode + `CheckpointWAL`, `BEGIN IMMEDIATE` writes, `final_grades`, `hw_attachments` with 15 MB/file & 200 MB LRU cache, `undo_log`, `provider_accounts`, `external_links`, `weekly_reviews`, `reading_items`, `pinned_timeboxes`, `sync_tombstones`), `SwitchableStore` (isolated multi-profile DBs), JSON export/import, AES-256-GCM backups & encrypted LWW folder sync (`sync_enc.go`), GFS backup rotation, and `QuarantineCorrupted`/`RestoreQuarantined`. |
-| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.1.1 breakdown, radar, final-grades, periods, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
+| `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 19`, safe transactional forward migration `v18 → v19`, auto-quarantine of corrupted or older `< v18` DBs, WAL mode + `CheckpointWAL`, `BEGIN IMMEDIATE` writes, `final_grades`, `activities`, `hw_attachments` with 15 MB/file & 200 MB LRU cache, `undo_log`, `provider_accounts`, `external_links`, `weekly_reviews`, `reading_items`, `pinned_timeboxes`, `sync_tombstones`), `SwitchableStore` (isolated multi-profile DBs), portable migration bundles (`bundle.go`: `.ediary-bundle.zip` / AES-256-GCM `.enc` with checksums, preview & rollback), JSON export/import, AES-256-GCM backups & encrypted LWW folder sync (`sync_enc.go`), GFS backup rotation, and `QuarantineCorrupted`/`RestoreQuarantined`. |
+| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.2.1 breakdown, radar, final-grades, periods, activities, attestat, privacy/PIN recovery, accessibility, diagnostic logs, portable bundle export/preview/restore, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates & menu actions (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
 | `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (`day_plan.go`, `weekly_review.go`, `wrapped.go`, `batch_quickcmd.go`, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json`, and `viewCache`. |
 | `internal/bot/` | Telegram Bot client (built-in RFC 1928/1929 `socks5://` & `socks5h://` proxy with optional auth), pairing/auth, inline menus, wizards, slash commands, provider sync notifications, and tracked reminder scheduler (`scheduler.go`). |
 | `internal/mcp/` | Local stdio MCP server on `encoding/json/v2` + `encoding/json/jsontext` (JSON-RPC 2.0, `protocolVersion` negotiation, read-only by default, `-mcp-write` opts into `[MCP]` undo-logged mutations, strict `stdout` hygiene). |
 | `internal/quickcmd/` | Shared quick-add parser/applier across CLI, TUI, Web/Desktop palette, Bot, and MCP. |
-| `internal/config/` | Atomic `config.json` (`0600`) loading/saving, UI mode (`simple`/`advanced`), provider sync intervals, Pomodoro presets, timezone `NowFunc`, category weights. |
+| `internal/config/` | Atomic `config.json` (`0600`) loading/saving, UI mode (`simple`/`advanced`), privacy mode, PBKDF2-SHA256 `PinHash` & `PinRecoveryHash`, provider sync intervals, Pomodoro presets, timezone `NowFunc`, category weights. |
 | `internal/i18n/` | Full EN/RU localization catalogs (`internal/i18n/locales/{en,ru}/*.json`) shared/mirrored with the frontend. |
 | `internal/clipboard/`, `internal/notify/` | Cross-platform clipboard, OS notifications, event hooks, and URL/file openers. |
 
 ## External E-Diary Integration Rules
 
-- **Current provider scope:** Fully implement **`spb` (`dnevnik2.petersburgedu.ru`)** and **`mes` (`school.mos.ru`, `myschool.mosreg.ru`, custom regional URL)**. Keep **`dnevnikru`**, **`eljur`**, and **`netcity`** registered as clean `coming_soon` placeholders (metadata + localized description + `ErrProviderComingSoon`; no stubbed/fake network requests).
+- **Current provider scope:** Production-stable **`spb` (`dnevnik2.petersburgedu.ru`)** and **`mes` (`school.mos.ru`, `myschool.mosreg.ru`, custom regional URL)**; active **Beta** providers **`dnevnikru`**, **`eljur`**, and **`netcity`** implemented over the shared `internal/providers/` contract (defensive parsing, `DumpAnonymized` where supported, fixture unit tests, and honest "Beta" UI badge).
 - **Native login & session persistence:** In desktop builds, sign in via a native WebView window backed by a persistent profile (`WKWebsiteDataStore` / `WebView2` UserDataDir / `WebKitGTK` data manager) so ESIA (Госуслуги) cookies persist across restarts. Intercept `X-JWT-Token` (including `HttpOnly`), update it on `Set-Cookie`, inspect JWT `exp`, and attempt silent refresh before prompting the user. Always support headless fallback via `cURL`/token input.
 - **Non-destructive merge invariants:**
   - Deduplicate via `external_links (provider, account_id, entity_type, external_id, local_id, content_hash, synced_at)`.
@@ -94,13 +96,15 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`6.1.1`** (`schema v18`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `frontend/package.json`, `build/windows/installer.nsi`, release workflow defaults, UI version pills, and docs).
+Current target release: **`6.2.1`** (`schema v19`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
+
+Verification commands include `make icons`, `make site-check`, `make test-e2e` (Playwright), and `make check`.
 
 - **CI (`.github/workflows/ci.yml`):** Runs on `ubuntu-latest`, `macos-latest`, `windows-latest` using the latest stable action versions — frontend checks/build, Go formatting/vet/`check-json-v2`/`test-race`, plus both `build-cli` (`CGO_ENABLED=0`) and `build-desktop`.
 - **Releases (`.github/workflows/release.yml`):**
   - **macOS (`arm64`, `amd64`):** Builds `ediary.app` and `.dmg` with `/Applications` symlink. Performs free ad-hoc signing (`codesign --force --deep --sign -`) by default; automatically switches to full `Developer ID Application` signing + `notarytool` + `stapler` when Apple credentials are present in repository secrets.
   - **Windows (`amd64`):** Desktop `.exe` + NSIS installer.
-  - **Linux (`amd64`):** `.AppImage` (and `.deb` where supported).
+  - **Linux (`amd64`):** `.AppImage`, `.deb`, and `.tar.gz`.
   - **Headless CLI:** Standalone `CGO_ENABLED=0` archives for macOS, Linux, and Windows + `SHA256SUMS.txt`.
 - **Quick install scripts:** `scripts/install.sh` (macOS/Linux, bypasses browser quarantine on macOS) and `scripts/install.ps1` (Windows).
 

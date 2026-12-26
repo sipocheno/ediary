@@ -1,11 +1,12 @@
 BINARY := ediary
 PKG := ./cmd/ediary
-VERSION := 6.1.1
+VERSION := 6.2.1
 CGO_ENABLED := 0
 FRONTEND_DIR := frontend
+SITE_DIR := site
 
-.PHONY: build build-cli build-desktop dev run test test-race \
-	frontend-install frontend-check frontend-build \
+.PHONY: build build-cli build-desktop dev run test test-race test-e2e icons \
+	frontend-install frontend-check frontend-build site-build site-check \
 	check-json-v2 check-fmt check bench vet fmt clean
 
 UNAME_S := $(shell uname -s)
@@ -20,6 +21,10 @@ build-cli:
 
 build-desktop: frontend-build
 	$(DESKTOP_ENV) go build -tags desktop -trimpath -ldflags="-s -w" -o $(BINARY)-desktop $(PKG)
+
+icons:
+	chmod +x scripts/gen-icons.sh
+	./scripts/gen-icons.sh
 
 dev:
 	cd $(FRONTEND_DIR) && bun run dev
@@ -36,11 +41,23 @@ frontend-check:
 frontend-build:
 	cd $(FRONTEND_DIR) && bun run build
 
+site-build:
+	mkdir -p $(SITE_DIR)/public && cp $(FRONTEND_DIR)/public/icon.svg $(SITE_DIR)/public/icon.svg
+	cd $(SITE_DIR) && bun run build
+
+site-check:
+	mkdir -p $(SITE_DIR)/public && cp $(FRONTEND_DIR)/public/icon.svg $(SITE_DIR)/public/icon.svg
+	cd $(SITE_DIR) && bun run check
+
 test:
 	CGO_ENABLED=$(CGO_ENABLED) go test -count=1 ./...
 
 test-race:
 	go test -race -count=1 ./...
+
+test-e2e: frontend-build
+	chmod +x scripts/run-e2e.sh
+	./scripts/run-e2e.sh
 
 check-json-v2:
 	@if grep -rn '"encoding/json"' cmd/ internal/ ; then \

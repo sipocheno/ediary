@@ -1,6 +1,6 @@
 "use strict";
-const CACHE = "ediary-shell-v6";
-const SHELL = ["/", "/manifest.json", "/icon.svg"];
+const CACHE = "ediary-shell-v7";
+const SHELL = ["/", "/manifest.json", "/icon.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(

@@ -25,6 +25,7 @@ var allDiaryTableNames = []string{
 	"schedule",
 	"schedule_overrides",
 	"bell_schedule",
+	"activities",
 	"exams",
 	"exam_prep_tracks",
 	"review_cards",
@@ -417,6 +418,33 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 		if err := rows.Err(); err != nil {
 			return nil, nil, 0, false, err
+		}
+	}
+
+	// activities (schema v19; tolerated as empty when reading a v18 DB read-only)
+	if actCols, aErr := tableColumnsTx(tx, "activities"); aErr == nil && len(actCols) > 0 {
+		if rows, err := tx.Query(`SELECT id, academic_year, title, category, day, start_time, end_time, location, color, notes, enabled, updated_at FROM activities ORDER BY id ASC`); err != nil {
+			return nil, nil, 0, false, err
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var a domain.Activity
+				var en int
+				var updStr string
+				if err := rows.Scan(&a.ID, &a.AcademicYear, &a.Title, &a.Category, &a.Day, &a.StartTime, &a.EndTime, &a.Location, &a.Color, &a.Notes, &en, &updStr); err != nil {
+					return nil, nil, 0, false, err
+				}
+				a.Enabled = en != 0
+				if updStr != "" {
+					if t, err := parseStoredTime(updStr); err == nil {
+						a.UpdatedAt = t
+					}
+				}
+				d.Activities = append(d.Activities, a)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, nil, 0, false, err
+			}
 		}
 	}
 
@@ -1254,6 +1282,41 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				end_time   = excluded.end_time`,
 		upsertArgs: func(bs domain.BellSlot) ([]any, error) {
 			return []any{bs.AcademicYear, bs.LessonNumber, bs.StartTime, bs.EndTime}, nil
+		},
+	}); err != nil {
+		return err
+	}
+
+	if err := syncTableTx(tx, prev.Activities, cur.Activities, tableSyncSpec[domain.Activity, int]{
+		key: func(a domain.Activity) int { return a.ID },
+		equal: func(a, b domain.Activity) bool {
+			return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.Title == b.Title &&
+				a.Category == b.Category && a.Day == b.Day && a.StartTime == b.StartTime &&
+				a.EndTime == b.EndTime && a.Location == b.Location && a.Color == b.Color &&
+				a.Notes == b.Notes && a.Enabled == b.Enabled && a.UpdatedAt.Equal(b.UpdatedAt)
+		},
+		deleteSQL:  `DELETE FROM activities WHERE id = ?`,
+		deleteArgs: func(k int) []any { return []any{k} },
+		upsertSQL: `INSERT INTO activities(id, academic_year, title, category, day, start_time, end_time, location, color, notes, enabled, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				academic_year = excluded.academic_year,
+				title         = excluded.title,
+				category      = excluded.category,
+				day           = excluded.day,
+				start_time    = excluded.start_time,
+				end_time      = excluded.end_time,
+				location      = excluded.location,
+				color         = excluded.color,
+				notes         = excluded.notes,
+				enabled       = excluded.enabled,
+				updated_at    = excluded.updated_at`,
+		upsertArgs: func(a domain.Activity) ([]any, error) {
+			upd := ""
+			if !a.UpdatedAt.IsZero() {
+				upd = a.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+			return []any{a.ID, a.AcademicYear, a.Title, a.Category, a.Day, a.StartTime, a.EndTime, a.Location, a.Color, a.Notes, boolToInt(a.Enabled), upd}, nil
 		},
 	}); err != nil {
 		return err
