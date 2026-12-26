@@ -776,7 +776,7 @@ func Run(opts Options) error {
 	localWS, err = web.New(web.Options{
 		Store:  opts.Store,
 		Config: opts.Config,
-		Addr:   "127.1.0.1:0",
+		Addr:   "127.0.0.1:0",
 		NowFn:  opts.NowFn,
 		Desktop: web.DesktopHooks{
 			Version:          opts.Version,
@@ -989,7 +989,7 @@ func Run(opts Options) error {
 	}
 	defer localWS.Close()
 
-	ln, err := net.Listen("tcp", "127.1.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
