@@ -1,12 +1,12 @@
 # Maintainer: sipocheno
 pkgname=ediary-bin
-pkgver=7.0.0
+pkgver=7.0.1
 pkgrel=1
 pkgdesc="Local-first desktop academic diary and study planner"
 arch=('x86_64')
 url="https://sipocheno.github.io/ediary/"
 license=('MIT')
-depends=('gtk3' 'webkit2gtk-4.1' 'libsecret')
+depends=('gtk4' 'webkitgtk-6.0' 'libsoup3' 'libsecret')
 optdepends=('tesseract: offline OCR fallback' 'tesseract-data-rus: Russian OCR language data')
 provides=('ediary')
 conflicts=('ediary')

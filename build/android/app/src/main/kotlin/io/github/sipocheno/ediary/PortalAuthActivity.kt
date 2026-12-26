@@ -219,6 +219,17 @@ class PortalAuthActivity : AppCompatActivity() {
         finish()
     }
 
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (::authWebView.isInitialized && authWebView.canGoBack()) {
+            authWebView.goBack()
+            return
+        }
+        setResult(Activity.RESULT_CANCELED)
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
         pollRunnable?.let { handler.removeCallbacks(it) }
         if (::authWebView.isInitialized) {

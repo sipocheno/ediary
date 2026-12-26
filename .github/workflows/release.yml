@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.1"; fi
           mkdir -p dist
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             GOOS=${target%/*}
@@ -96,7 +96,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.1"; fi
           mkdir -p dist/ediary.app/Contents/MacOS dist/ediary.app/Contents/Resources dist/dmg
           CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH}" MACOSX_DEPLOYMENT_TARGET=13.0 \
             CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.1"; fi
           VER="${TAG#v}"
           mkdir -p dist
           go build -tags desktop -trimpath -ldflags="-s -w -H windowsgui" \
@@ -210,7 +210,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.1"; fi
           VER="${TAG#v}"
           mkdir -p dist/stage
           go build -tags desktop -trimpath -ldflags="-s -w" -o dist/stage/ediary-desktop ./cmd/ediary
@@ -308,7 +308,7 @@ jobs:
 
       - name: Build ediary-relay (linux/amd64)
         run: |
-          TAG="${GITHUB_REF_NAME:-v7.0.0}"
+          TAG="${GITHUB_REF_NAME:-v7.0.1}"
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "dist/ediary-relay-${TAG}-linux-amd64" ./cmd/ediary-relay
 
@@ -322,7 +322,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v7.0.0}"
+          TAG="${GITHUB_REF_NAME:-v7.0.1}"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
             export ANDROID_KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"

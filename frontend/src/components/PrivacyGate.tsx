@@ -59,7 +59,7 @@ export function PrivacyPinGate({
   };
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg)] p-6 text-[var(--text)]">
+    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-[var(--bg)] p-6 text-[var(--text)]">
       <div className="card w-full max-w-xs space-y-4 p-6 text-center">
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
           {mode === "pin" ? <Lock className="h-6 w-6" /> : <KeyRound className="h-6 w-6" />}

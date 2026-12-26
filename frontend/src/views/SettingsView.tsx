@@ -1134,7 +1134,12 @@ export function SettingsView({
               onClick={async () => {
                 try {
                   const res = await api<{ url: string }>("/api/v1/app/report-issue-url");
-                  window.open(res.url, "_blank", "noreferrer");
+                  void api("/api/v1/open-url", {
+                    method: "POST",
+                    body: JSON.stringify({ url: res.url }),
+                  }).catch(() => {
+                    window.open(res.url, "_blank", "noreferrer");
+                  });
                 } catch {
                   onToast(tr.errors.generic, "error");
                 }

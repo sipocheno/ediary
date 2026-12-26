@@ -59,8 +59,10 @@ func (s *Server) registerV7Routes() {
 }
 
 func (s *Server) handleSyncMerge(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
 	var remote domain.Diary
-	if err := decodeJSONBody(r, &remote); err != nil {
+	// Allow up to 32 MB for full multi-year diary LWW merges (default decodeJSONBody caps at 1 MB).
+	if err := json.UnmarshalRead(io.LimitReader(r.Body, 32<<20), &remote); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid diary snapshot")
 		return
 	}
@@ -103,8 +105,13 @@ func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := ""
-	if frag := parsed.Fragment; strings.HasPrefix(frag, "token=") {
-		tok = strings.TrimPrefix(frag, "token=")
+	if parsed.Fragment != "" {
+		if fq, qErr := url.ParseQuery(parsed.Fragment); qErr == nil {
+			tok = fq.Get("token")
+		}
+		if tok == "" && strings.HasPrefix(parsed.Fragment, "token=") {
+			tok = strings.TrimPrefix(parsed.Fragment, "token=")
+		}
 	}
 	if tok == "" {
 		tok = parsed.Query().Get("token")

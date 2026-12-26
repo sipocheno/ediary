@@ -53,7 +53,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.0.0"
+		opts.Version = "7.0.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -555,7 +555,7 @@ func Run(opts Options) error {
 			Handler:           ws.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		u := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", port, lanToken)
+		u := fmt.Sprintf("http://127.0.1.1:%d/#token=%s", port, lanToken)
 		if ip := web.DetectLANIP(); ip != "" {
 			u = fmt.Sprintf("http://%s:%d/#token=%s", ip, port, lanToken)
 		}
@@ -756,7 +756,7 @@ func Run(opts Options) error {
 	localWS, err = web.New(web.Options{
 		Store:  opts.Store,
 		Config: opts.Config,
-		Addr:   "127.0.0.1:0",
+		Addr:   "127.0.1.1:0",
 		NowFn:  opts.NowFn,
 		Desktop: web.DesktopHooks{
 			Version:          opts.Version,
@@ -969,7 +969,7 @@ func Run(opts Options) error {
 	}
 	defer localWS.Close()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.1.1:0")
 	if err != nil {
 		return err
 	}

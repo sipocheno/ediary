@@ -25,8 +25,8 @@ android {
         applicationId = "io.github.sipocheno.ediary"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70000
-        versionName = "7.0.0"
+        versionCode = 70001
+        versionName = "7.0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

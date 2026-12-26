@@ -1,6 +1,6 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v7.0.0** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v7.0.1** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
@@ -21,7 +21,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 - **Architecture & compatibility (forward migration from v18 → v19 → v20 → v21):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19` → `v20` → `v21`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 21`). `OpenSQLiteReadOnly` accepts `v18`, `v19`, `v20`, and `v21` cleanly.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v7.0.0)
+## Architecture Overview (v7.0.1)
 
 | Path | Responsibility |
 | :--- | :--- |
@@ -101,7 +101,7 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`7.0.0`** (`schema v21`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `site/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, `packaging/`, release workflow defaults, `site/`, UI version pills, and docs). Documentation lives in `site/` (`#/docs/...`); `USER_GUIDE.md` has been removed. Security policy and legal non-affiliation disclaimer live in `SECURITY.md`. Unified themes live in `internal/themes/themes.json` (shared between Web UI and TUI).
+Current target release: **`7.0.1`** (`schema v21`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `site/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, `packaging/`, release workflow defaults, `site/`, UI version pills, and docs). Documentation lives in `site/` (`#/docs/...`); `USER_GUIDE.md` has been removed. Security policy and legal non-affiliation disclaimer live in `SECURITY.md`. Unified themes live in `internal/themes/themes.json` (shared between Web UI and TUI).
 
 Verification commands include `make icons`, `make site-check`, `make test-e2e` (Playwright), and `make check`.
 

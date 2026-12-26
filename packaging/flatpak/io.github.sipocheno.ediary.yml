@@ -28,5 +28,5 @@ modules:
       - type: file
         path: ../../frontend/public/icon.svg
       - type: archive
-        url: https://github.com/sipocheno/ediary/releases/download/v7.0.0/ediary-v7.0.0-linux-amd64-desktop.tar.gz
+        url: https://github.com/sipocheno/ediary/releases/download/v7.0.1/ediary-v7.0.1-linux-amd64-desktop.tar.gz
         sha256: REPLACE_WITH_LINUX_DESKTOP_TAR_SHA256

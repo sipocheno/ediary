@@ -47,7 +47,7 @@ func RunAndroid(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.0.0"
+		opts.Version = "7.0.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -111,7 +111,7 @@ func RunAndroid(opts Options) error {
 	}
 
 	// Start authenticated loopback server so the exact same React UI runs natively on Android.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.1.1:0")
 	if err != nil {
 		return fmt.Errorf("android loopback listen: %w", err)
 	}

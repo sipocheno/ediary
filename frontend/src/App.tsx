@@ -804,7 +804,7 @@ export function App() {
     } catch {
       setDlState({ state: "error" });
       if (updateInfo?.download_url || updateInfo?.release_url) {
-        window.open(updateInfo.download_url || updateInfo.release_url, "_blank", "noreferrer");
+        openExternalURL(updateInfo.download_url || updateInfo.release_url || "");
       }
     }
   };
@@ -1042,7 +1042,7 @@ export function App() {
                       method: "POST",
                       body: JSON.stringify({ file_path: dlState.file_path }),
                     }).catch(() => {
-                      window.open(updateInfo.download_url || updateInfo.release_url, "_blank", "noreferrer");
+                      openExternalURL(updateInfo.download_url || updateInfo.release_url || "");
                     });
                   }}
                 >
@@ -1060,14 +1060,15 @@ export function App() {
                     : tr.settings.downloadUpdate}
                 </button>
               ) : (
-                <a
-                  href={updateInfo.download_url || updateInfo.release_url}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() =>
+                    openExternalURL(updateInfo.download_url || updateInfo.release_url || "")
+                  }
                   className="btn btn-primary !py-1 !text-xs"
                 >
                   {tr.settings.downloadUpdate}
-                </a>
+                </button>
               )}
             </div>
           )}
