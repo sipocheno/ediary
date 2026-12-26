@@ -1,6 +1,6 @@
 # Maintainer: sipocheno
 pkgname=ediary-bin
-pkgver=7.2.0
+pkgver=7.2.1
 pkgrel=1
 pkgdesc="Local-first desktop academic diary and study planner"
 arch=('x86_64')

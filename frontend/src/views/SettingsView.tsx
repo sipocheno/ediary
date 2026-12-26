@@ -90,7 +90,9 @@ export function SettingsView({
   const [newProfileName, setNewProfileName] = useState("");
   const [providers, setProviders] = useState<ProviderDescriptor[]>([]);
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
-  const [syncHistory, setSyncHistory] = useState<Array<{ id: number; label: string; created_at: string }>>([]);
+  const [syncHistoryByAccount, setSyncHistoryByAccount] = useState<
+    Record<number, Array<{ id: number; label: string; created_at: string }>>
+  >({});
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [altInput, setAltInput] = useState("");
   const [altOpen, setAltOpen] = useState(false);
@@ -215,15 +217,22 @@ export function SettingsView({
         "/api/v1/providers",
       );
       setProviders(res.providers ?? []);
-      setAccounts(res.accounts ?? []);
-      if (res.accounts?.[0]) {
-        const hist = await api<{ items: Array<{ id: number; label: string; created_at: string }> }>(
-          `/api/v1/providers/accounts/${res.accounts[0].id}/history`,
-        );
-        setSyncHistory(hist.items ?? []);
-      } else {
-        setSyncHistory([]);
-      }
+      const accts = res.accounts ?? [];
+      setAccounts(accts);
+      const nextHist: Record<number, Array<{ id: number; label: string; created_at: string }>> = {};
+      await Promise.all(
+        accts.map(async (a) => {
+          try {
+            const hist = await api<{ items: Array<{ id: number; label: string; created_at: string }> }>(
+              `/api/v1/providers/accounts/${a.id}/history`,
+            );
+            nextHist[a.id] = hist.items ?? [];
+          } catch {
+            nextHist[a.id] = [];
+          }
+        }),
+      );
+      setSyncHistoryByAccount(nextHist);
     } catch {
       // ignore
     }
@@ -916,14 +925,14 @@ export function SettingsView({
                 </div>
               </div>
 
-              {syncHistory.length > 0 && (
+              {(syncHistoryByAccount[acct.id]?.length ?? 0) > 0 && (
                 <div className="border-t border-[var(--border)] pt-3">
                   <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
                     <History className="h-3.5 w-3.5" />
                     {tr.settings.syncHistory}
                   </div>
                   <div className="space-y-1.5">
-                    {syncHistory.slice(0, 5).map((h) => (
+                    {(syncHistoryByAccount[acct.id] ?? []).slice(0, 5).map((h) => (
                       <div
                         key={h.id}
                         className="flex items-center justify-between rounded-lg bg-[var(--surface-2)]/60 px-3 py-1.5 text-xs"

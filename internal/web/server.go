@@ -170,7 +170,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "7.2.0"
+		ver = "7.2.1"
 	}
 	opts.Desktop.Version = ver
 
@@ -220,6 +220,11 @@ func (s *Server) Run(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", s.addr, err)
 	}
+	return s.Serve(ctx, ln, stdout)
+}
+
+// Serve serves HTTP requests on an already-bound listener (avoiding TOCTOU port races on mobile).
+func (s *Server) Serve(ctx context.Context, ln net.Listener, stdout io.Writer) error {
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,

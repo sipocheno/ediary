@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -1197,14 +1198,36 @@ func (s *Server) handleOutboxBatch(w http.ResponseWriter, r *http.Request) {
 	results := make([]outboxResult, 0, len(req.Ops))
 	now := s.now()
 	appliedAny := false
+	sq := s.sqliteStore()
+	seenMap := make(map[string]int)
+	if sq != nil {
+		_ = sq.EnsureOutboxTable()
+		for _, op := range req.Ops {
+			cid := strings.TrimSpace(op.ClientID)
+			if cid != "" {
+				if prevID, seen := sq.LookupOutboxClientID(cid); seen {
+					seenMap[cid] = prevID
+				}
+			}
+		}
+	}
+	type pendingSeen struct {
+		cid     string
+		localID int
+	}
+	var toRecord []pendingSeen
 
 	_, err := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("PWA outbox sync (%d ops)", len(req.Ops)), func(d *domain.Diary) error {
+		d.SetViewYear(d.OperationalYear())
 		for _, op := range req.Ops {
 			cid := strings.TrimSpace(op.ClientID)
 			if cid == "" {
 				buf := make([]byte, 6)
 				_, _ = rand.Read(buf)
 				cid = hex.EncodeToString(buf)
+			} else if prevID, seen := seenMap[cid]; seen {
+				results = append(results, outboxResult{ClientID: cid, Status: "duplicate", LocalID: prevID})
+				continue
 			}
 			res := outboxResult{ClientID: cid, Status: "applied"}
 			switch op.Kind {
@@ -1277,7 +1300,7 @@ func (s *Server) handleOutboxBatch(w http.ResponseWriter, r *http.Request) {
 				sub := strings.TrimSpace(strFromAny(op.Payload["subject"]))
 				v100 := intFromAny(op.Payload["value_100"])
 				wt := floatFromAny(op.Payload["weight"])
-				if wt <= 0 {
+				if math.IsNaN(wt) || math.IsInf(wt, 0) || wt <= 0 {
 					wt = 1
 				}
 				if sub == "" || v100 <= 0 {
@@ -1299,10 +1322,18 @@ func (s *Server) handleOutboxBatch(w http.ResponseWriter, r *http.Request) {
 				res.Status = "error"
 				res.Error = "unsupported op kind: " + op.Kind
 			}
+			if res.Status == "applied" && strings.TrimSpace(op.ClientID) != "" {
+				toRecord = append(toRecord, pendingSeen{cid: cid, localID: res.LocalID})
+			}
 			results = append(results, res)
 		}
 		return nil
 	})
+	if err == nil && sq != nil {
+		for _, rec := range toRecord {
+			sq.RecordOutboxClientID(rec.cid, rec.localID, now)
+		}
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return

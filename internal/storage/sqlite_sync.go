@@ -1755,46 +1755,34 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		return err
 	}
 
-	if err := syncTableTx(tx, prev.WeeklyReviews, cur.WeeklyReviews, tableSyncSpec[domain.WeeklyReview, int]{
-		key: func(wr domain.WeeklyReview) int { return wr.ID },
-		equal: func(a, b domain.WeeklyReview) bool {
-			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
-				a.WeekStart == b.WeekStart && a.CompletedAt.Equal(b.CompletedAt) &&
-				a.HealthScore == b.HealthScore && a.FocusMinutes == b.FocusMinutes &&
-				a.GradesCount == b.GradesCount && a.DoneHomeworks == b.DoneHomeworks &&
-				a.OverdueResolved == b.OverdueResolved && a.WinNote == b.WinNote &&
-				a.FocusNote == b.FocusNote && a.UpdatedAt.Equal(b.UpdatedAt)
-		},
-		deleteSQL:  `DELETE FROM weekly_reviews WHERE id = ?`,
-		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO weekly_reviews(id, sync_uid, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				sync_uid         = excluded.sync_uid,
-				academic_year    = excluded.academic_year,
-				week_start       = excluded.week_start,
-				completed_at     = excluded.completed_at,
-				health_score     = excluded.health_score,
-				focus_minutes    = excluded.focus_minutes,
-				grades_count     = excluded.grades_count,
-				done_homeworks   = excluded.done_homeworks,
-				overdue_resolved = excluded.overdue_resolved,
-				win_note         = excluded.win_note,
-				focus_note       = excluded.focus_note,
-				updated_at       = excluded.updated_at`,
-		upsertArgs: func(wr domain.WeeklyReview) ([]any, error) {
+	// Two-phase sync for weekly_reviews to avoid UNIQUE(academic_year, week_start) collisions
+	// when undo/restore/LWW merge reassigns IDs for the same week.
+	if len(prev.WeeklyReviews) != len(cur.WeeklyReviews) || !slices.EqualFunc(prev.WeeklyReviews, cur.WeeklyReviews, func(a, b domain.WeeklyReview) bool {
+		return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
+			a.WeekStart == b.WeekStart && a.CompletedAt.Equal(b.CompletedAt) &&
+			a.HealthScore == b.HealthScore && a.FocusMinutes == b.FocusMinutes &&
+			a.GradesCount == b.GradesCount && a.DoneHomeworks == b.DoneHomeworks &&
+			a.OverdueResolved == b.OverdueResolved && a.WinNote == b.WinNote &&
+			a.FocusNote == b.FocusNote && a.UpdatedAt.Equal(b.UpdatedAt)
+	}) {
+		if _, err := tx.Exec(`DELETE FROM weekly_reviews`); err != nil {
+			return err
+		}
+		for _, wr := range cur.WeeklyReviews {
 			upd := ""
 			if !wr.UpdatedAt.IsZero() {
 				upd = wr.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{
+			if _, err := tx.Exec(
+				`INSERT OR REPLACE INTO weekly_reviews(id, sync_uid, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at)
+				 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				wr.ID, wr.SyncUID, wr.AcademicYear, wr.WeekStart, wr.CompletedAt.Format(time.RFC3339Nano),
 				wr.HealthScore, wr.FocusMinutes, wr.GradesCount, wr.DoneHomeworks,
 				wr.OverdueResolved, wr.WinNote, wr.FocusNote, upd,
-			}, nil
-		},
-	}); err != nil {
-		return err
+			); err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := syncTableTx(tx, prev.ReadingItems, cur.ReadingItems, tableSyncSpec[domain.ReadingItem, int]{

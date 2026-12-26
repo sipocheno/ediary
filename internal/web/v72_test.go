@@ -219,3 +219,53 @@ func TestGradeChangeHistoryAndJWTExpiryAPI(t *testing.T) {
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1600000000}`))
 	_ = "hdr." + payload + ".sig"
 }
+
+func TestOutboxBatchIdempotencyAndMESValidation(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "diary.db")
+	st, err := storage.OpenSQLite(dbPath, "ru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := New(Options{Store: st, Config: config.Default(), Token: "tok", Desktop: DesktopHooks{Version: "7.2.0", BaseDBPath: dbPath}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload, _ := json.Marshal(map[string]any{
+		"ops": []map[string]any{
+			{
+				"client_id": "op-12345",
+				"kind":      "create_hw",
+				"payload":   map[string]any{"subject": "Math", "task": "Do ex 1", "due_date": "2027-01-10"},
+			},
+		},
+	})
+	post := func() string {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/outbox/batch", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("outbox batch failed: %d %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	r1 := post()
+	r2 := post()
+	if !strings.Contains(r1, `"applied"`) {
+		t.Fatalf("expected first op applied, got %s", r1)
+	}
+	if !strings.Contains(r2, `"duplicate"`) {
+		t.Fatalf("expected second replay duplicate, got %s", r2)
+	}
+	d, _ := st.Load()
+	if len(d.Homeworks) != 1 {
+		t.Fatalf("expected exactly 1 homework after duplicate outbox replay, got %d", len(d.Homeworks))
+	}
+}

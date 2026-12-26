@@ -27,7 +27,7 @@ interface ReleaseInfo {
 }
 
 const REPO = "sipocheno/ediary";
-const FALLBACK_VERSION = "7.2.0";
+const FALLBACK_VERSION = "7.2.1";
 const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
 
 const THEMES: Array<{ id: SiteTheme; label: string; dot: string }> = [

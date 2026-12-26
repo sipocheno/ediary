@@ -49,7 +49,7 @@ func RunAndroid(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.2.0"
+		opts.Version = "7.2.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -119,13 +119,12 @@ func RunAndroid(opts Options) error {
 		}
 	}
 
-	// Start authenticated loopback server so the exact same React UI runs natively on Android.
+	// Keep the bound listener open and pass it directly into ws.Serve (zero TOCTOU port race).
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("android loopback listen: %w", err)
 	}
 	localAddr := ln.Addr().String()
-	_ = ln.Close()
 
 	ws, err = web.New(web.Options{
 		Store:  opts.Store,
@@ -193,7 +192,9 @@ func RunAndroid(opts Options) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_ = ws.Run(ctx, nil)
+		if sErr := ws.Serve(ctx, ln, nil); sErr != nil {
+			logging.Logf("error", "android-web", "loopback server exited: %v", sErr)
+		}
 	}()
 	digestSched := service.NewDigestScheduler(opts.Store, func() config.Config {
 		if opts.ConfigPath != "" {

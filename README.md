@@ -1,12 +1,12 @@
 # ediary — Local-First Academic Diary & Study Planner
 
-**ediary v7.2.0** is a free, local-first desktop and Android app for school students, university students, and parents. Grades, schedules, homework, chalkboard photos, and study progress stay privately on your device — **no cloud accounts, no subscriptions, no ads**.
+**ediary v7.2.1** is a free, local-first desktop and Android app for school students, university students, and parents. Grades, schedules, homework, chalkboard photos, and study progress stay privately on your device — **no cloud accounts, no subscriptions, no ads**.
 
 - **Website & Downloads:** https://sipocheno.github.io/ediary/
 - **Full Documentation (RU/EN):** https://sipocheno.github.io/ediary/#/docs/getting-started
 - **Security & Threat Model:** [SECURITY.md](SECURITY.md)
 
-## Highlights (v7.2.0)
+## Highlights (v7.2.1)
 
 - **Collision-free multi-device sync (`sync_uid`, schema v22):** every synced entity carries a global UUID v4 so simultaneous offline creations on fresh devices never collide on `ID=1`, paired with **TOFU TLS certificate fingerprint pinning** for HTTPS peer sync.
 - **Two-way CalDAV sync (`internal/caldav/`):** sync exams and extracurricular activities bidirectionally with Nextcloud, iCloud, Yandex Calendar, or Fastmail (App Password stored in `secrets.json`, never in `diary.db`).
@@ -30,10 +30,10 @@ Download the installer for your platform from the [website](https://sipocheno.gi
 
 | Platform | Asset |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v7.2.0-darwin-arm64.dmg` / `ediary-v7.2.0-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v7.2.0-windows-amd64-setup.exe` / `ediary-v7.2.0-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v7.2.0-linux-amd64.AppImage` / `ediary-v7.2.0-linux-amd64.deb` / `ediary-v7.2.0-linux-amd64-desktop.tar.gz` |
-| **Android (8.0+ / API 26+)** | `ediary-v7.2.0-android-arm64.apk` / `ediary-v7.2.0-android-universal.apk` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v7.2.1-darwin-arm64.dmg` / `ediary-v7.2.1-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v7.2.1-windows-amd64-setup.exe` / `ediary-v7.2.1-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v7.2.1-linux-amd64.AppImage` / `ediary-v7.2.1-linux-amd64.deb` / `ediary-v7.2.1-linux-amd64-desktop.tar.gz` |
+| **Android (8.0+ / API 26+)** | `ediary-v7.2.1-android-arm64.apk` / `ediary-v7.2.1-android-universal.apk` |
 
 Or use the quick install scripts (automatically removes macOS Gatekeeper quarantine):
 

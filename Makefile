@@ -1,6 +1,6 @@
 BINARY := ediary
 PKG := ./cmd/ediary
-VERSION := 7.2.0
+VERSION := 7.2.1
 CGO_ENABLED := 0
 FRONTEND_DIR := frontend
 SITE_DIR := site

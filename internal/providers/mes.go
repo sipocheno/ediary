@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,12 +46,37 @@ func NewMESProvider(baseURL string) *MESProvider {
 	}
 }
 
-// SetBaseURL switches contour URL (school.mos.ru / myschool.mosreg.ru / custom regional URL).
-func (p *MESProvider) SetBaseURL(raw string) {
+// ValidateMESBaseURL restricts custom MES/regional portal URLs to HTTPS public hosts
+// (blocking plaintext HTTP, localhost, private RFC1918, loopback, and link-local metadata IPs).
+func ValidateMESBaseURL(raw string) (string, error) {
 	b := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if b != "" {
+	if b == "" {
+		return DefaultMESBaseURL, nil
+	}
+	u, err := url.Parse(b)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return "", errors.New("MES base_url must be a valid https:// URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return "", errors.New("MES base_url cannot target local hosts")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", errors.New("MES base_url cannot target private or loopback IPs")
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return "", errors.New("MES base_url cannot target private CGNAT IPs")
+		}
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// SetBaseURL switches contour URL (school.mos.ru / myschool.mosreg.ru / validated regional HTTPS URL).
+func (p *MESProvider) SetBaseURL(raw string) {
+	if validated, err := ValidateMESBaseURL(raw); err == nil {
 		p.mu.Lock()
-		p.baseURL = b
+		p.baseURL = validated
 		p.mu.Unlock()
 	}
 }

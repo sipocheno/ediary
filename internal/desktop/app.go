@@ -54,7 +54,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.2.0"
+		opts.Version = "7.2.1"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -504,7 +504,11 @@ func Run(opts Options) error {
 		}()
 	}
 
-	lanToken, _ = web.GenerateToken()
+	var tokErr error
+	lanToken, tokErr = web.GenerateToken()
+	if tokErr != nil {
+		return fmt.Errorf("generate LAN token: %w", tokErr)
+	}
 	stopLANLocked := func() {
 		lanMu.Lock()
 		srv := lanSrv
@@ -575,11 +579,13 @@ func Run(opts Options) error {
 			hostName = "ediary Desktop"
 		}
 		beaconCtx, beaconCancel := context.WithCancel(context.Background())
-		syncdiscover.StartBeacon(beaconCtx, syncdiscover.Peer{
-			Name:    hostName,
-			URL:     baseURL,
-			Version: opts.Version,
-		})
+		if !getCfg().OfflineMode {
+			syncdiscover.StartBeacon(beaconCtx, syncdiscover.Peer{
+				Name:    hostName,
+				URL:     baseURL,
+				Version: opts.Version,
+			})
+		}
 		qr, _ := web.EncodeQRDataURL(u, 260)
 		lanMu.Lock()
 		lanSrv = srv

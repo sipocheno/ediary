@@ -1,12 +1,12 @@
 # ediary — Локальный учебный дневник для школы, вуза и семьи
 
-**ediary v7.2.0** — бесплатное локальное приложение для школьников, студентов и родителей. Все оценки, расписание, домашние задания, фото доски и учебный прогресс хранятся прямо на вашем устройстве — **без облаков, подписок и рекламы**.
+**ediary v7.2.1** — бесплатное локальное приложение для школьников, студентов и родителей. Все оценки, расписание, домашние задания, фото доски и учебный прогресс хранятся прямо на вашем устройстве — **без облаков, подписок и рекламы**.
 
 - **Сайт и скачивание:** https://sipocheno.github.io/ediary/
 - **Полная документация (RU / EN):** https://sipocheno.github.io/ediary/#/docs/getting-started
 - **Безопасность и модель угроз:** [SECURITY.md](SECURITY.md)
 
-## Что нового в v7.2.0
+## Что нового в v7.2.1
 
 - **Синхронизация без коллизий (`sync_uid`, схема v22):** глобальные UUID v4 на всех 13 синхронизируемых сущностях + **TOFU TLS fingerprint pinning** в UI для защиты от MITM в публичных сетях.
 - **Двусторонняя синхронизация CalDAV (`internal/caldav/`):** контрольные и личные занятия синхронизируются с Nextcloud, iCloud, Яндекс.Календарём или Fastmail (пароль приложения хранится в `secrets.json`, не в `diary.db`).
@@ -31,10 +31,10 @@
 
 | Система | Файл |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v7.2.0-darwin-arm64.dmg` / `ediary-v7.2.0-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v7.2.0-windows-amd64-setup.exe` / `ediary-v7.2.0-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v7.2.0-linux-amd64.AppImage` / `ediary-v7.2.0-linux-amd64.deb` / `ediary-v7.2.0-linux-amd64-desktop.tar.gz` |
-| **Android (8.0+ / API 26+)** | `ediary-v7.2.0-android-arm64.apk` / `ediary-v7.2.0-android-universal.apk` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v7.2.1-darwin-arm64.dmg` / `ediary-v7.2.1-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v7.2.1-windows-amd64-setup.exe` / `ediary-v7.2.1-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v7.2.1-linux-amd64.AppImage` / `ediary-v7.2.1-linux-amd64.deb` / `ediary-v7.2.1-linux-amd64-desktop.tar.gz` |
+| **Android (8.0+ / API 26+)** | `ediary-v7.2.1-android-arm64.apk` / `ediary-v7.2.1-android-universal.apk` |
 
 Либо используйте быстрые скрипты установки (на macOS скрипт автоматически снимает карантин Gatekeeper):
 

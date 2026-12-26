@@ -679,8 +679,15 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
 		return
 	}
-	if mp, ok := prov.(*providers.MESProvider); ok && strings.TrimSpace(req.BaseURL) != "" {
-		mp.SetBaseURL(req.BaseURL)
+	var mesReqProv *providers.MESProvider
+	if _, ok := prov.(*providers.MESProvider); ok && strings.TrimSpace(req.BaseURL) != "" {
+		validatedURL, vErr := providers.ValidateMESBaseURL(req.BaseURL)
+		if vErr != nil {
+			writeJSONError(w, http.StatusBadRequest, vErr.Error())
+			return
+		}
+		mesReqProv = providers.NewMESProvider(validatedURL)
+		prov = mesReqProv
 	}
 	sess, err := providers.ParseAuthInput(req.Input)
 	if err != nil {
@@ -704,6 +711,13 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONError(w, status, msg)
 		return
+	}
+	if mesReqProv != nil {
+		if orig, gErr := s.registry.Get(id); gErr == nil {
+			if origMP, ok := orig.(*providers.MESProvider); ok {
+				origMP.SetBaseURL(req.BaseURL)
+			}
+		}
 	}
 
 	backend, err := s.secrets.SetProviderToken(id, sess.Token, sess.Cookies, sess.UserAgent)
@@ -771,7 +785,12 @@ func (s *Server) handleProviderConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeJSONBody(r, &req)
 	if mp, ok := prov.(*providers.MESProvider); ok && strings.TrimSpace(req.BaseURL) != "" {
-		mp.SetBaseURL(req.BaseURL)
+		validatedURL, vErr := providers.ValidateMESBaseURL(req.BaseURL)
+		if vErr != nil {
+			writeJSONError(w, http.StatusBadRequest, vErr.Error())
+			return
+		}
+		mp.SetBaseURL(validatedURL)
 	}
 	if err := s.desktop.OnOpenNativeAuth(id); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

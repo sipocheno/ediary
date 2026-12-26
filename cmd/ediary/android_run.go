@@ -19,7 +19,7 @@ import (
 
 const (
 	isDesktopBuild    = true
-	androidAppVersion = "7.2.0"
+	androidAppVersion = "7.2.1"
 )
 
 func init() {

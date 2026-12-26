@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: sipocheno.ediary
-PackageVersion: 7.2.0
+PackageVersion: 7.2.1
 PackageLocale: en-US
 Publisher: sipocheno
 PublisherUrl: https://github.com/sipocheno/ediary
