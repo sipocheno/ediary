@@ -384,6 +384,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		_ = b.store.SetBotState("pair_code", code)
 		fmt.Fprintf(b.stdout, "ediary bot %s is ready.\n", handle)
 		fmt.Fprintf(b.stdout, "Send this command to the bot within 10 minutes to link your Telegram account:\n")
 		fmt.Fprintf(b.stdout, "  /pair %s\n", code)
@@ -484,6 +485,21 @@ func (b *Bot) Run(ctx context.Context) error {
 			b.ProcessUpdate(ctx, upd)
 		}
 	}
+}
+
+// GeneratePairCode creates a fresh 6-digit pairing code and persists it in bot_state so GUI/API can show it.
+func (b *Bot) GeneratePairCode() (string, error) {
+	code, err := b.auth.GeneratePairCode()
+	if err != nil {
+		return "", err
+	}
+	_ = b.store.SetBotState("pair_code", code)
+	return code, nil
+}
+
+// Username returns the connected Telegram bot username (empty until getMe succeeds).
+func (b *Bot) Username() string {
+	return b.botUser.Username
 }
 
 // ProcessUpdate handles a single Telegram Update (message or callback_query).

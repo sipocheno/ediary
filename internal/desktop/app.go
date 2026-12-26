@@ -20,6 +20,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"ediary/internal/bot"
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/logging"
@@ -88,6 +89,12 @@ func Run(opts Options) error {
 		lanURL         string
 		lanQR          string
 		lanToken       string
+		tgMu           sync.Mutex
+		tgCancel       context.CancelFunc
+		tgBot          *bot.Bot
+		tgRunning      bool
+		tgLastErr      string
+		tgUsername     string
 		currentCfg     = opts.Config
 	)
 
@@ -278,6 +285,130 @@ func Run(opts Options) error {
 
 	var tray *application.SystemTray
 	var rebuildTrayMenu func()
+
+	unwrapSQLite := func() *storage.SQLiteStore {
+		if sw, ok := opts.Store.(*storage.SwitchableStore); ok {
+			if st, ok := sw.Inner().(*storage.SQLiteStore); ok {
+				return st
+			}
+			return nil
+		}
+		if st, ok := opts.Store.(*storage.SQLiteStore); ok {
+			return st
+		}
+		return nil
+	}
+
+	resolveDesktopTGToken := func() (string, string) {
+		if env := strings.TrimSpace(os.Getenv(config.EnvTelegramToken)); env != "" {
+			return env, config.EnvTelegramToken
+		}
+		if tok, src, err := sec.GetSecret("telegram_token"); err == nil && strings.TrimSpace(tok) != "" {
+			return strings.TrimSpace(tok), src
+		}
+		if tok := strings.TrimSpace(getCfg().Telegram.Token); tok != "" {
+			return tok, "config.json"
+		}
+		return "", ""
+	}
+
+	stopTelegramBot := func() {
+		tgMu.Lock()
+		cancel := tgCancel
+		tgCancel = nil
+		tgBot = nil
+		tgRunning = false
+		tgUsername = ""
+		tgMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+
+	startTelegramBot := func(forcePair bool) (string, error) {
+		stopTelegramBot()
+		tok, _ := resolveDesktopTGToken()
+		if tok == "" {
+			return "", fmt.Errorf("Telegram token not configured")
+		}
+		sqlSt := unwrapSQLite()
+		if sqlSt == nil {
+			return "", fmt.Errorf("SQLite store unavailable")
+		}
+		b, bErr := bot.New(bot.Options{
+			Store:     sqlSt,
+			Config:    getCfg(),
+			Token:     tok,
+			ForcePair: false,
+			NowFn:     opts.NowFn,
+		})
+		if bErr != nil {
+			tgMu.Lock()
+			tgLastErr = bErr.Error()
+			tgMu.Unlock()
+			logging.Logf("error", "telegram", "bot init failed: %v", bErr)
+			return "", bErr
+		}
+		pairCode := ""
+		if forcePair {
+			pairCode, _ = b.GeneratePairCode()
+		} else if existing, _ := sqlSt.GetBotState("pair_code"); existing != "" {
+			pairCode = existing
+		}
+		bCtx, bCancel := context.WithCancel(context.Background())
+		tgMu.Lock()
+		tgCancel = bCancel
+		tgBot = b
+		tgRunning = true
+		tgLastErr = ""
+		tgMu.Unlock()
+		logging.Logf("info", "telegram", "starting managed bot (force_pair=%v)", forcePair)
+		go func() {
+			err := b.Run(bCtx)
+			tgMu.Lock()
+			if tgBot == b {
+				tgRunning = false
+				tgBot = nil
+				tgCancel = nil
+				if err != nil && bCtx.Err() == nil {
+					tgLastErr = err.Error()
+					logging.Logf("error", "telegram", "bot stopped with error: %v", err)
+				}
+			}
+			tgMu.Unlock()
+		}()
+		return pairCode, nil
+	}
+
+	buildTelegramStatus := func() map[string]any {
+		tok, src := resolveDesktopTGToken()
+		var users []storage.BotUser
+		pairCode := ""
+		if bs, ok := opts.Store.(storage.BotStore); ok {
+			users, _ = bs.ListBotUsers()
+			pairCode, _ = bs.GetBotState("pair_code")
+		}
+		tgMu.Lock()
+		running := tgRunning
+		lastErr := tgLastErr
+		username := tgUsername
+		if tgBot != nil && tgBot.Username() != "" {
+			username = tgBot.Username()
+			tgUsername = username
+		}
+		tgMu.Unlock()
+		return map[string]any{
+			"configured":    tok != "",
+			"token_masked":  config.MaskToken(tok),
+			"secret_source": src,
+			"users":         users,
+			"pair_code":     pairCode,
+			"reminders":     getCfg().Telegram.Reminders,
+			"running":       running,
+			"username":      username,
+			"last_error":    lastErr,
+		}
+	}
 
 	ps, _ := opts.Store.(storage.ProviderStore)
 	var scheduler *service.SyncScheduler
@@ -681,6 +812,64 @@ func Run(opts Options) error {
 				return AccessibilitySupported(), IsAccessibilityTrusted()
 			},
 			OpenAccessibilitySettings: OpenAccessibilitySettings,
+			OnTelegramAction: func(action string, payload map[string]any) (any, error) {
+				switch action {
+				case "status":
+					return buildTelegramStatus(), nil
+				case "save":
+					tok, _ := payload["token"].(string)
+					tok = strings.TrimSpace(tok)
+					if tok != "" {
+						if _, err := sec.SetSecret("telegram_token", tok); err != nil {
+							return nil, err
+						}
+						cfg := getCfg()
+						cfg.Telegram.Token = ""
+						setCfg(cfg)
+						if opts.ConfigPath != "" {
+							_ = config.SaveTo(opts.ConfigPath, cfg)
+						} else {
+							_, _ = config.Save(cfg)
+						}
+						if localWS != nil {
+							localWS.SyncConfig(cfg)
+						}
+					}
+					if _, err := startTelegramBot(true); err != nil {
+						return buildTelegramStatus(), err
+					}
+					return buildTelegramStatus(), nil
+				case "new_pair_code":
+					tgMu.Lock()
+					activeBot := tgBot
+					tgMu.Unlock()
+					if activeBot != nil {
+						if _, err := activeBot.GeneratePairCode(); err != nil {
+							return nil, err
+						}
+						return buildTelegramStatus(), nil
+					}
+					if _, err := startTelegramBot(true); err != nil {
+						return buildTelegramStatus(), err
+					}
+					return buildTelegramStatus(), nil
+				case "start":
+					if _, err := startTelegramBot(false); err != nil {
+						return buildTelegramStatus(), err
+					}
+					return buildTelegramStatus(), nil
+				case "stop":
+					stopTelegramBot()
+					return buildTelegramStatus(), nil
+				case "clear_users":
+					if bs, ok := opts.Store.(storage.BotStore); ok {
+						_ = bs.ClearBotUsers()
+					}
+					return buildTelegramStatus(), nil
+				default:
+					return nil, fmt.Errorf("unsupported telegram action: %s", action)
+				}
+			},
 			OnQuit: func() {
 				quitting.Store(true)
 				checkpointStore()
@@ -758,6 +947,10 @@ func Run(opts Options) error {
 	if opts.Config.Desktop.LanAccess {
 		_, _ = startLAN(opts.Config.Desktop.LanPort)
 	}
+	if tok, _ := resolveDesktopTGToken(); tok != "" {
+		_, _ = startTelegramBot(false)
+	}
+	defer stopTelegramBot()
 
 	schedCtx, cancelSched := context.WithCancel(context.Background())
 	defer cancelSched()
@@ -770,6 +963,7 @@ func Run(opts Options) error {
 	quitApp := func() {
 		quitting.Store(true)
 		cancelSched()
+		stopTelegramBot()
 		stopLAN()
 		checkpointStore()
 		if app != nil {
@@ -792,6 +986,7 @@ func Run(opts Options) error {
 		OnShutdown: func() {
 			quitting.Store(true)
 			cancelSched()
+			stopTelegramBot()
 			stopLAN()
 			checkpointStore()
 		},

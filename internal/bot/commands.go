@@ -330,6 +330,7 @@ func (b *Bot) handlePairCommand(ctx context.Context, msg *Message, args string) 
 
 	switch res {
 	case pairResultOK:
+		_ = b.store.SetBotState("pair_code", "")
 		sess := b.getSession(msg.Chat.ID)
 		if d, err := b.readDiary(); err == nil {
 			homeText, homeKB := b.renderHome(d, sess)

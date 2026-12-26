@@ -18,15 +18,7 @@ const isDesktopBuild = true
 
 func runDesktopGUI(dbPath string, appCfg config.Config, cfgStatus config.LoadStatus, nowFn func() time.Time, stderr io.Writer) int {
 	baseDB, _ := filepath.Abs(dbPath)
-	activeDB := baseDB
-	if appCfg.ActiveProfileID != "" && appCfg.ActiveProfileID != "local" {
-		for _, p := range appCfg.Profiles {
-			if p.ID == appCfg.ActiveProfileID && p.DBPath != "" {
-				activeDB = p.DBPath
-				break
-			}
-		}
-	}
+	activeDB := appCfg.ResolveActiveDBPath(baseDB, appCfg.ActiveProfileID == "")
 
 	initialStore, err := storage.OpenSQLite(activeDB, "ru")
 	if err != nil {

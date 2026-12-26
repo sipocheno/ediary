@@ -266,3 +266,41 @@ func TestConfigRejectsNullAndSanitizesCategoryWeights(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveActiveDBPathPrefersSynced(t *testing.T) {
+	dir := t.TempDir()
+	localDB := filepath.Join(dir, "diary.db")
+	syncedDB := filepath.Join(dir, "profiles", "spb-1.db")
+	if err := os.MkdirAll(filepath.Dir(syncedDB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localDB, []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Default()
+	cfg.Profiles = []ProfileEntry{
+		{ID: "local", Name: "Local", Kind: "local", DBPath: localDB},
+		{ID: "spb-1", Name: "SPB", Kind: "synced", Provider: "spb", DBPath: syncedDB},
+	}
+
+	if got := cfg.ResolveActiveDBPath(localDB, true); got != localDB {
+		t.Fatalf("expected local fallback when synced missing, got %s", got)
+	}
+
+	if err := os.WriteFile(syncedDB, []byte("synced"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ActiveProfileID = "local"
+	if got := cfg.ResolveActiveDBPath(localDB, true); got != syncedDB {
+		t.Fatalf("expected synced DB when preferSynced=true, got %s", got)
+	}
+	if got := cfg.ResolveActiveDBPath(localDB, false); got != localDB {
+		t.Fatalf("expected explicit local DB when preferSynced=false, got %s", got)
+	}
+
+	cfg.ActiveProfileID = "spb-1"
+	if got := cfg.ResolveActiveDBPath(localDB, false); got != syncedDB {
+		t.Fatalf("expected active synced DB, got %s", got)
+	}
+}

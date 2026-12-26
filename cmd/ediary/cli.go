@@ -178,6 +178,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Warning: %s\n", permWarn)
 	}
 
+	explicitDB := strings.TrimSpace(opts.dbPath) != ""
 	dbPath := strings.TrimSpace(opts.dbPath)
 	if dbPath == "" {
 		dbPath = appCfg.DefaultDB
@@ -186,6 +187,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dbPath = storage.DefaultDBFile
 	}
 	dbPath = storage.ExpandUserPath(dbPath)
+	if !explicitDB {
+		// Default to the active/available synced e-diary profile DB everywhere; fall back to local only if none exists.
+		dbPath = storage.ExpandUserPath(appCfg.ResolveActiveDBPath(dbPath, true))
+	}
 	nowFn := appCfg.NowFunc(time.Now)
 
 	if opts.doctor {
@@ -276,6 +281,25 @@ func runResetPINCLI(configPath string, stdin io.Reader, stdout, stderr io.Writer
 	}
 	fmt.Fprintln(stdout, "Local PIN lock has been cleared. Your diary data is untouched.")
 	return 0
+}
+
+// resolveCLITelegramToken checks env var EDIARY_TG_TOKEN, OS keyring / secrets.json (saved by Desktop/Web UI),
+// and legacy config.json telegram.token.
+func resolveCLITelegramToken(appCfg config.Config, configPath string) (token string, source string) {
+	if env := strings.TrimSpace(os.Getenv(config.EnvTelegramToken)); env != "" {
+		return env, config.EnvTelegramToken
+	}
+	sec := secrets.NewDefault(configPath)
+	if tok, src, err := sec.GetSecret("telegram_token"); err == nil && strings.TrimSpace(tok) != "" {
+		if src == "" {
+			src = "secrets"
+		}
+		return strings.TrimSpace(tok), src
+	}
+	if tok := strings.TrimSpace(appCfg.Telegram.Token); tok != "" {
+		return tok, "config.json"
+	}
+	return "", ""
 }
 
 func runProviderAuthCLI(providerID, configPath, dbPath string, stdout, stderr io.Writer) int {
@@ -1008,13 +1032,9 @@ func runBotAdminCLI(opts cliOptions, dbPath string, appCfg config.Config, cfgSta
 		return 0
 	}
 
-	tok, fromCfg := appCfg.ResolveTelegramToken()
+	tok, src := resolveCLITelegramToken(appCfg, cfgStatus.Path)
 	tokState := "not configured"
 	if tok != "" {
-		src := config.EnvTelegramToken
-		if fromCfg {
-			src = "config.json"
-		}
 		tokState = fmt.Sprintf("%s (%s)", config.MaskToken(tok), src)
 	}
 	fmt.Fprintf(stdout, "Config: %s\nToken: %s\nProxy: %s\n", cfgStatus.Path, tokState, appCfg.Telegram.ProxyURL)
@@ -1103,9 +1123,9 @@ func runServices(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 
 	var tgBot *bot.Bot
 	if wantBot {
-		tok, _ := appCfg.ResolveTelegramToken()
+		tok, _ := resolveCLITelegramToken(appCfg, opts.configPath)
 		if tok == "" {
-			fmt.Fprintf(stderr, "Error: Telegram bot token not configured (set %s or telegram.token in config.json)\n", config.EnvTelegramToken)
+			fmt.Fprintf(stderr, "Error: Telegram bot token not configured (set %s, save it in Settings → Telegram, or set telegram.token in config.json)\n", config.EnvTelegramToken)
 			return 1
 		}
 		tgBot, err = bot.New(bot.Options{

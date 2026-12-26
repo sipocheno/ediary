@@ -94,6 +94,9 @@ export function SettingsView({
   const [tgToken, setTgToken] = useState("");
   const [tgStatus, setTgStatus] = useState<{
     configured?: boolean;
+    running?: boolean;
+    username?: string;
+    last_error?: string;
     token_masked?: string;
     pair_code?: string;
     users?: Array<{ user_id: number; username?: string; first_name?: string }>;
@@ -1124,7 +1127,24 @@ export function SettingsView({
 
       {tab === "telegram" && (
         <div className="card space-y-4 p-5">
-          <h2 className="font-semibold">{tr.settings.tgTitle}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">{tr.settings.tgTitle}</h2>
+            {tgStatus.configured && (
+              <span
+                className={`badge ${
+                  tgStatus.running
+                    ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                    : "bg-[var(--surface-2)] text-[var(--muted)]"
+                }`}
+              >
+                {tgStatus.running
+                  ? `${lang === "ru" ? "Работает" : "Running"}${tgStatus.username ? ` @${tgStatus.username}` : ""}`
+                  : lang === "ru"
+                    ? "Не запущен"
+                    : "Stopped"}
+              </span>
+            )}
+          </div>
           <ol className="space-y-1 text-sm text-[var(--muted)]">
             <li>{tr.settings.tgStep1}</li>
             <li>{tr.settings.tgStep2}</li>
@@ -1140,11 +1160,35 @@ export function SettingsView({
             <button type="button" className="btn btn-primary" onClick={() => void saveTelegram()}>
               {tr.settings.tgSave}
             </button>
+            {tgStatus.configured && (
+              <button
+                type="button"
+                className="btn btn-secondary !text-xs"
+                onClick={async () => {
+                  try {
+                    const st = await api<typeof tgStatus>("/api/v1/telegram/configure", {
+                      method: "POST",
+                      body: JSON.stringify({ action: "new_pair_code" }),
+                    });
+                    setTgStatus(st);
+                  } catch (err) {
+                    onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                  }
+                }}
+              >
+                {lang === "ru" ? "Новый код привязки" : "New pairing code"}
+              </button>
+            )}
           </div>
+          {tgStatus.last_error && (
+            <div className="rounded-xl bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger)]">
+              {tgStatus.last_error}
+            </div>
+          )}
           {tgStatus.pair_code && (
             <div className="rounded-xl bg-[var(--accent-soft)] p-3 text-sm">
               {tr.settings.tgPairCode}:{" "}
-              <strong className="font-mono tabular-nums">{tgStatus.pair_code}</strong>
+              <strong className="font-mono tabular-nums">/pair {tgStatus.pair_code}</strong>
             </div>
           )}
           <div className="border-t border-[var(--border)] pt-3">

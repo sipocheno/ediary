@@ -205,6 +205,49 @@ func Default() Config {
 	}
 }
 
+// ResolveActiveDBPath selects the database path to open by default when no explicit -db flag is given.
+// When preferSynced is true, any existing synced e-diary profile is preferred over the local fallback DB.
+func (c Config) ResolveActiveDBPath(baseDBPath string, preferSynced bool) string {
+	fileExists := func(p string) bool {
+		if strings.TrimSpace(p) == "" {
+			return false
+		}
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	}
+
+	// 1. If the active profile is explicitly set to a synced profile whose DB exists, always use it.
+	if c.ActiveProfileID != "" {
+		for _, p := range c.Profiles {
+			if p.ID == c.ActiveProfileID && p.Kind == "synced" && fileExists(p.DBPath) {
+				return p.DBPath
+			}
+		}
+	}
+
+	// 2. When preferring synced data (default for CLI/TUI/bot/MCP or unset active profile),
+	//    pick the first existing synced profile DB if one is available.
+	if preferSynced || c.ActiveProfileID == "" {
+		for _, p := range c.Profiles {
+			if p.Kind == "synced" && fileExists(p.DBPath) {
+				return p.DBPath
+			}
+		}
+	}
+
+	// 3. Otherwise respect an existing explicitly active profile (e.g. a secondary local profile).
+	if c.ActiveProfileID != "" && c.ActiveProfileID != "local" {
+		for _, p := range c.Profiles {
+			if p.ID == c.ActiveProfileID && fileExists(p.DBPath) {
+				return p.DBPath
+			}
+		}
+	}
+
+	// 4. Fall back to the local base DB path.
+	return baseDBPath
+}
+
 // FilePath returns the default user configuration path (~/.config/ediary/config.json).
 func FilePath() string {
 	home, err := os.UserHomeDir()
