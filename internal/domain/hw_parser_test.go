@@ -266,6 +266,23 @@ func TestParseHomeworkText_Cases(t *testing.T) {
 			wantAssessKind: AssessmentKindControl,
 			wantTopicSub:   "Логарифмы",
 		},
+		{
+			name:           "chalkboard OCR: strips header and merges soft-wrapped continuation lines",
+			text:           "Д/з:\n1. Прочитать § 14\nи ответить на вопросы 1-4\n2) Упр. 214\n(а, б, в)\n3. Начертить график в тетради",
+			subject:        "Алгебра",
+			wantMinSubs:    4,
+			wantMaxSubs:    4,
+			wantSubContain: []string{"Прочитать § 14", "Ответить на вопросы 1-4", "Упр. 214 (а, б, в)", "Начертить график"},
+			wantNoAssess:   true,
+		},
+		{
+			name:           "chalkboard OCR: action verbs answer/draw/fill split run-on line",
+			text:           "ДЗ: выучить теорему Пифагора, начертить чертёж, заполнить таблицу в тетради",
+			subject:        "Геометрия",
+			wantMinSubs:    3,
+			wantSubContain: []string{"выучить теорему Пифагора", "начертить чертёж", "заполнить таблицу"},
+			wantNoAssess:   true,
+		},
 	}
 
 	for _, tc := range tests {

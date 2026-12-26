@@ -1,4 +1,4 @@
-//go:build !desktop || (!darwin && !windows)
+//go:build (!desktop || (!darwin && !windows)) && !android
 
 package ocr
 

@@ -1,6 +1,6 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v6.3.0** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v7.0.0** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
@@ -18,15 +18,19 @@ Every architectural, UX, and documentation decision must serve the primary goal:
   - **Headless CLI build (`CGO_ENABLED=0`, `!desktop`):** Pure Go with zero GUI/CGo dependencies for servers, SSH, Docker, and terminal-first workflows (TUI, CLI, Web/PWA, Bot, MCP, provider sync via token/`cURL`).
 - **Always latest stable dependencies:** When adding or upgrading Go modules, Wails v3, frontend packages, or GitHub Actions, always select the latest stable releases (never legacy Wails v2 or deprecated action majors).
 - **Modern Web UI build pipeline:** Build the frontend with **Bun** + Vite 8 + TypeScript + React 19 + Tailwind CSS v4 + Lucide icons, producing a compact production bundle embedded into Go via `go:embed`. Preserve PWA support (`manifest.json` + `sw.js`) and ensure `sw.js` **never** caches `/api/*`.
-- **Architecture & compatibility (forward migration from v18 → v19 → v20):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19` → `v20`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 20`). `OpenSQLiteReadOnly` accepts `v18`, `v19`, and `v20` cleanly.
+- **Architecture & compatibility (forward migration from v18 → v19 → v20 → v21):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19` → `v20` → `v21`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 21`). `OpenSQLiteReadOnly` accepts `v18`, `v19`, `v20`, and `v21` cleanly.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v6.3.0)
+## Architecture Overview (v7.0.0)
 
 | Path | Responsibility |
 | :--- | :--- |
-| `cmd/ediary/` | Unified entry point with `desktop` / `!desktop` build tags: GUI launch on zero args in desktop builds, headless CLI/TUI/Bot/Web/MCP dispatch when flags are passed (incl. `-reset-pin`), onboarding and DB recovery flows. |
-| `internal/desktop/` | Wails v3 desktop host (`//go:build desktop`): main window, system tray / menu-bar (macOS template PNG + Windows/Linux color ICO/PNG + privacy masking), full macOS application menu bar, global Quick Capture mini-window + macOS `AXIsProcessTrusted` Accessibility check, OS autostart, PATH symlink helper, and multi-window native auth WebView with persistent profile and `HttpOnly` cookie extraction. |
+| `cmd/ediary/` | Unified entry point with `desktop && !android && !ios` / `!desktop && !android && !ios` / `android` build tags: GUI launch on zero args in desktop builds, native Android Wails v3 host on `GOOS=android`, headless CLI/TUI/Bot/Web/MCP dispatch when flags are passed (incl. `-reset-pin`). |
+| `cmd/ediary-relay/` | Standalone zero-knowledge E2EE relay (`CGO_ENABLED=0` + `Dockerfile`) for blind `AES-256-GCM` delta sync between PC and Android even when PC is off. |
+| `internal/mobile/` | Native Android Wails v3.2+ host (`//go:build android`), sandbox paths, Share Sheet export, status bar theming, and persistent auth handoff. |
+| `internal/relay/` | Zero-knowledge relay HTTP handlers, Argon2id 6-digit one-time pairing (rate-limited + auto-burn), and `AES-256-GCM` delta framing. |
+| `build/android/` | Native Android Gradle host (`compileSdk/targetSdk 35`, `minSdk 26`, adaptive icons, `FileProvider`, `PortalAuthActivity` WebView, `SyncWorker` WorkManager, notification channels, hardware Back). |
+| `internal/desktop/` | Wails v3 desktop host (`//go:build desktop && !android && !ios`): main window, system tray / menu-bar (macOS template PNG + Windows/Linux color ICO/PNG + privacy masking), full macOS application menu bar, global Quick Capture mini-window + macOS `AXIsProcessTrusted` Accessibility check, OS autostart, PATH symlink helper, and multi-window native auth WebView with persistent profile and `HttpOnly` cookie extraction. |
 | `internal/logging/` | Bounded rotating local logger (2 MB × 3 files, `0600`) with automatic secret and PII redaction (`[REDACTED]`). |
 | `frontend/` | Modern Web UI source (Vite 8 + TypeScript + React 19 + Tailwind CSS v4, Simple/Advanced modes, onboarding, remarks tab & inline `!` pills, attestat/medal calculator, extracurricular activities, HW `Cmd/Ctrl+V` paste & DnD, Privacy Mode blur + PIN recovery screen, "Move to a new computer" bundle UI, diagnostic log buttons, e-diary sync UI, 18 themes + `auto`, RU/EN i18n, offline IndexedDB PWA). Production dist is embedded into `internal/web/assets/`. |
 | `site/` | Standalone interactive GitHub Pages landing (Vite 8 + React 19 + Tailwind CSS v4, live What-If hero mockup, theme switcher, Simple/Advanced toggle, OS-aware GitHub Releases download button, RU/EN) deployed via `.github/workflows/pages.yml`. |
@@ -97,7 +101,7 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`6.3.0`** (`schema v20`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
+Current target release: **`7.0.0`** (`schema v21`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `site/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, `packaging/`, release workflow defaults, `site/`, UI version pills, and docs). Documentation lives in `site/` (`#/docs/...`); `USER_GUIDE.md` has been removed. Security policy and legal non-affiliation disclaimer live in `SECURITY.md`. Unified themes live in `internal/themes/themes.json` (shared between Web UI and TUI).
 
 Verification commands include `make icons`, `make site-check`, `make test-e2e` (Playwright), and `make check`.
 

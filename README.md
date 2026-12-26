@@ -1,70 +1,65 @@
 # ediary — Local-First Academic Diary & Study Planner
 
-**ediary v6.3.0** is a free, local-first desktop app for students and parents. Grades, schedule, homework, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
+**ediary v7.0.0** is a free, local-first desktop app for school students, university students, and parents. Grades, schedules, homework, chalkboard photos, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
 
-🌐 **Interactive website & 1-click download:** https://sipocheno.github.io/ediary/
+- **Website & Downloads:** https://sipocheno.github.io/ediary/
+- **Full Documentation (RU/EN):** https://sipocheno.github.io/ediary/#/docs/getting-started
+- **Security & Threat Model:** [SECURITY.md](SECURITY.md)
 
-- **Zero-terminal desktop experience:** download, double-click, and start in under a minute.
-- **5 school e-diary portals:** production sync for **Petersburg Education** (`dnevnik2.petersburgedu.ru`) and **My School / MES** (`school.mos.ru`, `myschool.mosreg.ru`, custom regional URLs), plus **Beta** integrations for **Dnevnik.ru**, **ElJur**, and **NetCity Education**.
-- **Isolated multi-profile support:** local and synced student profiles live in separate SQLite databases so grades never mix.
-- **Remarks (`!`) & final grades strictly isolated:** remarks never affect averages, GPA, or What-If calculations; shown in the Grades table (styled cleanly inline like grade pills) and in the dedicated **Remarks** sidebar view without duplicating under Grades or in Attendance.
-- **Simple Mode by default:** **Overview** (Period Rescue radar & remarks), **Grades** (What-If calculator, 1:1 average breakdown, `!` remarks, period/year finals, printable PDF report), **Homework** (personal notes, **`Cmd/Ctrl+V` screenshot paste**, **drag-and-drop offline files**, **local offline OCR** via Apple Vision / Windows WinRT / Tesseract, **smart wall-of-text subtask splitter & exam detector**), **Schedule** (school lessons + personal extracurricular activities, A4 print & PNG lockscreen wallpaper), **Remarks**, and **Settings**.
-- **Advanced Mode on demand:** **Certificate & Medal Calculator (grades 9 & 11)**, **10 EGE + 5 OGE built-in presets**, Focus/Pomodoro, SM-2 / FSRS-6 flashcards, Reading Pacer, 7-day Adaptive Planner (respects extracurricular activities), Weekly Review, Academic Wrapped, Analytics/GPA, Attendance, and Undo History.
-- **Desktop polish & daily ergonomics:** full native macOS menu bar, crisp monochrome template menu-bar tray icon (color ICO/PNG on Windows/Linux) with live lesson & activity status, **global Quick Capture hotkey (`Cmd/Ctrl+Shift+E`, with macOS Accessibility check)**, **Privacy Mode blur (`Cmd/Ctrl+Shift+P` across UI, OS notifications & tray + optional hashed local PIN with recovery code & `ediary -reset-pin`)**, **one-click "Move to a new computer" bundle export/restore (`.ediary-bundle.zip` / AES-256-GCM `.enc`)**, **rotating redacted diagnostic logs**, **1-click updater with SHA-256 verification**, prefilled "Report an issue" link, **offline-first mobile PWA (IndexedDB snapshot)**, encrypted cloud folder LWW sync, and live ICS calendar feed.
-- **18 built-in themes + `auto`** (layered neutral palettes, WCAG AA contrast) and instant **EN / RU** switching.
+## Highlights (v7.0.0)
 
----
+- **Calm, native-feeling redesign:** hairline `1px` surfaces, tabular numerals, refined paper light & graphite dark themes, zero clutter or marketing bloat across both the app and the documentation site.
+- **School, University & Family modes:**
+  - **School:** sync with **Petersburg Education** (`dnevnik2.petersburgedu.ru`) and **My School / MES** (`school.mos.ru`, `myschool.mosreg.ru`, custom URLs), plus **Beta** adapters for **Dnevnik.ru**, **ElJur**, and **NetCity**.
+  - **University / BRS:** 100-point rating system (60/75/90 customizable cutoffs), exam/credit/diff-credit types, control points (modules, labs, colloquiums), session dates/rooms, and retake tracking.
+  - **Family Overview:** unified read-only feed of grades, remarks (`!`), upcoming exams/homework, and borderline risks across isolated `profiles/*.db` databases.
+- **Upgraded Chalkboard OCR & Smart Subtasks:** dual-pass offline preprocessing (auto-inversion for dark green/black boards, contrast stretch, sharpening, 2× upscale) on **Apple Vision Rev.3**, **Windows.Media.Ocr**, and **Tesseract** (`--oem 1 --psm 6`), paired with soft-wrapped line merging and improved Russian/English subtask splitting.
+- **Clean Printable Grade Sheets:** print either a single quarter/semester or all periods (every period final, year grade, and overall average) — **without remarks**.
+- **Offline-First PWA Outbox & Native Web Push:** queue homework toggles, new tasks, notes, and compressed board photos in `IndexedDB` while offline at school; receive **Web Push (RFC 8291 / VAPID)** alerts directly on your phone without Telegram setup (Telegram bot remains optional).
+- **Security & Resilience:** `secrets.json` encrypted on disk with **Argon2id + AES-256-GCM** when local PIN is enabled, redacted crash dumps in `crashes/`, and automatic **Safe Mode** on startup crash loops.
+- **Unified Themes:** 18 hand-crafted palettes + `auto` shared declaratively from `internal/themes/themes.json` between Web UI and TUI.
 
-## One-Click Installation
+## Installation
 
-Download the installer for your OS from the [interactive website](https://sipocheno.github.io/ediary/) or [Releases](../../releases/latest):
+Download from the [website](https://sipocheno.github.io/ediary/) or [Releases](../../releases/latest), or install via package manager:
+
+```bash
+# macOS (Homebrew Cask)
+brew install --cask sipocheno/tap/ediary
+
+# Windows (Winget)
+winget install sipocheno.ediary
+
+# Linux (AUR / Flatpak)
+yay -S ediary-bin
+flatpak install flathub io.github.sipocheno.ediary
+```
 
 | Platform | Asset |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v6.3.0-darwin-arm64.dmg` / `ediary-v6.3.0-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v6.3.0-windows-amd64-setup.exe` (NSIS installer) / `ediary-v6.3.0-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v6.3.0-linux-amd64.AppImage` / `ediary-v6.3.0-linux-amd64.deb` / `ediary-v6.3.0-linux-amd64-desktop.tar.gz` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v7.0.0-darwin-arm64.dmg` / `ediary-v7.0.0-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v7.0.0-windows-amd64-setup.exe` / `ediary-v7.0.0-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v7.0.0-linux-amd64.AppImage` / `ediary-v7.0.0-linux-amd64.deb` / `ediary-v7.0.0-linux-amd64-desktop.tar.gz` |
 
----
-
-## School E-Diary Integrations
-
-| Portal | Status | Details |
-| :--- | :---: | :--- |
-| **Petersburg Education** (`dnevnik2.petersburgedu.ru`) | **Active** | ESIA sign-in, auto-detected periods, official final grades, real API weights, HW, schedule, bells, attendance, remarks `!` (including lesson-attached) & anonymized dump |
-| **My School / MES** (`school.mos.ru`, `myschool.mosreg.ru`) | **Active** | Moscow, Moscow Region & custom regional contours; remarks `!`, attendance, final grades & anonymized dump |
-| **Dnevnik.ru** (`dnevnik.ru`) | **Beta** | API v2: grades, HW, attendance, remarks `!`, WebView / token sign-in & anonymized dump |
-| **ElJur** (`eljur.ru`) | **Beta** | API v3: diary, weighted grades, HW, schedule, attendance & remarks `!` |
-| **NetCity Education** (`sgo.egov66.ru`) | **Beta** | webapi: grades, HW, schedule, attendance & remarks `!` |
-
-Tokens and cookies are stored in your OS keyring mirrored to an atomic `0600` `secrets.json` and are **never** written into `diary.db`. Attendance marks (`Н`, `Б`, `У`, `О`), final/attestation grades, and `!` remarks are strictly isolated from weighted averages, frozen periods are protected, local edits and extracurricular activities are preserved, and every sync can be rolled back in one click.
-
----
-
-## For Developers & Power Users
+## For Developers
 
 Two build targets from one codebase:
-- **Desktop (`-tags desktop`):** Wails v3 (`v3.2.0`) native shell + embedded React 19 / Vite 8 / Tailwind CSS v4 / TypeScript Web UI (`internal/web/assets/`), built with **Bun**.
+- **Desktop (`-tags desktop`):** Wails v3 (`v3.2.0`) native shell + embedded React 19 / Vite 8 / Tailwind CSS v4 / TypeScript Web UI (`internal/web/assets/`).
 - **Headless CLI (`CGO_ENABLED=0`):** pure-Go binary with zero GUI/CGo dependencies (TUI Bubble Tea v2, CLI, `-web`, `-bot`, `-daemon`, `-mcp`, `-reset-pin`, `-provider-auth`, `-provider-dump`).
 
 ```bash
-make icons              # regenerate app icons, tray template, DMG bg & NSIS art
-make frontend-install   # install frontend dependencies (bun)
-make frontend-check     # typecheck + oxlint + vitest + vite build
-make site-check         # typecheck & build GitHub Pages landing (site/)
-make build-cli          # pure-Go headless CLI (CGO_ENABLED=0)
-make build-desktop      # native Wails v3 desktop app
-make test-e2e           # run Playwright E2E suite against live backend
-make check              # full verification suite
+make frontend-check   # typecheck + oxlint + vitest + vite build
+make site-check       # typecheck & build landing + docs (site/)
+make build-cli        # pure-Go headless CLI (CGO_ENABLED=0)
+make build-desktop    # native Wails v3 desktop app
+make check            # full verification suite
 ```
 
-Schema version: **`v20`** (safe forward migration **`v18 → v19 → v20`** preserving all user data; older `< v18` or corrupted DBs are safely quarantined). License: [MIT](LICENSE).
-
----
+Schema version: **`v21`** (safe forward migrations **`v18 → v19 → v20 → v21`**). License: [MIT](LICENSE).
 
 ## Documentation
 
+- [Online Documentation (RU/EN)](https://sipocheno.github.io/ediary/#/docs/getting-started)
 - [Русская версия (README.ru.md)](README.ru.md)
-- [User Guide (USER_GUIDE.md, RU)](USER_GUIDE.md)
-- [Architecture & Contributor Guide (GEMINI.md)](GEMINI.md)
-- [Interactive Landing Page (GitHub Pages)](https://sipocheno.github.io/ediary/)
+- [Security Policy & Threat Model (SECURITY.md)](SECURITY.md)
+- [Architecture Guide (GEMINI.md)](GEMINI.md)

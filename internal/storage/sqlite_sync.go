@@ -115,20 +115,40 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// subjects
-	if rows, err := tx.Query(`SELECT id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, updated_at FROM subjects ORDER BY academic_year ASC, name ASC`); err != nil {
+	// subjects (university BRS columns added in schema v21; tolerated gracefully for read-only v18..v20)
+	sCols, err := tableColumnsTx(tx, "subjects")
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	sHasUni := sCols["checkpoints_json"]
+	sQuery := `SELECT id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, updated_at FROM subjects ORDER BY academic_year ASC, name ASC`
+	if sHasUni {
+		sQuery = `SELECT id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, attestation_type, max_points, brs_pass, brs_good, brs_excellent, retakes_count, session_date, session_room, checkpoints_json, updated_at FROM subjects ORDER BY academic_year ASC, name ASC`
+	}
+	if rows, err := tx.Query(sQuery); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
 		for rows.Next() {
 			var s domain.Subject
-			var cwJSON, updStr string
-			if err := rows.Scan(&s.ID, &s.AcademicYear, &s.Name, &s.Teacher, &s.Color, &s.Credits, &s.TargetGrade100, &s.SyllabusMode, &cwJSON, &s.DropLowest, &s.Notes, &updStr); err != nil {
-				return nil, nil, 0, false, err
+			var cwJSON, cpJSON, updStr string
+			var scanErr error
+			if sHasUni {
+				scanErr = rows.Scan(&s.ID, &s.AcademicYear, &s.Name, &s.Teacher, &s.Color, &s.Credits, &s.TargetGrade100, &s.SyllabusMode, &cwJSON, &s.DropLowest, &s.Notes, &s.AttestationType, &s.MaxPoints, &s.BRSPass, &s.BRSGood, &s.BRSExcellent, &s.RetakesCount, &s.SessionDate, &s.SessionRoom, &cpJSON, &updStr)
+			} else {
+				scanErr = rows.Scan(&s.ID, &s.AcademicYear, &s.Name, &s.Teacher, &s.Color, &s.Credits, &s.TargetGrade100, &s.SyllabusMode, &cwJSON, &s.DropLowest, &s.Notes, &updStr)
+			}
+			if scanErr != nil {
+				return nil, nil, 0, false, scanErr
 			}
 			if strings.TrimSpace(cwJSON) != "" && cwJSON != "{}" {
 				if err := json.Unmarshal([]byte(cwJSON), &s.CategoryWeights); err != nil {
 					return nil, nil, 0, false, fmt.Errorf("%w: decode subject #%d category_weights: %v", ErrDatabaseCorrupted, s.ID, err)
+				}
+			}
+			if strings.TrimSpace(cpJSON) != "" && cpJSON != "[]" {
+				if err := json.Unmarshal([]byte(cpJSON), &s.Checkpoints); err != nil {
+					return nil, nil, 0, false, fmt.Errorf("%w: decode subject #%d checkpoints: %v", ErrDatabaseCorrupted, s.ID, err)
 				}
 			}
 			if t, err := parseStoredTime(updStr); err == nil {
@@ -871,6 +891,10 @@ func subjectsRowEqual(a, b domain.Subject) bool {
 		a.Teacher == b.Teacher && a.Color == b.Color && a.Credits == b.Credits &&
 		a.TargetGrade100 == b.TargetGrade100 && a.SyllabusMode == b.SyllabusMode &&
 		a.DropLowest == b.DropLowest && a.Notes == b.Notes &&
+		a.AttestationType == b.AttestationType && a.MaxPoints == b.MaxPoints &&
+		a.BRSPass == b.BRSPass && a.BRSGood == b.BRSGood && a.BRSExcellent == b.BRSExcellent &&
+		a.RetakesCount == b.RetakesCount && a.SessionDate == b.SessionDate && a.SessionRoom == b.SessionRoom &&
+		slices.Equal(a.Checkpoints, b.Checkpoints) &&
 		maps.Equal(a.CategoryWeights, b.CategoryWeights) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
@@ -920,8 +944,8 @@ func syncSubjectsTx(tx *connTx, prev, cur []domain.Subject) error {
 	}
 	defer delByName.Close()
 
-	upsertStmt, err := tx.Prepare(`INSERT INTO subjects(id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	upsertStmt, err := tx.Prepare(`INSERT INTO subjects(id, academic_year, name, teacher, color, credits, target_grade_100, syllabus_mode, category_weights, drop_lowest, notes, attestation_type, max_points, brs_pass, brs_good, brs_excellent, retakes_count, session_date, session_room, checkpoints_json, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			academic_year    = excluded.academic_year,
 			name             = excluded.name,
@@ -933,6 +957,15 @@ func syncSubjectsTx(tx *connTx, prev, cur []domain.Subject) error {
 			category_weights = excluded.category_weights,
 			drop_lowest      = excluded.drop_lowest,
 			notes            = excluded.notes,
+			attestation_type = excluded.attestation_type,
+			max_points       = excluded.max_points,
+			brs_pass         = excluded.brs_pass,
+			brs_good         = excluded.brs_good,
+			brs_excellent    = excluded.brs_excellent,
+			retakes_count    = excluded.retakes_count,
+			session_date     = excluded.session_date,
+			session_room     = excluded.session_room,
+			checkpoints_json = excluded.checkpoints_json,
 			updated_at       = excluded.updated_at`)
 	if err != nil {
 		return err
@@ -954,11 +987,22 @@ func syncSubjectsTx(tx *connTx, prev, cur []domain.Subject) error {
 			}
 			cwJSON = string(raw)
 		}
+		cpJSON := "[]"
+		if len(s.Checkpoints) > 0 {
+			raw, err := json.Marshal(s.Checkpoints)
+			if err != nil {
+				return err
+			}
+			cpJSON = string(raw)
+		}
 		if _, err := upsertStmt.Exec(
 			s.ID, s.AcademicYear, s.Name, s.Teacher, s.Color,
 			domain.NormalizeCredits(s.Credits), s.TargetGrade100,
 			domain.NormalizeSyllabusMode(s.SyllabusMode), cwJSON,
-			s.DropLowest, s.Notes, s.UpdatedAt.Format(time.RFC3339Nano),
+			s.DropLowest, s.Notes,
+			s.AttestationType, s.MaxPoints, s.BRSPass, s.BRSGood, s.BRSExcellent,
+			s.RetakesCount, s.SessionDate, s.SessionRoom, cpJSON,
+			s.UpdatedAt.Format(time.RFC3339Nano),
 		); err != nil {
 			return err
 		}

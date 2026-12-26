@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"ediary/internal/logging"
 )
@@ -247,14 +249,126 @@ func sortPositionedLines(items []positionedLine) ([]string, float64) {
 	return lines, avgConf
 }
 
+var (
+	reOCRURL     = regexp.MustCompile(`https?://[^\s<>"')\]};]+`)
+	reOCRSpaces  = regexp.MustCompile(`[ \t]{2,}`)
+	reOCRJunkRep = regexp.MustCompile(`[._\-–—,:;!?/\\]{4,}`)
+)
+
+// isAllowedOCRRune keeps strictly Cyrillic (RU), basic ASCII Latin, digits,
+// whitespace, and standard school/homework punctuation. All stray symbols
+// (CJK, Greek, Arabic, Hebrew, diacritics, math/box-drawing glyphs) are stripped.
+func isAllowedOCRRune(r rune) bool {
+	if (r >= 'а' && r <= 'я') || (r >= 'А' && r <= 'Я') || r == 'ё' || r == 'Ё' {
+		return true
+	}
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+		return true
+	}
+	if r >= '0' && r <= '9' {
+		return true
+	}
+	switch r {
+	case ' ', '\t', '.', ',', ';', ':', '!', '?', '-', '–', '—', '(', ')', '«', '»', '"', '\'', '№', '§', '/', '+', '=', '*', '%', '#', '[', ']', '<', '>':
+		return true
+	default:
+		return false
+	}
+}
+
+// CleanOCRLine removes stray non-Cyrillic/non-Latin hallucinated characters from a single
+// OCR line while preserving valid http(s) URLs verbatim.
+func CleanOCRLine(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Preserve URLs verbatim using placeholders before rune filtering.
+	var urls []string
+	masked := reOCRURL.ReplaceAllStringFunc(s, func(u string) string {
+		idx := len(urls)
+		urls = append(urls, u)
+		return "\x00U" + fmt.Sprintf("%d", idx) + "U\x00"
+	})
+
+	var b strings.Builder
+	b.Grow(len(masked))
+	for i := 0; i < len(masked); {
+		if masked[i] == '\x00' && i+2 < len(masked) && masked[i+1] == 'U' {
+			end := strings.Index(masked[i+2:], "U\x00")
+			if end >= 0 {
+				token := masked[i : i+2+end+2]
+				b.WriteString(token)
+				i += len(token)
+				continue
+			}
+		}
+		r := rune(masked[i])
+		size := 1
+		if r >= 0x80 {
+			for _, rr := range masked[i:] {
+				r = rr
+				size = len(string(rr))
+				break
+			}
+		}
+		if isAllowedOCRRune(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+		i += size
+	}
+
+	cleaned := reOCRJunkRep.ReplaceAllString(b.String(), " ")
+	cleaned = reOCRSpaces.ReplaceAllString(cleaned, " ")
+	cleaned = strings.TrimSpace(cleaned)
+
+	// Restore preserved URLs.
+	for idx, u := range urls {
+		cleaned = strings.ReplaceAll(cleaned, "\x00U"+fmt.Sprintf("%d", idx)+"U\x00", u)
+	}
+
+	// Drop pure-punctuation / noise lines that contain no real letters or digits.
+	hasContent := false
+	letterOrDigit := 0
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasContent = true
+			letterOrDigit++
+		}
+	}
+	if !hasContent || (letterOrDigit < 2 && !strings.Contains(cleaned, "http")) {
+		return ""
+	}
+	return cleaned
+}
+
+// CleanOCRResult filters all lines in an OCR Result to remove stray non-RU/EN artifacts.
+func CleanOCRResult(res Result) Result {
+	src := res.Lines
+	if len(src) == 0 && res.Text != "" {
+		norm := strings.ReplaceAll(strings.ReplaceAll(res.Text, "\r\n", "\n"), "\r", "\n")
+		src = strings.Split(norm, "\n")
+	}
+	lines := make([]string, 0, len(src))
+	for _, l := range src {
+		if cl := CleanOCRLine(l); cl != "" {
+			lines = append(lines, cl)
+		}
+	}
+	res.Lines = lines
+	res.Text = strings.Join(lines, "\n")
+	return res
+}
+
 func formatLinesResult(rawText, engine string, conf float64) Result {
 	norm := strings.ReplaceAll(rawText, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	rawLines := strings.Split(norm, "\n")
 	lines := make([]string, 0, len(rawLines))
 	for _, l := range rawLines {
-		t := strings.TrimSpace(l)
-		if t != "" {
+		if t := CleanOCRLine(l); t != "" {
 			lines = append(lines, t)
 		}
 	}

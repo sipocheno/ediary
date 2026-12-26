@@ -13,27 +13,11 @@ import (
 
 	"ediary/internal/domain"
 	"ediary/internal/i18n"
+	"ediary/internal/themes"
 )
 
-// BuiltinThemes lists the 16 built-in color palettes in cycling order.
-var BuiltinThemes = []string{
-	"auto",
-	"light",
-	"dark",
-	"gruvbox-dark",
-	"gruvbox-light",
-	"catppuccin-latte",
-	"catppuccin-mocha",
-	"nord",
-	"tokyo-night",
-	"dracula",
-	"solarized-dark",
-	"solarized-light",
-	"rose-pine",
-	"rose-pine-dawn",
-	"everforest-dark",
-	"kanagawa",
-}
+// BuiltinThemes lists "auto" plus all 18 declarative palettes shared with Web UI.
+var BuiltinThemes = themes.IDs()
 
 // CustomTheme describes a user-supplied theme loaded from ~/.config/ediary/themes.json.
 type CustomTheme struct {
@@ -736,34 +720,81 @@ func builtinPalette(name string, terminalDark bool) (string, themePalette, bool)
 		ld := lipgloss.LightDark(terminalDark)
 		return "auto", themePalette{
 			isDark:       terminalDark,
-			cAccentBg:    ld(lipgloss.Color("#5B21B6"), lipgloss.Color("#6D28D9")),
-			cAccentFg:    lipgloss.Color("#FFFFFF"),
-			cTabActiveBg: ld(lipgloss.Color("#4338CA"), lipgloss.Color("#4F46E5")),
-			cTabInactBg:  ld(lipgloss.Color("#E5E7EB"), lipgloss.Color("#27272A")),
-			cTabInactFg:  ld(lipgloss.Color("#4B5563"), lipgloss.Color("#A1A1AA")),
-			cHeaderFg:    ld(lipgloss.Color("#4338CA"), lipgloss.Color("#C4B5FD")),
-			cBorder:      ld(lipgloss.Color("#D1D5DB"), lipgloss.Color("#3F3F46")),
-			cSelBg:       ld(lipgloss.Color("#E0E7FF"), lipgloss.Color("#312E81")),
-			cSelFg:       ld(lipgloss.Color("#111827"), lipgloss.Color("#FFFFFF")),
-			cText:        ld(lipgloss.Color("#1F2937"), lipgloss.Color("#E4E4E7")),
-			cMuted:       ld(lipgloss.Color("#6B7280"), lipgloss.Color("#71717A")),
-			cBadgeFg:     ld(lipgloss.Color("#92400E"), lipgloss.Color("#FDE68A")),
-			cPeriodBg:    ld(lipgloss.Color("#DBEAFE"), lipgloss.Color("#1E3A8A")),
-			cPeriodFg:    ld(lipgloss.Color("#1E40AF"), lipgloss.Color("#93C5FD")),
-			cFilterBg:    ld(lipgloss.Color("#D1FAE5"), lipgloss.Color("#064E3B")),
-			cFilterFg:    ld(lipgloss.Color("#065F46"), lipgloss.Color("#6EE7B7")),
-			cGreen:       ld(lipgloss.Color("#059669"), lipgloss.Color("#34D399")),
-			cBlue:        ld(lipgloss.Color("#0284C7"), lipgloss.Color("#38BDF8")),
-			cAmber:       ld(lipgloss.Color("#D97706"), lipgloss.Color("#FBBF24")),
-			cRed:         ld(lipgloss.Color("#DC2626"), lipgloss.Color("#F87171")),
-			cSimBg:       ld(lipgloss.Color("#EDE9FE"), lipgloss.Color("#4C1D95")),
-			cSimFg:       ld(lipgloss.Color("#5B21B6"), lipgloss.Color("#DDD6FE")),
+			cAccentBg:    ld(lipgloss.Color("#2D6A54"), lipgloss.Color("#58A88A")),
+			cAccentFg:    ld(lipgloss.Color("#F7FBF9"), lipgloss.Color("#0E1714")),
+			cTabActiveBg: ld(lipgloss.Color("#2D6A54"), lipgloss.Color("#58A88A")),
+			cTabInactBg:  ld(lipgloss.Color("#F0EFEA"), lipgloss.Color("#232326")),
+			cTabInactFg:  ld(lipgloss.Color("#61625C"), lipgloss.Color("#91919A")),
+			cHeaderFg:    ld(lipgloss.Color("#2D6A54"), lipgloss.Color("#58A88A")),
+			cBorder:      ld(lipgloss.Color("#DCD9D0"), lipgloss.Color("#2E2E32")),
+			cSelBg:       ld(lipgloss.Color("#E2EEE9"), lipgloss.Color("#1B2E27")),
+			cSelFg:       ld(lipgloss.Color("#1B1C1A"), lipgloss.Color("#ECECED")),
+			cText:        ld(lipgloss.Color("#1B1C1A"), lipgloss.Color("#ECECED")),
+			cMuted:       ld(lipgloss.Color("#61625C"), lipgloss.Color("#91919A")),
+			cBadgeFg:     ld(lipgloss.Color("#945F18"), lipgloss.Color("#D9A259")),
+			cPeriodBg:    ld(lipgloss.Color("#E2EEE9"), lipgloss.Color("#1B2E27")),
+			cPeriodFg:    ld(lipgloss.Color("#2D6A54"), lipgloss.Color("#6EC287")),
+			cFilterBg:    ld(lipgloss.Color("#DEEFE5"), lipgloss.Color("#192D20")),
+			cFilterFg:    ld(lipgloss.Color("#256D45"), lipgloss.Color("#6EC287")),
+			cGreen:       ld(lipgloss.Color("#256D45"), lipgloss.Color("#6EC287")),
+			cBlue:        ld(lipgloss.Color("#1E4FD6"), lipgloss.Color("#7AA2F7")),
+			cAmber:       ld(lipgloss.Color("#945F18"), lipgloss.Color("#D9A259")),
+			cRed:         ld(lipgloss.Color("#A63A3E"), lipgloss.Color("#DE7377")),
+			cSimBg:       ld(lipgloss.Color("#F0EFEA"), lipgloss.Color("#232326")),
+			cSimFg:       ld(lipgloss.Color("#2D6A54"), lipgloss.Color("#58A88A")),
 			cHeat: [5]color.Color{
-				ld(lipgloss.Color("#E5E7EB"), lipgloss.Color("#27272A")),
-				ld(lipgloss.Color("#9BE9A8"), lipgloss.Color("#0E4429")),
-				ld(lipgloss.Color("#40C463"), lipgloss.Color("#006D32")),
-				ld(lipgloss.Color("#30A14E"), lipgloss.Color("#26A641")),
-				ld(lipgloss.Color("#216E39"), lipgloss.Color("#39D353")),
+				ld(lipgloss.Color("#F0EFEA"), lipgloss.Color("#232326")),
+				ld(lipgloss.Color("#C7E2D4"), lipgloss.Color("#1B3829")),
+				ld(lipgloss.Color("#7AB898"), lipgloss.Color("#2A5E42")),
+				ld(lipgloss.Color("#3D8A62"), lipgloss.Color("#3F8F63")),
+				ld(lipgloss.Color("#256D45"), lipgloss.Color("#6EC287")),
+			},
+		}, true
+	}
+	// Resolve any unified theme from internal/themes/themes.json (including alabaster, obsidian, gruvbox-material, everforest, etc.)
+	alias := name
+	if alias == "everforest-dark" {
+		alias = "everforest"
+	} else if alias == "catppuccin" {
+		alias = "catppuccin-mocha"
+	}
+	if def, ok := themes.Lookup(alias); ok {
+		v := func(key, fallback string) color.Color {
+			if s := def.Vars[key]; s != "" {
+				return lipgloss.Color(s)
+			}
+			return lipgloss.Color(fallback)
+		}
+		return def.ID, themePalette{
+			isDark:       def.IsDark,
+			cAccentBg:    v("--accent", "#58A88A"),
+			cAccentFg:    v("--accent-text", "#141415"),
+			cTabActiveBg: v("--accent", "#58A88A"),
+			cTabInactBg:  v("--surface-2", "#232326"),
+			cTabInactFg:  v("--muted", "#91919A"),
+			cHeaderFg:    v("--accent", "#58A88A"),
+			cBorder:      v("--border", "#2E2E32"),
+			cSelBg:       v("--accent-soft", "#1B2E27"),
+			cSelFg:       v("--text", "#ECECED"),
+			cText:        v("--text", "#ECECED"),
+			cMuted:       v("--muted", "#91919A"),
+			cBadgeFg:     v("--warn", "#D9A259"),
+			cPeriodBg:    v("--accent-soft", "#1B2E27"),
+			cPeriodFg:    v("--accent", "#58A88A"),
+			cFilterBg:    v("--ok-soft", "#192D20"),
+			cFilterFg:    v("--ok", "#6EC287"),
+			cGreen:       v("--ok", "#6EC287"),
+			cBlue:        v("--accent", "#58A88A"),
+			cAmber:       v("--warn", "#D9A259"),
+			cRed:         v("--danger", "#DE7377"),
+			cSimBg:       v("--surface-2", "#232326"),
+			cSimFg:       v("--accent", "#58A88A"),
+			cHeat: [5]color.Color{
+				v("--surface-2", "#232326"),
+				v("--accent-soft", "#1B2E27"),
+				v("--ok-soft", "#192D20"),
+				v("--ok", "#6EC287"),
+				v("--accent", "#58A88A"),
 			},
 		}, true
 	}

@@ -109,11 +109,12 @@ func DefaultDesktopConfig() DesktopConfig {
 // ProfileEntry describes an isolated diary profile backed by its own SQLite database file.
 // Local/demo profiles and synced e-diary profiles never mix grades or homework.
 type ProfileEntry struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"` // "local" | "synced"
-	Provider string `json:"provider,omitempty"`
-	DBPath   string `json:"db_path"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`                    // "local" | "synced"
+	AcademicMode string `json:"academic_mode,omitempty"` // "school" | "university"
+	Provider     string `json:"provider,omitempty"`
+	DBPath       string `json:"db_path"`
 }
 
 // Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.

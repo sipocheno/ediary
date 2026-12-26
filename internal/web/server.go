@@ -169,7 +169,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "6.3.0"
+		ver = "7.0.0"
 	}
 	opts.Desktop.Version = ver
 
@@ -296,6 +296,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /sw.js", s.handleServiceWorker)
 	s.mux.HandleFunc("GET /manifest.json", s.handleStaticRootFile("manifest.json", "application/manifest+json; charset=utf-8"))
 	s.mux.HandleFunc("GET /icon.svg", s.handleStaticRootFile("icon.svg", "image/svg+xml"))
+	s.mux.HandleFunc("GET /icon-192.png", s.handleStaticRootFile("icon-192.png", "image/png"))
+	s.mux.HandleFunc("GET /icon-512.png", s.handleStaticRootFile("icon-512.png", "image/png"))
+	s.mux.HandleFunc("GET /apple-touch-icon.png", s.handleStaticRootFile("apple-touch-icon.png", "image/png"))
 	s.mux.HandleFunc("GET /assets/{file...}", s.handleAsset)
 
 	// Session cookie exchange (keeps secrets out of URLs & localStorage).
@@ -307,6 +310,7 @@ func (s *Server) registerRoutes() {
 	s.registerV61Routes()
 	s.registerV62Routes()
 	s.registerV63Routes()
+	s.registerV7Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))

@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.3.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
           mkdir -p dist
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             GOOS=${target%/*}
@@ -96,7 +96,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.3.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
           mkdir -p dist/ediary.app/Contents/MacOS dist/ediary.app/Contents/Resources dist/dmg
           CGO_ENABLED=1 GOOS=darwin GOARCH="${GOARCH}" MACOSX_DEPLOYMENT_TARGET=13.0 \
             CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.3.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
           VER="${TAG#v}"
           mkdir -p dist
           go build -tags desktop -trimpath -ldflags="-s -w -H windowsgui" \
@@ -210,7 +210,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v6.3.0"; fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="v7.0.0"; fi
           VER="${TAG#v}"
           mkdir -p dist/stage
           go build -tags desktop -trimpath -ldflags="-s -w" -o dist/stage/ediary-desktop ./cmd/ediary
@@ -277,12 +277,67 @@ jobs:
             dist/*.deb
             dist/*.AppImage
 
+  build-android:
+    name: Build Android APK & AAB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build ediary-relay (linux/amd64)
+        run: |
+          TAG="${GITHUB_REF_NAME:-v7.0.0}"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "dist/ediary-relay-${TAG}-linux-amd64" ./cmd/ediary-relay
+
+      - name: Build Android APKs & AAB
+        working-directory: build/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          TAG="${GITHUB_REF_NAME:-v7.0.0}"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          gradle --no-daemon assembleRelease bundleRelease
+          mkdir -p ../../dist
+          cp app/build/outputs/apk/release/*arm64-v8a*.apk "../../dist/ediary-${TAG}-android-arm64.apk" || true
+          cp app/build/outputs/apk/release/*universal*.apk "../../dist/ediary-${TAG}-android-universal.apk" || true
+          cp app/build/outputs/bundle/release/*.aab "../../dist/ediary-${TAG}-android.aab" || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-and-relay
+          path: dist/*
+
   publish:
     name: Publish GitHub Release
-    needs: [build-cli, build-desktop-macos, build-desktop-windows, build-desktop-linux]
+    needs: [build-cli, build-desktop-macos, build-desktop-windows, build-desktop-linux, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -294,6 +349,25 @@ jobs:
           cd release-assets
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Generate Package Manager Manifests (Homebrew, Winget, Flatpak, AUR)
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          mkdir -p release-assets/pkg-manifests
+          ARM_SHA="$(sha256sum "release-assets/ediary-${TAG}-darwin-arm64.dmg" 2>/dev/null | awk '{print $1}' || true)"
+          AMD_SHA="$(sha256sum "release-assets/ediary-${TAG}-darwin-amd64.dmg" 2>/dev/null | awk '{print $1}' || true)"
+          WIN_SHA="$(sha256sum "release-assets/ediary-${TAG}-windows-amd64-setup.exe" 2>/dev/null | awk '{print $1}' || true)"
+          LNX_SHA="$(sha256sum "release-assets/ediary-${TAG}-linux-amd64-desktop.tar.gz" 2>/dev/null | awk '{print $1}' || true)"
+          if [ -d packaging ]; then
+            cp -r packaging/* release-assets/pkg-manifests/ || true
+            sed -i "s/7\.0\.0/${VER}/g" $(find release-assets/pkg-manifests -type f) 2>/dev/null || true
+            [ -n "$ARM_SHA" ] && sed -i "s/REPLACE_WITH_ARM64_DMG_SHA256/${ARM_SHA}/g" release-assets/pkg-manifests/homebrew/ediary.rb || true
+            [ -n "$AMD_SHA" ] && sed -i "s/REPLACE_WITH_AMD64_DMG_SHA256/${AMD_SHA}/g" release-assets/pkg-manifests/homebrew/ediary.rb || true
+            [ -n "$WIN_SHA" ] && sed -i "s/REPLACE_WITH_WINDOWS_SETUP_SHA256/${WIN_SHA}/g" release-assets/pkg-manifests/winget/sipocheno.ediary.installer.yaml || true
+            [ -n "$LNX_SHA" ] && sed -i "s/REPLACE_WITH_LINUX_DESKTOP_TAR_SHA256/${LNX_SHA}/g" release-assets/pkg-manifests/flatpak/io.github.sipocheno.ediary.yml release-assets/pkg-manifests/aur/PKGBUILD || true
+          fi
 
       - name: Publish Release
         uses: softprops/action-gh-release@v3

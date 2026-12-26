@@ -100,6 +100,8 @@ export function GradesView({
   const [subjectCard, setSubjectCard] = useState<string | null>(null);
   const [breakdown, setBreakdown] = useState<BreakdownPayload | null>(null);
   const [finalEdit, setFinalEdit] = useState<{ subject: string; kind: "period" | "year"; period: number; raw: string } | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [printPeriod, setPrintPeriod] = useState(0);
 
   const validPeriod = period <= periods.length ? period : 0;
 
@@ -125,8 +127,8 @@ export function GradesView({
       cur.remarks.push(r);
       map.set(r.subject, cur);
     }
-    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [filtered, filteredRemarks]);
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], lang));
+  }, [filtered, filteredRemarks, lang]);
 
   const openBreakdown = async (sub: string) => {
     try {
@@ -160,8 +162,12 @@ export function GradesView({
 
   const submitGrade = async () => {
     const num = Number(val);
-    const wt = Number(weight) || 1;
-    if (!subject.trim() || !Number.isFinite(num) || num <= 0) return;
+    const wt = Number(weight);
+    if (!subject.trim() || !Number.isFinite(num) || num <= 0 || num > 100) return;
+    if (!Number.isFinite(wt) || wt <= 0 || wt > 10) {
+      onToast(lang === "ru" ? "Вес должен быть от 0.1 до 10" : "Weight must be between 0.1 and 10", "error");
+      return;
+    }
     try {
       await api("/api/v1/grades", {
         method: "POST",
@@ -190,37 +196,34 @@ export function GradesView({
         : tr.grades.periodFallback;
 
   const deduplicatedFinalGrades = useMemo(() => {
-    const out: FinalGradeItem[] = [];
-    const seen = new Set<string>();
+    const byKey = new Map<string, FinalGradeItem>();
+    const hasNumberedPeriod = new Set<string>();
+    for (const fg of finalGrades) {
+      if (fg.kind === "period" && typeof fg.period === "number" && fg.period > 0) {
+        hasNumberedPeriod.add(fg.subject.toLowerCase());
+      }
+    }
     for (const fg of finalGrades) {
       const pNum = typeof fg.period === "number" && Number.isFinite(fg.period) ? fg.period : 0;
-      const normalized: FinalGradeItem = { ...fg, period: pNum };
-      // Skip period=0 duplicates when a proper period>0 record with the same value already exists for this subject.
-      if (normalized.kind === "period" && pNum === 0) {
-        const hasNumbered = finalGrades.some(
-          (other) =>
-            other.subject.toLowerCase() === fg.subject.toLowerCase() &&
-            other.kind === "period" &&
-            typeof other.period === "number" &&
-            other.period > 0 &&
-            other.raw_value === fg.raw_value,
-        );
-        if (hasNumbered) continue;
+      if (fg.kind === "period" && pNum === 0 && hasNumberedPeriod.has(fg.subject.toLowerCase())) {
+        continue;
       }
-      const key = `${normalized.subject.toLowerCase()}|${normalized.kind}|${pNum}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(normalized);
+      const key = `${fg.subject.toLowerCase()}|${fg.kind}|${pNum}`;
+      const existing = byKey.get(key);
+      if (!existing || (fg.id ?? 0) >= (existing.id ?? 0)) {
+        byKey.set(key, { ...fg, period: pNum });
+      }
     }
-    return out;
+    return Array.from(byKey.values());
   }, [finalGrades]);
 
+  // Strict period matching: never silently leak period=0 into period 1.
   const finalFor = (sub: string, kind: "period" | "year", pIdx: number) =>
     deduplicatedFinalGrades.find(
       (fg) =>
         fg.subject.toLowerCase() === sub.toLowerCase() &&
         fg.kind === kind &&
-        (kind !== "period" || fg.period === pIdx || (pIdx === 1 && fg.period === 0)),
+        (kind !== "period" || fg.period === pIdx),
     );
 
   return (
@@ -272,17 +275,10 @@ export function GradesView({
             type="button"
             className="btn btn-secondary !px-2.5 !py-1.5 !text-xs"
             title={lang === "ru" ? "Печать ведомости / PDF" : "Print Grade Report / PDF"}
-            onClick={() =>
-              printGradesReport({
-                owner,
-                academicYear,
-                periodLabel: validPeriod === 0 ? tr.grades.allPeriods : activePeriodLabel,
-                grades: filtered,
-                finalGrades,
-                remarks: filteredRemarks,
-                lang,
-              })
-            }
+            onClick={() => {
+              setPrintPeriod(validPeriod);
+              setPrintOpen(true);
+            }}
           >
             <Printer className="h-3.5 w-3.5" />
           </button>
@@ -802,6 +798,72 @@ export function GradesView({
             </button>
             <button type="button" className="btn btn-primary" onClick={submitGrade}>
               {tr.save}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={printOpen}
+        title={lang === "ru" ? "Печать ведомости оценок" : "Print Grade Report"}
+        onClose={() => setPrintOpen(false)}
+        maxWidth="max-w-sm"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="text-xs text-[var(--muted)]">
+              {lang === "ru" ? "Период ведомости" : "Report period"}
+            </label>
+            <select
+              className="input mt-1"
+              value={printPeriod}
+              onChange={(e) => setPrintPeriod(Number(e.target.value))}
+            >
+              <option value={0}>
+                {lang === "ru"
+                  ? "За всё время (итоги за все периоды + год + средний)"
+                  : "All periods (every period final + year + average)"}
+              </option>
+              {periods.map((p) => (
+                <option key={p.index} value={p.index}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-[var(--muted)]">
+              {lang === "ru"
+                ? "Замечания не включаются в печатную ведомость."
+                : "Remarks are excluded from the printed grade sheet."}
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-ghost" onClick={() => setPrintOpen(false)}>
+              {tr.cancel}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                const chosenLabel =
+                  printPeriod === 0
+                    ? tr.grades.allPeriods
+                    : periods.find((p) => p.index === printPeriod)?.name ?? `${printPeriod}`;
+                printGradesReport({
+                  owner,
+                  academicYear,
+                  periodLabel: chosenLabel,
+                  periodIndex: printPeriod,
+                  periods,
+                  periodMode,
+                  grades,
+                  finalGrades: deduplicatedFinalGrades,
+                  lang,
+                });
+                setPrintOpen(false);
+              }}
+            >
+              <Printer className="h-3.5 w-3.5" />
+              {lang === "ru" ? "Открыть для печати" : "Print / PDF"}
             </button>
           </div>
         </div>

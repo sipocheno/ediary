@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ediary
+Comment=Local-first academic diary and study planner
+Exec=ediary-desktop
+Icon=io.github.sipocheno.ediary
+Terminal=false
+Categories=Education;Utility;
+StartupNotify=true

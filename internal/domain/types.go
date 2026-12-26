@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 20).
-	// Forward migrations are maintained starting from v18 -> v19 -> v20; older (< v18) DBs are quarantined.
-	CurrentSchemaVersion = 20
+	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 21).
+	// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21; older (< v18) DBs are quarantined.
+	CurrentSchemaVersion = 21
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -550,6 +550,15 @@ type Subject struct {
 	CategoryWeights map[string]float64 `json:"category_weights,omitempty"` // relative percentages per category
 	DropLowest      int                `json:"drop_lowest,omitzero"`       // 0..10 worst grades dropped per period
 	Notes           string             `json:"notes,omitempty"`
+	AttestationType string             `json:"attestation_type,omitempty"` // university: "exam" | "credit" | "diff_credit"
+	MaxPoints       float64            `json:"max_points,omitzero"`        // university BRS max points (default 100)
+	BRSPass         float64            `json:"brs_pass,omitzero"`          // university pass/credit threshold (default 60)
+	BRSGood         float64            `json:"brs_good,omitzero"`          // university good (4) threshold (default 75)
+	BRSExcellent    float64            `json:"brs_excellent,omitzero"`     // university excellent (5) threshold (default 90)
+	RetakesCount    int                `json:"retakes_count,omitzero"`     // university retake counter
+	SessionDate     string             `json:"session_date,omitempty"`     // university exam/credit date YYYY-MM-DD
+	SessionRoom     string             `json:"session_room,omitempty"`     // university exam room
+	Checkpoints     []CourseCheckpoint `json:"checkpoints,omitempty"`      // university BRS modules/labs/colloquiums
 	UpdatedAt       time.Time          `json:"updated_at"`
 }
 
@@ -557,7 +566,8 @@ type Subject struct {
 func (s Subject) HasMetadata() bool {
 	return s.Teacher != "" || s.Notes != "" || s.TargetGrade100 > 0 || s.Credits > 0 ||
 		s.DropLowest > 0 || NormalizeSyllabusMode(s.SyllabusMode) == SyllabusModeCategories ||
-		len(s.CategoryWeights) > 0 || s.Color != ""
+		len(s.CategoryWeights) > 0 || s.Color != "" || s.AttestationType != "" ||
+		len(s.Checkpoints) > 0 || s.SessionDate != "" || s.RetakesCount > 0
 }
 
 // SubjectMetaInput carries parameters for updating a subject's metadata, goal, credits, and rubric.
@@ -572,6 +582,15 @@ type SubjectMetaInput struct {
 	CategoryWeights map[string]float64
 	DropLowest      int
 	Notes           string
+	AttestationType string
+	MaxPoints       float64
+	BRSPass         float64
+	BRSGood         float64
+	BRSExcellent    float64
+	RetakesCount    int
+	SessionDate     string
+	SessionRoom     string
+	Checkpoints     []CourseCheckpoint
 }
 
 // BellSlot maps a lesson number to its exact start and end times (HH:MM) for an academic year.
@@ -853,6 +872,7 @@ type Settings struct {
 	UseTimeCalibration   bool    `json:"use_time_calibration,omitzero"`   // apply Pomodoro actual/est calibration in WeekStudyPlan
 	ReviewAlgorithm      string  `json:"review_algorithm,omitempty"`      // "sm2" (default) or "fsrs6"
 	FSRSDesiredRetention float64 `json:"fsrs_desired_retention,omitzero"` // 0.70..0.97, default 0.90
+	AcademicMode         string  `json:"academic_mode,omitempty"`         // "school" (default) or "university"
 }
 
 // DefaultSettings returns default global settings.
@@ -879,6 +899,7 @@ func (s Settings) Equal(other Settings) bool {
 		s.FocusDailyGoalMin != other.FocusDailyGoalMin || s.FocusWeeklyGoalMin != other.FocusWeeklyGoalMin ||
 		s.UseTimeCalibration != other.UseTimeCalibration ||
 		s.ReviewAlgorithm != other.ReviewAlgorithm || s.FSRSDesiredRetention != other.FSRSDesiredRetention ||
+		s.AcademicMode != other.AcademicMode ||
 		len(s.RestWeekdays) != len(other.RestWeekdays) {
 		return false
 	}

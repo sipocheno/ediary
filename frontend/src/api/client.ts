@@ -61,6 +61,7 @@ export interface ProfileEntry {
   id: string;
   name: string;
   kind: "local" | "synced";
+  academic_mode?: "school" | "university";
   provider?: string;
   db_path: string;
 }
@@ -74,11 +75,13 @@ export interface AppInfo {
   language: "ru" | "en";
   theme: string;
   ui_mode: "simple" | "advanced";
+  academic_mode?: "school" | "university";
   enabled_modules?: Record<string, boolean>;
   check_updates?: boolean;
   privacy_mode?: boolean;
   has_pin?: boolean;
   has_recovery?: boolean;
+  secrets_encrypted?: boolean;
   active_profile_id?: string;
   profiles?: ProfileEntry[];
   desktop: {

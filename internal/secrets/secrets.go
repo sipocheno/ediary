@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zalando/go-keyring"
-
 	"ediary/internal/config"
 )
 
@@ -54,6 +52,11 @@ type DefaultStore struct {
 	configPath  string
 	secretsPath string
 	disableRing bool
+	encKey      []byte
+	encSalt     []byte
+	locked      bool
+	cached      secretFileData
+	hasCached   bool
 	keyringGet  func(service, user string) (string, error)
 	keyringSet  func(service, user, val string) error
 	keyringDel  func(service, user string) error
@@ -72,16 +75,205 @@ func NewDefault(configPath string) *DefaultStore {
 	}
 	disable := strings.TrimSpace(os.Getenv(EnvNoKeyring)) == "1" ||
 		strings.EqualFold(strings.TrimSpace(os.Getenv(EnvNoKeyring)), "true")
-	return &DefaultStore{
+	s := &DefaultStore{
 		service:     ServiceName,
 		configPath:  configPath,
 		secretsPath: secretsPath,
 		disableRing: disable,
-		keyringGet:  keyring.Get,
-		keyringSet:  keyring.Set,
-		keyringDel:  keyring.Delete,
+		keyringGet:  platformKeyringGet,
+		keyringSet:  platformKeyringSet,
+		keyringDel:  platformKeyringDelete,
 		envLookup:   os.Getenv,
 	}
+	if secretsPath != "" {
+		if raw, err := os.ReadFile(secretsPath); err == nil && isEncryptedEnvelope(raw) {
+			s.locked = true
+		}
+	}
+	return s
+}
+
+// IsEncryptedOnDisk reports whether secrets.json currently holds an encrypted Argon2id/AES-256-GCM envelope.
+func (s *DefaultStore) IsEncryptedOnDisk() bool {
+	if s.secretsPath == "" {
+		return false
+	}
+	raw, err := os.ReadFile(s.secretsPath)
+	if err != nil {
+		return false
+	}
+	return isEncryptedEnvelope(raw)
+}
+
+// IsLocked reports whether secrets.json is encrypted and waiting for UnlockWithPIN.
+func (s *DefaultStore) IsLocked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locked
+}
+
+// EnableEncryption encrypts existing plaintext secrets.json using Argon2id + AES-256-GCM derived from pin
+// and clears duplicate secret fields from config.json.
+func (s *DefaultStore) EnableEncryption(pin string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data := s.loadSecretFileUnsafe()
+	// Also fold in any legacy secrets stored in config.json and scrub config.json.
+	cfg := s.loadConfig()
+	cfgChanged := false
+	if cfg.Telegram.Token != "" {
+		if data.Secrets == nil {
+			data.Secrets = make(map[string]string)
+		}
+		if data.Secrets["telegram_token"] == "" {
+			data.Secrets["telegram_token"] = cfg.Telegram.Token
+		}
+		cfg.Telegram.Token = ""
+		cfgChanged = true
+	}
+	if cfg.Web.Token != "" {
+		if data.Secrets == nil {
+			data.Secrets = make(map[string]string)
+		}
+		if data.Secrets["web_token"] == "" {
+			data.Secrets["web_token"] = cfg.Web.Token
+		}
+		cfg.Web.Token = ""
+		cfgChanged = true
+	}
+	if cfg.Web.CalendarToken != "" {
+		if data.Secrets == nil {
+			data.Secrets = make(map[string]string)
+		}
+		if data.Secrets["calendar_token"] == "" {
+			data.Secrets["calendar_token"] = cfg.Web.CalendarToken
+		}
+		cfg.Web.CalendarToken = ""
+		cfgChanged = true
+	}
+	for k, p := range cfg.Providers {
+		if p.Token != "" || p.Cookies != "" {
+			if data.Providers == nil {
+				data.Providers = make(map[string]ProviderSecret)
+			}
+			if data.Providers[k].Token == "" {
+				data.Providers[k] = ProviderSecret{Token: p.Token, Cookies: p.Cookies, UserAgent: p.UserAgent}
+			}
+			p.Token = ""
+			p.Cookies = ""
+			p.UserAgent = ""
+			cfg.Providers[k] = p
+			cfgChanged = true
+		}
+	}
+	sealed, key, salt, err := encryptSecretsPayload(data, pin)
+	if err != nil {
+		return err
+	}
+	if err := s.writeRawSecretFile(sealed); err != nil {
+		return err
+	}
+	if cfgChanged {
+		_ = s.saveConfig(cfg)
+	}
+	s.encKey = key
+	s.encSalt = salt
+	s.cached = data
+	s.hasCached = true
+	s.locked = false
+	return nil
+}
+
+// UnlockWithPIN decrypts an encrypted secrets.json and keeps the derived key in memory.
+func (s *DefaultStore) UnlockWithPIN(pin string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secretsPath == "" {
+		s.locked = false
+		return nil
+	}
+	raw, err := os.ReadFile(s.secretsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.locked = false
+			return nil
+		}
+		return err
+	}
+	if !isEncryptedEnvelope(raw) {
+		s.locked = false
+		return nil
+	}
+	data, key, salt, err := decryptSecretsPayload(raw, pin)
+	if err != nil {
+		return err
+	}
+	s.encKey = key
+	s.encSalt = salt
+	s.cached = data
+	s.hasCached = true
+	s.locked = false
+	return nil
+}
+
+// ChangePIN atomically re-encrypts secrets.json under newPIN (or decrypts back to plaintext if newPIN is empty).
+func (s *DefaultStore) ChangePIN(oldPIN, newPIN string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secretsPath == "" {
+		return nil
+	}
+	var data secretFileData
+	raw, err := os.ReadFile(s.secretsPath)
+	if err == nil && isEncryptedEnvelope(raw) {
+		var dErr error
+		data, _, _, dErr = decryptSecretsPayload(raw, oldPIN)
+		if dErr != nil {
+			return dErr
+		}
+	} else {
+		data = s.loadSecretFileUnsafe()
+	}
+	newPIN = strings.TrimSpace(newPIN)
+	if newPIN == "" {
+		s.encKey = nil
+		s.encSalt = nil
+		s.locked = false
+		s.cached = data
+		s.hasCached = true
+		return s.saveSecretFilePlain(data)
+	}
+	sealed, key, salt, err := encryptSecretsPayload(data, newPIN)
+	if err != nil {
+		return err
+	}
+	if err := s.writeRawSecretFile(sealed); err != nil {
+		return err
+	}
+	s.encKey = key
+	s.encSalt = salt
+	s.cached = data
+	s.hasCached = true
+	s.locked = false
+	return nil
+}
+
+// WipeEncrypted removes secrets.json (and resets in-memory key/cache) without touching diary.db.
+// Used during recovery-code PIN reset and `ediary -reset-pin`.
+func (s *DefaultStore) WipeEncrypted() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.encKey = nil
+	s.encSalt = nil
+	s.cached = secretFileData{}
+	s.hasCached = false
+	s.locked = false
+	if s.secretsPath != "" {
+		if err := os.Remove(s.secretsPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // ProviderEnvVar returns the canonical environment variable override for a provider token (e.g. EDIARY_SPB_TOKEN).
@@ -112,6 +304,16 @@ func (s *DefaultStore) envForKey(key string) string {
 }
 
 func (s *DefaultStore) loadSecretFile() secretFileData {
+	if s.locked {
+		return secretFileData{}
+	}
+	if len(s.encKey) > 0 && s.hasCached {
+		return s.cached
+	}
+	return s.loadSecretFileUnsafe()
+}
+
+func (s *DefaultStore) loadSecretFileUnsafe() secretFileData {
 	data, err := s.loadSecretFileStrict()
 	if err != nil {
 		return secretFileData{}
@@ -130,6 +332,12 @@ func (s *DefaultStore) loadSecretFileStrict() (secretFileData, error) {
 		}
 		return secretFileData{}, err
 	}
+	if isEncryptedEnvelope(raw) {
+		if s.hasCached {
+			return s.cached, nil
+		}
+		return secretFileData{}, ErrLocked
+	}
 	var data secretFileData
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return secretFileData{}, err
@@ -138,6 +346,38 @@ func (s *DefaultStore) loadSecretFileStrict() (secretFileData, error) {
 }
 
 func (s *DefaultStore) saveSecretFile(data secretFileData) error {
+	if s.locked {
+		return ErrLocked
+	}
+	if len(s.encKey) > 0 && len(s.encSalt) > 0 {
+		plain, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		sealed, err := sealWithKey(plain, s.encKey, s.encSalt, argon2Time, argon2MemoryKiB, argon2Threads)
+		if err != nil {
+			return err
+		}
+		if err := s.writeRawSecretFile(sealed); err != nil {
+			return err
+		}
+		s.cached = data
+		s.hasCached = true
+		return nil
+	}
+	return s.saveSecretFilePlain(data)
+}
+
+func (s *DefaultStore) saveSecretFilePlain(data secretFileData) error {
+	raw, err := json.Marshal(data, jsontext.WithIndent("  "))
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return s.writeRawSecretFile(raw)
+}
+
+func (s *DefaultStore) writeRawSecretFile(raw []byte) error {
 	if s.secretsPath == "" {
 		return fmt.Errorf("secrets path unavailable")
 	}
@@ -145,11 +385,6 @@ func (s *DefaultStore) saveSecretFile(data secretFileData) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(data, jsontext.WithIndent("  "))
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
 	tmp, err := os.CreateTemp(dir, ".ediary-sec-*")
 	if err != nil {
 		return err
@@ -212,14 +447,14 @@ func (s *DefaultStore) GetProviderToken(provider string) (token, cookies, userAg
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.disableRing {
+	if !s.disableRing && !s.locked {
 		tok, rErr := s.keyringGet(s.service, "provider:"+provider+":token")
 		if rErr == nil && strings.TrimSpace(tok) != "" {
 			ck, _ := s.keyringGet(s.service, "provider:"+provider+":cookies")
 			ua, _ := s.keyringGet(s.service, "provider:"+provider+":ua")
 			return strings.TrimSpace(tok), strings.TrimSpace(ck), strings.TrimSpace(ua), "keyring", nil
 		}
-		if rErr != nil && !errors.Is(rErr, keyring.ErrNotFound) && !errors.Is(rErr, keyring.ErrUnsupportedPlatform) {
+		if rErr != nil && !errors.Is(rErr, errKeyringNotFound) && !errors.Is(rErr, errKeyringUnsupported) {
 			// Fall through transparently to 0600 file storage (handles macOS ad-hoc CDHash changes).
 		}
 	}
@@ -349,7 +584,7 @@ func (s *DefaultStore) GetSecret(key string) (string, string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.disableRing {
+	if !s.disableRing && !s.locked {
 		if v, err := s.keyringGet(s.service, key); err == nil && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v), "keyring", nil
 		}

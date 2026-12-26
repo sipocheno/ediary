@@ -1,0 +1,32 @@
+version: "3"
+
+tasks:
+  android:doctor:
+    desc: Check Android SDK, NDK, JDK 21, and wails3 environment
+    cmds:
+      - make android-doctor
+
+  android:build:debug:
+    desc: Build Android debug APKs (arm64-v8a & x86_64)
+    cmds:
+      - make build-android-debug
+
+  android:build:release:
+    desc: Build signed Android release APKs & AAB bundle
+    cmds:
+      - make build-android-release
+
+  android:run:
+    desc: Install & run debug APK on running emulator or device
+    cmds:
+      - make android-run
+
+  android:logs:
+    desc: Stream Android logcat for ediary / Wails
+    cmds:
+      - make android-logs
+
+  relay:build:
+    desc: Build standalone pure-Go E2EE relay binary
+    cmds:
+      - make build-relay

@@ -174,6 +174,7 @@ func (d *Diary) Clone() *Diary {
 		cp.Subjects = make([]Subject, len(d.Subjects))
 		for i, s := range d.Subjects {
 			s.CategoryWeights = maps.Clone(s.CategoryWeights)
+			s.Checkpoints = slices.Clone(s.Checkpoints)
 			cp.Subjects[i] = s
 		}
 	}
@@ -361,6 +362,17 @@ func (d *Diary) Normalize(now time.Time) {
 		s.SyllabusMode = NormalizeSyllabusMode(s.SyllabusMode)
 		s.CategoryWeights = cleanCategoryWeightsMap(s.CategoryWeights)
 		s.DropLowest = max(0, min(10, s.DropLowest))
+		if s.AttestationType != "" {
+			s.AttestationType = NormalizeAttestationType(s.AttestationType)
+		}
+		if s.MaxPoints < 0 {
+			s.MaxPoints = 0
+		}
+		if s.RetakesCount < 0 {
+			s.RetakesCount = 0
+		}
+		s.SessionDate = strings.TrimSpace(s.SessionDate)
+		s.SessionRoom = strings.TrimSpace(s.SessionRoom)
 		if s.UpdatedAt.IsZero() {
 			s.UpdatedAt = now
 		}

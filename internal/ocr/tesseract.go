@@ -12,7 +12,7 @@ import (
 
 const (
 	tesseractEngineName = "Tesseract OCR"
-	tesseractTimeout    = 15 * time.Second
+	tesseractTimeout    = 20 * time.Second
 )
 
 type tesseractRecognizer struct{}
@@ -40,6 +40,29 @@ func (t tesseractRecognizer) Status(ctx context.Context) Status {
 	}
 }
 
+func runTesseractOnce(ctx context.Context, bin string, imgBytes []byte, langArg, psm string) (Result, error) {
+	args := []string{"stdin", "stdout", "--oem", "1", "--psm", psm}
+	if langArg != "" {
+		args = append(args, "-l", langArg)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdin = bytes.NewReader(imgBytes)
+
+	var stdout bytes.Buffer
+	var stderr limitedBuffer
+	stderr.limit = 4096
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		return Result{}, errWrap("tesseract", errors.New("recognition failed"))
+	}
+	return formatLinesResult(stdout.String(), tesseractEngineName, 0), nil
+}
+
 func (t tesseractRecognizer) Recognize(ctx context.Context, imageBytes []byte, mimeType string) (Result, error) {
 	if err := ValidateImage(imageBytes, mimeType); err != nil {
 		return Result{}, err
@@ -58,26 +81,45 @@ func (t tesseractRecognizer) Recognize(ctx context.Context, imageBytes []byte, m
 	langs := detectTesseractLangs(ctx, bin)
 	langArg := pickTesseractLangArg(langs)
 
-	args := []string{"stdin", "stdout"}
-	if langArg != "" {
-		args = append(args, "-l", langArg)
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Stdin = bytes.NewReader(imageBytes)
+	// Dual-pass: run enhanced grayscale (and inverted chalkboard pass when dark board is detected).
+	best := Result{Engine: tesseractEngineName}
+	bestScore := -1.0
 
-	var stdout bytes.Buffer
-	var stderr limitedBuffer
-	stderr.limit = 4096
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
+	candidates := [][]byte{}
+	if prep, ok := PreprocessForOCR(imageBytes); ok {
+		candidates = append(candidates, prep.EnhancedPNG)
+		if len(prep.InvertedPNG) > 0 {
+			candidates = append(candidates, prep.InvertedPNG)
 		}
-		return Result{}, errWrap("tesseract", errors.New("recognition failed"))
+	} else {
+		candidates = append(candidates, imageBytes)
 	}
-	return formatLinesResult(stdout.String(), tesseractEngineName, 0), nil
+
+	var firstErr error
+	for _, cand := range candidates {
+		res, rErr := runTesseractOnce(ctx, bin, cand, langArg, "6")
+		if rErr != nil {
+			if firstErr == nil {
+				firstErr = rErr
+			}
+			continue
+		}
+		if len(res.Lines) < 2 {
+			if alt, altErr := runTesseractOnce(ctx, bin, cand, langArg, "3"); altErr == nil {
+				if ScoreOCRResult(alt) > ScoreOCRResult(res) {
+					res = alt
+				}
+			}
+		}
+		if sc := ScoreOCRResult(res); sc > bestScore {
+			bestScore = sc
+			best = res
+		}
+	}
+	if bestScore < 0 && firstErr != nil {
+		return Result{}, firstErr
+	}
+	return best, nil
 }
 
 func detectTesseractLangs(ctx context.Context, bin string) []string {

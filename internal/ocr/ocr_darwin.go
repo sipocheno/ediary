@@ -4,7 +4,7 @@ package ocr
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Vision -framework Foundation -framework ImageIO -framework CoreGraphics
+#cgo LDFLAGS: -framework Vision -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreImage
 #include <stdlib.h>
 
 typedef struct {
@@ -101,14 +101,13 @@ func (darwinRecognizer) Recognize(ctx context.Context, imageBytes []byte, mimeTy
 			})
 		}
 		lines, conf := sortPositionedLines(items)
-		ch <- visionOutcome{
-			res: Result{
-				Text:       strings.Join(lines, "\n"),
-				Lines:      lines,
-				Engine:     darwinEngineName,
-				Confidence: conf,
-			},
-		}
+		cleaned := CleanOCRResult(Result{
+			Text:       strings.Join(lines, "\n"),
+			Lines:      lines,
+			Engine:     darwinEngineName,
+			Confidence: conf,
+		})
+		ch <- visionOutcome{res: cleaned}
 	}()
 
 	select {

@@ -1,9 +1,10 @@
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   Award,
   BarChart3,
   BookMarked,
+  BookOpen,
   CalendarDays,
   CalendarRange,
   CheckSquare,
@@ -14,12 +15,14 @@ import {
   History,
   Home,
   Layers,
+  Menu,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
   Timer,
+  Users,
   WifiOff,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -35,8 +38,6 @@ import { Modal, ToastStack, type ToastItem } from "./components/Modal";
 import { Onboarding } from "./components/Onboarding";
 import { QuickCaptureApp } from "./components/QuickCapture";
 import { PrivacyPinGate } from "./components/PrivacyGate";
-import { AttestatView } from "./components/AttestatView";
-import { RemarksView } from "./components/RemarksView";
 import { OverviewView, type RadarItem, type SummaryPayload } from "./views/OverviewView";
 import {
   GradesView,
@@ -47,17 +48,48 @@ import {
 import { HomeworkView, type HomeworkItem } from "./views/HomeworkView";
 import type { HomeworkParseResult } from "./components/OCRPreviewModal";
 import { ScheduleView, type LessonItem } from "./views/ScheduleView";
-import { SettingsView } from "./views/SettingsView";
-import { AdvancedView } from "./views/AdvancedViews";
+
+const AttestatView = lazy(() =>
+  import("./components/AttestatView").then((m) => ({ default: m.AttestatView })),
+);
+const RemarksView = lazy(() =>
+  import("./components/RemarksView").then((m) => ({ default: m.RemarksView })),
+);
+const SettingsView = lazy(() =>
+  import("./views/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const AdvancedView = lazy(() =>
+  import("./views/AdvancedViews").then((m) => ({ default: m.AdvancedView })),
+);
+const FamilyView = lazy(() =>
+  import("./views/FamilyView").then((m) => ({ default: m.FamilyView })),
+);
+const UniversityView = lazy(() =>
+  import("./views/UniversityView").then((m) => ({ default: m.UniversityView })),
+);
+
+function openExternalURL(url: string): void {
+  void api("/api/v1/open-url", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  }).catch(() => {
+    window.open(url, "_blank", "noreferrer");
+  });
+}
 import type { GradeItem } from "./utils/grades";
 import {
+  enqueueOutboxOp,
+  flushOutbox,
   formatSnapshotTimestamp,
+  getOutboxPendingCount,
   loadOfflineSnapshot,
   saveOfflineSnapshot,
 } from "./utils/offlineCache";
 
 type TabId =
   | "overview"
+  | "family"
+  | "university"
   | "grades"
   | "homework"
   | "schedule"
@@ -71,7 +103,6 @@ type TabId =
   | "cards"
   | "reading"
   | "weekly"
-  | "wrapped"
   | "attendance"
   | "history";
 
@@ -132,9 +163,11 @@ export function App() {
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsTab>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [privacyMode, setPrivacyMode] = useState(false);
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
+  const [outboxPending, setOutboxPending] = useState(0);
   const [summary, setSummary] = useState<SummaryPayload | null>(null);
   const [grades, setGrades] = useState<GradeItem[]>([]);
   const [remarks, setRemarks] = useState<RemarkItem[]>([]);
@@ -447,6 +480,33 @@ export function App() {
     tr.syncedJustNow,
   ]);
 
+  // Android hardware Back / swipe-back gesture handler (called from MainActivity.kt).
+  useEffect(() => {
+    const w = window as { __ediaryHandleBack?: () => boolean };
+    w.__ediaryHandleBack = () => {
+      if (paletteOpen) {
+        setPaletteOpen(false);
+        return true;
+      }
+      if (moreOpen) {
+        setMoreOpen(false);
+        return true;
+      }
+      if (aboutOpen) {
+        setAboutOpen(false);
+        return true;
+      }
+      if (tab !== "overview") {
+        setTab("overview");
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete w.__ediaryHandleBack;
+    };
+  }, [paletteOpen, moreOpen, aboutOpen, tab]);
+
   // Keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+P, Cmd/Ctrl+1..4.
   useEffect(() => {
     if (isCaptureWindow) return;
@@ -502,11 +562,50 @@ export function App() {
             .catch(() => pushToast(tr.errors.generic, "error"));
         });
       }
-    } catch {
+    } catch (err) {
+      // If offline / unreachable, queue mutation in IndexedDB Outbox with optimistic UI!
+      if (!navigator.onLine || (err as { status?: number })?.status === undefined) {
+        await enqueueOutboxOp("toggle_hw", { id, done: markingDone }).catch(() => {});
+        const cnt = await getOutboxPendingCount();
+        setOutboxPending(cnt);
+        pushToast(
+          lang === "ru"
+            ? `Сохранено в очередь офлайн (${cnt})`
+            : `Queued offline (${cnt})`,
+          "default",
+        );
+        return;
+      }
       setHomeworks(prev);
       pushToast(tr.errors.generic, "error");
     }
   };
+
+  // Automatically flush offline PWA Outbox whenever connection returns.
+  useEffect(() => {
+    void getOutboxPendingCount().then(setOutboxPending);
+    const syncOutbox = async () => {
+      const cnt = await getOutboxPendingCount();
+      if (cnt === 0) return;
+      try {
+        const res = await flushOutbox();
+        setOutboxPending(res.remaining);
+        if (res.applied > 0 || res.attachmentsSynced > 0) {
+          pushToast(
+            lang === "ru"
+              ? `Синхронизировано: ${res.applied + res.attachmentsSynced}`
+              : `Synced: ${res.applied + res.attachmentsSynced}`,
+            "ok",
+          );
+          void loadDiary();
+        }
+      } catch {
+        // remain queued until next online event
+      }
+    };
+    window.addEventListener("online", syncOutbox);
+    return () => window.removeEventListener("online", syncOutbox);
+  }, [lang, loadDiary, pushToast]);
 
   const handleLangChange = async (next: Lang) => {
     setLang(next);
@@ -524,15 +623,26 @@ export function App() {
     );
   };
 
+  const isUniversity = appInfo?.academic_mode === "university";
+  const hasMultipleProfiles = (appInfo?.profiles?.length ?? 0) >= 2;
+
   const coreNav: Array<{ id: TabId; label: string; icon: typeof Home; badge?: number }> = [
     { id: "overview", label: tr.nav.overview, icon: Home },
+    ...(hasMultipleProfiles
+      ? [{ id: "family" as TabId, label: lang === "ru" ? "Семья" : "Family", icon: Users }]
+      : []),
+    ...(isUniversity
+      ? [{ id: "university" as TabId, label: lang === "ru" ? "БРС и сессия" : "BRS & Session", icon: GraduationCap }]
+      : []),
     { id: "grades", label: tr.nav.grades, icon: GraduationCap },
-    {
-      id: "remarks",
-      label: lang === "ru" ? "Замечания" : "Remarks",
-      icon: AlertCircle,
-      badge: remarks.length > 0 ? remarks.length : undefined,
-    },
+    ...(!isUniversity
+      ? [{
+          id: "remarks" as TabId,
+          label: lang === "ru" ? "Замечания" : "Remarks",
+          icon: AlertCircle,
+          badge: remarks.length > 0 ? remarks.length : undefined,
+        }]
+      : []),
     { id: "homework", label: tr.nav.homework, icon: CheckSquare },
     { id: "schedule", label: tr.nav.schedule, icon: CalendarDays },
   ];
@@ -542,19 +652,20 @@ export function App() {
     const mods = appInfo.enabled_modules ?? {};
     const list: Array<{ id: TabId; label: string; icon: typeof Home }> = [
       { id: "analytics", label: tr.nav.analytics, icon: BarChart3 },
-      { id: "attestat", label: lang === "ru" ? "Аттестат" : "Certificate", icon: Award },
+      ...(!isUniversity
+        ? [{ id: "attestat" as TabId, label: lang === "ru" ? "Аттестат" : "Certificate", icon: Award }]
+        : []),
       { id: "planner", label: tr.nav.planner, icon: CalendarRange },
       { id: "focus", label: tr.nav.focus, icon: Timer },
-      { id: "exams", label: tr.nav.exams, icon: GraduationCap },
+      ...(!isUniversity ? [{ id: "exams" as TabId, label: tr.nav.exams, icon: GraduationCap }] : []),
       { id: "cards", label: tr.nav.cards, icon: Layers },
       { id: "reading", label: tr.nav.reading, icon: BookMarked },
       { id: "weekly", label: tr.nav.weekly, icon: ClipboardList },
-      { id: "wrapped", label: tr.nav.wrapped, icon: Sparkles },
       { id: "attendance", label: tr.nav.attendance, icon: ClipboardList },
       { id: "history", label: tr.nav.history, icon: History },
     ];
     return list.filter((it) => mods[it.id] !== false);
-  }, [appInfo, tr, lang]);
+  }, [appInfo, tr, lang, isUniversity]);
 
   const paletteItems: PaletteItem[] = [
     ...coreNav.map((n) => ({
@@ -859,6 +970,14 @@ export function App() {
             <Settings className="h-4 w-4 shrink-0" style={tab === "settings" ? { color: "var(--accent)" } : undefined} />
             {tr.nav.settings}
           </button>
+          <button
+            type="button"
+            onClick={() => openExternalURL("https://sipocheno.github.io/ediary/#/docs/getting-started")}
+            className="nav-item"
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            {lang === "ru" ? "Документация" : "Documentation"}
+          </button>
         </div>
       </aside>
 
@@ -869,14 +988,36 @@ export function App() {
         }`}
       >
         <div className="mx-auto max-w-5xl">
-          {offlineSavedAt && (
-            <div className="card mb-4 flex items-center gap-2 border-[var(--warn)]/40 bg-[var(--warn-soft)]/40 px-4 py-2 text-xs text-[var(--warn)]">
-              <WifiOff className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                {lang === "ru"
-                  ? `Офлайн-просмотр (обновлено ${formatSnapshotTimestamp(offlineSavedAt, lang)})`
-                  : `Offline view (updated ${formatSnapshotTimestamp(offlineSavedAt, lang)})`}
-              </span>
+          {(offlineSavedAt || outboxPending > 0) && (
+            <div className="card mb-4 flex items-center justify-between gap-2 border-[var(--warn)]/40 bg-[var(--warn-soft)]/40 px-4 py-2 text-xs text-[var(--warn)]">
+              <div className="flex items-center gap-2">
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {outboxPending > 0
+                    ? lang === "ru"
+                      ? `Офлайн · ${outboxPending} изм. ждут отправки`
+                      : `Offline · ${outboxPending} pending sync`
+                    : lang === "ru"
+                      ? `Офлайн-просмотр (обновлено ${formatSnapshotTimestamp(offlineSavedAt!, lang)})`
+                      : `Offline view (updated ${formatSnapshotTimestamp(offlineSavedAt!, lang)})`}
+                </span>
+              </div>
+              {outboxPending > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary !px-2 !py-0.5 !text-[11px]"
+                  onClick={() => {
+                    void flushOutbox()
+                      .then((r) => {
+                        setOutboxPending(r.remaining);
+                        if (r.applied > 0 || r.attachmentsSynced > 0) void loadDiary();
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  {lang === "ru" ? "Отправить" : "Sync now"}
+                </button>
+              )}
             </div>
           )}
 
@@ -931,6 +1072,7 @@ export function App() {
             retryLabel={tr.retry}
             resetKey={tab}
           >
+            <Suspense fallback={<div className="skeleton h-40 w-full" />}>
             {tab === "overview" && (
               <OverviewView
                 tr={tr}
@@ -993,6 +1135,38 @@ export function App() {
                 onToast={(msg, tone) => pushToast(msg, tone)}
               />
             )}
+            {tab === "family" && (
+              <FamilyView
+                lang={lang}
+                onSwitchProfile={(nextId) => {
+                  void api("/api/v1/profiles/switch", {
+                    method: "POST",
+                    body: JSON.stringify({ id: nextId }),
+                  }).then(() => {
+                    setSummary(null);
+                    setGrades([]);
+                    setRemarks([]);
+                    setFinalGrades([]);
+                    setPeriods([]);
+                    setRadar([]);
+                    setHomeworks([]);
+                    setLessons([]);
+                    setActivities([]);
+                    setAccounts([]);
+                    setTab("overview");
+                    void loadInfo();
+                    void loadDiary();
+                  });
+                }}
+              />
+            )}
+            {tab === "university" && (
+              <UniversityView
+                lang={lang}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
             {tab === "attestat" && <AttestatView lang={lang} />}
             {tab === "remarks" && (
               <RemarksView
@@ -1025,7 +1199,6 @@ export function App() {
               "cards",
               "reading",
               "weekly",
-              "wrapped",
               "attendance",
               "history",
             ].includes(tab) && (
@@ -1037,13 +1210,14 @@ export function App() {
                 onToast={(msg, tone) => pushToast(msg, tone)}
               />
             )}
+            </Suspense>
           </ViewErrorBoundary>
         </div>
       </main>
 
-      {/* Mobile PWA Bottom Nav */}
-      <nav className="fixed right-0 bottom-0 left-0 z-40 flex items-center justify-around border-t border-[var(--border)] bg-[var(--surface)]/95 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden">
-        {coreNav.map((item) => {
+      {/* Mobile / Android Bottom Nav (44x44px tap targets + "More" sheet) */}
+      <nav className="fixed right-0 bottom-0 left-0 z-40 flex items-center justify-around border-t border-[var(--border)] bg-[var(--surface)] px-1 pt-1 pb-[max(0.4rem,env(safe-area-inset-bottom))] sm:hidden">
+        {coreNav.slice(0, 4).map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
           return (
@@ -1051,29 +1225,91 @@ export function App() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`flex flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium ${
+              className={`flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[10px] font-medium ${
                 active ? "text-[var(--accent)]" : "text-[var(--muted)]"
               }`}
             >
               <Icon className="h-5 w-5" />
-              {item.label}
+              <span className="truncate">{item.label}</span>
             </button>
           );
         })}
         <button
           type="button"
-          onClick={() => {
-            setSettingsSubTab("general");
-            setTab("settings");
-          }}
-          className={`flex flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium ${
-            tab === "settings" ? "text-[var(--accent)]" : "text-[var(--muted)]"
+          onClick={() => setMoreOpen(true)}
+          className={`flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[10px] font-medium ${
+            moreOpen ? "text-[var(--accent)]" : "text-[var(--muted)]"
           }`}
         >
-          <Settings className="h-5 w-5" />
-          {tr.nav.settings}
+          <Menu className="h-5 w-5" />
+          <span>{lang === "ru" ? "Ещё" : "More"}</span>
         </button>
       </nav>
+
+      {/* Mobile "More" Bottom Sheet */}
+      {moreOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/50 sm:hidden"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMoreOpen(false);
+          }}
+        >
+          <div className="w-full rounded-t-xl border-t border-[var(--border)] bg-[var(--surface)] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-sm font-semibold">{lang === "ru" ? "Разделы" : "Menu"}</span>
+              <button type="button" className="btn btn-ghost !p-2" onClick={() => setMoreOpen(false)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid max-h-[60vh] grid-cols-2 gap-2 overflow-y-auto">
+              {[...coreNav.slice(4), ...advancedNav].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(item.id);
+                      setMoreOpen(false);
+                    }}
+                    className={`flex min-h-[44px] items-center gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium ${
+                      tab === item.id
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]"
+                        : "border-[var(--border)] bg-[var(--bg)] text-[var(--text)]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSubTab("general");
+                  setTab("settings");
+                  setMoreOpen(false);
+                }}
+                className="flex min-h-[44px] items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-left text-xs font-medium"
+              >
+                <Settings className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                <span>{tr.nav.settings}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  openExternalURL("https://sipocheno.github.io/ediary/#/docs/getting-started");
+                }}
+                className="flex min-h-[44px] items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-left text-xs font-medium"
+              >
+                <BookOpen className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                <span>{lang === "ru" ? "Документация" : "Docs"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* About ediary Modal */}
       <Modal
@@ -1096,20 +1332,19 @@ export function App() {
               : "Local-first academic diary and study planner. All your data stays on your device."}
           </p>
           <div className="flex justify-center gap-2">
-            <a
-              href="https://github.com/sipocheno/ediary"
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
               className="btn btn-secondary !text-xs"
+              onClick={() => openExternalURL("https://github.com/sipocheno/ediary")}
             >
               GitHub
-            </a>
+            </button>
             <button
               type="button"
               className="btn btn-primary !text-xs"
               onClick={async () => {
                 const res = await api<{ url: string }>("/api/v1/app/report-issue-url").catch(() => null);
-                if (res?.url) window.open(res.url, "_blank", "noreferrer");
+                if (res?.url) openExternalURL(res.url);
               }}
             >
               {lang === "ru" ? "Сообщить о проблеме" : "Report issue"}

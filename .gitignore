@@ -3,10 +3,20 @@
 /ediary.exe
 /ediary-desktop
 /ediary-desktop.exe
+/ediary-relay
+/ediary-relay.exe
 *.app/
 *.dmg
 *.AppImage
 *.deb
+*.apk
+*.aab
+*.keystore
+*.jks
+build/android/.gradle/
+build/android/build/
+build/android/app/build/
+build/android/local.properties
 bin/
 dist/
 

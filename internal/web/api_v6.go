@@ -14,6 +14,7 @@ import (
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/providers"
+	"ediary/internal/secrets"
 	"ediary/internal/service"
 	"ediary/internal/storage"
 )
@@ -140,6 +141,20 @@ func (s *Server) handleGetAppInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	onboardingNeeded := !cfg.OnboardingDone && !hasData && len(accounts) == 0 && !hasSyncedProfile
 	profiles, activeID := s.listProfilesWithDefault(cfg)
+	academicMode := domain.AcademicModeSchool
+	if d != nil && d.Settings.AcademicMode != "" {
+		academicMode = domain.NormalizeAcademicMode(d.Settings.AcademicMode)
+	}
+	for _, p := range profiles {
+		if p.ID == activeID && p.AcademicMode != "" {
+			academicMode = domain.NormalizeAcademicMode(p.AcademicMode)
+			break
+		}
+	}
+	secretsEnc := false
+	if ds, ok := s.secrets.(*secrets.DefaultStore); ok {
+		secretsEnc = ds.IsEncryptedOnDisk()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":           s.desktop.Version,
 		"schema_version":    domain.CurrentSchemaVersion,
@@ -149,10 +164,13 @@ func (s *Server) handleGetAppInfo(w http.ResponseWriter, r *http.Request) {
 		"language":          lang,
 		"theme":             cfg.Theme,
 		"ui_mode":           cfg.UIMode,
+		"academic_mode":     academicMode,
 		"enabled_modules":   cfg.EnabledModules,
 		"check_updates":     cfg.CheckUpdates,
 		"privacy_mode":      cfg.PrivacyMode,
 		"has_pin":           cfg.PinHash != "",
+		"has_recovery":      cfg.PinRecoveryHash != "",
+		"secrets_encrypted": secretsEnc,
 		"active_profile_id": activeID,
 		"profiles":          profiles,
 		"desktop": map[string]any{
@@ -306,17 +324,38 @@ func (s *Server) handleGetProfiles(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name         string `json:"name"`
+		AcademicMode string `json:"academic_mode"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeJSONError(w, http.StatusBadRequest, "Укажите название профиля")
 		return
 	}
+	mode := domain.NormalizeAcademicMode(req.AcademicMode)
 	id := fmt.Sprintf("local-%d", time.Now().UnixNano())
 	entry, err := s.ensureAndSwitchProfile(id, req.Name, "local", "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	entry.AcademicMode = mode
+	s.updateConfig(func(c *config.Config) {
+		for i := range c.Profiles {
+			if c.Profiles[i].ID == entry.ID {
+				c.Profiles[i].AcademicMode = mode
+			}
+		}
+	})
+	if mode == domain.AcademicModeUniversity {
+		_, _ = s.store.UpdateWithMeta(domain.OriginWeb, "Set university mode on profile create", func(d *domain.Diary) error {
+			d.Settings.AcademicMode = mode
+			for i := range d.Years {
+				if d.Years[i].Year == d.ActiveYear() {
+					d.Years[i].PeriodMode = domain.PeriodModeSemesters
+				}
+			}
+			return nil
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": entry})
 }

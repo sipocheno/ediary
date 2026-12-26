@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: sipocheno.ediary
+PackageVersion: 7.0.0
+PackageLocale: en-US
+Publisher: sipocheno
+PublisherUrl: https://github.com/sipocheno/ediary
+PackageName: ediary
+PackageUrl: https://sipocheno.github.io/ediary/
+License: MIT
+LicenseUrl: https://github.com/sipocheno/ediary/blob/main/LICENSE
+ShortDescription: Local-first desktop academic diary and study planner for school, university, and families.
+Tags:
+  - diary
+  - school
+  - university
+  - grades
+  - homework
+  - offline
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

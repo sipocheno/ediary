@@ -71,21 +71,26 @@ func ExamKindForAssessment(kind string, ru bool) string {
 
 var (
 	reURL           = regexp.MustCompile(`https?://[^\s<>"')\]};]+`)
-	reNumberedItem  = regexp.MustCompile(`(?m)(?:^|[\s;])(\d{1,2})[.)]\s+`)
-	reBulletPrefix  = regexp.MustCompile(`^\s*(?:[-–—•*·▪◦]+|\d{1,2}[.)])\s+`)
+	reHWHeader      = regexp.MustCompile(`(?i)^\s*(?:домашнее\s+задание|д\s*[./]\s*з\.?|дз|homework|h\s*/\s*w|hw)\s*[:–—-]+\s*`)
+	reNumberedItem  = regexp.MustCompile(`(?m)(?:^|[\s;])(\d{1,2})[.)]\s*`)
+	reBulletPrefix  = regexp.MustCompile(`^\s*(?:[-–—•*·▪◦|+]+|\d{1,2}[.)])\s*`)
 	reDecimalDot    = regexp.MustCompile(`(\d)\.(\d)`)
 	reEllipsis      = regexp.MustCompile(`\.{2,}`)
 	reMultiSpace    = regexp.MustCompile(`[ \t]{2,}`)
-	reTrailDangling = regexp.MustCompile(`(?i)[\s,;:–—-]+(?:и|а|но|или|также|ещё|еще|плюс|and|also|plus)?[\s,;:–—-]*$`)
-	reLeadDangling  = regexp.MustCompile(`(?i)^[\s,;:–—-]+(?:и|а|но|или|также|ещё|еще|плюс|and|also|plus)\s+`)
+	reTrailDangling = regexp.MustCompile(`(?i)[\s,;:–—-]+(?:и|а|но|или|также|ещё|еще|плюс|потом|затем|далее|and|also|plus|then|finally)?[\s,;:–—-]*$`)
+	reLeadDangling  = regexp.MustCompile(`(?i)^[\s,;:–—-]+(?:и|а|но|или|также|ещё|еще|плюс|потом|затем|далее|and|also|plus|then|finally)\s+`)
+	reLeadConjWord  = regexp.MustCompile(`(?i)^(?:и|а|но|или|также|ещё|еще|потом|затем|далее|and|also|then)\s+`)
 	reParenGroup    = regexp.MustCompile(`\([^()]{1,120}\)`)
+	reNewListStart  = regexp.MustCompile(`^\s*(?:[-–—•*·▪◦]|\d{1,2}[.)])\s*`)
+	reSubjectPrefix = regexp.MustCompile(`^[\p{Lu}][\p{L}\s-]{2,28}:\s+`)
+	reActionLead    = regexp.MustCompile(`(?i)^(?:прочитать|читать|прочтите|ответить|отвечать|пересказ(?:ать|ывать)?|выучить|заучить|учить|повторить|подготовиться|подготовка|решить|выполнить|сделать|написать|составить|выписать|перевести|принести|взять|не\s+забыть|подписать|посмотреть|посмотри|пройти|доделать|закончить|разобрать|изучить|оформить|начертить|построить|заполнить|подчеркнуть|найти|вычислить|записать|вклеить|read|answer|memorize|learn|review|prepare|solve|complete|write|translate|bring|watch|draw|sketch|finish|study|outline)\b`)
 
 	// School abbreviations whose periods must not trigger sentence splits (multi-dot forms first).
 	reSchoolAbbr = regexp.MustCompile(`(?i)(?:^|[\s(])(т\.д\.|т\.п\.|к\.р\.|с\.р\.|л\.р\.|р\.о\.|упр\.|стр\.|пар\.|глав\.|гл\.|зад\.|рис\.|табл\.|см\.|обр\.|искл\.|ед\.|мн\.|вып\.|лаб\.|раб\.|кл\.|дз\.|с\.|п\.|ч\.|в\.|г\.|р\.|ex\.|pp\.|ch\.|fig\.|tab\.|no\.|sec\.|dr\.|mr\.|mrs\.|p\.)`)
 
 	// Semantic action boundaries inside a single run-on string (RE2 \b is ASCII-only, so match Cyrillic explicitly).
 	// Requires comma or coordinating conjunction so trailing modifiers like "§ 12, стр. 45 читать" stay intact.
-	reActionStart = regexp.MustCompile(`(?i)(?:,\s+|\s+(?:и|а\s+также|также|ещё|еще|плюс)\s+)(прочитать|читать|прочтите|пересказ(?:ать|ывать)?|выучить|заучить|учить|повторить|подготовиться|подготовка|решить|выполнить|сделать|написать|составить|выписать|перевести|принести|взять|не\s+забыть|подписать|посмотреть|посмотри|пройти|read|memorize|learn\s+by\s+heart|review|prepare\s+for|solve|complete|write|translate|bring|watch)(?:$|[\s,;:.!?()])`)
+	reActionStart = regexp.MustCompile(`(?i)(?:,\s+|\s+(?:и|а\s+также|также|ещё|еще|плюс|потом|затем)\s+)(прочитать|читать|прочтите|ответить|отвечать|пересказ(?:ать|ывать)?|выучить|заучить|учить|повторить|подготовиться|подготовка|решить|выполнить|сделать|написать|составить|выписать|перевести|принести|взять|не\s+забыть|подписать|посмотреть|посмотри|пройти|доделать|закончить|разобрать|изучить|оформить|начертить|построить|заполнить|подчеркнуть|найти|вычислить|записать|вклеить|read|answer|memorize|learn\s+by\s+heart|review|prepare\s+for|solve|complete|write|translate|bring|watch|draw|sketch|fill\s+in|finish|study|outline)(?:$|[\s,;:.!?()])`)
 
 	// Negative patterns that indicate past work, error correction, or notebook logistics (never a future assessment).
 	reNegativeAssessment = []*regexp.Regexp{
@@ -188,9 +193,11 @@ func ParseHomeworkText(text, subject, dueDate string) HomeworkParseResult {
 		return HomeworkParseResult{}
 	}
 
-	// Normalize line endings and protect URLs, parens, decimals, and school abbreviations.
+	// Normalize line endings, strip OCR chalkboard header ("Д/з:", "HW:"), and merge soft-wrapped lines.
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
+	norm = reHWHeader.ReplaceAllString(norm, "")
+	norm = mergeWrappedOCRLines(norm)
 
 	var masker textMasker
 	masked := masker.mask(norm)
@@ -310,6 +317,44 @@ func ParseHomeworkText(text, subject, dueDate string) HomeworkParseResult {
 
 	res.DetectedAssessment = detectAssessment(raw, subject, dueDate)
 	return res
+}
+
+func mergeWrappedOCRLines(text string) string {
+	rawLines := strings.Split(text, "\n")
+	merged := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		// Replace OCR pipe artifacts around list items.
+		line = strings.Trim(line, "|")
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(merged) == 0 {
+			merged = append(merged, line)
+			continue
+		}
+		prev := merged[len(merged)-1]
+		prevEndsClause := strings.HasSuffix(prev, ";") || strings.HasSuffix(prev, ".") || strings.HasSuffix(prev, "!") || strings.HasSuffix(prev, "?")
+		isNewItem := reNewListStart.MatchString(line) || reSubjectPrefix.MatchString(line)
+		isContinuation := strings.HasPrefix(line, "(") ||
+			reLeadConjWord.MatchString(line) ||
+			(!isNewItem && !prevEndsClause && !reActionLead.MatchString(line) && startsLowerOrDigit(line))
+		if isContinuation && !isNewItem {
+			merged[len(merged)-1] = strings.TrimSpace(prev) + " " + line
+			continue
+		}
+		merged = append(merged, line)
+	}
+	return strings.Join(merged, "\n")
+}
+
+func startsLowerOrDigit(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsLower(r) || unicode.IsDigit(r)
 }
 
 func splitSentences(s string) []string {

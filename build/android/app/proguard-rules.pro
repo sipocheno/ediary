@@ -1,0 +1,2 @@
+-keep class io.github.sipocheno.ediary.** { *; }
+-dontwarn okhttp3.**

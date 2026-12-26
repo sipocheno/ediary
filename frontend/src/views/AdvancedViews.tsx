@@ -8,7 +8,6 @@ import {
   History,
   Layers,
   RotateCcw,
-  Sparkles,
   Timer,
   Trash2,
   Undo2,
@@ -127,7 +126,6 @@ export function AdvancedView({
       cards: "/api/v1/review",
       reading: "/api/v1/reading",
       weekly: "/api/v1/review/weekly",
-      wrapped: "/api/v1/wrapped",
       attendance: "/api/v1/attendance",
       history: "/api/v1/history",
     };
@@ -942,71 +940,6 @@ export function AdvancedView({
               </div>
             ))}
           </div>
-        )}
-      </div>
-    );
-  }
-
-  if (view === "wrapped") {
-    const totalGrades = typeof d.total_grades === "number" ? d.total_grades : 0;
-    const overallAvg = typeof d.overall_avg === "number" ? d.overall_avg : 0;
-    const bestSub = typeof d.best_subject === "string" ? d.best_subject : "";
-    const bestAvg = typeof d.best_subject_avg === "number" ? d.best_subject_avg : 0;
-    const hwPct = typeof d.hw_completion_pct === "number" ? d.hw_completion_pct : 0;
-    const focusMin = typeof d.total_focus_min === "number" ? d.total_focus_min : 0;
-    const subjects = Array.isArray(d.subjects)
-      ? (d.subjects as Array<{ subject: string; average?: number; avg?: number }>)
-      : [];
-    return (
-      <div className="space-y-5">
-        <h1 className="text-2xl font-bold tracking-tight">{tr.advanced.wrappedTitle}</h1>
-        {totalGrades === 0 && focusMin === 0 ? (
-          <EmptyState
-            icon={<Sparkles className="h-6 w-6" />}
-            title={tr.advanced.emptyTitle}
-            description={tr.advanced.emptyDesc}
-          />
-        ) : (
-          <>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="card p-4">
-                <div className="text-xs text-[var(--muted)]">{tr.overview.avgGrade}</div>
-                <div className="mt-1 text-2xl font-bold tabular-nums">{formatAvg(overallAvg)}</div>
-              </div>
-              <div className="card p-4">
-                <div className="text-xs text-[var(--muted)]">{tr.grades.title}</div>
-                <div className="mt-1 text-2xl font-bold tabular-nums">{totalGrades}</div>
-              </div>
-              <div className="card p-4">
-                <div className="text-xs text-[var(--muted)]">{tr.nav.homework}</div>
-                <div className="mt-1 text-2xl font-bold tabular-nums">{hwPct}%</div>
-              </div>
-              <div className="card p-4">
-                <div className="text-xs text-[var(--muted)]">{tr.nav.focus}</div>
-                <div className="mt-1 text-2xl font-bold tabular-nums">
-                  {focusMin} {tr.advanced.minutes}
-                </div>
-              </div>
-            </div>
-            {bestSub && (
-              <div className="card flex items-center justify-between p-4 text-sm">
-                <span className="font-semibold">{bestSub}</span>
-                <span className="badge bg-[var(--ok-soft)] text-[var(--ok)] tabular-nums">
-                  {formatAvg(bestAvg)}
-                </span>
-              </div>
-            )}
-            {subjects.length > 0 && (
-              <div className="card divide-y divide-[var(--border)]">
-                {subjects.slice(0, 12).map((s) => (
-                  <div key={s.subject} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                    <span>{s.subject}</span>
-                    <span className="font-semibold tabular-nums">{formatAvg(s.average ?? s.avg ?? 0)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
         )}
       </div>
     );

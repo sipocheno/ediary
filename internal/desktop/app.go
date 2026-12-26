@@ -1,4 +1,4 @@
-//go:build desktop
+//go:build desktop && !android && !ios
 
 package desktop
 
@@ -22,6 +22,7 @@ import (
 
 	"ediary/internal/bot"
 	"ediary/internal/config"
+	"ediary/internal/crash"
 	"ediary/internal/domain"
 	"ediary/internal/logging"
 	"ediary/internal/notify"
@@ -41,6 +42,8 @@ type Options struct {
 	Config     config.Config
 	ConfigPath string
 	NowFn      func() time.Time
+	SafeMode   bool
+	CrashDir   string
 }
 
 // Run launches the native Wails v3 window, system tray, macOS menu bar, global quick-capture
@@ -50,22 +53,30 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "6.3.0"
+		opts.Version = "7.0.0"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
 	}
+	if opts.CrashDir == "" {
+		opts.CrashDir = crash.DefaultDir()
+	}
 
 	if lg, lErr := logging.Init(logging.DefaultDir()); lErr == nil {
 		defer lg.Close()
-		logging.Logf("info", "desktop", "starting ediary v%s (%s/%s)", opts.Version, runtime.GOOS, runtime.GOARCH)
+		logging.Logf("info", "desktop", "starting ediary v%s (%s/%s, safe_mode=%v)", opts.Version, runtime.GOOS, runtime.GOARCH, opts.SafeMode)
 	}
 	defer func() {
 		if r := recover(); r != nil {
 			logging.Logf("error", "desktop", "panic recovered: %v", r)
+			_, _ = crash.RecordPanic(opts.CrashDir, opts.Version, "desktop", r, nil)
 			panic(r)
 		}
 	}()
+	// Clear startup crash-loop marker once initialization stabilizes.
+	time.AfterFunc(10*time.Second, func() {
+		crash.MarkStartupHealthy(opts.CrashDir)
+	})
 
 	reg := providers.NewDefaultRegistry()
 	sec := secrets.NewDefault(opts.ConfigPath)

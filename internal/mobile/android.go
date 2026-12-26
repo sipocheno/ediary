@@ -1,0 +1,189 @@
+//go:build android
+
+package mobile
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"ediary/internal/config"
+	"ediary/internal/crash"
+	"ediary/internal/logging"
+	"ediary/internal/providers"
+	"ediary/internal/secrets"
+	"ediary/internal/storage"
+	"ediary/internal/web"
+)
+
+// Options configures the native Android Wails v3 application host.
+type Options struct {
+	Version    string
+	Store      storage.Store
+	BaseDBPath string
+	Config     config.Config
+	ConfigPath string
+	NowFn      func() time.Time
+	SafeMode   bool
+	CrashDir   string
+}
+
+// RunAndroid launches the native Wails v3.2+ Android WebView shell backed by the
+// embedded local loopback web.Server, Android Keystore secrets, Share Sheet export,
+// native notifications, BiometricPrompt, and WorkManager background sync hooks.
+func RunAndroid(opts Options) error {
+	if opts.Store == nil {
+		return fmt.Errorf("storage.Store is required")
+	}
+	if opts.Version == "" {
+		opts.Version = "7.0.0"
+	}
+	if opts.NowFn == nil {
+		opts.NowFn = time.Now
+	}
+
+	// Ensure private Android sandbox directory is used for logs and crash dumps.
+	dataDir := strings.TrimSpace(application.Mobile.StoragePath())
+	if dataDir == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dataDir = home
+		}
+	}
+	if dataDir != "" {
+		if opts.CrashDir == "" {
+			opts.CrashDir = filepath.Join(dataDir, "crashes")
+		}
+		if lg, lErr := logging.Init(filepath.Join(dataDir, "logs")); lErr == nil {
+			defer lg.Close()
+			logging.Logf("info", "android", "starting ediary v%s (%s/%s)", opts.Version, runtime.GOOS, runtime.GOARCH)
+		}
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			_, _ = crash.RecordPanic(opts.CrashDir, opts.Version, "android", r, nil)
+			panic(r)
+		}
+	}()
+	time.AfterFunc(10*time.Second, func() {
+		crash.MarkStartupHealthy(opts.CrashDir)
+	})
+
+	reg := providers.NewDefaultRegistry()
+	sec := secrets.NewDefault(opts.ConfigPath)
+
+	// Start authenticated loopback server so the exact same React UI runs natively on Android.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("android loopback listen: %w", err)
+	}
+	localAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	ws, err := web.New(web.Options{
+		Store:  opts.Store,
+		Config: opts.Config,
+		Addr:   localAddr,
+		NowFn:  opts.NowFn,
+		Desktop: web.DesktopHooks{
+			Version:          opts.Version,
+			DesktopMode:      false,
+			AutoAuthLoopback: true,
+			ConfigPath:       opts.ConfigPath,
+			BaseDBPath:       opts.BaseDBPath,
+			Secrets:          sec,
+			Registry:         reg,
+			OnPrintHTML: func(title, html string) error {
+				// Export printable HTML report via Android Share Sheet instead of desktop browser.
+				cacheDir := filepath.Join(dataDir, "share")
+				_ = os.MkdirAll(cacheDir, 0o700)
+				outPath := filepath.Join(cacheDir, "ediary-report.html")
+				if wErr := os.WriteFile(outPath, []byte(html), 0o600); wErr != nil {
+					return wErr
+				}
+				payload, _ := json.Marshal(map[string]string{
+					"title": title,
+					"text":  title,
+					"url":   "file://" + outPath,
+				})
+				application.Mobile.Share(string(payload))
+				return nil
+			},
+			OnOpenNativeAuth: func(providerID string) error {
+				p, pErr := reg.Get(providerID)
+				if pErr != nil {
+					return fmt.Errorf("unknown provider %q: %w", providerID, pErr)
+				}
+				desc := p.Descriptor()
+				targetURL := desc.LoginURL
+				if targetURL == "" {
+					targetURL = desc.PortalURL
+				}
+				// Dispatch to native Kotlin AuthWebViewActivity via OpenURL.
+				application.Mobile.OpenURL(targetURL)
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = ws.Run(ctx, nil)
+	}()
+
+	// Pick initial native status bar color matching active theme.
+	isDark := !strings.Contains(strings.ToLower(opts.Config.Theme), "light") &&
+		!strings.Contains(strings.ToLower(opts.Config.Theme), "dawn")
+	bgColor := application.NewRGB(20, 20, 21)
+	barColor := "#141415"
+	barStyle := "light"
+	if !isDark {
+		bgColor = application.NewRGB(246, 245, 242)
+		barColor = "#f6f5f2"
+		barStyle = "dark"
+	}
+
+	app := application.New(application.Options{
+		Name:        "ediary",
+		Description: "Local-first academic diary",
+		Android: application.AndroidOptions{
+			DisableOverscroll: true,
+			EnableZoom:        false,
+			BackgroundColour:  bgColor,
+		},
+		Assets: application.AssetOptions{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "http://"+localAddr+"/#token="+ws.Token(), http.StatusTemporaryRedirect)
+			}),
+		},
+	})
+
+	statusJSON, _ := json.Marshal(map[string]any{
+		"style":  barStyle,
+		"hidden": false,
+		"color":  barColor,
+	})
+	application.Mobile.SetStatusBar(string(statusJSON))
+
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "main",
+		Title:            "ediary",
+		URL:              "http://" + localAddr + "/#token=" + ws.Token(),
+		BackgroundColour: bgColor,
+	})
+
+	return app.Run()
+}

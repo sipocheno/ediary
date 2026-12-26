@@ -24,6 +24,8 @@ import {
 } from "../api/client";
 import type { Catalog, Lang } from "../i18n/catalog";
 import { BUILTIN_THEMES } from "../themes/themes";
+import { isIOSNeedsInstall, isPushSupported, isSecureOriginForPWA, subscribeWebPush, unsubscribeWebPush } from "../utils/push";
+import { isMobileNative } from "../utils/platform";
 import { Modal, ToggleSwitch } from "../components/Modal";
 
 type SettingsTab =
@@ -43,7 +45,6 @@ const MODULE_KEYS = [
   "cards",
   "reading",
   "weekly",
-  "wrapped",
   "attendance",
   "history",
 ] as const;
@@ -124,6 +125,16 @@ export function SettingsView({
   } | null>(null);
   const [bundleRestorePass, setBundleRestorePass] = useState("");
   const [bundlePendingB64, setBundlePendingB64] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
+
+  useEffect(() => {
+    const onBIP = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as unknown as { prompt: () => Promise<void> });
+    };
+    window.addEventListener("beforeinstallprompt", onBIP);
+    return () => window.removeEventListener("beforeinstallprompt", onBIP);
+  }, []);
 
   const checkAccessibility = async () => {
     try {
@@ -347,14 +358,15 @@ export function SettingsView({
     }
   };
 
+  const hideDesktopOnly = isMobileNative();
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Wrench }> = [
     { id: "general", label: tr.settings.tabs.general, icon: Wrench },
     { id: "providers", label: tr.settings.tabs.providers, icon: RefreshCw },
-    { id: "desktop", label: tr.settings.tabs.desktop, icon: Laptop },
-    { id: "phone", label: tr.settings.tabs.phone, icon: Smartphone },
+    ...(!hideDesktopOnly ? [{ id: "desktop" as SettingsTab, label: tr.settings.tabs.desktop, icon: Laptop }] : []),
+    ...(!hideDesktopOnly ? [{ id: "phone" as SettingsTab, label: tr.settings.tabs.phone, icon: Smartphone }] : []),
     { id: "telegram", label: tr.settings.tabs.telegram, icon: Send },
     { id: "data", label: tr.settings.tabs.data, icon: Database },
-    { id: "dev", label: tr.settings.tabs.dev, icon: Terminal },
+    ...(!hideDesktopOnly ? [{ id: "dev" as SettingsTab, label: tr.settings.tabs.dev, icon: Terminal }] : []),
   ];
 
   return (
@@ -463,6 +475,39 @@ export function SettingsView({
               >
                 {tr.settings.profileCreate}
               </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+              <div>
+                <div className="text-xs font-medium">
+                  {lang === "ru" ? "Формат обучения" : "Academic mode"}
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "«Вуз» включает 100-балльную БРС, зачёты, контрольные точки и сессию."
+                    : "University enables 100-point BRS, pass/fail credits, checkpoints, and session exams."}
+                </div>
+              </div>
+              <div className="flex gap-1.5">
+                {(["school", "university"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`btn !px-3 !py-1 !text-xs ${
+                      (appInfo.academic_mode ?? "school") === m ? "btn-primary" : "btn-secondary"
+                    }`}
+                    onClick={async () => {
+                      await api(`/api/v1/profiles/${appInfo.active_profile_id ?? "local"}/academic-mode`, {
+                        method: "POST",
+                        body: JSON.stringify({ academic_mode: m }),
+                      });
+                      onRefreshInfo();
+                      onReloadDiary();
+                    }}
+                  >
+                    {m === "school" ? (lang === "ru" ? "Школа" : "School") : lang === "ru" ? "Вуз / БРС" : "University"}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -1110,7 +1155,7 @@ export function SettingsView({
               </code>
             </div>
           )}
-          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--muted)]">
+          <details className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--muted)]">
             <summary className="cursor-pointer font-medium text-[var(--text)]">
               {lang === "ru"
                 ? "Доступ из школы (вне домашнего Wi-Fi)"
@@ -1118,10 +1163,113 @@ export function SettingsView({
             </summary>
             <p className="mt-2 leading-relaxed">
               {lang === "ru"
-                ? "В школе PWA сначала откроет последний сохранённый снимок (офлайн-режим). Если нужен живой доступ к домашнему ПК без проброса портов — установите бесплатный Tailscale на компьютер и телефон и открывайте адрес ПК из сети Tailscale."
-                : "At school, the PWA opens your latest offline snapshot immediately. If you want live access to your home computer without port forwarding, install free Tailscale on both devices and open your PC's Tailscale address."}
+                ? "В школе PWA открывает последний снимок и позволяет отмечать ДЗ офлайн (очередь автоматически синхронизируется при возвращении в сеть). Для живого доступа без проброса портов установите бесплатный Tailscale."
+                : "At school, the PWA opens your latest snapshot and queues homework changes offline (syncing automatically when back online). For live access without port forwarding, install free Tailscale."}
             </p>
           </details>
+
+          <div className="border-t border-[var(--border)] pt-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold">
+                  {lang === "ru" ? "Уведомления на телефоне (Web Push)" : "Mobile Notifications (Web Push)"}
+                </div>
+                <div className="text-xs text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Пуши о новых оценках, замечаниях и дедлайнах прямо в PWA — без @BotFather."
+                    : "Push alerts for new grades, remarks, and deadlines right in the PWA — no Telegram bot required."}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-primary !py-1.5 !text-xs"
+                  onClick={async () => {
+                    try {
+                      const res = await subscribeWebPush();
+                      if (res.ok) {
+                        onToast(lang === "ru" ? "Web Push включён" : "Web Push enabled", "ok");
+                      } else if (res.error === "insecure_context") {
+                        onToast(
+                          lang === "ru"
+                            ? "Нужен HTTPS (например, Tailscale HTTPS) или localhost"
+                            : "HTTPS (e.g. Tailscale HTTPS) or localhost required",
+                          "error",
+                        );
+                      } else {
+                        onToast(res.error || tr.errors.generic, "error");
+                      }
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    }
+                  }}
+                >
+                  {lang === "ru" ? "Включить пуши" : "Enable push"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary !py-1.5 !text-xs"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ sent: number }>("/api/v1/push/test", { method: "POST" });
+                      onToast(
+                        lang === "ru" ? `Отправлено: ${res.sent}` : `Sent: ${res.sent}`,
+                        "ok",
+                      );
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    }
+                  }}
+                >
+                  {lang === "ru" ? "Тест" : "Test"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost !py-1.5 !text-xs"
+                  onClick={() => {
+                    void unsubscribeWebPush().then(() =>
+                      onToast(lang === "ru" ? "Web Push отключён" : "Web Push disabled"),
+                    );
+                  }}
+                >
+                  {lang === "ru" ? "Выключить" : "Disable"}
+                </button>
+              </div>
+            </div>
+            {!isSecureOriginForPWA() && (
+              <div className="rounded-md border border-[var(--warn)]/35 bg-[var(--warn-soft)]/50 px-3 py-2 text-xs leading-relaxed text-[var(--warn)]">
+                {lang === "ru"
+                  ? "Вы открыли ediary по незашифрованному HTTP (например, http://192.168.x.x). Браузеры разрешают установку PWA и Web Push только по HTTPS или на localhost. Для телефона используйте HTTPS-адрес через Tailscale (tailscale serve) или обратный прокси с TLS."
+                  : "ediary is opened over plain HTTP (e.g. http://192.168.x.x). Browsers strictly require HTTPS or localhost for PWA installation and Web Push. Use Tailscale HTTPS (tailscale serve) or a TLS reverse proxy for mobile access."}
+              </div>
+            )}
+            {installPrompt && (
+              <button
+                type="button"
+                className="btn btn-primary !py-1.5 !text-xs"
+                onClick={async () => {
+                  await installPrompt.prompt();
+                  setInstallPrompt(null);
+                }}
+              >
+                {lang === "ru" ? "Установить как приложение (PWA)" : "Install as App (PWA)"}
+              </button>
+            )}
+            {isIOSNeedsInstall() && (
+              <div className="rounded-md border border-[var(--warn)]/30 bg-[var(--warn-soft)]/50 px-3 py-2 text-xs text-[var(--warn)]">
+                {lang === "ru"
+                  ? "На iOS Safari сначала нажмите «Поделиться» → «На экран Домой», затем откройте приложение с главного экрана и включите пуши."
+                  : "On iOS Safari, first tap Share → Add to Home Screen, then reopen ediary from the Home Screen to enable Web Push."}
+              </div>
+            )}
+            {!isPushSupported() && (
+              <div className="text-[11px] text-[var(--muted)]">
+                {lang === "ru"
+                  ? "Этот браузер не поддерживает Web Push (работает в установленной PWA, Chrome/Edge/Firefox и iOS 16.4+)."
+                  : "This browser does not support Web Push here (requires installed PWA on HTTPS/localhost or Chrome/Edge/Firefox/iOS 16.4+)."}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

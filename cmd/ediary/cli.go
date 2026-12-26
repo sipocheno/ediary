@@ -260,12 +260,18 @@ func runResetPINCLI(configPath string, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprintln(stdout, "Local PIN lock is not configured; nothing to reset.")
 		return 0
 	}
-	fmt.Fprintf(stdout, "Reset local PIN lock in %s? Your diary database will NOT be modified. [y/N]: ", st.Path)
+	fmt.Fprintf(stdout, "Reset local PIN lock in %s? Encrypted portal/bot tokens in secrets.json will be cleared so you must sign in again; your diary database will NOT be modified. [y/N]: ", st.Path)
 	line, _ := bufio.NewReader(stdin).ReadString('\n')
 	ans := strings.ToLower(strings.TrimSpace(line))
 	if ans != "y" && ans != "yes" {
 		fmt.Fprintln(stdout, "Aborted.")
 		return 0
+	}
+	sec := secrets.NewDefault(st.Path)
+	if sec.IsEncryptedOnDisk() {
+		if err := sec.WipeEncrypted(); err != nil {
+			fmt.Fprintf(stderr, "Warning: could not remove encrypted secrets.json: %v\n", err)
+		}
 	}
 	cfg.PinHash = ""
 	cfg.PinRecoveryHash = ""

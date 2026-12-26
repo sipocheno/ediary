@@ -1,0 +1,19 @@
+# Maintainer: sipocheno
+pkgname=ediary-bin
+pkgver=7.0.0
+pkgrel=1
+pkgdesc="Local-first desktop academic diary and study planner"
+arch=('x86_64')
+url="https://sipocheno.github.io/ediary/"
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'libsecret')
+optdepends=('tesseract: offline OCR fallback' 'tesseract-data-rus: Russian OCR language data')
+provides=('ediary')
+conflicts=('ediary')
+source=("ediary-v${pkgver}-linux-amd64-desktop.tar.gz::https://github.com/sipocheno/ediary/releases/download/v${pkgver}/ediary-v${pkgver}-linux-amd64-desktop.tar.gz")
+sha256sums=('REPLACE_WITH_LINUX_DESKTOP_TAR_SHA256')
+
+package() {
+  install -Dm755 "${srcdir}/ediary-desktop" "${pkgdir}/usr/bin/ediary-desktop"
+  install -Dm644 "${srcdir}/io.github.sipocheno.ediary.desktop" "${pkgdir}/usr/share/applications/ediary.desktop" 2>/dev/null || true
+}

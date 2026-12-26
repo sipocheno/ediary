@@ -1,12 +1,13 @@
 BINARY := ediary
 PKG := ./cmd/ediary
-VERSION := 6.3.0
+VERSION := 7.0.0
 CGO_ENABLED := 0
 FRONTEND_DIR := frontend
 SITE_DIR := site
 
-.PHONY: build build-cli build-desktop dev run test test-race test-e2e icons \
+.PHONY: build build-cli build-desktop build-relay dev run test test-race test-e2e icons \
 	frontend-install frontend-check frontend-build site-build site-check \
+	android-doctor build-android-debug build-android-release android-run android-run-device android-logs \
 	check-json-v2 check-fmt check bench vet fmt clean
 
 UNAME_S := $(shell uname -s)
@@ -21,6 +22,30 @@ build-cli:
 
 build-desktop: frontend-build
 	$(DESKTOP_ENV) go build -tags desktop -trimpath -ldflags="-s -w" -o $(BINARY)-desktop $(PKG)
+
+build-relay:
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ediary-relay ./cmd/ediary-relay
+
+android-doctor:
+	@echo "=== Android Environment ==="
+	@echo "ANDROID_HOME=$${ANDROID_HOME:-<unset>}"
+	@echo "ANDROID_NDK_HOME=$${ANDROID_NDK_HOME:-<unset>}"
+	@which java javac adb sdkmanager gradle wails3 2>&1 || true
+	@java -version 2>&1 | head -n 2 || true
+
+build-android-debug: frontend-build
+	cd build/android && gradle assembleDebug
+
+build-android-release: frontend-build
+	cd build/android && gradle assembleRelease bundleRelease
+
+android-run:
+	adb install -r build/android/app/build/outputs/apk/debug/*arm64-v8a*.apk && adb shell am start -n io.github.sipocheno.ediary/.MainActivity
+
+android-run-device: android-run
+
+android-logs:
+	adb logcat -s Wails:V ediary:V AndroidRuntime:E
 
 icons:
 	chmod +x scripts/gen-icons.sh

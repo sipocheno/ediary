@@ -156,8 +156,8 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && path != ":memory:" {
-		// Forward migrations are maintained starting from v18 -> v19 -> v20; safely quarantine older (< v18) or future incompatible DBs.
+	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 && path != ":memory:" {
+		// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21; safely quarantine older (< v18) or future incompatible DBs.
 		_ = db.Close()
 		if _, qErr := QuarantineCorrupted(path); qErr != nil {
 			return nil, fmt.Errorf("quarantine incompatible schema v%d database: %w", ver, qErr)
@@ -253,7 +253,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 {
+	if ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -431,10 +431,19 @@ func (s *SQLiteStore) initSchema() error {
 		if err := s.migrateV18ToV19(); err != nil {
 			return err
 		}
-		return s.migrateV19ToV20()
+		if err := s.migrateV19ToV20(); err != nil {
+			return err
+		}
+		return s.migrateV20ToV21()
 	}
 	if ver == 19 {
-		return s.migrateV19ToV20()
+		if err := s.migrateV19ToV20(); err != nil {
+			return err
+		}
+		return s.migrateV20ToV21()
+	}
+	if ver == 20 {
+		return s.migrateV20ToV21()
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
@@ -475,6 +484,15 @@ func (s *SQLiteStore) initSchema() error {
 			category_weights TEXT NOT NULL DEFAULT '',
 			drop_lowest      INTEGER NOT NULL DEFAULT 0,
 			notes            TEXT NOT NULL DEFAULT '',
+			attestation_type TEXT NOT NULL DEFAULT '',
+			max_points       REAL NOT NULL DEFAULT 0,
+			brs_pass         REAL NOT NULL DEFAULT 0,
+			brs_good         REAL NOT NULL DEFAULT 0,
+			brs_excellent    REAL NOT NULL DEFAULT 0,
+			retakes_count    INTEGER NOT NULL DEFAULT 0,
+			session_date     TEXT NOT NULL DEFAULT '',
+			session_room     TEXT NOT NULL DEFAULT '',
+			checkpoints_json TEXT NOT NULL DEFAULT '[]',
 			updated_at       TEXT NOT NULL,
 			UNIQUE(academic_year, name)
 		);`,
@@ -801,6 +819,19 @@ func (s *SQLiteStore) initSchema() error {
 			synced_at    TEXT NOT NULL,
 			PRIMARY KEY (provider, account_id, entity_type, external_id)
 		);`,
+		`CREATE TABLE IF NOT EXISTS push_subscriptions (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			endpoint   TEXT NOT NULL UNIQUE,
+			p256dh     TEXT NOT NULL,
+			auth       TEXT NOT NULL,
+			label      TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS vapid_keys (
+			id         INTEGER PRIMARY KEY CHECK (id = 1),
+			public_key TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);`,
 		`CREATE INDEX IF NOT EXISTS idx_external_links_local ON external_links(provider, account_id, entity_type, local_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_subjects_year ON subjects(academic_year, name);`,
 		`CREATE INDEX IF NOT EXISTS idx_grades_year_period_date ON grades(academic_year, period, date);`,
@@ -907,8 +938,73 @@ func (s *SQLiteStore) migrateV19ToV20() error {
 				return fmt.Errorf("migrate v19->v20 add dismissed_assessment: %w", classifySQLiteErr(err))
 			}
 		}
-		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+		if _, err := tx.Exec(`PRAGMA user_version = 20;`); err != nil {
 			return fmt.Errorf("migrate v19->v20 set user_version: %w", classifySQLiteErr(err))
+		}
+		return nil
+	})
+}
+
+// migrateV20ToV21 adds university BRS columns to subjects and Web Push tables while preserving all v20 data.
+func (s *SQLiteStore) migrateV20ToV21() error {
+	stmts := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`PRAGMA foreign_keys = ON;`,
+	}
+	for _, q := range stmts {
+		if err := s.execWithBusyRetry(func() error { _, e := s.db.Exec(q); return e }); err != nil {
+			return fmt.Errorf("migrate v20->v21 pragma: %w", classifySQLiteErr(err))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		cols, err := tableColumnsTx(tx, "subjects")
+		if err != nil {
+			return fmt.Errorf("migrate v20->v21 inspect subjects: %w", classifySQLiteErr(err))
+		}
+		addCols := []struct {
+			name string
+			ddl  string
+		}{
+			{"attestation_type", `ALTER TABLE subjects ADD COLUMN attestation_type TEXT NOT NULL DEFAULT '';`},
+			{"max_points", `ALTER TABLE subjects ADD COLUMN max_points REAL NOT NULL DEFAULT 0;`},
+			{"brs_pass", `ALTER TABLE subjects ADD COLUMN brs_pass REAL NOT NULL DEFAULT 0;`},
+			{"brs_good", `ALTER TABLE subjects ADD COLUMN brs_good REAL NOT NULL DEFAULT 0;`},
+			{"brs_excellent", `ALTER TABLE subjects ADD COLUMN brs_excellent REAL NOT NULL DEFAULT 0;`},
+			{"retakes_count", `ALTER TABLE subjects ADD COLUMN retakes_count INTEGER NOT NULL DEFAULT 0;`},
+			{"session_date", `ALTER TABLE subjects ADD COLUMN session_date TEXT NOT NULL DEFAULT '';`},
+			{"session_room", `ALTER TABLE subjects ADD COLUMN session_room TEXT NOT NULL DEFAULT '';`},
+			{"checkpoints_json", `ALTER TABLE subjects ADD COLUMN checkpoints_json TEXT NOT NULL DEFAULT '[]';`},
+		}
+		for _, c := range addCols {
+			if !cols[c.name] {
+				if _, err := tx.Exec(c.ddl); err != nil {
+					return fmt.Errorf("migrate v20->v21 add %s: %w", c.name, classifySQLiteErr(err))
+				}
+			}
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS push_subscriptions (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			endpoint   TEXT NOT NULL UNIQUE,
+			p256dh     TEXT NOT NULL,
+			auth       TEXT NOT NULL,
+			label      TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		);`); err != nil {
+			return fmt.Errorf("migrate v20->v21 create push_subscriptions: %w", classifySQLiteErr(err))
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS vapid_keys (
+			id         INTEGER PRIMARY KEY CHECK (id = 1),
+			public_key TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);`); err != nil {
+			return fmt.Errorf("migrate v20->v21 create vapid_keys: %w", classifySQLiteErr(err))
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+			return fmt.Errorf("migrate v20->v21 set user_version: %w", classifySQLiteErr(err))
 		}
 		return nil
 	})

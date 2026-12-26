@@ -14,8 +14,8 @@ function buildPrintHTML(title: string, bodyHTML: string, autoPrintScript: boolea
     ? `<script>window.addEventListener("load", () => { setTimeout(() => { window.print(); }, 180); });</script>`
     : "";
   const toolbar = autoPrintScript
-    ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin-bottom:12px;">
-         <button onclick="window.print()" style="cursor:pointer;border:1px solid #cbd5e1;background:#0f172a;color:#fff;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:600;">
+    ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin-bottom:16px;">
+         <button onclick="window.print()" style="cursor:pointer;border:1px solid #1b1c1a;background:#1b1c1a;color:#fff;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:500;">
            ${ru ? "Печать / Сохранить как PDF" : "Print / Save as PDF"}
          </button>
        </div>`
@@ -26,26 +26,27 @@ function buildPrintHTML(title: string, bodyHTML: string, autoPrintScript: boolea
 <meta charset="utf-8" />
 <title>${esc(title)}</title>
 <style>
-  @page { size: A4; margin: 16mm; }
+  @page { size: A4; margin: 14mm; }
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; color: #111827; background: #fff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; color: #18181b; background: #fff; margin: 0; padding: 18px; font-size: 11.5px; line-height: 1.45; }
   @media print { body { padding: 0; } .no-print { display: none !important; } }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .meta { color: #64748b; font-size: 11px; margin-bottom: 16px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }
-  th { background: #f8fafc; font-weight: 600; font-size: 11px; color: #475569; }
+  h1 { font-size: 18px; font-weight: 650; letter-spacing: -0.02em; margin: 0 0 3px; }
+  .meta { color: #52525b; font-size: 11px; margin-bottom: 14px; border-bottom: 1px solid #e4e4e7; padding-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th, td { border: 1px solid #e4e4e7; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f5; font-weight: 600; font-size: 10.5px; color: #3f3f46; }
   .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
-  .center { text-align: center; font-variant-numeric: tabular-nums; }
-  .mark { display: inline-block; padding: 1px 5px; margin: 1px 2px 1px 0; border-radius: 4px; background: #f1f5f9; font-weight: 600; font-size: 11px; }
+  .center { text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .mark { display: inline-block; padding: 1px 4px; margin: 1px 3px 1px 0; border-radius: 3px; border: 1px solid #e4e4e7; background: #fafafa; font-weight: 600; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .summary-row td { background: #f4f4f5; font-weight: 650; }
   .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-  .day { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; break-inside: avoid; }
-  .day h2 { font-size: 13px; margin: 0 0 6px; color: #1e293b; }
-  .row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px dashed #e2e8f0; }
+  .day { border: 1px solid #e4e4e7; border-radius: 6px; padding: 10px; break-inside: avoid; }
+  .day h2 { font-size: 12.5px; font-weight: 600; margin: 0 0 6px; color: #18181b; }
+  .row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid #f4f4f5; }
   .row:last-child { border-bottom: 0; }
-  .act { color: #4f46e5; font-weight: 600; }
-  .time { font-family: ui-monospace, monospace; font-size: 11px; color: #64748b; }
-  .foot { margin-top: 18px; color: #94a3b8; font-size: 10px; text-align: right; }
+  .act { color: #2d6a54; font-weight: 600; }
+  .time { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10.5px; color: #52525b; font-variant-numeric: tabular-nums; }
+  .foot { margin-top: 16px; color: #71717a; font-size: 10px; text-align: right; }
 </style>
 </head>
 <body>
@@ -89,8 +90,6 @@ function openPrintWindow(title: string, bodyHTML: string, lang: "ru" | "en" = "r
   const browserHTML = buildPrintHTML(title, bodyHTML, false, lang);
   const desktopHTML = buildPrintHTML(title, bodyHTML, true, lang);
 
-  // In desktop builds (Wails v3 WKWebView / WebView2 / WebKitGTK), window.open & window.print
-  // can be blocked or silently ignored — open a clean temp report in the OS default browser.
   void fetch("/api/v1/print/html", {
     method: "POST",
     credentials: "same-origin",
@@ -99,7 +98,6 @@ function openPrintWindow(title: string, bodyHTML: string, lang: "ru" | "en" = "r
   })
     .then((res) => {
       if (res.ok) return;
-      // Headless / browser mode (501) or fallback: print cleanly via hidden same-origin iframe (no popup blocker, no inline script CSP issue).
       printViaIframe(browserHTML);
     })
     .catch(() => {
@@ -107,59 +105,155 @@ function openPrintWindow(title: string, bodyHTML: string, lang: "ru" | "en" = "r
     });
 }
 
+export interface PrintPeriodMeta {
+  index: number;
+  name: string;
+}
+
+/**
+ * Prints an official grade sheet PDF/HTML WITHOUT remarks.
+ * Supports printing either a single period (quarter/semester) OR all periods
+ * with final grade columns for every quarter/semester, year final grade, and weighted average.
+ */
 export function printGradesReport(opts: {
   owner: string;
   academicYear: string;
   periodLabel: string;
+  periodIndex?: number; // 0 or undefined = all periods with full matrix of finals
+  periods?: PrintPeriodMeta[];
+  periodMode?: string;
   grades: GradeItem[];
   finalGrades: Array<{ subject: string; kind: string; period: number; raw_value: string }>;
-  remarks: Array<{ subject: string; text: string; date: string }>;
   lang: "ru" | "en";
 }): void {
   const ru = opts.lang === "ru";
+  const isAll = !opts.periodIndex || opts.periodIndex === 0;
+  const periodsList =
+    opts.periods && opts.periods.length > 0
+      ? opts.periods
+      : opts.periodMode === "semesters"
+        ? [
+            { index: 1, name: ru ? "1 полуг." : "S1" },
+            { index: 2, name: ru ? "2 полуг." : "S2" },
+          ]
+        : opts.periodMode === "trimesters"
+          ? [
+              { index: 1, name: ru ? "1 трим." : "T1" },
+              { index: 2, name: ru ? "2 трим." : "T2" },
+              { index: 3, name: ru ? "3 трим." : "T3" },
+            ]
+          : [
+              { index: 1, name: ru ? "1 четв." : "Q1" },
+              { index: 2, name: ru ? "2 четв." : "Q2" },
+              { index: 3, name: ru ? "3 четв." : "Q3" },
+              { index: 4, name: ru ? "4 четв." : "Q4" },
+            ];
+
+  const scopedGrades = isAll
+    ? opts.grades
+    : opts.grades.filter((g) => g.period === opts.periodIndex);
+
   const bySub = new Map<string, GradeItem[]>();
-  for (const g of opts.grades) {
+  for (const g of scopedGrades) {
     const arr = bySub.get(g.subject) ?? [];
     arr.push(g);
     bySub.set(g.subject, arr);
   }
-  const rows = Array.from(bySub.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
+  // Ensure subjects that have final grades appear even if no individual marks in the filter.
+  for (const fg of opts.finalGrades) {
+    if (!bySub.has(fg.subject)) {
+      bySub.set(fg.subject, []);
+    }
+  }
+
+  const findFinal = (sub: string, kind: string, pIdx: number): string => {
+    const subLow = sub.toLowerCase();
+    const hit = opts.finalGrades.find(
+      (f) =>
+        f.subject.toLowerCase() === subLow &&
+        f.kind === kind &&
+        (kind !== "period" || f.period === pIdx),
+    );
+    return hit?.raw_value ?? "—";
+  };
+
+  const subjects = Array.from(bySub.entries()).sort((a, b) => a[0].localeCompare(b[0], opts.lang));
+  let totalAvgSum = 0;
+  let totalAvgCnt = 0;
+
+  const rows = subjects
     .map(([sub, list]) => {
       const avg = computeWeightedAverage(list);
-      const yr = opts.finalGrades.find((f) => f.subject.toLowerCase() === sub.toLowerCase() && f.kind === "year");
+      if (list.length > 0 && avg > 0) {
+        totalAvgSum += avg;
+        totalAvgCnt++;
+      }
       const marksHTML = list
         .map((g) => `<span class="mark">${esc(formatGradeVal(g.value_100))}${g.weight !== 1 ? `×${g.weight}` : ""}</span>`)
         .join("");
+
+      if (isAll) {
+        const periodCells = periodsList
+          .map((p) => `<td class="center">${esc(findFinal(sub, "period", p.index))}</td>`)
+          .join("");
+        const yr = findFinal(sub, "year", 0);
+        return `<tr>
+          <td>${esc(sub)}</td>
+          <td>${marksHTML || "—"}</td>
+          <td class="num">${esc(list.length > 0 ? formatAvg(avg) : "—")}</td>
+          ${periodCells}
+          <td class="center">${esc(yr)}</td>
+        </tr>`;
+      }
+
+      const pFinal = findFinal(sub, "period", opts.periodIndex!);
+      const yr = findFinal(sub, "year", 0);
       return `<tr>
         <td>${esc(sub)}</td>
         <td>${marksHTML || "—"}</td>
-        <td class="num">${esc(formatAvg(avg))}</td>
-        <td class="center">${esc(yr?.raw_value ?? "—")}</td>
+        <td class="num">${esc(list.length > 0 ? formatAvg(avg) : "—")}</td>
+        <td class="center">${esc(pFinal)}</td>
+        <td class="center">${esc(yr)}</td>
       </tr>`;
     })
     .join("");
 
-  const remHTML =
-    opts.remarks.length > 0
-      ? `<h2 style="font-size:14px;margin:18px 0 6px;">${ru ? "Замечания (не влияют на средний балл)" : "Remarks (excluded from average)"}</h2>
-         <table><thead><tr><th>${ru ? "Дата" : "Date"}</th><th>${ru ? "Предмет" : "Subject"}</th><th>${ru ? "Текст" : "Text"}</th></tr></thead>
-         <tbody>${opts.remarks
-           .map((r) => `<tr><td class="time">${esc(r.date.slice(0, 10))}</td><td>${esc(r.subject)}</td><td>${esc(r.text)}</td></tr>`)
-           .join("")}</tbody></table>`
-      : "";
+  const overallAvg = totalAvgCnt > 0 ? totalAvgSum / totalAvgCnt : 0;
+  const headerHTML = isAll
+    ? `<tr>
+         <th>${ru ? "Предмет" : "Subject"}</th>
+         <th>${ru ? "Оценки" : "Grades"}</th>
+         <th class="num">${ru ? "Средний" : "Avg"}</th>
+         ${periodsList.map((p) => `<th class="center">${esc(p.name)}</th>`).join("")}
+         <th class="center">${ru ? "Год" : "Year"}</th>
+       </tr>`
+    : `<tr>
+         <th>${ru ? "Предмет" : "Subject"}</th>
+         <th>${ru ? "Оценки" : "Grades"}</th>
+         <th class="num">${ru ? "Средний" : "Avg"}</th>
+         <th class="center">${esc(opts.periodLabel)}</th>
+         <th class="center">${ru ? "Год" : "Year"}</th>
+       </tr>`;
 
-  const title = ru ? "Ведомость оценок — ediary" : "Grade Report — ediary";
+  const extraCols = isAll ? periodsList.length + 1 : 2;
+  const summaryRow = totalAvgCnt > 0
+    ? `<tr class="summary-row">
+         <td colspan="2">${ru ? "Общий средний балл по предметам" : "Overall average across subjects"}</td>
+         <td class="num">${esc(formatAvg(overallAvg))}</td>
+         <td colspan="${extraCols}"></td>
+       </tr>`
+    : "";
+
+  const title = ru ? "Ведомость оценок" : "Grade Report";
   openPrintWindow(
-    title,
+    `${title} — ediary`,
     `<h1>${esc(title)}</h1>
-     <div class="meta">${esc(opts.owner || "—")} • ${esc(opts.academicYear || "")} • ${esc(opts.periodLabel)} • ${esc(new Date().toLocaleDateString(ru ? "ru-RU" : "en-US"))}</div>
+     <div class="meta">${esc(opts.owner || "—")} · ${esc(opts.academicYear || "")} · ${esc(opts.periodLabel)} · ${esc(new Date().toLocaleDateString(ru ? "ru-RU" : "en-US"))}</div>
      <table>
-       <thead><tr><th>${ru ? "Предмет" : "Subject"}</th><th>${ru ? "Оценки" : "Grades"}</th><th class="num">${ru ? "Средний" : "Average"}</th><th class="center">${ru ? "Год" : "Year"}</th></tr></thead>
-       <tbody>${rows}</tbody>
+       <thead>${headerHTML}</thead>
+       <tbody>${rows}${summaryRow}</tbody>
      </table>
-     ${remHTML}
-     <div class="foot">ediary</div>`,
+     <div class="foot">ediary v7.0</div>`,
     opts.lang,
   );
 }
@@ -196,20 +290,19 @@ export function printWeeklySchedule(opts: {
       return `<div class="day"><h2>${esc(opts.weekdays[d] ?? "")}</h2>${body}</div>`;
     })
     .join("");
-  const title = ru ? "Расписание недели — ediary" : "Weekly Schedule — ediary";
+  const title = ru ? "Расписание недели" : "Weekly Schedule";
   openPrintWindow(
-    title,
+    `${title} — ediary`,
     `<h1>${esc(title)}</h1>
-     <div class="meta">${esc(opts.owner || "—")} • ${esc(new Date().toLocaleDateString(ru ? "ru-RU" : "en-US"))}</div>
+     <div class="meta">${esc(opts.owner || "—")} · ${esc(new Date().toLocaleDateString(ru ? "ru-RU" : "en-US"))}</div>
      <div class="grid">${cards}</div>
-     <div class="foot">ediary</div>`,
+     <div class="foot">ediary v7.0</div>`,
     opts.lang,
   );
 }
 
 /**
- * Generates a high-resolution (1080×1920) smartphone lockscreen wallpaper PNG
- * styled with the currently active theme colors.
+ * Generates a crisp 1080x1920 smartphone lockscreen wallpaper PNG using the active theme colors.
  */
 export function downloadScheduleWallpaper(opts: {
   title: string;
@@ -225,33 +318,26 @@ export function downloadScheduleWallpaper(opts: {
   if (!ctx) return;
 
   const cs = getComputedStyle(document.documentElement);
-  const bg = cs.getPropertyValue("--bg").trim() || "#0b1020";
-  const surface = cs.getPropertyValue("--surface").trim() || "#12182b";
-  const border = cs.getPropertyValue("--border").trim() || "#26304b";
-  const text = cs.getPropertyValue("--text").trim() || "#f1f5f9";
-  const muted = cs.getPropertyValue("--muted").trim() || "#9aa6bd";
-  const accent = cs.getPropertyValue("--accent").trim() || "#818cf8";
+  const bg = cs.getPropertyValue("--bg").trim() || "#141415";
+  const surface = cs.getPropertyValue("--surface").trim() || "#1b1b1d";
+  const border = cs.getPropertyValue("--border").trim() || "#2e2e32";
+  const text = cs.getPropertyValue("--text").trim() || "#ececed";
+  const muted = cs.getPropertyValue("--muted").trim() || "#91919a";
+  const accent = cs.getPropertyValue("--accent").trim() || "#58a88a";
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle top glow leaving clean space for the lockscreen clock.
-  const grad = ctx.createRadialGradient(W / 2, 180, 40, W / 2, 180, 620);
-  grad.addColorStop(0, accent + "33");
-  grad.addColorStop(1, "transparent");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, W, 900);
-
   ctx.fillStyle = muted;
-  ctx.font = "600 28px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+  ctx.font = "600 26px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
   ctx.textAlign = "center";
   ctx.fillText(opts.title.toUpperCase(), W / 2, 410);
 
   const days = [0, 1, 2, 3, 4, 5];
   const padX = 56;
-  const gap = 24;
+  const gap = 22;
   const colW = (W - padX * 2 - gap) / 2;
-  const startY = 470;
+  const startY = 468;
   const rowH = 420;
 
   ctx.textAlign = "left";
@@ -265,13 +351,13 @@ export function downloadScheduleWallpaper(opts: {
     ctx.strokeStyle = border;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(x, y, colW, rowH, 28);
+    ctx.roundRect(x, y, colW, rowH, 16);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = accent;
-    ctx.font = "700 28px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
-    ctx.fillText(opts.weekdays[dIdx] ?? "", x + 28, y + 48);
+    ctx.font = "600 26px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+    ctx.fillText(opts.weekdays[dIdx] ?? "", x + 26, y + 48);
 
     const list = opts.items
       .filter((it) => it.day === dIdx)
@@ -282,16 +368,16 @@ export function downloadScheduleWallpaper(opts: {
     if (list.length === 0) {
       ctx.fillStyle = muted;
       ctx.font = "500 22px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
-      ctx.fillText("—", x + 28, ly);
+      ctx.fillText("—", x + 26, ly);
     } else {
       for (const it of list) {
         ctx.fillStyle = muted;
-        ctx.font = "600 20px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillText(it.start_time, x + 28, ly);
+        ctx.font = "500 20px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillText(it.start_time, x + 26, ly);
         ctx.fillStyle = it.isActivity ? accent : text;
         ctx.font = "500 22px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
         const label = it.subject.length > 20 ? it.subject.slice(0, 19) + "…" : it.subject;
-        ctx.fillText(label, x + 106, ly);
+        ctx.fillText(label, x + 104, ly);
         ly += 38;
       }
     }

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "6.3.0"
+  !define VERSION "7.0.0"
 !endif
 
 Name "ediary ${VERSION}"

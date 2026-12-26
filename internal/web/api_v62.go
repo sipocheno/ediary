@@ -17,6 +17,7 @@ import (
 	"ediary/internal/config"
 	"ediary/internal/domain"
 	"ediary/internal/logging"
+	"ediary/internal/secrets"
 	"ediary/internal/storage"
 	"ediary/internal/updater"
 )
@@ -223,10 +224,15 @@ func (s *Server) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePrivacyStatus(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.currentConfig()
+	enc := false
+	if ds, ok := s.secrets.(*secrets.DefaultStore); ok {
+		enc = ds.IsEncryptedOnDisk()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"privacy_mode": cfg.PrivacyMode,
-		"has_pin":      cfg.PinHash != "",
-		"has_recovery": cfg.PinRecoveryHash != "",
+		"privacy_mode":      cfg.PrivacyMode,
+		"has_pin":           cfg.PinHash != "",
+		"has_recovery":      cfg.PinRecoveryHash != "",
+		"secrets_encrypted": enc,
 	})
 }
 
@@ -281,16 +287,34 @@ func (s *Server) handlePrivacySetPIN(w http.ResponseWriter, r *http.Request) {
 		recoveryCode = rc
 		recoveryHash = rh
 	}
+	if ds, ok := s.secrets.(*secrets.DefaultStore); ok {
+		if strings.TrimSpace(req.NewPIN) == "" {
+			if err := ds.ChangePIN(req.CurrentPIN, ""); err != nil {
+				logging.Logf("warn", "privacy", "failed decrypting secrets.json on PIN clear: %v", err)
+			}
+		} else if curCfg.PinHash == "" {
+			if err := ds.EnableEncryption(req.NewPIN); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		} else {
+			if err := ds.ChangePIN(req.CurrentPIN, req.NewPIN); err != nil {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
+		}
+	}
 	s.updateConfig(func(c *config.Config) {
 		c.PinHash = newHash
 		c.PinRecoveryHash = recoveryHash
 	})
 	logging.Logf("info", "privacy", "local PIN updated (enabled=%v)", newHash != "")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"has_pin":       newHash != "",
-		"has_recovery":  recoveryHash != "",
-		"recovery_code": recoveryCode,
+		"ok":                true,
+		"has_pin":           newHash != "",
+		"has_recovery":      recoveryHash != "",
+		"recovery_code":     recoveryCode,
+		"secrets_encrypted": newHash != "",
 	})
 }
 
@@ -310,6 +334,9 @@ func (s *Server) handlePrivacyVerifyPIN(w http.ResponseWriter, r *http.Request) 
 	if !config.VerifyPIN(req.PIN, curCfg.PinHash) {
 		writeJSONError(w, http.StatusForbidden, "Неверный PIN-код")
 		return
+	}
+	if ds, ok := s.secrets.(*secrets.DefaultStore); ok && ds.IsEncryptedOnDisk() {
+		_ = ds.UnlockWithPIN(req.PIN)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"valid": true})
 }
@@ -331,12 +358,15 @@ func (s *Server) handlePrivacyRecoverPIN(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusForbidden, "Неверный код восстановления")
 		return
 	}
+	if ds, ok := s.secrets.(*secrets.DefaultStore); ok && ds.IsEncryptedOnDisk() {
+		_ = ds.WipeEncrypted()
+	}
 	s.updateConfig(func(c *config.Config) {
 		c.PinHash = ""
 		c.PinRecoveryHash = ""
 	})
 	logging.Logf("info", "privacy", "local PIN cleared via recovery code")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "has_pin": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "has_pin": false, "secrets_wiped": true})
 }
 
 func (s *Server) handleAccessibilityStatus(w http.ResponseWriter, _ *http.Request) {

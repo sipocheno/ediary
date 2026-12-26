@@ -166,3 +166,48 @@ jobs:
           fi
           go build -tags desktop -trimpath -ldflags="-s -w" -o "ediary-desktop${EXT}" ./cmd/ediary
           "./ediary-desktop${EXT}" -version
+
+  build-android:
+    name: Build Android (Go + Gradle)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Vet & Cross-compile Go core for Android (arm64)
+        run: |
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./internal/... ./cmd/ediary/...
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/ediary-android-arm64 ./cmd/ediary
+          CGO_ENABLED=0 go build -o /tmp/ediary-relay ./cmd/ediary-relay
+
+      - name: Set up Android SDK & Gradle
+        uses: android-actions/setup-android@v3
+
+      - name: Build Android debug APKs
+        working-directory: build/android
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          gradle --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-apks
+          path: build/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7

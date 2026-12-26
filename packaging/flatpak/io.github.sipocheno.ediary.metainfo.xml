@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.sipocheno.ediary</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>ediary</name>
+  <summary>Local-first academic diary and study planner</summary>
+  <description>
+    <p>ediary keeps grades, homework, chalkboard OCR, schedules, university BRS tracking, and family profiles locally on your computer with zero cloud dependency.</p>
+  </description>
+  <launchable type="desktop-id">io.github.sipocheno.ediary.desktop</launchable>
+  <url type="homepage">https://sipocheno.github.io/ediary/</url>
+  <url type="bugtracker">https://github.com/sipocheno/ediary/issues</url>
+  <releases>
+    <release version="7.0.0" date="2026-12-26"/>
+  </releases>
+</component>
