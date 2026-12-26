@@ -34,13 +34,15 @@ android-doctor:
 	@java -version 2>&1 | head -n 2 || true
 
 build-android-debug: frontend-build
+	BUILD_TAGS=android,debug LDFLAGS="" ./scripts/build-android-so.sh all
 	cd build/android && gradle assembleDebug
 
 build-android-release: frontend-build
-	cd build/android && gradle assembleRelease bundleRelease
+	./scripts/build-android-so.sh all
+	cd build/android && gradle assembleRelease
 
 android-run:
-	adb install -r build/android/app/build/outputs/apk/debug/*arm64-v8a*.apk && adb shell am start -n io.github.sipocheno.ediary/.MainActivity
+	adb install -r build/android/app/build/outputs/apk/debug/*arm64-v8a*.apk && adb shell am start -n io.github.sipocheno.ediary/com.wails.app.MainActivity
 
 android-run-device: android-run
 

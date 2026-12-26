@@ -20,6 +20,11 @@ import (
 
 const isDesktopBuild = false
 
+func init() {
+	// Required by Wails v3 c-shared mode: libwails.so does not invoke main() automatically.
+	application.RegisterAndroidMain(main)
+}
+
 func runDesktopGUI(dbPath string, appCfg config.Config, cfgStatus config.LoadStatus, nowFn func() time.Time, stderr io.Writer) int {
 	sandbox := application.Mobile.StoragePath()
 	if sandbox == "" {

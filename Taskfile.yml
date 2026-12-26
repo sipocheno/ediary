@@ -12,7 +12,7 @@ tasks:
       - make build-android-debug
 
   android:build:release:
-    desc: Build signed Android release APKs & AAB bundle
+    desc: Build signed Android release APKs
     cmds:
       - make build-android-release
 

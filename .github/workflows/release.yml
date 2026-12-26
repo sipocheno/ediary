@@ -278,7 +278,7 @@ jobs:
             dist/*.AppImage
 
   build-android:
-    name: Build Android APK & AAB
+    name: Build Android APKs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -312,19 +312,25 @@ jobs:
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "dist/ediary-relay-${TAG}-linux-amd64" ./cmd/ediary-relay
 
-      - name: Build Android APKs & AAB
-        working-directory: build/android
+      - name: Build libwails.so (arm64 + x86_64)
+        run: ./scripts/build-android-so.sh all
+
+      - name: Build signed Android APKs
         env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           TAG="${GITHUB_REF_NAME:-v7.0.0}"
-          gradle --no-daemon assembleRelease bundleRelease
-          mkdir -p ../../dist
-          cp app/build/outputs/apk/release/*arm64-v8a*.apk "../../dist/ediary-${TAG}-android-arm64.apk" || true
-          cp app/build/outputs/apk/release/*universal*.apk "../../dist/ediary-${TAG}-android-universal.apk" || true
-          cp app/build/outputs/bundle/release/*.aab "../../dist/ediary-${TAG}-android.aab" || true
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            export ANDROID_KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          fi
+          gradle -p build/android --no-daemon assembleRelease
+          mkdir -p dist
+          cp build/android/app/build/outputs/apk/release/*arm64-v8a*.apk "dist/ediary-${TAG}-android-arm64.apk"
+          cp build/android/app/build/outputs/apk/release/*universal*.apk "dist/ediary-${TAG}-android-universal.apk"
 
       - uses: actions/upload-artifact@v7
         with:

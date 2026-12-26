@@ -166,7 +166,20 @@ func RunAndroid(opts Options) error {
 		},
 		Assets: application.AssetOptions{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "http://"+localAddr+"/#token="+ws.Token(), http.StatusTemporaryRedirect)
+				// Wait briefly until the loopback HTTP server is accepting connections.
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					c, dErr := net.DialTimeout("tcp", localAddr, 100*time.Millisecond)
+					if dErr == nil {
+						_ = c.Close()
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				target := "http://" + localAddr + "/#token=" + ws.Token()
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="refresh" content="0;url=%s"><script>location.replace(%q);</script></head><body style="margin:0;background:%s"></body></html>`, target, target, barColor)
 			}),
 		},
 	})

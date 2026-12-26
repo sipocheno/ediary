@@ -202,6 +202,9 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
 
+      - name: Build libwails.so (arm64 + x86_64)
+        run: BUILD_TAGS=android,debug LDFLAGS="" ./scripts/build-android-so.sh all
+
       - name: Build Android debug APKs
         working-directory: build/android
         run: gradle --no-daemon assembleDebug

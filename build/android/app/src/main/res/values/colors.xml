@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ediary_bg">#141415</color>
-    <color name="ediary_accent">#58A88A</color>
+    <color name="ediary_accent">#2563EB</color>
+    <color name="wails_blue">#2563EB</color>
+    <color name="wails_blue_dark">#1E3A8A</color>
+    <color name="wails_background">#141415</color>
 </resources>

@@ -13,8 +13,13 @@ val hasReleaseSigning = !keystoreFile.isNullOrBlank() &&
     !keyPasswordEnv.isNullOrBlank()
 
 android {
-    namespace = "io.github.sipocheno.ediary"
+    // Must stay com.wails.app so Wails v3.2.0 JNI exports (Java_com_wails_app_WailsBridge_*) resolve.
+    namespace = "com.wails.app"
     compileSdk = 35
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "io.github.sipocheno.ediary"
@@ -42,8 +47,12 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
+            // Always sign release APKs (real keystore when configured, otherwise debug keystore)
+            // so Android never rejects direct installs with "App not installed".
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -64,6 +73,18 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            keepDebugSymbols += listOf("*/arm64-v8a/libwails.so", "*/x86_64/libwails.so")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -80,6 +101,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.webkit:webkit:1.13.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.biometric:biometric:1.1.0")

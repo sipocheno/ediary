@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Ediary" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="Theme.Ediary" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/wails_blue</item>
+        <item name="colorPrimaryVariant">@color/wails_blue_dark</item>
+        <item name="colorOnPrimary">@android:color/white</item>
         <item name="android:windowBackground">@color/ediary_bg</item>
         <item name="android:statusBarColor">@color/ediary_bg</item>
         <item name="android:navigationBarColor">@color/ediary_bg</item>
