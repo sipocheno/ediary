@@ -39,12 +39,12 @@ interface ReleaseInfo {
 }
 
 const REPO = "sipocheno/ediary";
-const FALLBACK_VERSION = "6.2.2";
+const FALLBACK_VERSION = "6.2.3";
 const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
 
 const THEMES: Array<{ id: SiteTheme; label: string; dot: string }> = [
-  { id: "dark", label: "Emerald", dot: "#34d399" },
-  { id: "light", label: "Light", dot: "#059669" },
+  { id: "dark", label: "Mineral", dot: "#6ab596" },
+  { id: "light", label: "Light", dot: "#34785e" },
   { id: "gruvbox", label: "Gruvbox", dot: "#b8bb26" },
   { id: "catppuccin", label: "Catppuccin", dot: "#94e2d5" },
   { id: "tokyo", label: "Tokyo", dot: "#73daca" },

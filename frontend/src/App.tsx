@@ -793,13 +793,9 @@ export function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                }`}
+                className={`nav-item font-medium ${active ? "nav-item-active" : ""}`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" style={active ? { color: "var(--accent)" } : undefined} />
                 <span className="flex-1 truncate text-left">{item.label}</span>
                 {item.badge !== undefined && (
                   <span className="badge bg-[var(--warn-soft)] text-[var(--warn)] !px-1.5 !py-0 !text-[10px] tabular-nums">
@@ -820,13 +816,9 @@ export function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm transition-colors ${
-                      active
-                        ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                        : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                    }`}
+                    className={`nav-item !py-1.5 ${active ? "nav-item-active" : ""}`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
+                    <Icon className="h-4 w-4 shrink-0" style={active ? { color: "var(--accent)" } : undefined} />
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
@@ -840,7 +832,7 @@ export function App() {
           <button
             type="button"
             onClick={() => void handleQuickSync()}
-            className="flex w-full items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)]/70 px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--surface-2)]"
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/60 px-3 py-1.5 text-left text-xs text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
             <span className="flex items-center gap-2 truncate">
               <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${syncing ? "animate-spin" : ""}`} />
@@ -859,13 +851,9 @@ export function App() {
               setSettingsSubTab("general");
               setTab("settings");
             }}
-            className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
-              tab === "settings"
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            }`}
+            className={`nav-item font-medium ${tab === "settings" ? "nav-item-active" : ""}`}
           >
-            <Settings className="h-4 w-4" />
+            <Settings className="h-4 w-4 shrink-0" style={tab === "settings" ? { color: "var(--accent)" } : undefined} />
             {tr.nav.settings}
           </button>
         </div>

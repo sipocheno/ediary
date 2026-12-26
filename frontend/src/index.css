@@ -1,27 +1,27 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #08110e;
-  --sidebar-bg: #0b1612;
-  --surface: #0f1d18;
-  --surface-2: #152720;
-  --surface-hover: #1c332a;
-  --border: #213c32;
-  --text: #eaf4ef;
-  --muted: #8aa79c;
-  --accent: #34d399;
-  --accent-text: #052016;
-  --accent-soft: #103227;
-  --ok: #4ade80;
-  --ok-soft: #0e2c1d;
-  --warn: #fbbf24;
-  --warn-soft: #2c220c;
-  --danger: #fb7185;
-  --danger-soft: #32151d;
-  --sidebar-w: 248px;
-  --radius: 14px;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.45);
+  --bg: #1f2423;
+  --sidebar-bg: #1b201f;
+  --surface: #262c2a;
+  --surface-2: #2e3533;
+  --surface-hover: #363e3b;
+  --border: #3f4844;
+  --text: #d9dfd9;
+  --muted: #96a39c;
+  --accent: #6ab596;
+  --accent-text: #13201b;
+  --accent-soft: #253730;
+  --ok: #7ec48f;
+  --ok-soft: #233428;
+  --warn: #d9a86c;
+  --warn-soft: #382e21;
+  --danger: #d97c82;
+  --danger-soft: #3a2628;
+  --sidebar-w: 244px;
+  --radius: 12px;
+  --shadow-sm: none;
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.36);
 }
 
 * {
@@ -109,17 +109,52 @@ body[data-privacy="true"] .privacy-sensitive:hover {
   box-shadow: var(--shadow-sm);
 }
 
+.nav-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nav-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.nav-item-active {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.nav-item-active::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 22%;
+  bottom: 22%;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-  border-radius: 10px;
-  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  padding: 0.45rem 0.85rem;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease, opacity 140ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease, opacity 120ms ease;
   border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -173,19 +208,19 @@ body[data-privacy="true"] .privacy-sensitive:hover {
 
 .input {
   width: 100%;
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
   font-size: 0.875rem;
   outline: none;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .badge {
@@ -194,8 +229,8 @@ body[data-privacy="true"] .privacy-sensitive:hover {
   gap: 0.25rem;
   font-size: 0.75rem;
   font-weight: 600;
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
+  padding: 0.14rem 0.48rem;
+  border-radius: 6px;
 }
 
 .skeleton {

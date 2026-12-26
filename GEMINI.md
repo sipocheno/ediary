@@ -1,13 +1,13 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v6.2.2** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v6.2.3** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
 Every architectural, UX, and documentation decision must serve the primary goal: **any student or parent with zero terminal experience** can download an installer (`.dmg`, `.exe`, `.AppImage`), launch the app with a double-click, sign in to their school e-diary, and start using it within a minute.
 
 - **Desktop-first, zero-terminal default:** Double-clicking the installed app opens a native window with system tray / menu-bar support. No terminal commands, no manual `#token=...` URL copying, and no editing JSON files by hand.
-- **Progressive disclosure (Simple Mode by default):** New users start in Simple Mode showing only core daily workflows: **Overview**, **Grades** (with inline What-If calculator), **Homework**, **Schedule**, and **Settings**. Power-user modules (Exam Prep tracks, Pomodoro/Focus, SM-2/FSRS-6 cards, Reading Pacer, 7-day Adaptive Planner, Weekly Review, Wrapped, Syllabus Rubrics / Drop Lowest N, Period Freezing, Obsidian/LWW sync, MCP server, event hooks) remain available behind an **Advanced Mode** toggle (and granular module switches) in Settings.
+- **Progressive disclosure (Simple Mode by default):** New users start in Simple Mode showing only core daily workflows: **Overview**, **Grades** (with inline What-If calculator), **Remarks**, **Homework**, **Schedule**, and **Settings**. Power-user modules (Exam Prep tracks, Pomodoro/Focus, SM-2/FSRS-6 cards, Reading Pacer, 7-day Adaptive Planner, Weekly Review, Wrapped, Syllabus Rubrics / Drop Lowest N, Period Freezing, Obsidian/LWW sync, MCP server, event hooks) remain available behind an **Advanced Mode** toggle (and granular module switches) in Settings.
 - **No technical jargon in GUI:** Keep internal concepts (`SQLite`, `WAL`, `schema v19`, `Value100`, `chmod 0600`, `external_links`, `tombstones`, `409 Conflict`, `Bearer token`, `stdio JSON-RPC`) out of user-facing screens. SQLite is the single default storage engine; JSON is export/import only. Present actionable, plain-language errors ("Retry", "Sign in again", "Restore backup").
 - **GUI management for services:** Autostart on login, minimize-to-tray, OS notifications, LAN phone access (in-app QR code), Telegram bot setup wizard, and advanced developer actions (install `ediary` CLI into PATH, copy MCP config, diagnostics) are all accessible from Settings.
 
@@ -21,7 +21,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 - **Architecture & compatibility (forward migration from v18 → v19):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 19`). `OpenSQLiteReadOnly` accepts `v18` and `v19` cleanly.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v6.2.2)
+## Architecture Overview (v6.2.3)
 
 | Path | Responsibility |
 | :--- | :--- |
@@ -36,7 +36,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 | `internal/updater/` | 24h-cached GitHub Releases auto-updater with background download, `SHA256SUMS.txt` verification, progress tracking, and 1-click install/fallback. |
 | `internal/service/` | Client-agnostic business logic shared across Desktop, Web UI, TUI, Bot, CLI, and MCP: grades/timer/undo helpers, `provider_sync.go` (non-destructive merge engine + period re-bucketing + contextual grade/final-grade notifications + background poller), `planner.go`, `weekly_review.go`, `mock_pipeline.go`, `cards_io.go`, `obsidian_sync.go`. |
 | `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 19`, safe transactional forward migration `v18 → v19`, auto-quarantine of corrupted or older `< v18` DBs, WAL mode + `CheckpointWAL`, `BEGIN IMMEDIATE` writes, `final_grades`, `activities`, `hw_attachments` with 15 MB/file & 200 MB LRU cache, `undo_log`, `provider_accounts`, `external_links`, `weekly_reviews`, `reading_items`, `pinned_timeboxes`, `sync_tombstones`), `SwitchableStore` (isolated multi-profile DBs), portable migration bundles (`bundle.go`: `.ediary-bundle.zip` / AES-256-GCM `.enc` with checksums, preview & rollback), JSON export/import, AES-256-GCM backups & encrypted LWW folder sync (`sync_enc.go`), GFS backup rotation, and `QuarantineCorrupted`/`RestoreQuarantined`. |
-| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.2.2 breakdown, radar, final-grades, periods, activities, attestat, privacy/PIN recovery, accessibility, diagnostic logs, portable bundle export/preview/restore, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates & menu actions (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
+| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.2.3 breakdown, radar, final-grades, periods, activities, attestat, privacy/PIN recovery, accessibility, diagnostic logs, portable bundle export/preview/restore, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates & menu actions (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
 | `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (`day_plan.go`, `weekly_review.go`, `wrapped.go`, `batch_quickcmd.go`, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json`, and `viewCache`. |
 | `internal/bot/` | Telegram Bot client (built-in RFC 1928/1929 `socks5://` & `socks5h://` proxy with optional auth), pairing/auth, inline menus, wizards, slash commands, provider sync notifications, and tracked reminder scheduler (`scheduler.go`). |
 | `internal/mcp/` | Local stdio MCP server on `encoding/json/v2` + `encoding/json/jsontext` (JSON-RPC 2.0, `protocolVersion` negotiation, read-only by default, `-mcp-write` opts into `[MCP]` undo-logged mutations, strict `stdout` hygiene). |
@@ -66,7 +66,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 - **Focus goals contract:** `Settings.FocusDailyGoalMin == 0` / `FocusWeeklyGoalMin == 0` means **disabled**. Do not override `0` with config defaults anywhere.
 - **Timezones:** Use `now.Location()` (fallback to `time.Local` only when `nil`) instead of hardcoding `time.Local`. Filter future study sessions past `endOfToday` in `loc` when computing insights.
 - **Web JSON partial overrides:** For endpoints accepting both query params and JSON bodies (e.g., `handleCalc`), use pointer fields (`*int`, `*bool`) so explicit `0` or `false` in the body is not overwritten by query defaults.
-- **Frontend quality & PWA safety:** Keep all 15+ themes (plus `auto` following OS preference and custom `themes.json`) WCAG AA readable with `tabular-nums` for numbers/dates/timers, support `prefers-reduced-motion`, keep Simple Mode uncluttered, and verify `sw.js` never caches `/api/*`.
+- **Frontend quality & PWA safety:** Keep all 18 built-in themes (plus `auto` following OS preference and custom `themes.json`) WCAG AA readable with `tabular-nums` for numbers/dates/timers, support `prefers-reduced-motion`, keep Simple Mode uncluttered, and verify `sw.js` never caches `/api/*`.
 - **TUI UTF-8, calendar, cache & forms:** Never align Cyrillic/Unicode with `fmt.Sprintf("%-Ns", ...)` — use `lipgloss.Width` / `.Width(N)` and clamp to `innerW`. Use `tr.Nav.CalWeekdays` (7 items) for 7-day views vs `tr.Nav.Weekdays` (6 items). Include any new computed-view fields in `diaryStamp` (`internal/tui/cache.go`) and invalidate cache on timezone changes. Never close TUI form overlays on real save errors.
 - **Bot concurrency & caching:** Hold `b.diaryMu` across `RestoreUndo` (lock order: `b.diaryMu` → `b.store`), preserve `ActiveTimer` on undo, and clear `b.cachedDiary = nil` if `b.store.DiaryRevision()` fails after a write.
 - **SQLite quarantine:** Preserve and restore `-wal`, `-shm`, and `-journal` sidecars in `QuarantineCorrupted` / `RestoreQuarantined`.
@@ -96,7 +96,7 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`6.2.2`** (`schema v19`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
+Current target release: **`6.2.3`** (`schema v19`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
 
 Verification commands include `make icons`, `make site-check`, `make test-e2e` (Playwright), and `make check`.
 

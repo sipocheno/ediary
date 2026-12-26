@@ -2,51 +2,51 @@
 
 :root,
 [data-site-theme="dark"] {
-  --bg: #08110e;
-  --surface: #0f1d18;
-  --surface-2: #152720;
-  --surface-3: #1b3128;
-  --text: #eaf4ef;
-  --muted: #8aa79c;
-  --border: #213c32;
-  --border-strong: rgba(52, 211, 153, 0.34);
-  --grid: rgba(52, 211, 153, 0.045);
-  --glow: rgba(16, 185, 129, 0.14);
-  --accent: #34d399;
-  --accent-2: #2dd4bf;
-  --accent-ink: #041d14;
-  --accent-soft: rgba(52, 211, 153, 0.13);
-  --ok: #4ade80;
-  --ok-soft: rgba(74, 222, 128, 0.13);
-  --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.14);
-  --danger: #fb7185;
-  --danger-soft: rgba(251, 113, 133, 0.14);
-  --term-bg: #050b09;
+  --bg: #1f2423;
+  --surface: #262c2a;
+  --surface-2: #2e3533;
+  --surface-3: #363e3b;
+  --text: #d9dfd9;
+  --muted: #96a39c;
+  --border: #3f4844;
+  --border-strong: rgba(106, 181, 150, 0.42);
+  --grid: rgba(217, 223, 217, 0.03);
+  --glow: rgba(106, 181, 150, 0.09);
+  --accent: #6ab596;
+  --accent-2: #79b0b4;
+  --accent-ink: #13201b;
+  --accent-soft: #253730;
+  --ok: #7ec48f;
+  --ok-soft: #233428;
+  --warn: #d9a86c;
+  --warn-soft: #382e21;
+  --danger: #d97c82;
+  --danger-soft: #3a2628;
+  --term-bg: #181c1b;
 }
 
 [data-site-theme="light"] {
-  --bg: #f3f6f4;
-  --surface: #ffffff;
-  --surface-2: #eaf1ed;
-  --surface-3: #dfeae4;
-  --text: #0e1d17;
-  --muted: #4f685d;
-  --border: #d2e0d8;
-  --border-strong: rgba(5, 150, 105, 0.38);
-  --grid: rgba(5, 150, 105, 0.06);
-  --glow: rgba(16, 185, 129, 0.1);
-  --accent: #059669;
-  --accent-2: #0d9488;
-  --accent-ink: #ffffff;
-  --accent-soft: rgba(5, 150, 105, 0.11);
-  --ok: #047857;
-  --ok-soft: rgba(4, 120, 87, 0.11);
-  --warn: #b45309;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --danger: #be123c;
-  --danger-soft: rgba(244, 63, 94, 0.12);
-  --term-bg: #0d1915;
+  --bg: #f4f5f3;
+  --surface: #fafbfa;
+  --surface-2: #eef1ee;
+  --surface-3: #e4e9e5;
+  --text: #232a27;
+  --muted: #596861;
+  --border: #d6ddd8;
+  --border-strong: rgba(52, 120, 94, 0.4);
+  --grid: rgba(35, 42, 39, 0.04);
+  --glow: rgba(52, 120, 94, 0.07);
+  --accent: #34785e;
+  --accent-2: #3b7f83;
+  --accent-ink: #f7fbf9;
+  --accent-soft: #e3eee9;
+  --ok: #2f7a4d;
+  --ok-soft: #e0f0e6;
+  --warn: #9c6b27;
+  --warn-soft: #f5ecd9;
+  --danger: #a9444c;
+  --danger-soft: #f6e2e4;
+  --term-bg: #1b201f;
 }
 
 [data-site-theme="gruvbox"] {

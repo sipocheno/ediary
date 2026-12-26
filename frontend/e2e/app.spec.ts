@@ -6,7 +6,7 @@ async function authenticate(page: import("@playwright/test").Page) {
   await page.goto(`/#token=${TOKEN}`, { waitUntil: "domcontentloaded" });
 }
 
-test.describe.serial("ediary v6.2.2 E2E", () => {
+test.describe.serial("ediary v6.2.3 E2E", () => {
   test("1. onboarding creates demo diary and enters simple mode", async ({ page }) => {
     await authenticate(page);
     const demoBtn = page.getByRole("button", { name: /демо|demo/i }).first();

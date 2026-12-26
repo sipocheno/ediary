@@ -165,7 +165,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "6.2.2"
+		ver = "6.2.3"
 	}
 	opts.Desktop.Version = ver
 

@@ -130,25 +130,33 @@ export function OverviewView({
         </div>
       )}
 
-      {/* Key metrics */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="card p-4">
-          <div className="text-xs text-[var(--muted)]">{tr.overview.avgGrade}</div>
-          <div className="privacy-sensitive mt-1 text-2xl font-bold tabular-nums">{formatAvg(avg)}</div>
+      {/* Key metrics — unified hairline strip */}
+      <div className="card grid grid-cols-2 divide-y divide-[var(--border)] overflow-hidden sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <div className="p-4 sm:p-5">
+          <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--muted)]">
+            {tr.overview.avgGrade}
+          </div>
+          <div className="privacy-sensitive mt-1.5 text-3xl font-bold tracking-tight tabular-nums">
+            {formatAvg(avg)}
+          </div>
         </div>
-        <div className="card p-4">
-          <div className="text-xs text-[var(--muted)]">{tr.overview.activeHW}</div>
-          <div className="mt-1 text-2xl font-bold tabular-nums">{activeHW}</div>
+        <div className="border-l border-[var(--border)] p-4 sm:border-l-0 sm:p-5">
+          <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--muted)]">
+            {tr.overview.activeHW}
+          </div>
+          <div className="mt-1.5 text-3xl font-bold tracking-tight tabular-nums">{activeHW}</div>
         </div>
         <button
           type="button"
           onClick={() => onNavigate("homework")}
-          className="card p-4 text-left transition-colors hover:bg-[var(--surface-2)]/60"
+          className="p-4 text-left transition-colors hover:bg-[var(--surface-2)]/60 sm:p-5"
           title={tr.overview.overdueHint}
         >
-          <div className="text-xs text-[var(--muted)]">{tr.overview.overdue}</div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--muted)]">
+            {tr.overview.overdue}
+          </div>
           <div
-            className="mt-1 text-2xl font-bold tabular-nums"
+            className="mt-1.5 text-3xl font-bold tracking-tight tabular-nums"
             style={{ color: overdueHW > 0 ? "var(--danger)" : "var(--text)" }}
           >
             {overdueHW}
@@ -159,10 +167,12 @@ export function OverviewView({
             </div>
           )}
         </button>
-        <div className="card p-4">
-          <div className="text-xs text-[var(--muted)]">{tr.overview.atRisk}</div>
+        <div className="border-l border-[var(--border)] p-4 sm:border-l-0 sm:p-5">
+          <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--muted)]">
+            {tr.overview.atRisk}
+          </div>
           <div
-            className="mt-1 text-2xl font-bold tabular-nums"
+            className="mt-1.5 text-3xl font-bold tracking-tight tabular-nums"
             style={{ color: atRisk.length > 0 ? "var(--warn)" : "var(--text)" }}
           >
             {atRisk.length}
