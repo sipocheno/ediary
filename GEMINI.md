@@ -1,6 +1,6 @@
 # GEMINI.md — ediary
 
-Project instructions, product principles, and architecture guide for **ediary v6.2.1** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
+Project instructions, product principles, and architecture guide for **ediary v6.2.2** — a local-first desktop academic diary and study planner built on Go + Wails v3 + a modern Web UI, while retaining a pure-Go headless CLI/TUI/Bot/MCP build.
 
 ## Product Paradigm: "Easy for Anyone With a Computer"
 
@@ -21,7 +21,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 - **Architecture & compatibility (forward migration from v18 → v19):** Starting from `v18`, `OpenSQLite` performs safe transactional forward migrations (`v18` → `v19`) preserving all user data, and quarantines only corrupted or older incompatible DB files (`< v18` or `> 19`). `OpenSQLiteReadOnly` accepts `v18` and `v19` cleanly.
 - **Protect local user data:** Never modify, stage, or commit `diary.db` or compiled binaries (`./ediary`, `.app`, `.dmg`, `.exe`, etc.).
 
-## Architecture Overview (v6.2.1)
+## Architecture Overview (v6.2.2)
 
 | Path | Responsibility |
 | :--- | :--- |
@@ -36,7 +36,7 @@ Every architectural, UX, and documentation decision must serve the primary goal:
 | `internal/updater/` | 24h-cached GitHub Releases auto-updater with background download, `SHA256SUMS.txt` verification, progress tracking, and 1-click install/fallback. |
 | `internal/service/` | Client-agnostic business logic shared across Desktop, Web UI, TUI, Bot, CLI, and MCP: grades/timer/undo helpers, `provider_sync.go` (non-destructive merge engine + period re-bucketing + contextual grade/final-grade notifications + background poller), `planner.go`, `weekly_review.go`, `mock_pipeline.go`, `cards_io.go`, `obsidian_sync.go`. |
 | `internal/storage/` | `SQLiteStore` (`PRAGMA user_version = 19`, safe transactional forward migration `v18 → v19`, auto-quarantine of corrupted or older `< v18` DBs, WAL mode + `CheckpointWAL`, `BEGIN IMMEDIATE` writes, `final_grades`, `activities`, `hw_attachments` with 15 MB/file & 200 MB LRU cache, `undo_log`, `provider_accounts`, `external_links`, `weekly_reviews`, `reading_items`, `pinned_timeboxes`, `sync_tombstones`), `SwitchableStore` (isolated multi-profile DBs), portable migration bundles (`bundle.go`: `.ediary-bundle.zip` / AES-256-GCM `.enc` with checksums, preview & rollback), JSON export/import, AES-256-GCM backups & encrypted LWW folder sync (`sync_enc.go`), GFS backup rotation, and `QuarantineCorrupted`/`RestoreQuarantined`. |
-| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.2.1 breakdown, radar, final-grades, periods, activities, attestat, privacy/PIN recovery, accessibility, diagnostic logs, portable bundle export/preview/restore, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates & menu actions (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
+| `internal/web/` | Embedded HTTP/PWA server, REST API `/api/v1/*` (incl. v6.2.2 breakdown, radar, final-grades, periods, activities, attestat, privacy/PIN recovery, accessibility, diagnostic logs, portable bundle export/preview/restore, exam presets, HW notes/attachments, anonymized dump, cookie clear, updates, cloud sync, calendar status), LAN QR code (`qr.go`), SSE live updates & menu actions (`sse.go`), and embedded built frontend assets (`internal/web/assets/`). |
 | `internal/tui/` | Bubble Tea v2 interactive TUI: tabs, overlays (`day_plan.go`, `weekly_review.go`, `wrapped.go`, `batch_quickcmd.go`, `health_view.go`, `calendar.go`, `palette.go`), 16 built-in themes + custom `themes.json`, and `viewCache`. |
 | `internal/bot/` | Telegram Bot client (built-in RFC 1928/1929 `socks5://` & `socks5h://` proxy with optional auth), pairing/auth, inline menus, wizards, slash commands, provider sync notifications, and tracked reminder scheduler (`scheduler.go`). |
 | `internal/mcp/` | Local stdio MCP server on `encoding/json/v2` + `encoding/json/jsontext` (JSON-RPC 2.0, `protocolVersion` negotiation, read-only by default, `-mcp-write` opts into `[MCP]` undo-logged mutations, strict `stdout` hygiene). |
@@ -96,7 +96,7 @@ make dev
 
 ## Versioning, Packaging & Releases
 
-Current target release: **`6.2.1`** (`schema v19`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
+Current target release: **`6.2.2`** (`schema v19`). When bumping versions, keep all references in sync (`Makefile`, Wails v3 config / app metadata, `internal/tui/app.go`, `internal/web/server.go`, `internal/desktop/app.go`, `frontend/package.json`, `build/darwin/Info.plist`, `build/windows/installer.nsi`, release workflow defaults, `site/`, UI version pills, and docs).
 
 Verification commands include `make icons`, `make site-check`, `make test-e2e` (Playwright), and `make check`.
 

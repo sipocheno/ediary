@@ -950,36 +950,8 @@ func deriveScheduleAndBells(
 	res *SyncResult,
 	now time.Time,
 ) {
-	// Bells: pick most frequent start/end per lesson_number.
-	type bellKey struct {
-		start string
-		end   string
-	}
-	bellCounts := map[int]map[bellKey]int{}
-	for _, ls := range lessons {
-		if ls.LessonNumber >= 1 && ls.LessonNumber <= 12 && ls.StartTime != "" && ls.EndTime != "" {
-			if bellCounts[ls.LessonNumber] == nil {
-				bellCounts[ls.LessonNumber] = map[bellKey]int{}
-			}
-			bellCounts[ls.LessonNumber][bellKey{ls.StartTime, ls.EndTime}]++
-		}
-	}
-	for num, counts := range bellCounts {
-		var best bellKey
-		bestN := 0
-		for k, n := range counts {
-			if n > bestN {
-				bestN = n
-				best = k
-			}
-		}
-		if best.start != "" && best.end != "" {
-			d.UpsertBellSlotForYear(year, num, best.start, best.end, now)
-		}
-	}
-
-	// Base weekly schedule: prefer recent 21-day window so old bell shifts or term changes
-	// never create duplicate lessons at slightly different start times.
+	// Base weekly schedule & bells: prefer recent 21-day window so old bell shifts or term changes
+	// never create duplicate lessons or mix stale 40/45-minute durations.
 	cutoff := now.AddDate(0, 0, -21).Format("2006-01-02")
 	horizon := now.AddDate(0, 0, 14).Format("2006-01-02")
 	var sample []providers.ExternalLesson
@@ -993,6 +965,64 @@ func deriveScheduleAndBells(
 			if !ls.Canceled && ls.StartTime != "" {
 				sample = append(sample, ls)
 			}
+		}
+	}
+
+	// Bells: derive from the same recent sample so old term durations don't leak in.
+	type bellKey struct {
+		start string
+		end   string
+	}
+	parseMin := func(hhmm string) (int, bool) {
+		var h, m int
+		if _, err := fmt.Sscanf(hhmm, "%d:%d", &h, &m); err != nil {
+			return 0, false
+		}
+		if h < 0 || h > 23 || m < 0 || m > 59 {
+			return 0, false
+		}
+		return h*60 + m, true
+	}
+	bellCounts := map[int]map[bellKey]int{}
+	durCounts := map[int]int{}
+	for _, ls := range sample {
+		if ls.StartTime != "" && ls.EndTime != "" {
+			if sm, ok1 := parseMin(ls.StartTime); ok1 {
+				if em, ok2 := parseMin(ls.EndTime); ok2 && em > sm && em-sm >= 15 && em-sm <= 180 {
+					durCounts[em-sm]++
+				}
+			}
+		}
+		if ls.LessonNumber >= 1 && ls.LessonNumber <= 12 && ls.StartTime != "" && ls.EndTime != "" {
+			if bellCounts[ls.LessonNumber] == nil {
+				bellCounts[ls.LessonNumber] = map[bellKey]int{}
+			}
+			bellCounts[ls.LessonNumber][bellKey{ls.StartTime, ls.EndTime}]++
+		}
+	}
+	// Sync default LessonDurationMin to the portal's dominant recent duration so shifted
+	// start times without a bell slot match portal reality instead of hardcoded 45 min.
+	bestDur, bestDurN := 0, 0
+	for dur, n := range durCounts {
+		if n > bestDurN || (n == bestDurN && dur < bestDur) {
+			bestDurN = n
+			bestDur = dur
+		}
+	}
+	if bestDur >= 15 && bestDur <= 180 && d.Settings.LessonDurationMin != bestDur {
+		d.Settings.LessonDurationMin = bestDur
+	}
+	for num, counts := range bellCounts {
+		var best bellKey
+		bestN := 0
+		for k, n := range counts {
+			if n > bestN {
+				bestN = n
+				best = k
+			}
+		}
+		if best.start != "" && best.end != "" {
+			d.UpsertBellSlotForYear(year, num, best.start, best.end, now)
 		}
 	}
 

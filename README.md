@@ -1,6 +1,6 @@
 # ediary — Local-First Academic Diary & Study Planner
 
-**ediary v6.2.1** is a free, local-first desktop app for students and parents. Grades, schedule, homework, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
+**ediary v6.2.2** is a free, local-first desktop app for students and parents. Grades, schedule, homework, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
 
 🌐 **Interactive website & 1-click download:** https://sipocheno.github.io/ediary/
 
@@ -21,9 +21,9 @@ Download the installer for your OS from the [interactive website](https://sipoch
 
 | Platform | Asset |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v6.2.1-darwin-arm64.dmg` / `ediary-v6.2.1-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v6.2.1-windows-amd64-setup.exe` (NSIS installer) / `ediary-v6.2.1-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v6.2.1-linux-amd64.AppImage` / `ediary-v6.2.1-linux-amd64.deb` / `ediary-v6.2.1-linux-amd64-desktop.tar.gz` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v6.2.2-darwin-arm64.dmg` / `ediary-v6.2.2-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v6.2.2-windows-amd64-setup.exe` (NSIS installer) / `ediary-v6.2.2-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v6.2.2-linux-amd64.AppImage` / `ediary-v6.2.2-linux-amd64.deb` / `ediary-v6.2.2-linux-amd64-desktop.tar.gz` |
 
 ---
 

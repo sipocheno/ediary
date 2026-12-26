@@ -1,4 +1,4 @@
-# Руководство пользователя ediary v6.2.1
+# Руководство пользователя ediary v6.2.2
 
 Добро пожаловать в **ediary** — локальный школьный и учебный дневник, который работает прямо на вашем компьютере без облаков, подписок и рекламы.
 
@@ -12,12 +12,12 @@
      ```bash
      curl -fsSL https://raw.githubusercontent.com/sipocheno/ediary/main/scripts/install.sh | bash
      ```
-   - **Windows:** запустите установщик `ediary-v6.2.1-windows-amd64-setup.exe` (или portable `ediary-v6.2.1-windows-amd64-desktop.exe`). Если появится SmartScreen — нажмите *Подробнее → Выполнить в любом случае*.
+   - **Windows:** запустите установщик `ediary-v6.2.2-windows-amd64-setup.exe` (или portable `ediary-v6.2.2-windows-amd64-desktop.exe`). Если появится SmartScreen — нажмите *Подробнее → Выполнить в любом случае*.
      Альтернатива через PowerShell:
      ```powershell
      irm https://raw.githubusercontent.com/sipocheno/ediary/main/scripts/install.ps1 | iex
      ```
-   - **Linux:** запустите портативный `ediary-v6.2.1-linux-amd64.AppImage`, установите `ediary-v6.2.1-linux-amd64.deb` (`sudo dpkg -i ...`) либо распакуйте `ediary-v6.2.1-linux-amd64-desktop.tar.gz`.
+   - **Linux:** запустите портативный `ediary-v6.2.2-linux-amd64.AppImage`, установите `ediary-v6.2.2-linux-amd64.deb` (`sudo dpkg -i ...`) либо распакуйте `ediary-v6.2.2-linux-amd64-desktop.tar.gz`.
 
 2. Откройте приложение двойным кликом — откроется нативное окно без терминала.
 

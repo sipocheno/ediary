@@ -6,7 +6,7 @@ info:
   productIdentifier: "dev.ediary.app"
   description: "Local-first academic diary and study planner"
   copyright: "Copyright © 2026 ediary contributors"
-  version: "6.2.1"
+  version: "6.2.2"
 
 dev_mode:
   root_path: .

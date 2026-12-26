@@ -379,7 +379,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		handle = me.FirstName
 	}
 
-	if b.forcePair || b.auth.NeedsPairing() {
+	if b.forcePair || (!b.auth.HasActivePairFlow() && b.auth.NeedsPairing()) {
 		code, err := b.auth.GeneratePairCode()
 		if err != nil {
 			return err

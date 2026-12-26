@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpRight,
   Award,
-  BookOpen,
   CalendarDays,
   Check,
   ChevronDown,
   Copy,
   Download,
-  ExternalLink,
   EyeOff,
   HardDrive,
   Laptop,
@@ -17,13 +16,15 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Terminal,
   Timer,
   Users,
+  X,
   Zap,
 } from "lucide-react";
 
 type Lang = "ru" | "en";
-type SiteTheme = "light" | "dark" | "gruvbox" | "catppuccin" | "tokyo";
+type SiteTheme = "dark" | "light" | "gruvbox" | "catppuccin" | "tokyo";
 
 interface ReleaseAsset {
   name: string;
@@ -38,15 +39,15 @@ interface ReleaseInfo {
 }
 
 const REPO = "sipocheno/ediary";
-const FALLBACK_VERSION = "6.2.1";
+const FALLBACK_VERSION = "6.2.2";
 const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
 
 const THEMES: Array<{ id: SiteTheme; label: string; dot: string }> = [
-  { id: "light", label: "Light", dot: "#2563eb" },
-  { id: "dark", label: "Dark", dot: "#60a5fa" },
-  { id: "gruvbox", label: "Gruvbox", dot: "#fabd2f" },
-  { id: "catppuccin", label: "Catppuccin", dot: "#89b4fa" },
-  { id: "tokyo", label: "Tokyo Night", dot: "#7aa2f7" },
+  { id: "dark", label: "Emerald", dot: "#34d399" },
+  { id: "light", label: "Light", dot: "#059669" },
+  { id: "gruvbox", label: "Gruvbox", dot: "#b8bb26" },
+  { id: "catppuccin", label: "Catppuccin", dot: "#94e2d5" },
+  { id: "tokyo", label: "Tokyo", dot: "#73daca" },
 ];
 
 type OSKind = "mac-arm" | "mac-intel" | "windows" | "linux";
@@ -57,7 +58,6 @@ function detectOS(): OSKind {
   if (ua.includes("win")) return "windows";
   if (ua.includes("linux") && !ua.includes("android")) return "linux";
   if (ua.includes("mac")) {
-    // Check WebGL renderer heuristic only lightly; default to Apple Silicon.
     const isIntel = ua.includes("intel") && !ua.includes("arm");
     return isIntel ? "mac-intel" : "mac-arm";
   }
@@ -68,17 +68,28 @@ function matchAsset(assets: ReleaseAsset[], os: OSKind): ReleaseAsset | undefine
   const lower = (s: string) => s.toLowerCase();
   switch (os) {
     case "mac-arm":
-      return assets.find((a) => lower(a.name).endsWith(".dmg") && lower(a.name).includes("arm64"))
-        ?? assets.find((a) => lower(a.name).endsWith(".dmg"));
+      return (
+        assets.find((a) => lower(a.name).endsWith(".dmg") && lower(a.name).includes("arm64")) ??
+        assets.find((a) => lower(a.name).endsWith(".dmg"))
+      );
     case "mac-intel":
-      return assets.find((a) => lower(a.name).endsWith(".dmg") && (lower(a.name).includes("amd64") || lower(a.name).includes("x64")))
-        ?? assets.find((a) => lower(a.name).endsWith(".dmg"));
+      return (
+        assets.find(
+          (a) =>
+            lower(a.name).endsWith(".dmg") &&
+            (lower(a.name).includes("amd64") || lower(a.name).includes("x64")),
+        ) ?? assets.find((a) => lower(a.name).endsWith(".dmg"))
+      );
     case "windows":
-      return assets.find((a) => lower(a.name).includes("setup") && lower(a.name).endsWith(".exe"))
-        ?? assets.find((a) => lower(a.name).endsWith(".exe") && !lower(a.name).includes("cli"));
+      return (
+        assets.find((a) => lower(a.name).includes("setup") && lower(a.name).endsWith(".exe")) ??
+        assets.find((a) => lower(a.name).endsWith(".exe") && !lower(a.name).includes("cli"))
+      );
     case "linux":
-      return assets.find((a) => lower(a.name).endsWith(".appimage"))
-        ?? assets.find((a) => lower(a.name).endsWith(".deb"));
+      return (
+        assets.find((a) => lower(a.name).endsWith(".appimage")) ??
+        assets.find((a) => lower(a.name).endsWith(".deb"))
+      );
   }
 }
 
@@ -94,7 +105,7 @@ function detectLang(): Lang {
 
 export function App() {
   const [lang, setLang] = useState<Lang>(detectLang);
-  const [theme, setTheme] = useState<SiteTheme>("light");
+  const [theme, setTheme] = useState<SiteTheme>("dark");
   const [advanced, setAdvanced] = useState(false);
   const [marks, setMarks] = useState<number[]>([4, 5, 4, 3, 4]);
   const [showRemark, setShowRemark] = useState(false);
@@ -108,6 +119,15 @@ export function App() {
     document.documentElement.setAttribute("data-site-theme", theme);
     document.documentElement.lang = lang;
   }, [theme, lang]);
+
+  useEffect(() => {
+    if (!allFilesOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAllFilesOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [allFilesOpen]);
 
   useEffect(() => {
     fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
@@ -139,14 +159,13 @@ export function App() {
   }, [marks, avg]);
 
   const progressPct = Math.min(100, Math.max(0, ((avg - 2) / 3) * 100));
-
   const version = release?.tag_name?.replace(/^v/, "") || FALLBACK_VERSION;
   const primaryAsset = release ? matchAsset(release.assets ?? [], os) : undefined;
   const primaryHref = primaryAsset?.browser_download_url || release?.html_url || FALLBACK_URL;
 
   const osLabel: Record<OSKind, string> = {
-    "mac-arm": ru ? "macOS (Apple Silicon)" : "macOS (Apple Silicon)",
-    "mac-intel": ru ? "macOS (Intel)" : "macOS (Intel)",
+    "mac-arm": "macOS (Apple Silicon)",
+    "mac-intel": "macOS (Intel)",
     windows: "Windows (x64)",
     linux: "Linux (.AppImage)",
   };
@@ -162,35 +181,34 @@ export function App() {
 
   const gradeBadgeStyle = (m: number) => {
     if (m === 5) return { background: "var(--ok-soft)", color: "var(--ok)" };
-    if (m === 4) return { background: "rgba(37,99,235,0.13)", color: "var(--accent)" };
+    if (m === 4) return { background: "var(--accent-soft)", color: "var(--accent)" };
     if (m === 3) return { background: "var(--warn-soft)", color: "var(--warn)" };
     return { background: "var(--danger-soft)", color: "var(--danger)" };
   };
 
   const simpleTabs = ru
-    ? ["Обзор", "Оценки", "ДЗ", "Расписание", "Замечания"]
-    : ["Overview", "Grades", "Homework", "Schedule", "Remarks"];
+    ? ["Обзор", "Оценки", "Замечания", "ДЗ", "Расписание"]
+    : ["Overview", "Grades", "Remarks", "Homework", "Schedule"];
   const advTabs = ru
     ? ["Аналитика", "Аттестат и медаль", "План 7 дней", "Фокус", "ЕГЭ / ОГЭ", "Карточки SM-2"]
     : ["Analytics", "Certificate & Medal", "7-day Plan", "Focus", "Exams", "SM-2 Cards"];
 
   return (
     <div className="min-h-screen">
-      {/* Top Bar */}
+      {/* Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-          <a href="#top" className="flex items-center gap-2.5 font-bold tracking-tight">
-            <img src="./icon.svg" alt="ediary" className="h-8 w-8 rounded-lg shadow-sm" />
-            <span className="text-lg">ediary</span>
-            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted)] tabular-nums">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-3">
+          <a href="#top" className="flex items-center gap-2.5 font-semibold tracking-tight">
+            <img src="./icon.svg" alt="ediary" className="h-7 w-7 rounded-lg" />
+            <span className="text-[17px]">ediary</span>
+            <span className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] tabular-nums">
               v{version}
             </span>
           </a>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Live Theme Switcher */}
             <div
-              className="flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1"
+              className="flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
               aria-label={ru ? "Выбор темы" : "Theme switcher"}
             >
               {THEMES.map((t) => (
@@ -199,17 +217,17 @@ export function App() {
                   type="button"
                   title={t.label}
                   onClick={() => setTheme(t.id)}
-                  className={`flex h-6 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium transition-colors ${
+                  className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors ${
                     theme === t.id
-                      ? "bg-[var(--surface-2)] text-[var(--text)]"
+                      ? "bg-[var(--surface-3)] text-[var(--text)]"
                       : "text-[var(--muted)] hover:text-[var(--text)]"
                   }`}
                 >
                   <span
-                    className="h-2.5 w-2.5 rounded-full border border-black/15"
+                    className="h-2 w-2 rounded-full"
                     style={{ background: t.dot }}
                   />
-                  <span className="hidden sm:inline">{t.label}</span>
+                  <span className="hidden md:inline">{t.label}</span>
                 </button>
               ))}
             </div>
@@ -217,7 +235,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setLang(ru ? "en" : "ru")}
-              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-2)]"
+              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 font-mono text-xs font-medium hover:bg-[var(--surface-2)]"
             >
               {ru ? "EN" : "RU"}
             </button>
@@ -226,7 +244,7 @@ export function App() {
               href={`https://github.com/${REPO}`}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--surface-2)]"
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium hover:bg-[var(--surface-2)]"
             >
               <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true">
                 <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.72-1.53-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.73.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .3.21.66.79.55C20.21 21.39 23.5 17.08 23.5 12 23.5 5.65 18.35.5 12 .5Z" />
@@ -237,132 +255,108 @@ export function App() {
         </div>
       </header>
 
-      <main id="top" className="mx-auto max-w-6xl space-y-20 px-5 py-12 sm:py-16">
-        {/* Hero */}
-        <section className="grid items-center gap-10 lg:grid-cols-12">
-          <div className="space-y-6 lg:col-span-6">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--muted)]">
-              <span className="h-2 w-2 rounded-full bg-[var(--bookmark)]" />
-              {ru
-                ? "100% локально • без облаков • открытый код MIT"
-                : "100% local • zero cloud • MIT open source"}
+      <main id="top" className="mx-auto max-w-6xl space-y-24 px-5 py-14 sm:py-20">
+        {/* Hero — items-start so left dropdown/modal NEVER shifts the right preview card! */}
+        <section className="grid items-start gap-12 lg:grid-cols-12">
+          <div className="space-y-7 pt-2 lg:col-span-6">
+            <div className="flex items-center gap-3 font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--muted)]">
+              <span className="inline-block h-px w-8 bg-[var(--accent)]" />
+              <span>{ru ? "Локальный учебный дневник · MIT" : "Local-first school diary · MIT"}</span>
             </div>
 
-            <h1 className="text-4xl font-extrabold leading-[1.08] tracking-tight sm:text-5xl">
+            <h1 className="text-4xl font-bold leading-[1.04] tracking-[-0.03em] sm:text-6xl">
               {ru ? (
                 <>
-                  Школьный дневник,{" "}
-                  <span style={{ color: "var(--accent)" }}>с которым спокойно</span>
+                  Дневник, в котором{" "}
+                  <span style={{ color: "var(--accent)" }}>всё под рукой</span>
                 </>
               ) : (
                 <>
-                  A school diary{" "}
-                  <span style={{ color: "var(--accent)" }}>that feels calm</span>
+                  Your school diary,{" "}
+                  <span style={{ color: "var(--accent)" }}>finally calm</span>
                 </>
               )}
             </h1>
 
-            <p className="max-w-xl text-base leading-relaxed text-[var(--muted)] sm:text-lg">
+            <p className="max-w-lg text-base leading-relaxed text-[var(--muted)]">
               {ru
-                ? "Оценки, честный калькулятор «Что если», ДЗ с картинками по Cmd+V, расписание, аттестат с медалью и офлайн-доступ с телефона — в одном быстром приложении для macOS, Windows и Linux."
-                : "Grades, an honest What-If calculator, homework with Cmd+V image paste, schedule, certificate & medal tracker, and offline phone PWA — all in one fast desktop app."}
+                ? "Оценки с честным калькулятором «Что если», ДЗ с вставкой скриншотов по Cmd+V, расписание, аттестат с медалью, Telegram-бот и офлайн-доступ с телефона — без облаков и подписок."
+                : "Weighted grades with a live What-If calculator, homework with Cmd+V image paste, schedule, certificate & medal tracker, Telegram bot, and offline phone PWA — zero cloud, zero subscriptions."}
             </p>
 
-            {/* Smart 1-click Download */}
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <a
-                  href={primaryHref}
-                  className="inline-flex items-center gap-2.5 rounded-2xl px-6 py-3.5 text-sm font-semibold text-white shadow-lg transition-transform hover:-translate-y-0.5"
-                  style={{
-                    background: "linear-gradient(135deg, var(--accent), var(--accent-2))",
-                  }}
-                >
-                  <Download className="h-4 w-4" />
-                  <span>
-                    {ru ? "Скачать для" : "Download for"} {osLabel[os]}
+            {/* Primary CTA — opens a clean overlay modal for all files so layout never jumps */}
+            <div className="flex flex-wrap items-center gap-3">
+              <a
+                href={primaryHref}
+                className="inline-flex h-12 items-center gap-2.5 rounded-xl px-5 text-sm font-semibold transition-opacity hover:opacity-90"
+                style={{
+                  background: "var(--accent)",
+                  color: "var(--accent-ink)",
+                }}
+              >
+                <Download className="h-4 w-4" />
+                <span>
+                  {ru ? "Скачать для" : "Download for"} {osLabel[os]}
+                </span>
+                {primaryAsset?.size ? (
+                  <span className="rounded bg-black/15 px-1.5 py-0.5 font-mono text-[11px] tabular-nums">
+                    {fmtSize(primaryAsset.size)}
                   </span>
-                  {primaryAsset?.size ? (
-                    <span className="rounded-lg bg-white/20 px-2 py-0.5 text-[11px] tabular-nums">
-                      {fmtSize(primaryAsset.size)}
-                    </span>
-                  ) : null}
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setAllFilesOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 text-sm font-medium hover:bg-[var(--surface-2)]"
-                >
-                  {ru ? "Все платформы и CLI" : "All platforms & CLI"}
-                  <ChevronDown
-                    className={`h-4 w-4 transition-transform ${allFilesOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-              </div>
+                ) : null}
+              </a>
+              <button
+                type="button"
+                onClick={() => setAllFilesOpen(true)}
+                className="inline-flex h-12 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-medium hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)]"
+              >
+                {ru ? "Все платформы и CLI" : "All platforms & CLI"}
+                <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
+              </button>
+            </div>
 
-              {allFilesOpen && (
-                <div className="paper-card p-4 text-xs">
-                  {release?.assets?.length ? (
-                    <div className="grid gap-1.5 sm:grid-cols-2">
-                      {release.assets.map((a) => (
-                        <a
-                          key={a.name}
-                          href={a.browser_download_url}
-                          className="flex items-center justify-between rounded-xl px-3 py-2 hover:bg-[var(--surface-2)]"
-                        >
-                          <span className="truncate font-mono">{a.name}</span>
-                          <span className="ml-2 shrink-0 text-[var(--muted)] tabular-nums">
-                            {fmtSize(a.size)}
-                          </span>
-                        </a>
-                      ))}
-                    </div>
-                  ) : (
-                    <a
-                      href={FALLBACK_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      {ru ? "Открыть все файлы релиза на GitHub" : "Open all release assets on GitHub"}
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
-                </div>
-              )}
+            <div className="grid max-w-md grid-cols-3 gap-4 border-t border-[var(--border)] pt-6 text-xs">
+              <div>
+                <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text)]">5</div>
+                <div className="text-[var(--muted)]">{ru ? "порталов" : "portals"}</div>
+              </div>
+              <div>
+                <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text)]">18+</div>
+                <div className="text-[var(--muted)]">{ru ? "тем и auto" : "themes + auto"}</div>
+              </div>
+              <div>
+                <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text)]">0 ₽</div>
+                <div className="text-[var(--muted)]">{ru ? "навсегда, MIT" : "forever, MIT"}</div>
+              </div>
             </div>
           </div>
 
-          {/* Live Interactive Hero Window Mockup */}
+          {/* Locked Interactive Hero Mockup */}
           <div className="lg:col-span-6">
-            <div className="paper-card relative overflow-hidden">
-              <div className="bookmark-ribbon absolute right-7 top-0 h-8 w-5 rounded-b-md shadow-sm" />
-              {/* macOS Window Chrome */}
-              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-2)]/70 px-4 py-3">
+            <div className="jade-panel overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3">
                 <div className="flex items-center gap-1.5">
-                  <span className="h-3 w-3 rounded-full bg-[#ff5f57]" />
-                  <span className="h-3 w-3 rounded-full bg-[#febc2e]" />
-                  <span className="h-3 w-3 rounded-full bg-[#28c840]" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--danger)]/75" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--warn)]/75" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]/80" />
                 </div>
-                <span className="text-xs font-medium text-[var(--muted)]">
-                  {ru ? "Алгебра • Попробуйте нажать!" : "Algebra • Try clicking!"}
+                <span className="font-mono text-[11px] text-[var(--muted)]">
+                  {ru ? "Алгебра · интерактивно" : "Algebra · live preview"}
                 </span>
                 <span className="w-10" />
               </div>
 
-              <div className="space-y-5 p-5 sm:p-6">
+              <div className="space-y-6 p-6">
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div>
-                    <div className="text-xs font-medium text-[var(--muted)]">
-                      {ru ? "Средний балл (интерактивно)" : "Average grade (live)"}
+                    <div className="text-xs text-[var(--muted)]">
+                      {ru ? "Текущий средний балл" : "Current weighted average"}
                     </div>
-                    <div className="mt-1 flex items-baseline gap-2.5">
-                      <span className="text-5xl font-extrabold tracking-tight tabular-nums">
+                    <div className="mt-1 flex items-baseline gap-3">
+                      <span className="text-5xl font-bold tracking-tight tabular-nums">
                         {avg.toFixed(2)}
                       </span>
                       <span
-                        className="rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums"
+                        className="rounded-md px-2 py-1 text-xs font-medium tabular-nums"
                         style={
                           avg >= 4.5
                             ? { background: "var(--ok-soft)", color: "var(--ok)" }
@@ -371,11 +365,11 @@ export function App() {
                       >
                         {avg >= 4.5
                           ? ru
-                            ? "Выходит 5 🎉"
-                            : "Solid 5 🎉"
+                            ? "Выходит 5"
+                            : "Solid 5"
                           : ru
-                            ? `До «5» нужно ${rescueNeeded} пят.`
-                            : `${rescueNeeded} more 5s for an A`}
+                            ? `До 5 нужно ещё ${rescueNeeded}`
+                            : `${rescueNeeded} more 5s for 5`}
                       </span>
                     </div>
                   </div>
@@ -385,41 +379,43 @@ export function App() {
                       setMarks([4, 5, 4, 3, 4]);
                       setShowRemark(false);
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 text-xs text-[var(--muted)] hover:text-[var(--text)]"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    {ru ? "Сбросить" : "Reset"}
+                    {ru ? "Сброс" : "Reset"}
                   </button>
                 </div>
 
-                {/* Period Rescue Progress */}
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-[11px] font-medium text-[var(--muted)]">
-                    <span>{ru ? "Шкала «Спасение четверти»" : "Period Rescue bar"}</span>
-                    <span className="tabular-nums">{ru ? "Цель: 4.50" : "Goal: 4.50"}</span>
+                {/* Progress Bar */}
+                <div className="space-y-2">
+                  <div className="flex justify-between font-mono text-[11px] text-[var(--muted)]">
+                    <span>{ru ? "Спасение четверти" : "Period Rescue"}</span>
+                    <span className="tabular-nums">{ru ? "порог 4.50" : "target 4.50"}</span>
                   </div>
-                  <div className="relative h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                  <div className="relative h-2 overflow-hidden rounded-full bg-[var(--surface-2)]">
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
                         width: `${progressPct}%`,
-                        background: avg >= 4.5 ? "var(--ok)" : "linear-gradient(90deg, var(--accent), var(--accent-2))",
+                        background:
+                          avg >= 4.5
+                            ? "var(--ok)"
+                            : "linear-gradient(90deg, var(--accent), var(--accent-2))",
                       }}
                     />
                     <span
-                      className="absolute top-0 h-full w-0.5 bg-[var(--bookmark)]"
+                      className="absolute top-0 h-full w-0.5 bg-[var(--warn)]"
                       style={{ left: `${((4.5 - 2) / 3) * 100}%` }}
-                      title="4.50"
                     />
                   </div>
                 </div>
 
-                {/* Grade Pills + Remark ! */}
+                {/* Marks + ! remark */}
                 <div className="flex flex-wrap items-center gap-2">
                   {marks.map((m, idx) => (
                     <span
                       key={idx}
-                      className="inline-flex h-8 min-w-8 items-center justify-center rounded-xl px-2.5 text-sm font-bold tabular-nums"
+                      className="inline-flex h-9 min-w-9 items-center justify-center rounded-lg px-2.5 text-sm font-semibold tabular-nums"
                       style={gradeBadgeStyle(m)}
                     >
                       {m}
@@ -428,9 +424,9 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setShowRemark((v) => !v)}
-                    className="inline-flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-xl px-2.5 text-sm font-bold transition-transform hover:scale-105"
+                    className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-lg px-2.5 text-sm font-semibold transition-transform hover:scale-105"
                     style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
-                    title={ru ? "Нажмите, чтобы прочитать замечание" : "Click to inspect remark"}
+                    title={ru ? "Показать замечание" : "Inspect remark"}
                   >
                     !
                   </button>
@@ -438,33 +434,30 @@ export function App() {
 
                 {showRemark && (
                   <div
-                    className="rounded-xl border border-[var(--warn)]/35 p-3 text-xs leading-relaxed"
+                    className="rounded-xl border border-[var(--warn)]/30 p-3.5 text-xs leading-relaxed"
                     style={{ background: "var(--warn-soft)" }}
                   >
                     <div className="font-semibold" style={{ color: "var(--warn)" }}>
-                      {ru
-                        ? "Замечание • НЕ влияет на средний балл"
-                        : "Remark • Does NOT affect average"}
+                      {ru ? "Замечание · не влияет на средний балл" : "Remark · excluded from average"}
                     </div>
-                    <p className="mt-0.5 text-[var(--text)]">
+                    <p className="mt-1 text-[var(--text)]">
                       {ru
-                        ? "Забыл тетрадь для контрольных работ на уроке «Логарифмы»."
+                        ? "Забыл тетрадь для контрольных работ (урок «Логарифмы»)."
                         : "Forgot test notebook during the Logarithms lesson."}
                     </p>
                   </div>
                 )}
 
-                {/* Interactive What-If Buttons */}
                 <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-4">
-                  <span className="mr-1 text-xs font-medium text-[var(--muted)]">
-                    {ru ? "Добавить «Что если»:" : "Try What-If:"}
+                  <span className="mr-1 font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
+                    {ru ? "Что если:" : "What-if:"}
                   </span>
                   {[5, 4, 3].map((m) => (
                     <button
                       key={m}
                       type="button"
                       onClick={() => setMarks((prev) => [...prev, m])}
-                      className="rounded-xl px-3.5 py-1.5 text-xs font-bold tabular-nums transition-transform hover:-translate-y-0.5 active:translate-y-0"
+                      className="h-8 rounded-lg px-3 text-xs font-semibold tabular-nums transition-opacity hover:opacity-85"
                       style={gradeBadgeStyle(m)}
                     >
                       +{m}
@@ -473,7 +466,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setShowRemark(true)}
-                    className="rounded-xl px-3.5 py-1.5 text-xs font-bold transition-transform hover:-translate-y-0.5 active:translate-y-0"
+                    className="h-8 rounded-lg px-3 text-xs font-semibold transition-opacity hover:opacity-85"
                     style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
                   >
                     !
@@ -484,48 +477,46 @@ export function App() {
           </div>
         </section>
 
-        {/* Simple ↔ Advanced Mode Interactive Toggle */}
-        <section className="paper-card p-6 sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h2 className="text-2xl font-bold tracking-tight">
-                {ru ? "Простой по умолчанию, мощный по желанию" : "Simple by default, deep when you want it"}
+        {/* 01 — Simple vs Advanced Mode */}
+        <section className="space-y-6 border-t border-[var(--border)] pt-14">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="space-y-2">
+              <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--accent)]">
+                01 / {ru ? "Прогрессивное раскрытие" : "Progressive disclosure"}
+              </div>
+              <h2 className="text-3xl font-bold tracking-tight">
+                {ru ? "Спокойный сейчас, глубокий когда нужно" : "Calm today, deep when you need it"}
               </h2>
-              <p className="text-sm text-[var(--muted)]">
-                {ru
-                  ? "Переключите тумблер — посмотрите, как интерфейс подстраивается под ученика или олимпиадника."
-                  : "Flip the switch to see how ediary grows from a calm diary into a full study planner."}
-              </p>
             </div>
-            <div className="flex rounded-full border border-[var(--border)] bg-[var(--surface-2)] p-1 text-xs font-semibold">
+            <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setAdvanced(false)}
-                className={`rounded-full px-4 py-1.5 transition-colors ${
-                  !advanced ? "bg-[var(--surface)] shadow-sm text-[var(--text)]" : "text-[var(--muted)]"
+                className={`rounded-md px-3.5 py-1.5 transition-colors ${
+                  !advanced ? "bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "text-[var(--muted)]"
                 }`}
               >
-                {ru ? "Простой режим" : "Simple Mode"}
+                {ru ? "Простой" : "Simple"}
               </button>
               <button
                 type="button"
                 onClick={() => setAdvanced(true)}
-                className={`rounded-full px-4 py-1.5 transition-colors ${
-                  advanced ? "bg-[var(--surface)] shadow-sm text-[var(--text)]" : "text-[var(--muted)]"
+                className={`rounded-md px-3.5 py-1.5 transition-colors ${
+                  advanced ? "bg-[var(--accent)] text-[var(--accent-ink)] font-semibold" : "text-[var(--muted)]"
                 }`}
               >
-                {ru ? "Расширенный" : "Advanced Mode"}
+                {ru ? "Расширенный" : "Advanced"}
               </button>
             </div>
           </div>
 
-          <div className="mt-6 flex flex-wrap gap-2">
+          <div className="jade-panel flex flex-wrap gap-2 p-5">
             {simpleTabs.map((t) => (
               <span
                 key={t}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/70 px-3.5 py-2 text-sm font-medium"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm font-medium"
               >
-                <Check className="h-3.5 w-3.5" style={{ color: "var(--ok)" }} />
+                <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
                 {t}
               </span>
             ))}
@@ -533,8 +524,8 @@ export function App() {
               advTabs.map((t) => (
                 <span
                   key={t}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold"
-                  style={{ background: "rgba(37,99,235,0.12)", color: "var(--accent)" }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 py-2 text-sm font-medium"
+                  style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {t}
@@ -543,91 +534,92 @@ export function App() {
           </div>
         </section>
 
-        {/* Bento Feature Grid */}
-        <section className="space-y-6">
-          <h2 className="text-3xl font-bold tracking-tight">
-            {ru ? "Всё для учёбы — без лишнего шума" : "Everything for school — zero clutter"}
-          </h2>
-          <div className="grid gap-4 md:grid-cols-3">
+        {/* 02 — Capabilities */}
+        <section className="space-y-6 border-t border-[var(--border)] pt-14">
+          <div className="space-y-2">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--accent)]">
+              02 / {ru ? "Возможности" : "Capabilities"}
+            </div>
+            <h2 className="text-3xl font-bold tracking-tight">
+              {ru ? "Сделано для реальной учёбы" : "Built for real school life"}
+            </h2>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
             {[
               {
                 icon: HardDrive,
-                title: ru ? "100% локально на вашем ПК" : "100% local on your computer",
+                title: ru ? "100% локально и переносимо" : "100% local & portable",
                 desc: ru
-                  ? "Нет сторонних серверов и подписок. Все оценки и ДЗ живут в вашем файле, а переезд на новый ПК — один переносной архив."
-                  : "No third-party servers or subscriptions. Move everything to a new computer in a single checksummed archive.",
+                  ? "Все базы живут на вашем диске. Переезд на другой компьютер — один архив с проверкой целостности."
+                  : "Everything stays on your disk. Move to a new PC with one checksummed archive.",
                 wide: true,
               },
               {
                 icon: Smartphone,
-                title: ru ? "Офлайн-PWA для телефона" : "Offline phone PWA",
+                title: ru ? "Офлайн-PWA на телефоне" : "Offline phone PWA",
                 desc: ru
-                  ? "Откройте по QR-коду дома — в школе расписание, оценки и ДЗ работают мгновенно даже без интернета."
-                  : "Open via QR code at home; view schedule, grades, and homework offline at school.",
+                  ? "Откройте по QR-коду дома — в школе расписание и оценки работают без сети."
+                  : "Scan the QR code at home; browse schedule and grades offline at school.",
               },
               {
                 icon: Paperclip,
                 title: ru ? "Скриншоты в ДЗ по Cmd+V" : "Cmd+V screenshots in HW",
                 desc: ru
-                  ? "Вставляйте картинки из буфера или перетаскивайте файлы прямо на карточку задания — они хранятся офлайн."
-                  : "Paste clipboard images or drag-and-drop files onto homework cards for offline preview.",
+                  ? "Вставка картинок из буфера и Drag-and-Drop файлов прямо на карточку задания."
+                  : "Paste clipboard images or drop files directly onto homework cards.",
               },
               {
                 icon: Award,
-                title: ru ? "Аттестат и медаль (9 / 11 класс)" : "Certificate & Medal calc",
+                title: ru ? "Аттестат и медаль (9/11 класс)" : "Certificate & Medal calc",
                 desc: ru
-                  ? "Автоматический расчёт итоговых оценок и проверка условий на Золотую и Серебряную медаль с режимом «Что если»."
-                  : "Automatic final grades calculation and Gold/Silver medal eligibility with What-If modeling.",
+                  ? "Расчёт итоговых оценок и проверка условий на золотую и серебряную медаль."
+                  : "Calculates final certificate marks and Gold/Silver medal eligibility.",
               },
               {
                 icon: CalendarDays,
                 title: ru ? "Мои занятия" : "My Activities",
                 desc: ru
-                  ? "Репетиторы, кружки и тренировки живут отдельно от школьного расписания и учитываются в плане на неделю."
-                  : "Tutors, clubs, and workouts stay separate from school sync and reserve slots in your weekly plan.",
+                  ? "Репетиторы, кружки и спорт отдельно от школьного расписания."
+                  : "Tutors, clubs, and workouts separate from school portal sync.",
               },
               {
                 icon: EyeOff,
                 title: ru ? "Приватность и PIN" : "Privacy mode & PIN",
                 desc: ru
-                  ? "Одна кнопка размывает оценки в окне, уведомлениях и трее. Опциональный PIN защитит дневник на общем ПК."
-                  : "One click blurs grades in the window, notifications, and tray. Optional PIN with recovery code.",
+                  ? "Маскировка оценок в окне, уведомлениях ОС и трее. Локальный PIN с кодом сброса."
+                  : "Masks grades across UI, OS notifications, and tray. Optional PIN with recovery.",
               },
               {
                 icon: Users,
                 title: ru ? "Мультипрофиль" : "Multi-profile",
                 desc: ru
-                  ? "Удобно для родителей с несколькими детьми: у каждого ученика своя изолированная база и свои темы."
-                  : "Great for parents with multiple children — each student gets an isolated local database.",
+                  ? "Отдельные базы для каждого ученика — удобно родителям и семьям."
+                  : "Isolated SQLite database per student for families and parents.",
               },
               {
                 icon: Zap,
                 title: ru ? "Быстрый захват" : "Quick Capture",
                 desc: ru
-                  ? "Глобальный хоткей Cmd/Ctrl+Shift+E открывает мини-окно поверх программ, чтобы записать ДЗ за 3 секунды."
-                  : "Press Cmd/Ctrl+Shift+E anywhere to capture homework or notes in three seconds.",
+                  ? "Глобальный хоткей Cmd/Ctrl+Shift+E поверх любых программ."
+                  : "Global Cmd/Ctrl+Shift+E window from anywhere on your desktop.",
               },
               {
                 icon: Timer,
-                title: ru ? "Фокус, карточки и ЕГЭ/ОГЭ" : "Focus, SM-2 & Exam prep",
+                title: ru ? "Фокус, SM-2 и ЕГЭ/ОГЭ" : "Focus, SM-2 & Exams",
                 desc: ru
-                  ? "Помодоро-таймер, интервальное повторение SM-2/FSRS-6 и встроенные пресеты 10 ЕГЭ + 5 ОГЭ."
-                  : "Pomodoro timer, SM-2/FSRS-6 flashcards, and 15 built-in exam presets.",
+                  ? "Помодоро, интервальные карточки и 15 готовых пресетов экзаменов."
+                  : "Pomodoro timer, spaced repetition cards, and 15 exam presets.",
               },
             ].map((f) => {
               const Icon = f.icon;
               return (
                 <div
                   key={f.title}
-                  className={`paper-card space-y-2.5 p-5 ${f.wide ? "md:col-span-2" : ""}`}
+                  className={`jade-panel flex flex-col gap-3 p-5 ${f.wide ? "md:col-span-2" : ""}`}
                 >
-                  <div
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl"
-                    style={{ background: "rgba(37,99,235,0.12)", color: "var(--accent)" }}
-                  >
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <h3 className="text-base font-bold">{f.title}</h3>
+                  <Icon className="h-5 w-5 text-[var(--accent)]" strokeWidth={1.75} />
+                  <h3 className="text-[15px] font-semibold">{f.title}</h3>
                   <p className="text-sm leading-relaxed text-[var(--muted)]">{f.desc}</p>
                 </div>
               );
@@ -635,120 +627,225 @@ export function App() {
           </div>
         </section>
 
-        {/* Supported Portals */}
-        <section className="space-y-5">
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-5 w-5" style={{ color: "var(--accent)" }} />
-            <h2 className="text-2xl font-bold tracking-tight">
-              {ru ? "Поддерживаемые школьные порталы" : "Supported school portals"}
+        {/* 03 — Supported Portals */}
+        <section className="space-y-6 border-t border-[var(--border)] pt-14">
+          <div className="space-y-2">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--accent)]">
+              03 / {ru ? "Интеграции" : "Integrations"}
+            </div>
+            <h2 className="text-3xl font-bold tracking-tight">
+              {ru ? "Поддерживаемые порталы" : "Supported school portals"}
             </h2>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+
+          <div className="jade-panel divide-y divide-[var(--border)] overflow-hidden">
             {[
-              { name: ru ? "Петербургское образование" : "St. Petersburg Diary", url: "dnevnik2.petersburgedu.ru", beta: false },
-              { name: ru ? "Моя школа / МЭШ" : "MES / Moscow School", url: "school.mos.ru • mosreg.ru", beta: false },
+              { name: ru ? "Петербургское образование" : "Petersburg Education", url: "dnevnik2.petersburgedu.ru", beta: false },
+              { name: ru ? "Моя школа / МЭШ" : "My School / MES", url: "school.mos.ru · myschool.mosreg.ru", beta: false },
               { name: ru ? "Дневник.ру" : "Dnevnik.ru", url: "dnevnik.ru", beta: true },
-              { name: ru ? "ЭлЖур" : "Eljur", url: "eljur.ru", beta: true },
-              { name: ru ? "Сетевой Город" : "NetCity", url: "netcity / egov66", beta: true },
+              { name: ru ? "ЭлЖур" : "ElJur", url: "eljur.ru", beta: true },
+              { name: ru ? "Сетевой Город. Образование" : "NetCity Education", url: "sgo.egov66.ru", beta: true },
             ].map((p) => (
-              <div key={p.name} className="paper-card flex flex-col justify-between gap-2 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-sm font-bold leading-snug">{p.name}</span>
-                  <span
-                    className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                    style={
-                      p.beta
-                        ? { background: "var(--warn-soft)", color: "var(--warn)" }
-                        : { background: "var(--ok-soft)", color: "var(--ok)" }
-                    }
-                  >
-                    {p.beta ? (ru ? "Бета" : "Beta") : ru ? "Стабильно" : "Stable"}
-                  </span>
+              <div
+                key={p.name}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 text-sm hover:bg-[var(--surface-2)]/60"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center sm:gap-3">
+                  <span className="font-semibold">{p.name}</span>
+                  <span className="font-mono text-xs text-[var(--muted)]">{p.url}</span>
                 </div>
-                <span className="truncate font-mono text-[11px] text-[var(--muted)]">{p.url}</span>
+                <span
+                  className="rounded-md px-2 py-0.5 font-mono text-[11px] font-medium"
+                  style={
+                    p.beta
+                      ? { background: "var(--warn-soft)", color: "var(--warn)" }
+                      : { background: "var(--ok-soft)", color: "var(--ok)" }
+                  }
+                >
+                  {p.beta ? (ru ? "Бета" : "Beta") : ru ? "Стабильно" : "Stable"}
+                </span>
               </div>
             ))}
           </div>
         </section>
 
-        {/* First launch without surprises */}
-        <section className="space-y-5">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5" style={{ color: "var(--ok)" }} />
-            <h2 className="text-2xl font-bold tracking-tight">
+        {/* 04 — First launch without surprises (clean terminal cards!) */}
+        <section className="space-y-6 border-t border-[var(--border)] pt-14">
+          <div className="space-y-2">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--accent)]">
+              04 / {ru ? "Быстрый старт" : "Quick start"}
+            </div>
+            <h2 className="flex items-center gap-2.5 text-3xl font-bold tracking-tight">
+              <ShieldCheck className="h-7 w-7 text-[var(--accent)]" strokeWidth={1.75} />
               {ru ? "Первый запуск без сюрпризов" : "First launch without surprises"}
             </h2>
           </div>
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="paper-card space-y-3 p-5">
-              <div className="flex items-center gap-2 font-bold">
-                <Laptop className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                macOS (Gatekeeper)
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="jade-panel flex flex-col justify-between gap-4 p-6">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-base font-semibold">
+                  <Laptop className="h-4 w-4 text-[var(--accent)]" />
+                  macOS (Gatekeeper)
+                </div>
+                <ol className="list-decimal space-y-1.5 pl-4 text-sm leading-relaxed text-[var(--muted)]">
+                  <li>
+                    {ru
+                      ? "Откройте .dmg и перетащите ediary в «Программы»."
+                      : "Open the .dmg and drag ediary into Applications."}
+                  </li>
+                  <li>
+                    {ru
+                      ? "При предупреждении нажмите правой кнопкой → «Открыть», либо установите одной командой (снимает карантин автоматически):"
+                      : "If Gatekeeper warns, right-click ediary → Open, or install via Terminal:"}
+                  </li>
+                </ol>
               </div>
-              <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-[var(--muted)]">
-                <li>
-                  {ru
-                    ? "Откройте .dmg и перетащите ediary в папку «Программы»."
-                    : "Open the .dmg and drag ediary to Applications."}
-                </li>
-                <li>
-                  {ru
-                    ? "Если macOS спросит про неизвестного разработчика — нажмите правой кнопкой на ediary → «Открыть», либо установите через команду ниже (она снимает карантин автоматически):"
-                    : "If Gatekeeper warns about an unidentified developer, right-click ediary → Open, or install using the command below:"}
-                </li>
-              </ol>
-              <div className="flex items-center gap-2 rounded-xl bg-[var(--surface-2)] p-2.5">
-                <code className="flex-1 overflow-x-auto font-mono text-[11px]">{macCmd}</code>
-                <button
-                  type="button"
-                  className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--surface)]"
-                  onClick={() => copyText("mac", macCmd)}
-                  aria-label="Copy macOS install command"
-                >
-                  {copiedCmd === "mac" ? <Check className="h-3.5 w-3.5" style={{ color: "var(--ok)" }} /> : <Copy className="h-3.5 w-3.5" />}
-                </button>
+
+              <div
+                className="overflow-hidden rounded-xl border border-[var(--border)]"
+                style={{ background: "var(--term-bg)" }}
+              >
+                <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] text-emerald-200/70">
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <Terminal className="h-3 w-3" />
+                    Terminal · bash / zsh
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText("mac", macCmd)}
+                    className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-100 hover:bg-white/20"
+                  >
+                    {copiedCmd === "mac" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedCmd === "mac" ? (ru ? "Скопировано" : "Copied") : ru ? "Копировать" : "Copy"}
+                  </button>
+                </div>
+                <pre className="cmd-scroll overflow-x-auto px-4 py-3 font-mono text-[12px] leading-relaxed text-emerald-100">
+                  <code className="whitespace-nowrap">
+                    <span className="select-none text-emerald-400/70">$ </span>
+                    {macCmd}
+                  </code>
+                </pre>
               </div>
             </div>
 
-            <div className="paper-card space-y-3 p-5">
-              <div className="flex items-center gap-2 font-bold">
-                <Layers className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                Windows (SmartScreen)
+            <div className="jade-panel flex flex-col justify-between gap-4 p-6">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-base font-semibold">
+                  <Layers className="h-4 w-4 text-[var(--accent)]" />
+                  Windows (SmartScreen)
+                </div>
+                <ol className="list-decimal space-y-1.5 pl-4 text-sm leading-relaxed text-[var(--muted)]">
+                  <li>
+                    {ru
+                      ? "Запустите установщик ediary-setup.exe."
+                      : "Run the ediary-setup.exe installer."}
+                  </li>
+                  <li>
+                    {ru
+                      ? "Если появится окно SmartScreen — нажмите «Подробнее» → «Выполнить в любом случае», либо используйте PowerShell:"
+                      : "If SmartScreen appears, click “More info” → “Run anyway”, or run PowerShell:"}
+                  </li>
+                </ol>
               </div>
-              <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-[var(--muted)]">
-                <li>
-                  {ru
-                    ? "Запустите установщик ediary-setup.exe."
-                    : "Run the ediary-setup.exe installer."}
-                </li>
-                <li>
-                  {ru
-                    ? "Если появится окно SmartScreen — нажмите «Подробнее» → «Выполнить в любом случае», либо используйте быструю команду PowerShell:"
-                    : "If SmartScreen appears, click “More info” → “Run anyway”, or run the PowerShell helper:"}
-                </li>
-              </ol>
-              <div className="flex items-center gap-2 rounded-xl bg-[var(--surface-2)] p-2.5">
-                <code className="flex-1 overflow-x-auto font-mono text-[11px]">{winCmd}</code>
-                <button
-                  type="button"
-                  className="shrink-0 rounded-lg p-1.5 hover:bg-[var(--surface)]"
-                  onClick={() => copyText("win", winCmd)}
-                  aria-label="Copy Windows install command"
-                >
-                  {copiedCmd === "win" ? <Check className="h-3.5 w-3.5" style={{ color: "var(--ok)" }} /> : <Copy className="h-3.5 w-3.5" />}
-                </button>
+
+              <div
+                className="overflow-hidden rounded-xl border border-[var(--border)]"
+                style={{ background: "var(--term-bg)" }}
+              >
+                <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] text-emerald-200/70">
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <Terminal className="h-3 w-3" />
+                    PowerShell
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText("win", winCmd)}
+                    className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-100 hover:bg-white/20"
+                  >
+                    {copiedCmd === "win" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedCmd === "win" ? (ru ? "Скопировано" : "Copied") : ru ? "Копировать" : "Copy"}
+                  </button>
+                </div>
+                <pre className="cmd-scroll overflow-x-auto px-4 py-3 font-mono text-[12px] leading-relaxed text-emerald-100">
+                  <code className="whitespace-nowrap">
+                    <span className="select-none text-emerald-400/70">PS&gt; </span>
+                    {winCmd}
+                  </code>
+                </pre>
               </div>
             </div>
           </div>
         </section>
       </main>
 
-      <footer className="mt-16 border-t border-[var(--border)]">
+      {/* Modal overlay for "All platforms & CLI" so the hero card never shifts */}
+      {allFilesOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setAllFilesOpen(false);
+          }}
+        >
+          <div className="jade-panel max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6">
+            <div className="mb-4 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-bold">
+                  {ru ? `Все сборки ediary v${version}` : `All ediary v${version} downloads`}
+                </h3>
+                <p className="text-xs text-[var(--muted)]">
+                  {ru
+                    ? "Десктопные установщики для macOS, Windows, Linux и чистые CLI-архивы."
+                    : "Desktop installers for macOS, Windows, Linux, and headless CLI archives."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAllFilesOpen(false)}
+                className="rounded-lg border border-[var(--border)] p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {release?.assets?.length ? (
+              <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+                {release.assets.map((a) => (
+                  <a
+                    key={a.name}
+                    href={a.browser_download_url}
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-[var(--surface-2)]"
+                  >
+                    <span className="truncate font-mono">{a.name}</span>
+                    <span className="shrink-0 font-mono text-[var(--muted)] tabular-nums">
+                      {fmtSize(a.size)}
+                    </span>
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <a
+                href={FALLBACK_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold hover:underline"
+                style={{ color: "var(--accent)" }}
+              >
+                {ru ? "Открыть все файлы релиза на GitHub" : "Open all release assets on GitHub"}
+                <ArrowUpRight className="h-4 w-4" />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      <footer className="mt-12 border-t border-[var(--border)]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-xs text-[var(--muted)]">
           <div className="flex items-center gap-2">
             <img src="./icon.svg" alt="ediary" className="h-5 w-5 rounded" />
             <span>
-              ediary v{version} • MIT License • {ru ? "Сделано для школьников и родителей" : "Made for students and parents"}
+              ediary v{version} · MIT ·{" "}
+              {ru ? "Сделано для школьников и родителей" : "Made for students and parents"}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-4">

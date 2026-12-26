@@ -11,47 +11,47 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     name: "Light",
     isDark: false,
     vars: {
-      "--bg": "#f5f6fa",
-      "--sidebar-bg": "#eef0f6",
+      "--bg": "#f3f6f4",
+      "--sidebar-bg": "#e9f0ec",
       "--surface": "#ffffff",
-      "--surface-2": "#f1f3f8",
-      "--surface-hover": "#e7ebf3",
-      "--border": "#e2e6ef",
-      "--text": "#111827",
-      "--muted": "#5b6474",
-      "--accent": "#4f46e5",
+      "--surface-2": "#edf3ef",
+      "--surface-hover": "#e1ebe5",
+      "--border": "#d5e2db",
+      "--text": "#0e1d17",
+      "--muted": "#4f685d",
+      "--accent": "#059669",
       "--accent-text": "#ffffff",
-      "--accent-soft": "#eef2ff",
-      "--ok": "#15803d",
-      "--ok-soft": "#dcfce7",
+      "--accent-soft": "#e3f7ee",
+      "--ok": "#047857",
+      "--ok-soft": "#d1fae5",
       "--warn": "#b45309",
       "--warn-soft": "#fef3c7",
-      "--danger": "#b91c1c",
-      "--danger-soft": "#fee2e2",
+      "--danger": "#be123c",
+      "--danger-soft": "#ffe4e6",
     },
   },
   {
     id: "dark",
-    name: "Dark",
+    name: "Dark (Emerald)",
     isDark: true,
     vars: {
-      "--bg": "#0b1020",
-      "--sidebar-bg": "#0f1528",
-      "--surface": "#12182b",
-      "--surface-2": "#1a2238",
-      "--surface-hover": "#232d48",
-      "--border": "#26304b",
-      "--text": "#f1f5f9",
-      "--muted": "#9aa6bd",
-      "--accent": "#818cf8",
-      "--accent-text": "#0f172a",
-      "--accent-soft": "#1e2447",
+      "--bg": "#08110e",
+      "--sidebar-bg": "#0b1612",
+      "--surface": "#0f1d18",
+      "--surface-2": "#152720",
+      "--surface-hover": "#1c332a",
+      "--border": "#213c32",
+      "--text": "#eaf4ef",
+      "--muted": "#8aa79c",
+      "--accent": "#34d399",
+      "--accent-text": "#052016",
+      "--accent-soft": "#103227",
       "--ok": "#4ade80",
-      "--ok-soft": "#132c20",
+      "--ok-soft": "#0e2c1d",
       "--warn": "#fbbf24",
-      "--warn-soft": "#2d2310",
-      "--danger": "#f87171",
-      "--danger-soft": "#34181b",
+      "--warn-soft": "#2c220c",
+      "--danger": "#fb7185",
+      "--danger-soft": "#32151d",
     },
   },
   {
@@ -425,13 +425,16 @@ export const BUILTIN_THEMES: ThemeDef[] = [
 ];
 
 export function resolveTheme(themeId: string): ThemeDef {
-  if (!themeId || themeId === "auto") {
+  if (!themeId) {
+    return BUILTIN_THEMES.find((t) => t.id === "dark")!;
+  }
+  if (themeId === "auto") {
     const prefersDark =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     return BUILTIN_THEMES.find((t) => t.id === (prefersDark ? "dark" : "light"))!;
   }
-  return BUILTIN_THEMES.find((t) => t.id === themeId) ?? BUILTIN_THEMES[0];
+  return BUILTIN_THEMES.find((t) => t.id === themeId) ?? BUILTIN_THEMES.find((t) => t.id === "dark")!;
 }
 
 export function applyTheme(themeId: string): ThemeDef {

@@ -1,6 +1,6 @@
 # ediary — Умный и красивый школьный дневник на вашем компьютере
 
-**ediary v6.2.1** — бесплатное локальное приложение для учеников, студентов и родителей. Все оценки, расписание, домашние задания и прогресс хранятся прямо на вашем компьютере — **без облаков, подписок и рекламы**.
+**ediary v6.2.2** — бесплатное локальное приложение для учеников, студентов и родителей. Все оценки, расписание, домашние задания и прогресс хранятся прямо на вашем компьютере — **без облаков, подписок и рекламы**.
 
 🌐 **Интерактивный сайт и скачивание в 1 клик:** https://sipocheno.github.io/ediary/
 
@@ -21,9 +21,9 @@
 
 | Система | Файл |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v6.2.1-darwin-arm64.dmg` / `ediary-v6.2.1-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v6.2.1-windows-amd64-setup.exe` (установщик NSIS) / `ediary-v6.2.1-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v6.2.1-linux-amd64.AppImage` / `ediary-v6.2.1-linux-amd64.deb` / `ediary-v6.2.1-linux-amd64-desktop.tar.gz` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v6.2.2-darwin-arm64.dmg` / `ediary-v6.2.2-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v6.2.2-windows-amd64-setup.exe` (установщик NSIS) / `ediary-v6.2.2-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v6.2.2-linux-amd64.AppImage` / `ediary-v6.2.2-linux-amd64.deb` / `ediary-v6.2.2-linux-amd64-desktop.tar.gz` |
 
 ### Памятка по первому запуску
 

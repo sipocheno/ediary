@@ -179,7 +179,7 @@ func Default() Config {
 	return Config{
 		DefaultDB: "diary.db",
 		UIMode:    UIModeSimple,
-		Theme:     "auto",
+		Theme:     "dark",
 		PomodoroPresets: []PomodoroPreset{
 			{Work: 25, Break: 5},
 			{Work: 50, Break: 10},
@@ -519,7 +519,7 @@ func (c *Config) Normalize() {
 	}
 	c.Theme = strings.TrimSpace(c.Theme)
 	if c.Theme == "" {
-		c.Theme = "auto"
+		c.Theme = "dark"
 	}
 	if c.Desktop.LanPort < 0 || c.Desktop.LanPort > 65535 {
 		c.Desktop.LanPort = 8765
