@@ -50,7 +50,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "6.2.3"
+		opts.Version = "6.3.0"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -155,10 +155,10 @@ func Run(opts Options) error {
 				captureWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 					Name:        "quick-capture",
 					Title:       "ediary — Быстрый захват",
-					Width:       460,
-					Height:      210,
+					Width:       480,
+					Height:      260,
 					MinWidth:    380,
-					MinHeight:   170,
+					MinHeight:   190,
 					AlwaysOnTop: true,
 					URL:         localURL + "?capture=1",
 					Mac: application.MacWindow{
@@ -812,6 +812,38 @@ func Run(opts Options) error {
 				return AccessibilitySupported(), IsAccessibilityTrusted()
 			},
 			OpenAccessibilitySettings: OpenAccessibilitySettings,
+			OnPrintHTML: func(_ string, docHTML string) error {
+				dir := filepath.Join(os.TempDir(), "ediary-print")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					return err
+				}
+				// Prune stale print reports older than 1 hour.
+				if entries, err := os.ReadDir(dir); err == nil {
+					cutoff := time.Now().Add(-1 * time.Hour)
+					for _, ent := range entries {
+						if info, iErr := ent.Info(); iErr == nil && info.ModTime().Before(cutoff) {
+							_ = os.Remove(filepath.Join(dir, ent.Name()))
+						}
+					}
+				}
+				f, err := os.CreateTemp(dir, "ediary-report-*.html")
+				if err != nil {
+					return err
+				}
+				tmpPath := f.Name()
+				if err := f.Chmod(0o600); err != nil {
+					_ = f.Close()
+					return err
+				}
+				if _, err := f.WriteString(docHTML); err != nil {
+					_ = f.Close()
+					return err
+				}
+				if err := f.Close(); err != nil {
+					return err
+				}
+				return notify.OpenURL(tmpPath)
+			},
 			OnTelegramAction: func(action string, payload map[string]any) (any, error) {
 				switch action {
 				case "status":

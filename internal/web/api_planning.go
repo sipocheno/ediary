@@ -22,9 +22,37 @@ func (s *Server) handleGetHomeworks(w http.ResponseWriter, r *http.Request) {
 	}
 	hideDone := r.URL.Query().Get("active") == "1"
 	tag := r.URL.Query().Get("tag")
+	hws := d.FilterHomeworksByTag(r.URL.Query().Get("q"), tag, hideDone)
+	ru := d.Settings.Language != "en"
+	type parsedEntry struct {
+		domain.HomeworkParseResult
+		AssessmentExists bool `json:"assessment_exists,omitzero"`
+	}
+	parsed := make(map[string]parsedEntry)
+	for _, hw := range hws {
+		if hw.Done {
+			continue
+		}
+		res := domain.ParseHomeworkText(hw.Task, hw.Subject, hw.DueDate)
+		hasSubtasks := len(res.SuggestedSubtasks) >= 2 && len(hw.Subtasks) == 0
+		hasAssess := res.DetectedAssessment != nil && !hw.DismissedAssessment
+		if !hasSubtasks && !hasAssess {
+			continue
+		}
+		entry := parsedEntry{HomeworkParseResult: res}
+		if res.DetectedAssessment != nil {
+			kindLabel := domain.ExamKindForAssessment(res.DetectedAssessment.Kind, ru)
+			entry.AssessmentExists = d.HasMatchingExam(hw.Subject, hw.DueDate, kindLabel)
+			if entry.AssessmentExists && !hasSubtasks {
+				continue
+			}
+		}
+		parsed[strconv.Itoa(hw.ID)] = entry
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"homeworks": d.FilterHomeworksByTag(r.URL.Query().Get("q"), tag, hideDone),
+		"homeworks": hws,
 		"tags":      d.AllHomeworkTags(),
+		"parsed":    parsed,
 	})
 }
 

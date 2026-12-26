@@ -308,21 +308,36 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// homeworks
+	// homeworks (dismissed_assessment added in schema v20; tolerated as 0 when reading v18/v19 read-only)
+	hwCols, err := tableColumnsTx(tx, "homeworks")
+	if err != nil {
+		return nil, nil, 0, false, err
+	}
+	hwHasDismissed := hwCols["dismissed_assessment"]
 	hwQ := `SELECT id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, subtasks, created, updated_at FROM homeworks ORDER BY id ASC`
+	if hwHasDismissed {
+		hwQ = `SELECT id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, dismissed_assessment, subtasks, created, updated_at FROM homeworks ORDER BY id ASC`
+	}
 	if rows, err := tx.Query(hwQ); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
 		for rows.Next() {
 			var h domain.Homework
-			var prio, done int
+			var prio, done, dismissed int
 			var tagsJSON, subJSON, createdStr, updStr string
-			if err := rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &h.Notes, &subJSON, &createdStr, &updStr); err != nil {
-				return nil, nil, 0, false, err
+			var scanErr error
+			if hwHasDismissed {
+				scanErr = rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &h.Notes, &dismissed, &subJSON, &createdStr, &updStr)
+			} else {
+				scanErr = rows.Scan(&h.ID, &h.AcademicYear, &h.SubjectID, &h.Subject, &h.Task, &h.DueDate, &prio, &done, &h.Recurrence, &h.EstMinutes, &tagsJSON, &h.Link, &h.Notes, &subJSON, &createdStr, &updStr)
+			}
+			if scanErr != nil {
+				return nil, nil, 0, false, scanErr
 			}
 			h.Priority = prio != 0
 			h.Done = done != 0
+			h.DismissedAssessment = dismissed != 0
 			if tagsJSON != "" && tagsJSON != "[]" {
 				if err := json.Unmarshal([]byte(tagsJSON), &h.Tags); err != nil {
 					return nil, nil, 0, false, fmt.Errorf("%w: decode homework #%d tags: %v", ErrDatabaseCorrupted, h.ID, err)
@@ -1165,29 +1180,30 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Task == b.Task && a.DueDate == b.DueDate && a.Priority == b.Priority &&
 				a.Done == b.Done && a.Recurrence == b.Recurrence && a.EstMinutes == b.EstMinutes &&
-				a.Link == b.Link && a.Notes == b.Notes && slices.Equal(a.Tags, b.Tags) &&
+				a.Link == b.Link && a.Notes == b.Notes && a.DismissedAssessment == b.DismissedAssessment && slices.Equal(a.Tags, b.Tags) &&
 				slices.Equal(a.Subtasks, b.Subtasks) && a.Created.Equal(b.Created) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM homeworks WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO homeworks(id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, subtasks, created, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO homeworks(id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, dismissed_assessment, subtasks, created, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
-				academic_year = excluded.academic_year,
-				subject_id    = excluded.subject_id,
-				subject       = excluded.subject,
-				task          = excluded.task,
-				due_date      = excluded.due_date,
-				priority      = excluded.priority,
-				done          = excluded.done,
-				recurrence    = excluded.recurrence,
-				est_minutes   = excluded.est_minutes,
-				tags          = excluded.tags,
-				link          = excluded.link,
-				notes         = excluded.notes,
-				subtasks      = excluded.subtasks,
-				created       = excluded.created,
-				updated_at    = excluded.updated_at`,
+				academic_year        = excluded.academic_year,
+				subject_id           = excluded.subject_id,
+				subject              = excluded.subject,
+				task                 = excluded.task,
+				due_date             = excluded.due_date,
+				priority             = excluded.priority,
+				done                 = excluded.done,
+				recurrence           = excluded.recurrence,
+				est_minutes          = excluded.est_minutes,
+				tags                 = excluded.tags,
+				link                 = excluded.link,
+				notes                = excluded.notes,
+				dismissed_assessment = excluded.dismissed_assessment,
+				subtasks             = excluded.subtasks,
+				created              = excluded.created,
+				updated_at           = excluded.updated_at`,
 		upsertArgs: func(h domain.Homework) ([]any, error) {
 			tagsJSON := "[]"
 			if len(h.Tags) > 0 {
@@ -1212,7 +1228,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			return []any{
 				h.ID, h.AcademicYear, h.SubjectID, h.Subject, h.Task, h.DueDate,
 				boolToInt(h.Priority), boolToInt(h.Done), domain.NormalizeRecurrence(h.Recurrence),
-				h.EstMinutes, tagsJSON, h.Link, h.Notes, subJSON, h.Created.Format(time.RFC3339Nano), upd,
+				h.EstMinutes, tagsJSON, h.Link, h.Notes, boolToInt(h.DismissedAssessment), subJSON, h.Created.Format(time.RFC3339Nano), upd,
 			}, nil
 		},
 	}); err != nil {

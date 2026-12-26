@@ -45,6 +45,7 @@ import {
   type RemarkItem,
 } from "./views/GradesView";
 import { HomeworkView, type HomeworkItem } from "./views/HomeworkView";
+import type { HomeworkParseResult } from "./components/OCRPreviewModal";
 import { ScheduleView, type LessonItem } from "./views/ScheduleView";
 import { SettingsView } from "./views/SettingsView";
 import { AdvancedView } from "./views/AdvancedViews";
@@ -143,6 +144,7 @@ export function App() {
   const [radar, setRadar] = useState<RadarItem[]>([]);
   const [radarPeriodName, setRadarPeriodName] = useState("");
   const [homeworks, setHomeworks] = useState<HomeworkItem[]>([]);
+  const [hwParsed, setHwParsed] = useState<Record<string, HomeworkParseResult>>({});
   const [lessons, setLessons] = useState<LessonItem[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
@@ -225,7 +227,7 @@ export function App() {
       const [sumRes, grRes, hwRes, scRes, actRes, prRes, perRes, fgRes, radRes] = await Promise.all([
         api<SummaryPayload>("/api/v1/summary"),
         api<{ grades?: GradeItem[]; remarks?: RemarkItem[] }>("/api/v1/grades"),
-        api<{ homeworks?: HomeworkItem[] }>("/api/v1/homeworks"),
+        api<{ homeworks?: HomeworkItem[]; parsed?: Record<string, HomeworkParseResult> }>("/api/v1/homeworks"),
         api<{ days?: LessonItem[][] }>("/api/v1/schedule"),
         api<{ activities?: ActivityItem[] }>("/api/v1/activities").catch(() => ({ activities: [] })),
         api<{ accounts?: ProviderAccount[] }>("/api/v1/providers"),
@@ -238,6 +240,7 @@ export function App() {
       setGrades(grRes.grades ?? []);
       setRemarks(grRes.remarks ?? []);
       setHomeworks(hwRes.homeworks ?? []);
+      setHwParsed(hwRes.parsed ?? {});
       setLessons(flatLessons);
       setActivities(actRes.activities ?? []);
       setAccounts(prRes.accounts ?? []);
@@ -966,10 +969,17 @@ export function App() {
             {tab === "homework" && (
               <HomeworkView
                 tr={tr}
+                lang={lang}
                 items={homeworks}
+                parsedMap={hwParsed}
                 onReload={() => void loadDiary()}
                 onToggleHW={(id) => void handleToggleHW(id)}
-                onToast={(msg, tone) => pushToast(msg, tone)}
+                onUndo={() => {
+                  void api("/api/v1/undo", { method: "POST", body: JSON.stringify({}) })
+                    .then(() => loadDiary())
+                    .catch(() => {});
+                }}
+                onToast={(msg, tone, undoAction) => pushToast(msg, tone, undoAction)}
               />
             )}
             {tab === "schedule" && (

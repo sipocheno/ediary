@@ -6,7 +6,7 @@ async function authenticate(page: import("@playwright/test").Page) {
   await page.goto(`/#token=${TOKEN}`, { waitUntil: "domcontentloaded" });
 }
 
-test.describe.serial("ediary v6.2.3 E2E", () => {
+test.describe.serial("ediary v6.3.0 E2E", () => {
   test("1. onboarding creates demo diary and enters simple mode", async ({ page }) => {
     await authenticate(page);
     const demoBtn = page.getByRole("button", { name: /демо|demo/i }).first();
@@ -152,5 +152,72 @@ test.describe.serial("ediary v6.2.3 E2E", () => {
     // Verify Attendance view does not duplicate remarks.
     await page.locator("aside").getByRole("button", { name: /Посещаемость|Attendance/i }).click();
     await expect(page.getByText("Забыл тетрадь на контрольной (E2E)")).toHaveCount(0);
+  });
+
+  test("9. smart homework parser splits subtasks with undo and creates exam without duplicates", async ({ page }) => {
+    await authenticate(page);
+    await expect(page.locator("aside")).toBeVisible({ timeout: 10_000 });
+
+    const hwTask = "§ 14 читать; упр. 214, 215 (а, б); подготовиться к к/р по теме «Квадратные уравнения»";
+    const createRes = await page.request.post("/api/v1/homeworks", {
+      data: { subject: "Алгебра", task: hwTask, due_date: "2027-03-15" },
+    });
+    expect(createRes.ok(), await createRes.text()).toBeTruthy();
+    const created = (await createRes.json()) as { id: number };
+    expect(created.id).toBeGreaterThan(0);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("aside").getByRole("button", { name: /ДЗ|Homework/i }).click();
+
+    // 1. Split chip appears on undone wall-of-text HW.
+    const splitChip = page.getByTestId(`hw-split-chip-${created.id}`);
+    await expect(splitChip).toBeVisible({ timeout: 10_000 });
+    await splitChip.click();
+    await page.getByRole("dialog").getByRole("button", { name: /Добавить подзадачи|Add subtasks/i }).click();
+
+    const hwCard = page.locator(`[data-hw-card="${created.id}"]`);
+    await expect(hwCard.getByText(/§ 14/)).toBeVisible({ timeout: 10_000 });
+
+    // 1b. Check off a single subtask independently and verify progress counter updates.
+    const firstSubCheckbox = hwCard.getByRole("checkbox").first();
+    await expect(firstSubCheckbox).toHaveAttribute("aria-checked", "false");
+    await firstSubCheckbox.click();
+    await expect(firstSubCheckbox).toHaveAttribute("aria-checked", "true");
+    await expect(hwCard.getByText("1/3")).toBeVisible();
+
+    // 1c. Undo toggling the subtask, then undo applying subtasks.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(firstSubCheckbox).toHaveAttribute("aria-checked", "false", { timeout: 10_000 });
+
+    // 2. Undo reverts applied subtasks.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByTestId(`hw-split-chip-${created.id}`)).toBeVisible({ timeout: 10_000 });
+
+    // 2b. Verify prominent OCR "Photo -> text" button opens dropzone modal.
+    await page.getByTestId("hw-ocr-header-btn").click();
+    await expect(page.getByTestId("ocr-dropzone")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 3. Assessment detector badge creates exam in 1 click.
+    const assessBadge = page.getByTestId(`hw-assessment-badge-${created.id}`);
+    await expect(assessBadge).toBeVisible();
+    await assessBadge.click();
+    await expect(assessBadge).toHaveCount(0, { timeout: 10_000 });
+
+    // 4. Reload & verify duplicate exam is never created on repeated API click.
+    const dupRes = await page.request.post(`/api/v1/homeworks/${created.id}/create-exam`, {
+      data: {},
+    });
+    expect(dupRes.ok()).toBeTruthy();
+    const dup = (await dupRes.json()) as { created: boolean; duplicate: boolean };
+    expect(dup.created).toBe(false);
+    expect(dup.duplicate).toBe(true);
+
+    const examsRes = await page.request.get("/api/v1/exams");
+    const examsData = (await examsRes.json()) as { exams: Array<{ subject: string; date: string }> };
+    const matched = (examsData.exams ?? []).filter(
+      (ex) => ex.subject === "Алгебра" && ex.date === "2027-03-15",
+    );
+    expect(matched.length).toBe(1);
   });
 });

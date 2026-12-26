@@ -557,6 +557,9 @@ func (d *Diary) UpdateHomeworkByID(id int, in HomeworkInput, now time.Time) bool
 			if in.Notes != "" {
 				d.Homeworks[i].Notes = strings.TrimSpace(in.Notes)
 			}
+			if in.DismissedAssessment != nil {
+				d.Homeworks[i].DismissedAssessment = *in.DismissedAssessment
+			}
 			d.Homeworks[i].UpdatedAt = now.UTC()
 			d.touch(now)
 			return true

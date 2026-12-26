@@ -39,7 +39,7 @@ interface ReleaseInfo {
 }
 
 const REPO = "sipocheno/ediary";
-const FALLBACK_VERSION = "6.2.3";
+const FALLBACK_VERSION = "6.3.0";
 const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
 
 const THEMES: Array<{ id: SiteTheme; label: string; dot: string }> = [
@@ -599,10 +599,17 @@ export function App() {
               },
               {
                 icon: Zap,
-                title: ru ? "Быстрый захват" : "Quick Capture",
+                title: ru ? "Быстрый захват и OCR" : "Quick Capture & OCR",
                 desc: ru
-                  ? "Глобальный хоткей Cmd/Ctrl+Shift+E поверх любых программ."
-                  : "Global Cmd/Ctrl+Shift+E window from anywhere on your desktop.",
+                  ? "Cmd/Ctrl+Shift+E и локальный офлайн-OCR (фото доски → текст, подзадачи и карточки)."
+                  : "Cmd/Ctrl+Shift+E plus local offline OCR (board photos → text, subtasks & flashcards).",
+              },
+              {
+                icon: Paperclip,
+                title: ru ? "Умный разбор ДЗ и контрольные" : "Smart HW Parser & Tests",
+                desc: ru
+                  ? "Разбивает «простыню» ДЗ на чеклист в 1 клик и находит контрольные без ложных срабатываний."
+                  : "Splits walls of homework into checklists in 1 click and detects upcoming tests cleanly.",
               },
               {
                 icon: Timer,

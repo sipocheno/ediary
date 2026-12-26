@@ -166,7 +166,7 @@ func homeworksEqual(a, b []Homework) bool {
 			a[i].Task != b[i].Task || a[i].DueDate != b[i].DueDate ||
 			a[i].Priority != b[i].Priority || a[i].Done != b[i].Done ||
 			a[i].Recurrence != b[i].Recurrence || a[i].EstMinutes != b[i].EstMinutes ||
-			a[i].Link != b[i].Link || a[i].Notes != b[i].Notes || !a[i].Created.Equal(b[i].Created) ||
+			a[i].Link != b[i].Link || a[i].Notes != b[i].Notes || a[i].DismissedAssessment != b[i].DismissedAssessment || !a[i].Created.Equal(b[i].Created) ||
 			!slices.Equal(a[i].Tags, b[i].Tags) || !slices.Equal(a[i].Subtasks, b[i].Subtasks) {
 			return false
 		}

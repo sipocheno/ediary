@@ -893,17 +893,20 @@ func ApplySyncBundle(store storage.ProviderStore, accountID int64, bundle provid
 						if link == "" {
 							link = cur.Link
 						}
-						// UpdateHomeworkByID only updates metadata fields — Done & Subtasks remain intact.
+						// UpdateHomeworkByID only updates metadata fields — Done, Subtasks, Notes & DismissedAssessment remain intact.
+						dismissed := cur.DismissedAssessment
 						d.UpdateHomeworkByID(l.LocalID, domain.HomeworkInput{
-							AcademicYear: year,
-							Subject:      subName,
-							Task:         eh.Task,
-							DueDate:      due,
-							Priority:     cur.Priority,
-							Recurrence:   cur.Recurrence,
-							EstMinutes:   cur.EstMinutes,
-							Tags:         slices.Clone(cur.Tags),
-							Link:         link,
+							AcademicYear:        year,
+							Subject:             subName,
+							Task:                eh.Task,
+							DueDate:             due,
+							Priority:            cur.Priority,
+							Recurrence:          cur.Recurrence,
+							EstMinutes:          cur.EstMinutes,
+							Tags:                slices.Clone(cur.Tags),
+							Link:                link,
+							Notes:               cur.Notes,
+							DismissedAssessment: &dismissed,
 						}, now)
 						res.UpdatedHomeworks++
 						plan.Upserts = append(plan.Upserts, storage.ExternalLink{

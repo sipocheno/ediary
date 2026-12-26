@@ -1,7 +1,27 @@
-import { useEffect, useState } from "react";
-import { Clock, Send, X } from "lucide-react";
+import { useEffect, useState, type ClipboardEvent } from "react";
+import { Clock, Loader2, ScanText, Send, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Lang } from "../i18n/catalog";
+
+function extractImageFromClipboard(e: ClipboardEvent | globalThis.ClipboardEvent): File | null {
+  const cd = e.clipboardData;
+  if (!cd) return null;
+  if (cd.files && cd.files.length > 0) {
+    for (let i = 0; i < cd.files.length; i++) {
+      if (cd.files[i].type.startsWith("image/")) return cd.files[i];
+    }
+  }
+  if (cd.items) {
+    for (let i = 0; i < cd.items.length; i++) {
+      const it = cd.items[i];
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) return f;
+      }
+    }
+  }
+  return null;
+}
 
 export function QuickCaptureApp({ lang }: { lang: Lang }) {
   const ru = lang === "ru";
@@ -14,6 +34,7 @@ export function QuickCaptureApp({ lang }: { lang: Lang }) {
   }>({});
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   useEffect(() => {
     api<{
@@ -45,9 +66,62 @@ export function QuickCaptureApp({ lang }: { lang: Lang }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const runOCR = async (file: File) => {
+    setScanning(true);
+    setFeedback(ru ? "Распознаём текст с картинки…" : "Recognizing text from image…");
+    try {
+      const fd = new FormData();
+      fd.append("image", file, file.name || "capture.png");
+      if (status.subject) fd.append("subject", status.subject);
+      const res = await fetch("/api/v1/ocr/recognize", {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+      const data = (await res.json()) as { text?: string; engine?: string; error?: string };
+      if (!res.ok) {
+        setFeedback(data.error || (ru ? "Локальный OCR недоступен" : "Local OCR unavailable"));
+        return;
+      }
+      const extracted = (data.text ?? "").replace(/\s*\n+\s*/g, "; ").trim();
+      if (!extracted) {
+        setFeedback(ru ? "Текст на изображении не найден" : "No text found on image");
+        return;
+      }
+      setText((prev) => {
+        const p = prev.trim();
+        if (!p) {
+          const prefix = status.subject ? `${ru ? "дз" : "hw"} ${status.subject} ` : "";
+          return `${prefix}${extracted}`;
+        }
+        return `${p} ${extracted}`;
+      });
+      setFeedback(
+        ru
+          ? `Распознано (${data.engine || "OCR"}) — проверьте и нажмите Enter`
+          : `Recognized (${data.engine || "OCR"}) — check and press Enter`,
+      );
+    } catch {
+      setFeedback(ru ? "Ошибка распознавания" : "Recognition failed");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    const onPaste = (e: globalThis.ClipboardEvent) => {
+      const img = extractImageFromClipboard(e);
+      if (!img) return;
+      e.preventDefault();
+      void runOCR(img);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  });
+
   const submit = async () => {
     const q = text.trim();
-    if (!q || busy) return;
+    if (!q || busy || scanning) return;
     setBusy(true);
     try {
       await api("/api/v1/quickcmd", {
@@ -101,22 +175,26 @@ export function QuickCaptureApp({ lang }: { lang: Lang }) {
             }}
             placeholder={
               ru
-                ? "Например: дз Алгебра №125 или 5 Физика"
-                : "e.g. hw Algebra #125 or 5 Physics"
+                ? "дз Алгебра №125, 5 Физика или вставьте фото (Cmd+V)"
+                : "hw Algebra #125, 5 Physics or paste photo (Cmd/Ctrl+V)"
             }
           />
           <button
             type="button"
-            disabled={!text.trim() || busy}
+            disabled={!text.trim() || busy || scanning}
             className="btn btn-primary !px-3"
             onClick={() => void submit()}
           >
-            <Send className="h-4 w-4" />
+            {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         </div>
-        <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
-          <span>
-            {feedback || (ru ? "Enter — сохранить • Esc — закрыть" : "Enter — save • Esc — close")}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+          <span className="inline-flex items-center gap-1 truncate">
+            <ScanText className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+            {feedback ||
+              (ru
+                ? "Enter — сохранить • Cmd/Ctrl+V — фото → текст • Esc — закрыть"
+                : "Enter — save • Cmd/Ctrl+V — photo → text • Esc — close")}
           </span>
         </div>
       </div>

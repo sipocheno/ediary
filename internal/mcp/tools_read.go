@@ -199,6 +199,22 @@ func (s *Server) registerReadTools() {
 		},
 		Annotations: readOnlyAnn,
 	}, s.toolListReading)
+
+	s.registerTool(Tool{
+		Name:        "parse_homework_text",
+		Description: "Parse raw homework text offline (RU/EN) into suggested checklist subtasks, estimated minutes, and an optional detected upcoming assessment/test.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"text":     map[string]any{"type": "string", "description": "Raw homework text to analyze."},
+				"subject":  map[string]any{"type": "string", "description": "Optional subject name."},
+				"due_date": map[string]any{"type": "string", "description": "Optional due date (YYYY-MM-DD)."},
+			},
+			"required":             []string{"text"},
+			"additionalProperties": false,
+		},
+		Annotations: readOnlyAnn,
+	}, s.toolParseHomeworkText)
 }
 
 func (s *Server) toolGetSummary(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
@@ -685,4 +701,17 @@ func (s *Server) toolListReading(_ context.Context, args jsontext.Value) (CallTo
 		"count":         len(out),
 		"items":         out,
 	}), nil
+}
+
+func (s *Server) toolParseHomeworkText(_ context.Context, args jsontext.Value) (CallToolResult, *RPCError) {
+	var p struct {
+		Text    string `json:"text"`
+		Subject string `json:"subject"`
+		DueDate string `json:"due_date"`
+	}
+	if err := decodeStrictParams(args, &p); err != nil {
+		return CallToolResult{}, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	res := domain.ParseHomeworkText(p.Text, p.Subject, p.DueDate)
+	return jsonToolResult(res), nil
 }

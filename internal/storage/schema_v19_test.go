@@ -51,8 +51,8 @@ func TestMigrateV18ToV19PreservesUserData(t *testing.T) {
 	defer st2.Close()
 
 	ver, err := st2.schemaVersion()
-	if err != nil || ver != 19 {
-		t.Fatalf("expected user_version=19 after migration, got %d err=%v", ver, err)
+	if err != nil || ver != domain.CurrentSchemaVersion {
+		t.Fatalf("expected user_version=%d after migration, got %d err=%v", domain.CurrentSchemaVersion, ver, err)
 	}
 
 	loaded, err := st2.Load()

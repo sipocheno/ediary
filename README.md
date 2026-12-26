@@ -1,6 +1,6 @@
 # ediary — Local-First Academic Diary & Study Planner
 
-**ediary v6.2.3** is a free, local-first desktop app for students and parents. Grades, schedule, homework, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
+**ediary v6.3.0** is a free, local-first desktop app for students and parents. Grades, schedule, homework, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
 
 🌐 **Interactive website & 1-click download:** https://sipocheno.github.io/ediary/
 
@@ -8,7 +8,7 @@
 - **5 school e-diary portals:** production sync for **Petersburg Education** (`dnevnik2.petersburgedu.ru`) and **My School / MES** (`school.mos.ru`, `myschool.mosreg.ru`, custom regional URLs), plus **Beta** integrations for **Dnevnik.ru**, **ElJur**, and **NetCity Education**.
 - **Isolated multi-profile support:** local and synced student profiles live in separate SQLite databases so grades never mix.
 - **Remarks (`!`) & final grades strictly isolated:** remarks never affect averages, GPA, or What-If calculations; shown in the Grades table (styled cleanly inline like grade pills) and in the dedicated **Remarks** sidebar view without duplicating under Grades or in Attendance.
-- **Simple Mode by default:** **Overview** (Period Rescue radar & remarks), **Grades** (What-If calculator, 1:1 average breakdown, `!` remarks, period/year finals, printable PDF report), **Homework** (personal notes, **`Cmd/Ctrl+V` screenshot paste**, **drag-and-drop offline files**), **Schedule** (school lessons + personal extracurricular activities, A4 print & PNG lockscreen wallpaper), **Remarks**, and **Settings**.
+- **Simple Mode by default:** **Overview** (Period Rescue radar & remarks), **Grades** (What-If calculator, 1:1 average breakdown, `!` remarks, period/year finals, printable PDF report), **Homework** (personal notes, **`Cmd/Ctrl+V` screenshot paste**, **drag-and-drop offline files**, **local offline OCR** via Apple Vision / Windows WinRT / Tesseract, **smart wall-of-text subtask splitter & exam detector**), **Schedule** (school lessons + personal extracurricular activities, A4 print & PNG lockscreen wallpaper), **Remarks**, and **Settings**.
 - **Advanced Mode on demand:** **Certificate & Medal Calculator (grades 9 & 11)**, **10 EGE + 5 OGE built-in presets**, Focus/Pomodoro, SM-2 / FSRS-6 flashcards, Reading Pacer, 7-day Adaptive Planner (respects extracurricular activities), Weekly Review, Academic Wrapped, Analytics/GPA, Attendance, and Undo History.
 - **Desktop polish & daily ergonomics:** full native macOS menu bar, crisp monochrome template menu-bar tray icon (color ICO/PNG on Windows/Linux) with live lesson & activity status, **global Quick Capture hotkey (`Cmd/Ctrl+Shift+E`, with macOS Accessibility check)**, **Privacy Mode blur (`Cmd/Ctrl+Shift+P` across UI, OS notifications & tray + optional hashed local PIN with recovery code & `ediary -reset-pin`)**, **one-click "Move to a new computer" bundle export/restore (`.ediary-bundle.zip` / AES-256-GCM `.enc`)**, **rotating redacted diagnostic logs**, **1-click updater with SHA-256 verification**, prefilled "Report an issue" link, **offline-first mobile PWA (IndexedDB snapshot)**, encrypted cloud folder LWW sync, and live ICS calendar feed.
 - **18 built-in themes + `auto`** (layered neutral palettes, WCAG AA contrast) and instant **EN / RU** switching.
@@ -21,9 +21,9 @@ Download the installer for your OS from the [interactive website](https://sipoch
 
 | Platform | Asset |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v6.2.3-darwin-arm64.dmg` / `ediary-v6.2.3-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v6.2.3-windows-amd64-setup.exe` (NSIS installer) / `ediary-v6.2.3-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v6.2.3-linux-amd64.AppImage` / `ediary-v6.2.3-linux-amd64.deb` / `ediary-v6.2.3-linux-amd64-desktop.tar.gz` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v6.3.0-darwin-arm64.dmg` / `ediary-v6.3.0-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v6.3.0-windows-amd64-setup.exe` (NSIS installer) / `ediary-v6.3.0-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v6.3.0-linux-amd64.AppImage` / `ediary-v6.3.0-linux-amd64.deb` / `ediary-v6.3.0-linux-amd64-desktop.tar.gz` |
 
 ---
 
@@ -58,7 +58,7 @@ make test-e2e           # run Playwright E2E suite against live backend
 make check              # full verification suite
 ```
 
-Schema version: **`v19`** (safe forward migration **`v18 → v19`** preserving all user data; older `< v18` or corrupted DBs are safely quarantined). License: [MIT](LICENSE).
+Schema version: **`v20`** (safe forward migration **`v18 → v19 → v20`** preserving all user data; older `< v18` or corrupted DBs are safely quarantined). License: [MIT](LICENSE).
 
 ---
 

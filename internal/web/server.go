@@ -22,6 +22,7 @@ import (
 
 	"ediary/internal/config"
 	"ediary/internal/domain"
+	"ediary/internal/ocr"
 	"ediary/internal/providers"
 	"ediary/internal/secrets"
 	"ediary/internal/service"
@@ -63,7 +64,9 @@ type DesktopHooks struct {
 	OnOpenQuickCapture        func() error
 	GetAccessibilityStatus    func() (supported bool, trusted bool)
 	OpenAccessibilitySettings func() error
+	OnPrintHTML               func(title, html string) error
 	OnQuit                    func()
+	OCR                       ocr.Recognizer
 }
 
 // Options configures the local HTTP dashboard and JSON REST API server.
@@ -97,6 +100,7 @@ type Server struct {
 	registry     *providers.Registry
 	secrets      secrets.Store
 	scheduler    *service.SyncScheduler
+	ocrRec       ocr.Recognizer
 }
 
 // GenerateToken returns a cryptographically random 32-byte hex Bearer token.
@@ -165,7 +169,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "6.2.3"
+		ver = "6.3.0"
 	}
 	opts.Desktop.Version = ver
 
@@ -185,6 +189,7 @@ func New(opts Options) (*Server, error) {
 		registry:     reg,
 		secrets:      sec,
 		scheduler:    opts.Desktop.Scheduler,
+		ocrRec:       opts.Desktop.OCR,
 	}
 	s.registerRoutes()
 	return s, nil
@@ -301,6 +306,7 @@ func (s *Server) registerRoutes() {
 	s.registerV6Routes()
 	s.registerV61Routes()
 	s.registerV62Routes()
+	s.registerV63Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))

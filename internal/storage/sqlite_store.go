@@ -30,7 +30,7 @@ var sqliteBusyRetries = [...]time.Duration{
 
 // SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), Telegram bot
 // tables, external e-diary sync tables, final grades, activities, and homework attachments in SQLite
-// (PRAGMA user_version = 19) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
+// (PRAGMA user_version = 20) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -156,8 +156,8 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && path != ":memory:" {
-		// Forward migrations are maintained starting from v18 -> v19; safely quarantine older (< v18) or future incompatible DBs.
+	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && path != ":memory:" {
+		// Forward migrations are maintained starting from v18 -> v19 -> v20; safely quarantine older (< v18) or future incompatible DBs.
 		_ = db.Close()
 		if _, qErr := QuarantineCorrupted(path); qErr != nil {
 			return nil, fmt.Errorf("quarantine incompatible schema v%d database: %w", ver, qErr)
@@ -253,7 +253,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion && ver != 18 {
+	if ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -428,7 +428,13 @@ func (s *SQLiteStore) initSchema() error {
 		return err
 	}
 	if ver == 18 {
-		return s.migrateV18ToV19()
+		if err := s.migrateV18ToV19(); err != nil {
+			return err
+		}
+		return s.migrateV19ToV20()
+	}
+	if ver == 19 {
+		return s.migrateV19ToV20()
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
@@ -539,22 +545,23 @@ func (s *SQLiteStore) initSchema() error {
 			updated_at    TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
-			id            INTEGER PRIMARY KEY,
-			academic_year TEXT NOT NULL,
-			subject_id    INTEGER NOT NULL DEFAULT 0,
-			subject       TEXT NOT NULL,
-			task          TEXT NOT NULL,
-			due_date      TEXT NOT NULL,
-			priority      INTEGER NOT NULL DEFAULT 0,
-			done          INTEGER NOT NULL DEFAULT 0,
-			recurrence    TEXT NOT NULL DEFAULT '',
-			est_minutes   INTEGER NOT NULL DEFAULT 0,
-			tags          TEXT NOT NULL DEFAULT '[]',
-			link          TEXT NOT NULL DEFAULT '',
-			notes         TEXT NOT NULL DEFAULT '',
-			subtasks      TEXT NOT NULL DEFAULT '[]',
-			created       TEXT NOT NULL,
-			updated_at    TEXT NOT NULL DEFAULT ''
+			id                   INTEGER PRIMARY KEY,
+			academic_year        TEXT NOT NULL,
+			subject_id           INTEGER NOT NULL DEFAULT 0,
+			subject              TEXT NOT NULL,
+			task                 TEXT NOT NULL,
+			due_date             TEXT NOT NULL,
+			priority             INTEGER NOT NULL DEFAULT 0,
+			done                 INTEGER NOT NULL DEFAULT 0,
+			recurrence           TEXT NOT NULL DEFAULT '',
+			est_minutes          INTEGER NOT NULL DEFAULT 0,
+			tags                 TEXT NOT NULL DEFAULT '[]',
+			link                 TEXT NOT NULL DEFAULT '',
+			notes                TEXT NOT NULL DEFAULT '',
+			dismissed_assessment INTEGER NOT NULL DEFAULT 0,
+			subtasks             TEXT NOT NULL DEFAULT '[]',
+			created              TEXT NOT NULL,
+			updated_at           TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE TABLE IF NOT EXISTS hw_attachments (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -867,8 +874,41 @@ func (s *SQLiteStore) migrateV18ToV19() error {
 		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_activities_year_day_time ON activities(academic_year, day, start_time);`); err != nil {
 			return fmt.Errorf("migrate v18->v19 index activities: %w", classifySQLiteErr(err))
 		}
-		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+		if _, err := tx.Exec(`PRAGMA user_version = 19;`); err != nil {
 			return fmt.Errorf("migrate v18->v19 set user_version: %w", classifySQLiteErr(err))
+		}
+		return nil
+	})
+}
+
+// migrateV19ToV20 performs a safe transactional forward migration adding dismissed_assessment
+// to homeworks while preserving 100% of existing v19 user data.
+func (s *SQLiteStore) migrateV19ToV20() error {
+	stmts := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`PRAGMA foreign_keys = ON;`,
+	}
+	for _, q := range stmts {
+		if err := s.execWithBusyRetry(func() error { _, e := s.db.Exec(q); return e }); err != nil {
+			return fmt.Errorf("migrate v19->v20 pragma: %w", classifySQLiteErr(err))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		cols, err := tableColumnsTx(tx, "homeworks")
+		if err != nil {
+			return fmt.Errorf("migrate v19->v20 inspect homeworks: %w", classifySQLiteErr(err))
+		}
+		if !cols["dismissed_assessment"] {
+			if _, err := tx.Exec(`ALTER TABLE homeworks ADD COLUMN dismissed_assessment INTEGER NOT NULL DEFAULT 0;`); err != nil {
+				return fmt.Errorf("migrate v19->v20 add dismissed_assessment: %w", classifySQLiteErr(err))
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+			return fmt.Errorf("migrate v19->v20 set user_version: %w", classifySQLiteErr(err))
 		}
 		return nil
 	})

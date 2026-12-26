@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 19).
-	// Forward migrations are maintained starting from v18 -> v19; older (< v18) DBs are quarantined.
-	CurrentSchemaVersion = 19
+	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 20).
+	// Forward migrations are maintained starting from v18 -> v19 -> v20; older (< v18) DBs are quarantined.
+	CurrentSchemaVersion = 20
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -1100,22 +1100,23 @@ type Subtask struct {
 // Homework represents a year-scoped assignment with due date, priority, optional recurrence,
 // estimated effort, tags, material link, and subtask checklist.
 type Homework struct {
-	ID           int       `json:"id"`
-	AcademicYear string    `json:"academic_year"`
-	SubjectID    int       `json:"subject_id"`
-	Subject      string    `json:"subject"`
-	Task         string    `json:"task"`
-	DueDate      string    `json:"due_date"` // YYYY-MM-DD
-	Priority     bool      `json:"priority"`
-	Done         bool      `json:"done"`
-	Recurrence   string    `json:"recurrence,omitempty"` // "", "weekly", "biweekly", "weekdays"
-	EstMinutes   int       `json:"est_minutes,omitzero"` // 0 = unset, 1..1440
-	Tags         []string  `json:"tags,omitempty"`
-	Link         string    `json:"link,omitempty"`
-	Notes        string    `json:"notes,omitempty"`
-	Subtasks     []Subtask `json:"subtasks,omitempty"`
-	Created      time.Time `json:"created"`
-	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+	ID                  int       `json:"id"`
+	AcademicYear        string    `json:"academic_year"`
+	SubjectID           int       `json:"subject_id"`
+	Subject             string    `json:"subject"`
+	Task                string    `json:"task"`
+	DueDate             string    `json:"due_date"` // YYYY-MM-DD
+	Priority            bool      `json:"priority"`
+	Done                bool      `json:"done"`
+	Recurrence          string    `json:"recurrence,omitempty"` // "", "weekly", "biweekly", "weekdays"
+	EstMinutes          int       `json:"est_minutes,omitzero"` // 0 = unset, 1..1440
+	Tags                []string  `json:"tags,omitempty"`
+	Link                string    `json:"link,omitempty"`
+	Notes               string    `json:"notes,omitempty"`
+	DismissedAssessment bool      `json:"dismissed_assessment,omitzero"`
+	Subtasks            []Subtask `json:"subtasks,omitempty"`
+	Created             time.Time `json:"created"`
+	UpdatedAt           time.Time `json:"updated_at,omitzero"`
 }
 
 // NearestMilestone returns the earliest undone subtask that has an explicit DueDate.
@@ -1136,16 +1137,17 @@ func (h Homework) NearestMilestone() (Subtask, bool) {
 
 // HomeworkInput carries parameters for adding or updating a Homework item.
 type HomeworkInput struct {
-	AcademicYear string
-	Subject      string
-	Task         string
-	DueDate      string
-	Priority     bool
-	Recurrence   string
-	EstMinutes   int
-	Tags         []string
-	Link         string
-	Notes        string
+	AcademicYear        string
+	Subject             string
+	Task                string
+	DueDate             string
+	Priority            bool
+	Recurrence          string
+	EstMinutes          int
+	Tags                []string
+	Link                string
+	Notes               string
+	DismissedAssessment *bool
 }
 
 // SubtaskProgress returns the number of completed subtasks and total subtasks.

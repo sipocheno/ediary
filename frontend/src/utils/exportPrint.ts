@@ -8,21 +8,28 @@ function esc(s: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function openPrintWindow(title: string, bodyHTML: string): void {
-  const win = window.open("", "_blank", "width=900,height=720");
-  if (!win) {
-    window.print();
-    return;
-  }
-  win.document.write(`<!doctype html>
-<html lang="ru">
+function buildPrintHTML(title: string, bodyHTML: string, autoPrintScript: boolean, lang: "ru" | "en" = "ru"): string {
+  const ru = lang === "ru";
+  const scriptTag = autoPrintScript
+    ? `<script>window.addEventListener("load", () => { setTimeout(() => { window.print(); }, 180); });</script>`
+    : "";
+  const toolbar = autoPrintScript
+    ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin-bottom:12px;">
+         <button onclick="window.print()" style="cursor:pointer;border:1px solid #cbd5e1;background:#0f172a;color:#fff;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:600;">
+           ${ru ? "Печать / Сохранить как PDF" : "Print / Save as PDF"}
+         </button>
+       </div>`
+    : "";
+  return `<!doctype html>
+<html lang="${lang}">
 <head>
 <meta charset="utf-8" />
 <title>${esc(title)}</title>
 <style>
   @page { size: A4; margin: 16mm; }
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; color: #111827; margin: 0; font-size: 12px; line-height: 1.45; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; color: #111827; background: #fff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
+  @media print { body { padding: 0; } .no-print { display: none !important; } }
   h1 { font-size: 20px; margin: 0 0 4px; }
   .meta { color: #64748b; font-size: 11px; margin-bottom: 16px; }
   table { width: 100%; border-collapse: collapse; margin-top: 8px; }
@@ -42,11 +49,62 @@ function openPrintWindow(title: string, bodyHTML: string): void {
 </style>
 </head>
 <body>
+${toolbar}
 ${bodyHTML}
-<script>window.onload = () => { window.print(); };</script>
+${scriptTag}
 </body>
-</html>`);
-  win.document.close();
+</html>`;
+}
+
+function printViaIframe(html: string): void {
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.style.visibility = "hidden";
+  const cleanup = () => {
+    window.setTimeout(() => {
+      iframe.remove();
+    }, 1000);
+  };
+  iframe.onload = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } catch {
+      window.print();
+    } finally {
+      cleanup();
+    }
+  };
+  iframe.srcdoc = html;
+  document.body.appendChild(iframe);
+}
+
+function openPrintWindow(title: string, bodyHTML: string, lang: "ru" | "en" = "ru"): void {
+  const browserHTML = buildPrintHTML(title, bodyHTML, false, lang);
+  const desktopHTML = buildPrintHTML(title, bodyHTML, true, lang);
+
+  // In desktop builds (Wails v3 WKWebView / WebView2 / WebKitGTK), window.open & window.print
+  // can be blocked or silently ignored — open a clean temp report in the OS default browser.
+  void fetch("/api/v1/print/html", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, html: desktopHTML }),
+  })
+    .then((res) => {
+      if (res.ok) return;
+      // Headless / browser mode (501) or fallback: print cleanly via hidden same-origin iframe (no popup blocker, no inline script CSP issue).
+      printViaIframe(browserHTML);
+    })
+    .catch(() => {
+      printViaIframe(browserHTML);
+    });
 }
 
 export function printGradesReport(opts: {
@@ -102,6 +160,7 @@ export function printGradesReport(opts: {
      </table>
      ${remHTML}
      <div class="foot">ediary</div>`,
+    opts.lang,
   );
 }
 
@@ -144,6 +203,7 @@ export function printWeeklySchedule(opts: {
      <div class="meta">${esc(opts.owner || "—")} • ${esc(new Date().toLocaleDateString(ru ? "ru-RU" : "en-US"))}</div>
      <div class="grid">${cards}</div>
      <div class="foot">ediary</div>`,
+    opts.lang,
   );
 }
 

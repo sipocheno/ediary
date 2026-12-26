@@ -1,9 +1,29 @@
 import { useEffect, useMemo, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
-import { Check, CheckSquare, ExternalLink, Paperclip, Plus, Trash2, Upload, X } from "lucide-react";
+import {
+  CalendarPlus,
+  Check,
+  CheckSquare,
+  ExternalLink,
+  ListChecks,
+  Loader2,
+  Paperclip,
+  Plus,
+  ScanText,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { api } from "../api/client";
-import type { Catalog } from "../i18n/catalog";
+import type { Catalog, Lang } from "../i18n/catalog";
 import { groupHomeworks } from "../utils/grades";
 import { EmptyState, Modal } from "../components/Modal";
+import {
+  assessmentShortLabel,
+  OCRPreviewModal,
+  type HomeworkParseResult,
+  type OCRRecognizeResponse,
+  type OCRStatus,
+} from "../components/OCRPreviewModal";
 
 export interface HomeworkItem {
   id: number;
@@ -14,7 +34,8 @@ export interface HomeworkItem {
   priority?: boolean;
   link?: string;
   notes?: string;
-  subtasks?: Array<{ id: number; title: string; done: boolean }>;
+  dismissed_assessment?: boolean;
+  subtasks?: Array<{ id: number; title: string; done: boolean; est_minutes?: number }>;
 }
 
 export interface HWAttachmentItem {
@@ -29,6 +50,18 @@ export interface HWAttachmentItem {
 interface PendingUpload {
   file: File;
   previewUrl?: string;
+}
+
+interface OCRModalState {
+  open: boolean;
+  hwId?: number;
+  subject: string;
+  dueDate: string;
+  text: string;
+  engine: string;
+  parsed?: HomeworkParseResult;
+  fromForm?: boolean;
+  startEmpty?: boolean;
 }
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -81,16 +114,22 @@ function extractClipboardFiles(e: ClipboardEvent | globalThis.ClipboardEvent): F
 
 export function HomeworkView({
   tr,
+  lang,
   items,
+  parsedMap = {},
   onReload,
   onToggleHW,
+  onUndo,
   onToast,
 }: {
   tr: Catalog;
+  lang: Lang;
   items: HomeworkItem[];
+  parsedMap?: Record<string, HomeworkParseResult>;
   onReload: () => void;
   onToggleHW: (id: number) => void;
-  onToast: (msg: string, tone?: "default" | "ok" | "error") => void;
+  onUndo?: () => void;
+  onToast: (msg: string, tone?: "default" | "ok" | "error", undoAction?: () => void) => void;
 }) {
   const [addOpen, setAddOpen] = useState(false);
   const [subject, setSubject] = useState("");
@@ -102,13 +141,39 @@ export function HomeworkView({
   });
   const [pendingFiles, setPendingFiles] = useState<PendingUpload[]>([]);
   const [addDragActive, setAddDragActive] = useState(false);
+  const [formParsed, setFormParsed] = useState<HomeworkParseResult | null>(null);
+  const [formSelectedSubtasks, setFormSelectedSubtasks] = useState<boolean[]>([]);
+  const [formAddExam, setFormAddExam] = useState(false);
+  const [formParsing, setFormParsing] = useState(false);
 
   const [notesModal, setNotesModal] = useState<{ id: number; subject: string; notes: string } | null>(null);
-  const [attModal, setAttModal] = useState<{ id: number; subject: string } | null>(null);
+  const [attModal, setAttModal] = useState<{ id: number; subject: string; dueDate: string } | null>(null);
   const [attachments, setAttachments] = useState<HWAttachmentItem[]>([]);
   const [previewAtt, setPreviewAtt] = useState<HWAttachmentItem | null>(null);
   const [attDragActive, setAttDragActive] = useState(false);
   const [cardDragId, setCardDragId] = useState<number | null>(null);
+
+  const [splitModal, setSplitModal] = useState<{
+    hw: HomeworkItem;
+    parsed: HomeworkParseResult;
+    selected: boolean[];
+  } | null>(null);
+
+  const [ocrStatus, setOcrStatus] = useState<OCRStatus>({ available: false });
+  const [ocrBusyKey, setOcrBusyKey] = useState<string | null>(null);
+  const [ocrModal, setOcrModal] = useState<OCRModalState>({
+    open: false,
+    subject: "",
+    dueDate: "",
+    text: "",
+    engine: "",
+  });
+
+  useEffect(() => {
+    api<OCRStatus>("/api/v1/ocr/status")
+      .then((st) => setOcrStatus(st))
+      .catch(() => setOcrStatus({ available: false }));
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -118,8 +183,8 @@ export function HomeworkView({
     };
   }, [pendingFiles]);
 
-  const openAttachments = async (id: number, subjectName: string) => {
-    setAttModal({ id, subject: subjectName });
+  const openAttachments = async (id: number, subjectName: string, due = "") => {
+    setAttModal({ id, subject: subjectName, dueDate: due });
     try {
       const res = await api<{ items: HWAttachmentItem[] }>(`/api/v1/homeworks/${id}/attachments`);
       setAttachments(res.items ?? []);
@@ -150,7 +215,7 @@ export function HomeworkView({
     }
   };
 
-  const uploadManyTo = async (hwId: number, subjectName: string, files: File[], openAfter = false) => {
+  const uploadManyTo = async (hwId: number, subjectName: string, files: File[], openAfter = false, due = "") => {
     if (files.length === 0) return;
     let okCount = 0;
     for (const f of files) {
@@ -159,8 +224,102 @@ export function HomeworkView({
     if (okCount > 0) {
       onToast(`${tr.homework.attachments}: +${okCount}`, "ok");
       if (openAfter || attModal?.id === hwId) {
-        await openAttachments(hwId, subjectName);
+        await openAttachments(hwId, subjectName, due);
       }
+    }
+  };
+
+  const scanAttachmentOCR = async (att: HWAttachmentItem, hwId: number, subjectName: string, due: string) => {
+    const key = `att-${att.id}`;
+    if (ocrBusyKey) return;
+    setOcrBusyKey(key);
+    try {
+      const res = await api<OCRRecognizeResponse>("/api/v1/ocr/recognize", {
+        method: "POST",
+        body: JSON.stringify({
+          attachment_id: att.id,
+          subject: subjectName,
+          due_date: due,
+        }),
+      });
+      setOcrModal({
+        open: true,
+        hwId,
+        subject: subjectName,
+        dueDate: due,
+        text: res.text ?? "",
+        engine: res.engine || ocrStatus.engine || "Local OCR",
+        parsed: res.parsed,
+        fromForm: false,
+      });
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : ocrStatus.hint || tr.homework.ocrUnavailable,
+        "error",
+      );
+    } finally {
+      setOcrBusyKey(null);
+    }
+  };
+
+  const scanPendingFileOCR = async (pf: PendingUpload, idx: number) => {
+    const key = `pending-${idx}`;
+    if (ocrBusyKey) return;
+    setOcrBusyKey(key);
+    try {
+      const fd = new FormData();
+      fd.append("image", pf.file, pf.file.name || "image.png");
+      if (subject.trim()) fd.append("subject", subject.trim());
+      if (dueDate.trim()) fd.append("due_date", dueDate.trim());
+      const res = await fetch("/api/v1/ocr/recognize", {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+      const data = (await res.json()) as OCRRecognizeResponse & { error?: string };
+      if (!res.ok) {
+        onToast(data.error || ocrStatus.hint || tr.homework.ocrUnavailable, "error");
+        return;
+      }
+      setOcrModal({
+        open: true,
+        subject: subject.trim(),
+        dueDate: dueDate.trim(),
+        text: data.text ?? "",
+        engine: data.engine || ocrStatus.engine || "Local OCR",
+        parsed: data.parsed,
+        fromForm: true,
+      });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.homework.ocrUnavailable, "error");
+    } finally {
+      setOcrBusyKey(null);
+    }
+  };
+
+  const parseFormTask = async () => {
+    const q = task.trim();
+    if (!q || formParsing) return;
+    setFormParsing(true);
+    try {
+      const res = await api<HomeworkParseResult>("/api/v1/homeworks/parse", {
+        method: "POST",
+        body: JSON.stringify({
+          text: q,
+          subject: subject.trim(),
+          due_date: dueDate.trim(),
+        }),
+      });
+      setFormParsed(res);
+      setFormSelectedSubtasks((res.suggested_subtasks ?? []).map(() => true));
+      setFormAddExam(Boolean(res.detected_assessment));
+      if ((!res.suggested_subtasks || res.suggested_subtasks.length === 0) && !res.detected_assessment) {
+        onToast(tr.homework.noSubtasksFound, "default");
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    } finally {
+      setFormParsing(false);
     }
   };
 
@@ -207,7 +366,7 @@ export function HomeworkView({
       if (files.length === 0) return;
       e.preventDefault();
       if (attModal) {
-        void uploadManyTo(attModal.id, attModal.subject, files, true);
+        void uploadManyTo(attModal.id, attModal.subject, files, true, attModal.dueDate);
       } else if (addOpen) {
         queuePendingFiles(files);
       }
@@ -234,15 +393,97 @@ export function HomeworkView({
           due_date: dueDate,
         }),
       });
-      if (created?.id && pendingFiles.length > 0) {
+      if (created?.id) {
         for (const pf of pendingFiles) {
           await uploadAttachmentTo(created.id, pf.file);
+        }
+        const chosenSubtasks = (formParsed?.suggested_subtasks ?? []).filter(
+          (_, idx) => formSelectedSubtasks[idx],
+        );
+        if (chosenSubtasks.length > 0) {
+          await api(`/api/v1/homeworks/${created.id}/apply-subtasks`, {
+            method: "POST",
+            body: JSON.stringify({
+              subtasks: chosenSubtasks,
+              est_minutes: formParsed?.suggested_est_minutes,
+            }),
+          });
+        }
+        if (formAddExam && formParsed?.detected_assessment) {
+          await api(`/api/v1/homeworks/${created.id}/create-exam`, {
+            method: "POST",
+            body: JSON.stringify({
+              kind: formParsed.detected_assessment.kind,
+              date: dueDate,
+            }),
+          });
         }
       }
       setAddOpen(false);
       setSubject("");
       setTask("");
+      setFormParsed(null);
+      setFormSelectedSubtasks([]);
+      setFormAddExam(false);
       clearPending();
+      onReload();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const applySplitSubtasks = async () => {
+    if (!splitModal) return;
+    const chosen = (splitModal.parsed.suggested_subtasks ?? []).filter(
+      (_, idx) => splitModal.selected[idx],
+    );
+    if (chosen.length === 0) return;
+    try {
+      await api(`/api/v1/homeworks/${splitModal.hw.id}/apply-subtasks`, {
+        method: "POST",
+        body: JSON.stringify({
+          subtasks: chosen,
+          est_minutes: splitModal.parsed.suggested_est_minutes,
+        }),
+      });
+      setSplitModal(null);
+      onReload();
+      onToast(tr.homework.subtasksAdded, "ok", onUndo);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const createExamFromHW = async (hw: HomeworkItem, parsed: HomeworkParseResult) => {
+    if (!parsed.detected_assessment) return;
+    try {
+      const res = await api<{ created: boolean; duplicate: boolean }>(
+        `/api/v1/homeworks/${hw.id}/create-exam`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            kind: parsed.detected_assessment.kind,
+            date: hw.due_date,
+          }),
+        },
+      );
+      onReload();
+      if (res.duplicate) {
+        onToast(tr.homework.examExists, "default");
+      } else {
+        onToast(tr.homework.examAdded, "ok", onUndo);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const dismissAssessmentHint = async (hw: HomeworkItem) => {
+    try {
+      await api(`/api/v1/homeworks/${hw.id}/dismiss-assessment`, {
+        method: "POST",
+        body: JSON.stringify({ dismissed: true }),
+      });
       onReload();
     } catch (err) {
       onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
@@ -269,8 +510,45 @@ export function HomeworkView({
     setCardDragId(null);
     const files = Array.from(e.dataTransfer.files ?? []);
     if (files.length > 0) {
-      void uploadManyTo(hw.id, hw.subject, files, true);
+      void uploadManyTo(hw.id, hw.subject, files, true, hw.due_date);
     }
+  };
+
+  const toggleSubtask = async (hwId: number, subId: number) => {
+    try {
+      await api(`/api/v1/homeworks/${hwId}/subtasks/${subId}/toggle`, {
+        method: "POST",
+      });
+      onReload();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const deleteSubtask = async (hwId: number, subId: number) => {
+    try {
+      await api(`/api/v1/homeworks/${hwId}/subtasks/${subId}`, {
+        method: "DELETE",
+      });
+      onReload();
+      onToast(tr.homework.subtaskDoneToast, "ok", onUndo);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+    }
+  };
+
+  const openOCRDropModal = (opts: { hwId?: number; subject?: string; dueDate?: string; fromForm?: boolean }) => {
+    setOcrModal({
+      open: true,
+      hwId: opts.hwId,
+      subject: opts.subject ?? "",
+      dueDate: opts.dueDate ?? dueDate,
+      text: "",
+      engine: ocrStatus.engine || "Local OCR",
+      parsed: undefined,
+      fromForm: opts.fromForm,
+      startEmpty: true,
+    });
   };
 
   const renderGroup = (
@@ -298,6 +576,16 @@ export function HomeworkView({
         <div className="card divide-y divide-[var(--border)]">
           {list.map((hw) => {
             const isDraggingOver = cardDragId === hw.id;
+            const parsed = parsedMap[String(hw.id)];
+            const suggestedSubs = parsed?.suggested_subtasks ?? [];
+            const showSplitChip =
+              !hw.done && (!hw.subtasks || hw.subtasks.length === 0) && suggestedSubs.length >= 2;
+            const showAssessmentBadge =
+              !hw.done &&
+              Boolean(parsed?.detected_assessment) &&
+              !hw.dismissed_assessment &&
+              !parsed?.assessment_exists;
+
             return (
               <div
                 key={hw.id}
@@ -334,14 +622,117 @@ export function HomeworkView({
                   <div className={`mt-0.5 text-sm selectable ${hw.done ? "line-through opacity-55" : ""}`}>
                     {hw.task}
                   </div>
-                  {hw.subtasks && hw.subtasks.length > 0 && (
-                    <ul className="mt-2 space-y-1 pl-1">
-                      {hw.subtasks.map((st) => (
-                        <li key={st.id} className="text-xs text-[var(--muted)]">
-                          {st.done ? "✓" : "○"} {st.title}
-                        </li>
-                      ))}
-                    </ul>
+                  {hw.subtasks && hw.subtasks.length > 0 && (() => {
+                    const doneCount = hw.subtasks.filter((s) => s.done).length;
+                    const totalCount = hw.subtasks.length;
+                    const pct = Math.round((doneCount / totalCount) * 100);
+                    return (
+                      <div className="mt-2.5 space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/35 p-2.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+                          <span className="font-medium text-[var(--text)]">{tr.homework.subtasks}</span>
+                          <span className="tabular-nums">
+                            {doneCount}/{totalCount}
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border)]/70">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{ width: `${pct}%`, background: doneCount === totalCount ? "var(--ok)" : "var(--accent)" }}
+                          />
+                        </div>
+                        <ul className="space-y-1 pt-0.5">
+                          {hw.subtasks.map((st) => (
+                            <li key={st.id} className="group flex items-start gap-2">
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={st.done}
+                                data-testid={`hw-subtask-toggle-${hw.id}-${st.id}`}
+                                onClick={() => void toggleSubtask(hw.id, st.id)}
+                                className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border border-[var(--border)] bg-[var(--surface)] transition-colors hover:border-[var(--accent)]"
+                                style={
+                                  st.done
+                                    ? { background: "var(--ok)", borderColor: "var(--ok)", color: "#fff" }
+                                    : undefined
+                                }
+                              >
+                                {st.done && <Check className="h-3 w-3" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void toggleSubtask(hw.id, st.id)}
+                                className={`flex-1 text-left text-xs transition-opacity ${
+                                  st.done ? "text-[var(--muted)] line-through opacity-65" : "text-[var(--text)]"
+                                }`}
+                              >
+                                {st.title}
+                              </button>
+                              {st.est_minutes ? (
+                                <span className="shrink-0 text-[10px] text-[var(--muted)] tabular-nums">
+                                  {st.est_minutes} {tr.homework.minShort}
+                                </span>
+                              ) : null}
+                              <button
+                                type="button"
+                                title={tr.homework.deleteSubtask}
+                                aria-label={tr.homework.deleteSubtask}
+                                onClick={() => void deleteSubtask(hw.id, st.id)}
+                                className="shrink-0 text-[var(--muted)] opacity-0 transition-opacity hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+                  {(showSplitChip || showAssessmentBadge) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {showSplitChip && (
+                        <button
+                          type="button"
+                          data-testid={`hw-split-chip-${hw.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                          onClick={() =>
+                            setSplitModal({
+                              hw,
+                              parsed,
+                              selected: suggestedSubs.map(() => true),
+                            })
+                          }
+                        >
+                          <ListChecks className="h-3 w-3 text-[var(--accent)]" />
+                          {tr.homework.splitChip.replace("{n}", String(suggestedSubs.length))}
+                        </button>
+                      )}
+                      {showAssessmentBadge && parsed.detected_assessment && (
+                        <div className="inline-flex items-center overflow-hidden rounded-full border border-[var(--warn)]/50 bg-[var(--warn-soft)] text-[11px] font-medium text-[var(--text)]">
+                          <button
+                            type="button"
+                            data-testid={`hw-assessment-badge-${hw.id}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 transition-colors hover:brightness-105"
+                            onClick={() => void createExamFromHW(hw, parsed)}
+                          >
+                            <CalendarPlus className="h-3 w-3 text-[var(--warn)]" />
+                            {tr.homework.assessmentBadge.replace(
+                              "{kind}",
+                              assessmentShortLabel(parsed.detected_assessment.kind, lang),
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`hw-assessment-dismiss-${hw.id}`}
+                            className="border-l border-[var(--warn)]/40 px-1.5 py-1 opacity-75 transition-opacity hover:opacity-100"
+                            title={tr.homework.dismissHint}
+                            aria-label={tr.homework.dismissHint}
+                            onClick={() => void dismissAssessmentHint(hw)}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                   {hw.notes && (
                     <p className="mt-1.5 rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-1.5 text-xs text-[var(--muted)] selectable">
@@ -371,8 +762,27 @@ export function HomeworkView({
                     </button>
                     <button
                       type="button"
+                      className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[var(--accent)]"
+                      title={
+                        ocrStatus.available
+                          ? tr.homework.ocrButton
+                          : ocrStatus.hint || tr.homework.ocrUnavailable
+                      }
+                      onClick={() =>
+                        openOCRDropModal({
+                          hwId: hw.id,
+                          subject: hw.subject,
+                          dueDate: hw.due_date,
+                        })
+                      }
+                    >
+                      <ScanText className="h-3 w-3" />
+                      {tr.homework.ocrButton}
+                    </button>
+                    <button
+                      type="button"
                       className="inline-flex items-center gap-1 text-xs text-[var(--muted)] hover:text-[var(--text)]"
-                      onClick={() => void openAttachments(hw.id, hw.subject)}
+                      onClick={() => void openAttachments(hw.id, hw.subject, hw.due_date)}
                     >
                       <Paperclip className="h-3 w-3" />
                       {tr.homework.attachments}
@@ -389,16 +799,32 @@ export function HomeworkView({
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight">{tr.homework.title}</h1>
-        <button
-          type="button"
-          className="btn btn-primary !py-1.5 !text-xs"
-          onClick={() => setAddOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {tr.homework.addHW}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="hw-ocr-header-btn"
+            className="btn btn-secondary !py-1.5 !text-xs"
+            title={
+              ocrStatus.available
+                ? `${ocrStatus.engine || "OCR"} — ${tr.homework.ocrReadyOffline}`
+                : ocrStatus.hint || tr.homework.ocrUnavailable
+            }
+            onClick={() => openOCRDropModal({ dueDate })}
+          >
+            <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+            {tr.homework.ocrButton}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary !py-1.5 !text-xs"
+            onClick={() => setAddOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {tr.homework.addHW}
+          </button>
+        </div>
       </div>
 
       {items.length === 0 ? (
@@ -435,6 +861,62 @@ export function HomeworkView({
           {renderGroup(tr.homework.completed, groups.done, "var(--ok)")}
         </div>
       )}
+
+      {/* Split preview modal */}
+      <Modal
+        open={splitModal !== null}
+        title={splitModal ? `${tr.homework.splitPreviewTitle} — ${splitModal.hw.subject}` : ""}
+        onClose={() => setSplitModal(null)}
+      >
+        {splitModal && (
+          <div className="space-y-3">
+            {splitModal.parsed.suggested_est_minutes ? (
+              <div className="text-xs text-[var(--muted)] tabular-nums">
+                {tr.homework.parseEst}: ~{splitModal.parsed.suggested_est_minutes} {tr.homework.minShort}
+              </div>
+            ) : null}
+            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+              {(splitModal.parsed.suggested_subtasks ?? []).map((st, idx) => (
+                <label
+                  key={`${st.title}-${idx}`}
+                  className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5 text-sm hover:bg-[var(--surface-2)]/40"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-[var(--accent)]"
+                    checked={Boolean(splitModal.selected[idx])}
+                    onChange={(e) => {
+                      const next = [...splitModal.selected];
+                      next[idx] = e.target.checked;
+                      setSplitModal({ ...splitModal, selected: next });
+                    }}
+                  />
+                  <span className="flex-1">{st.title}</span>
+                  {st.est_minutes ? (
+                    <span className="shrink-0 text-xs text-[var(--muted)] tabular-nums">
+                      {st.est_minutes} {tr.homework.minShort}
+                    </span>
+                  ) : null}
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn btn-ghost" onClick={() => setSplitModal(null)}>
+                {tr.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={!splitModal.selected.some(Boolean)}
+                className="btn btn-primary"
+                onClick={() => void applySplitSubtasks()}
+              >
+                <Check className="h-4 w-4" />
+                {tr.homework.applySubtasks}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={notesModal !== null}
@@ -493,7 +975,7 @@ export function HomeworkView({
               if (files.length > 0) {
                 e.preventDefault();
                 e.stopPropagation();
-                void uploadManyTo(attModal.id, attModal.subject, files, true);
+                void uploadManyTo(attModal.id, attModal.subject, files, true, attModal.dueDate);
               }
             }}
           >
@@ -509,7 +991,7 @@ export function HomeworkView({
                 setAttDragActive(false);
                 const files = Array.from(e.dataTransfer.files ?? []);
                 if (files.length > 0) {
-                  void uploadManyTo(attModal.id, attModal.subject, files, true);
+                  void uploadManyTo(attModal.id, attModal.subject, files, true, attModal.dueDate);
                 }
               }}
               className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${
@@ -528,7 +1010,7 @@ export function HomeworkView({
                 onChange={(e) => {
                   const files = Array.from(e.target.files ?? []);
                   if (files.length > 0) {
-                    void uploadManyTo(attModal.id, attModal.subject, files, true);
+                    void uploadManyTo(attModal.id, attModal.subject, files, true, attModal.dueDate);
                   }
                   e.target.value = "";
                 }}
@@ -541,61 +1023,112 @@ export function HomeworkView({
               </p>
             ) : (
               <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
-                {attachments.map((att) => (
-                  <div key={att.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{att.name}</div>
-                      <div className="text-[var(--muted)] tabular-nums">
-                        {(att.size_bytes / 1024).toFixed(1)} KB
+                {attachments.map((att) => {
+                  const isImage = att.mime_type.startsWith("image/");
+                  const scanningThis = ocrBusyKey === `att-${att.id}`;
+                  return (
+                    <div key={att.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{att.name}</div>
+                        <div className="text-[var(--muted)] tabular-nums">
+                          {(att.size_bytes / 1024).toFixed(1)} KB
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {(att.mime_type.startsWith("image/") || att.mime_type === "application/pdf") && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {isImage && (
+                          <button
+                            type="button"
+                            disabled={!ocrStatus.available || Boolean(ocrBusyKey)}
+                            className="btn btn-ghost !px-2 !py-1 !text-xs"
+                            title={
+                              ocrStatus.available
+                                ? tr.homework.scanText
+                                : ocrStatus.hint || tr.homework.ocrUnavailable
+                            }
+                            onClick={() =>
+                              void scanAttachmentOCR(att, attModal.id, attModal.subject, attModal.dueDate)
+                            }
+                          >
+                            {scanningThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ScanText className="h-3.5 w-3.5" />
+                            )}
+                            <span className="hidden sm:inline">{tr.homework.scanText}</span>
+                          </button>
+                        )}
+                        {(isImage || att.mime_type === "application/pdf") && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost !px-2 !py-1 !text-xs"
+                            onClick={() => setPreviewAtt(att)}
+                          >
+                            {tr.homework.preview}
+                          </button>
+                        )}
+                        <a
+                          href={`/api/v1/attachments/${att.id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-ghost !px-2 !py-1 !text-xs"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
                         <button
                           type="button"
-                          className="btn btn-ghost !px-2 !py-1 !text-xs"
-                          onClick={() => setPreviewAtt(att)}
+                          className="btn btn-ghost !p-1 text-[var(--danger)]"
+                          title={tr.homework.deleteAttachment}
+                          onClick={async () => {
+                            try {
+                              await api(`/api/v1/attachments/${att.id}`, { method: "DELETE" });
+                              if (previewAtt?.id === att.id) setPreviewAtt(null);
+                              await openAttachments(attModal.id, attModal.subject, attModal.dueDate);
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                            }
+                          }}
                         >
-                          {tr.homework.preview}
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                      <a
-                        href={`/api/v1/attachments/${att.id}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-ghost !px-2 !py-1 !text-xs"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                      <button
-                        type="button"
-                        className="btn btn-ghost !p-1 text-[var(--danger)]"
-                        title={tr.homework.deleteAttachment}
-                        onClick={async () => {
-                          try {
-                            await api(`/api/v1/attachments/${att.id}`, { method: "DELETE" });
-                            if (previewAtt?.id === att.id) setPreviewAtt(null);
-                            await openAttachments(attModal.id, attModal.subject);
-                          } catch (err) {
-                            onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
-                          }
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
             {previewAtt && (
-              <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-2)]">
+              <div className="space-y-2 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-2">
                 {previewAtt.mime_type.startsWith("image/") ? (
-                  <img
-                    src={`/api/v1/attachments/${previewAtt.id}`}
-                    alt={previewAtt.name}
-                    className="max-h-72 w-full object-contain"
-                  />
+                  <>
+                    <img
+                      src={`/api/v1/attachments/${previewAtt.id}`}
+                      alt={previewAtt.name}
+                      className="max-h-72 w-full object-contain"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={!ocrStatus.available || Boolean(ocrBusyKey)}
+                        className="btn btn-secondary !px-2.5 !py-1 !text-xs"
+                        title={
+                          ocrStatus.available
+                            ? tr.homework.scanText
+                            : ocrStatus.hint || tr.homework.ocrUnavailable
+                        }
+                        onClick={() =>
+                          void scanAttachmentOCR(
+                            previewAtt,
+                            attModal.id,
+                            attModal.subject,
+                            attModal.dueDate,
+                          )
+                        }
+                      >
+                        <ScanText className="h-3.5 w-3.5" />
+                        {tr.homework.scanText}
+                      </button>
+                    </div>
+                  </>
                 ) : (
                   <iframe
                     src={`/api/v1/attachments/${previewAtt.id}`}
@@ -639,13 +1172,98 @@ export function HomeworkView({
             />
           </div>
           <div>
-            <label className="text-xs text-[var(--muted)]">{tr.homework.task}</label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs text-[var(--muted)]">{tr.homework.task}</label>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                  title={
+                    ocrStatus.available
+                      ? tr.homework.ocrButton
+                      : ocrStatus.hint || tr.homework.ocrUnavailable
+                  }
+                  onClick={() =>
+                    openOCRDropModal({
+                      subject: subject.trim(),
+                      dueDate,
+                      fromForm: true,
+                    })
+                  }
+                >
+                  <ScanText className="h-3 w-3" />
+                  {tr.homework.ocrButton}
+                </button>
+                {task.trim().length >= 12 && (
+                  <button
+                    type="button"
+                    disabled={formParsing}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                    onClick={() => void parseFormTask()}
+                  >
+                    {formParsing ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ListChecks className="h-3 w-3" />
+                    )}
+                    {tr.homework.parseText}
+                  </button>
+                )}
+              </div>
+            </div>
             <textarea
               className="input mt-1 min-h-20"
               value={task}
               onChange={(e) => setTask(e.target.value)}
             />
           </div>
+          {formParsed &&
+            ((formParsed.suggested_subtasks && formParsed.suggested_subtasks.length > 0) ||
+              formParsed.detected_assessment) && (
+              <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/40 p-3 text-xs">
+                {formParsed.suggested_subtasks && formParsed.suggested_subtasks.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
+                      <span className="font-medium text-[var(--text)]">{tr.homework.subtasks}</span>
+                      {formParsed.suggested_est_minutes ? (
+                        <span className="tabular-nums">
+                          ~{formParsed.suggested_est_minutes} {tr.homework.minShort}
+                        </span>
+                      ) : null}
+                    </div>
+                    {formParsed.suggested_subtasks.map((st, idx) => (
+                      <label key={`${st.title}-${idx}`} className="flex cursor-pointer items-start gap-2">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 accent-[var(--accent)]"
+                          checked={Boolean(formSelectedSubtasks[idx])}
+                          onChange={(e) => {
+                            const next = [...formSelectedSubtasks];
+                            next[idx] = e.target.checked;
+                            setFormSelectedSubtasks(next);
+                          }}
+                        />
+                        <span className="flex-1">{st.title}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {formParsed.detected_assessment && (
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--warn)]/50 bg-[var(--warn-soft)] px-2.5 py-1.5 text-[var(--text)]">
+                    <input
+                      type="checkbox"
+                      className="accent-[var(--warn)]"
+                      checked={formAddExam}
+                      onChange={(e) => setFormAddExam(e.target.checked)}
+                    />
+                    <span>
+                      {tr.homework.alsoAddExam}:{" "}
+                      <strong>{formParsed.detected_assessment.title}</strong>
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
           <div>
             <label className="text-xs text-[var(--muted)]">{tr.homework.dueDate}</label>
             <input
@@ -694,6 +1312,21 @@ export function HomeworkView({
                       />
                     )}
                     <span className="max-w-32 truncate">{pf.file.name}</span>
+                    {pf.file.type.startsWith("image/") && (
+                      <button
+                        type="button"
+                        disabled={!ocrStatus.available || Boolean(ocrBusyKey)}
+                        className="text-[var(--accent)] hover:opacity-80 disabled:opacity-40"
+                        title={
+                          ocrStatus.available
+                            ? tr.homework.scanText
+                            : ocrStatus.hint || tr.homework.ocrUnavailable
+                        }
+                        onClick={() => void scanPendingFileOCR(pf, idx)}
+                      >
+                        <ScanText className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="text-[var(--muted)] hover:text-[var(--danger)]"
@@ -717,6 +1350,34 @@ export function HomeworkView({
           </div>
         </div>
       </Modal>
+
+      <OCRPreviewModal
+        open={ocrModal.open}
+        tr={tr}
+        ocrStatus={ocrStatus}
+        hwId={ocrModal.hwId}
+        subject={ocrModal.subject}
+        dueDate={ocrModal.dueDate}
+        initialText={ocrModal.text}
+        engine={ocrModal.engine}
+        initialParsed={ocrModal.parsed}
+        startEmpty={ocrModal.startEmpty}
+        onClose={() => setOcrModal((prev) => ({ ...prev, open: false, startEmpty: false }))}
+        onInsertIntoForm={
+          ocrModal.fromForm
+            ? (inserted, parsedRes) => {
+                setTask((prev) => (prev.trim() ? `${prev.trim()}\n${inserted}` : inserted));
+                if (parsedRes) {
+                  setFormParsed(parsedRes);
+                  setFormSelectedSubtasks((parsedRes.suggested_subtasks ?? []).map(() => true));
+                  setFormAddExam(Boolean(parsedRes.detected_assessment));
+                }
+              }
+            : undefined
+        }
+        onApplied={() => onReload()}
+        onToast={(msg, tone, withUndo) => onToast(msg, tone, withUndo ? onUndo : undefined)}
+      />
     </div>
   );
 }
