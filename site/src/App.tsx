@@ -182,10 +182,16 @@ export function App() {
   };
 
   const pkgCmds = [
-    { id: "brew", label: "Homebrew (macOS)", cmd: "brew install --cask sipocheno/tap/ediary" },
-    { id: "winget", label: "Winget (Windows)", cmd: "winget install sipocheno.ediary" },
-    { id: "aur", label: "AUR (Arch Linux)", cmd: "yay -S ediary-bin" },
-    { id: "flatpak", label: "Flatpak (Linux)", cmd: "flatpak install flathub io.github.sipocheno.ediary" },
+    {
+      id: "unix",
+      label: ru ? "macOS / Linux (скрипт установки)" : "macOS / Linux (install script)",
+      cmd: "curl -fsSL https://raw.githubusercontent.com/sipocheno/ediary/main/scripts/install.sh | bash",
+    },
+    {
+      id: "win",
+      label: "Windows (PowerShell)",
+      cmd: "irm https://raw.githubusercontent.com/sipocheno/ediary/main/scripts/install.ps1 | iex",
+    },
   ];
 
   const markColor = (m: number) => {
@@ -475,11 +481,16 @@ export function App() {
             </div>
           </section>
 
-          {/* Package managers */}
+          {/* Quick install scripts */}
           <section className="space-y-4 border-t border-[var(--border)] pt-12">
             <h2 className="text-xl font-semibold tracking-tight">
-              {ru ? "Установка через пакетный менеджер" : "Install with your package manager"}
+              {ru ? "Быстрая установка через скрипт" : "Quick install scripts"}
             </h2>
+            <p className="text-sm text-[var(--muted)]">
+              {ru
+                ? "Готовые установщики (.dmg, .exe, .AppImage, .deb, .apk) публикуются напрямую в GitHub Releases. Скрипты ниже скачивают последний релиз (на macOS дополнительно снимают карантин Gatekeeper)."
+                : "Prebuilt installers (.dmg, .exe, .AppImage, .deb, .apk) are distributed directly on GitHub Releases. These scripts fetch the latest release and automatically clear macOS Gatekeeper quarantine."}
+            </p>
             <div className="grid gap-3 md:grid-cols-2">
               {pkgCmds.map((item) => (
                 <div key={item.id} className="surface-panel overflow-hidden">

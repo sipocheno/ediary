@@ -18,7 +18,7 @@ import (
 	"ediary/internal/tui"
 )
 
-const isDesktopBuild = false
+const isDesktopBuild = true
 
 func init() {
 	// Required by Wails v3 c-shared mode: libwails.so does not invoke main() automatically.
