@@ -198,13 +198,13 @@ jobs:
           CGO_ENABLED=0 go build -o /tmp/ediary-relay ./cmd/ediary-relay
 
       - name: Set up Android SDK & Gradle
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
 
       - name: Build Android debug APKs
         working-directory: build/android
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleDebug
 
       - uses: actions/upload-artifact@v7
         with:
