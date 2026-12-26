@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ediary/internal/domain"
 )
 
 func doPortalGetJSON(ctx context.Context, client *http.Client, baseURL, path string, query url.Values, headers map[string]string, cookies, userAgent string) (jsontext.Value, error) {
@@ -162,7 +164,7 @@ func (p *DnevnikRUProvider) FetchBundle(ctx context.Context, profile ExternalPro
 	bundle := SyncBundle{
 		Provider:     ProviderDnevnikRU,
 		Profile:      profile,
-		AcademicYear: fmt.Sprintf("%d/%d", dateFrom.Year(), dateFrom.Year()+1),
+		AcademicYear: domain.DefaultAcademicYear(dateFrom),
 		FetchedAt:    now,
 		DateFrom:     dateFrom.Format("2006-01-02"),
 		DateTo:       dateTo.Format("2006-01-02"),
@@ -173,24 +175,37 @@ func (p *DnevnikRUProvider) FetchBundle(ctx context.Context, profile ExternalPro
 	}
 	marksPath := fmt.Sprintf("/v2/persons/%s/marks/%s/%s", url.PathEscape(profile.ExternalID), dateFrom.Format("2006-01-02"), dateTo.Format("2006-01-02"))
 	if raw, err := doPortalGetJSON(ctx, p.client, p.getBaseURL(), marksPath, nil, headers, opts.Session.Cookies, opts.Session.UserAgent); err == nil {
-		g, a, r, s := parseDnevnikRUMarks(raw)
+		g, a, r, s, fg := parseDnevnikRUMarksAndFinals(raw)
 		bundle.Grades = g
 		bundle.Attendance = a
 		bundle.Remarks = r
 		bundle.Subjects = s
+		bundle.FinalGrades = fg
 	} else {
 		return SyncBundle{}, err
+	}
+	finalPath := fmt.Sprintf("/v2/persons/%s/final-marks", url.PathEscape(profile.ExternalID))
+	if raw, err := doPortalGetJSON(ctx, p.client, p.getBaseURL(), finalPath, q, headers, opts.Session.Cookies, opts.Session.UserAgent); err == nil {
+		bundle.FinalGrades = append(bundle.FinalGrades, parseDnevnikRUFinalGrades(raw)...)
 	}
 	hwPath := fmt.Sprintf("/v2/persons/%s/homework", url.PathEscape(profile.ExternalID))
 	if raw, err := doPortalGetJSON(ctx, p.client, p.getBaseURL(), hwPath, q, headers, opts.Session.Cookies, opts.Session.UserAgent); err == nil {
 		bundle.Homeworks = parseDnevnikRUHomeworks(raw)
 	}
+	lessonsPath := fmt.Sprintf("/v2/persons/%s/lessons/%s/%s", url.PathEscape(profile.ExternalID), dateFrom.Format("2006-01-02"), dateTo.Format("2006-01-02"))
+	if raw, err := doPortalGetJSON(ctx, p.client, p.getBaseURL(), lessonsPath, nil, headers, opts.Session.Cookies, opts.Session.UserAgent); err == nil {
+		bundle.Lessons = parseDnevnikRULessons(raw)
+	}
 	return bundle, nil
 }
 
 func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttendance, []ExternalRemark, []ExternalSubject) {
+	g, a, r, s, _ := parseDnevnikRUMarksAndFinals(raw)
+	return g, a, r, s
+}
+
+func parseDnevnikRUMarksAndFinals(raw jsontext.Value) ([]ExternalGrade, []ExternalAttendance, []ExternalRemark, []ExternalSubject, []ExternalFinalGrade) {
 	var items []any
-	// Wait: extract from top-level map or JSON array.
 	if m, err := decodeJSONMap(raw); err == nil {
 		items = asSlice(m["marks"])
 		if len(items) == 0 {
@@ -198,7 +213,6 @@ func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttenda
 		}
 	}
 	if len(items) == 0 {
-		// Handle top-level JSON array response.
 		var arr []any
 		if err := json.Unmarshal(raw, &arr); err == nil {
 			items = arr
@@ -209,8 +223,9 @@ func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttenda
 		att    []ExternalAttendance
 		rems   []ExternalRemark
 		subs   []ExternalSubject
+		finals []ExternalFinalGrade
 	)
-	seenSub := map[string]bool{}
+	seenSub := map[string]int{}
 	for idx, itAny := range items {
 		m := asMap(itAny)
 		if m == nil {
@@ -218,20 +233,56 @@ func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttenda
 		}
 		subName := firstNonEmpty(m, "subjectName", "subject_name", "subject")
 		subID := firstNonEmpty(m, "subjectId", "subject_id")
-		if subName != "" && !seenSub[subID+subName] {
-			seenSub[subID+subName] = true
-			subs = append(subs, ExternalSubject{ExternalID: subID, Name: subName})
+		teacher := extractPortalTeacher(m)
+		if subName != "" {
+			key := subID + "|" + subName
+			if si, exists := seenSub[key]; !exists {
+				seenSub[key] = len(subs)
+				subs = append(subs, ExternalSubject{ExternalID: subID, Name: subName, Teacher: teacher})
+			} else if subs[si].Teacher == "" && teacher != "" {
+				subs[si].Teacher = teacher
+			}
 		}
 		extID := firstNonEmpty(m, "id", "id_str")
 		rawVal := firstNonEmpty(m, "value", "textValue", "mark")
 		comment := firstNonEmpty(m, "comment", "reason", "text")
 		dateStr := normalizeSPBDate(firstNonEmpty(m, "date", "createdDate"))
-		kind, vals, attKind := classifySPBEstimateMultiple(rawVal, firstNonEmpty(m, "type", "typeName"), "")
+		typeName := firstNonEmpty(m, "type", "typeName", "workType")
+		isFinal := parseBoolAny(m["isFinal"]) || strings.Contains(strings.ToLower(typeName), "итог") || strings.Contains(strings.ToLower(typeName), "годов")
+		kind, vals, attKind := classifySPBEstimateMultiple(rawVal, typeName, "")
 		if kind == "skip" && comment != "" && (rawVal == "" || rawVal == "!" || rawVal == "-") {
 			kind = "remark"
 		}
 		switch kind {
 		case "grade":
+			if isFinal && len(vals) > 0 {
+				periodIdx := parseInt(m["periodIndex"])
+				if periodIdx <= 0 {
+					periodIdx = parseInt(m["period"])
+				}
+				fgKind := "period"
+				if strings.Contains(strings.ToLower(typeName), "годов") {
+					fgKind = "year"
+				}
+				finals = append(finals, ExternalFinalGrade{
+					ExternalID:  firstNonEmpty(m, "id", fmt.Sprintf("dn-fg-%s-%d", subID, idx)),
+					SubjectID:   subID,
+					SubjectName: subName,
+					Kind:        fgKind,
+					PeriodIndex: periodIdx,
+					Value100:    vals[0],
+					RawValue:    rawVal,
+					Comment:     firstNonEmpty(m, "periodName", typeName),
+				})
+				continue
+			}
+			wt, ok := extractEstimateWeight(m, nil)
+			if !ok {
+				wt = parseOptionalFloat(m["coefficient"])
+			}
+			if wt <= 0 {
+				wt = 1.0
+			}
 			for vi, v := range vals {
 				gid := extID
 				if gid == "" {
@@ -239,7 +290,7 @@ func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttenda
 				}
 				grades = append(grades, ExternalGrade{
 					ExternalID: gid, SubjectID: subID, SubjectName: subName,
-					Value100: v, RawValue: rawVal, Weight: 1.0, Comment: comment, Date: dateStr,
+					Value100: v, RawValue: rawVal, Weight: wt, TypeName: typeName, Comment: comment, Date: dateStr,
 				})
 			}
 		case "attendance":
@@ -251,12 +302,149 @@ func parseDnevnikRUMarks(raw jsontext.Value) ([]ExternalGrade, []ExternalAttenda
 			if txt := firstNonEmpty(m, "comment", "text", "value"); txt != "" {
 				rems = append(rems, ExternalRemark{
 					ExternalID: firstNonEmpty(m, "id", fmt.Sprintf("dn-r-%d", idx)),
-					SubjectID:  subID, SubjectName: subName, Text: txt, Date: dateStr,
+					SubjectID:  subID, SubjectName: subName, Text: txt, Topic: firstNonEmpty(m, "topic", "lessonTopic"), Date: dateStr,
 				})
 			}
 		}
 	}
-	return grades, att, rems, subs
+	return grades, att, rems, subs, finals
+}
+
+func parseDnevnikRUFinalGrades(raw jsontext.Value) []ExternalFinalGrade {
+	var items []any
+	if m, err := decodeJSONMap(raw); err == nil {
+		items = asSlice(m["marks"])
+		if len(items) == 0 {
+			items = asSlice(m["items"])
+		}
+	}
+	if len(items) == 0 {
+		var arr []any
+		if err := json.Unmarshal(raw, &arr); err == nil {
+			items = arr
+		}
+	}
+	var out []ExternalFinalGrade
+	for idx, itAny := range items {
+		m := asMap(itAny)
+		if m == nil {
+			continue
+		}
+		rawVal := firstNonEmpty(m, "value", "textValue", "mark")
+		kind, vals, _ := classifySPBEstimateMultiple(rawVal, "", "")
+		if kind != "grade" || len(vals) == 0 {
+			continue
+		}
+		periodIdx := parseInt(m["periodIndex"])
+		if periodIdx <= 0 {
+			periodIdx = parseInt(m["period"])
+		}
+		fgKind := "period"
+		if parseBoolAny(m["isYear"]) || strings.Contains(strings.ToLower(firstNonEmpty(m, "periodName")), "год") {
+			fgKind = "year"
+		}
+		out = append(out, ExternalFinalGrade{
+			ExternalID:  firstNonEmpty(m, "id", fmt.Sprintf("dn-f-%d", idx)),
+			SubjectID:   firstNonEmpty(m, "subjectId", "subject_id"),
+			SubjectName: firstNonEmpty(m, "subjectName", "subject_name", "subject"),
+			Kind:        fgKind,
+			PeriodIndex: periodIdx,
+			Value100:    vals[0],
+			RawValue:    rawVal,
+			Comment:     firstNonEmpty(m, "periodName", "period_name"),
+		})
+	}
+	return out
+}
+
+func parseDnevnikRULessons(raw jsontext.Value) []ExternalLesson {
+	var items []any
+	if m, err := decodeJSONMap(raw); err == nil {
+		items = asSlice(m["lessons"])
+		if len(items) == 0 {
+			items = asSlice(m["items"])
+		}
+	}
+	if len(items) == 0 {
+		var arr []any
+		if err := json.Unmarshal(raw, &arr); err == nil {
+			items = arr
+		}
+	}
+	var out []ExternalLesson
+	for idx, itAny := range items {
+		m := asMap(itAny)
+		if m == nil {
+			continue
+		}
+		subName := firstNonEmpty(m, "subjectName", "subject_name", "subject")
+		if subName == "" {
+			continue
+		}
+		dateStr := normalizeSPBDate(firstNonEmpty(m, "date"))
+		out = append(out, ExternalLesson{
+			ExternalID:   firstNonEmpty(m, "id", fmt.Sprintf("dn-l-%s-%d", dateStr, idx)),
+			Date:         dateStr,
+			LessonNumber: parseInt(m["number"]),
+			StartTime:    normalizeSPBTime(firstNonEmpty(m, "startTime", "start")),
+			EndTime:      normalizeSPBTime(firstNonEmpty(m, "endTime", "end")),
+			SubjectID:    firstNonEmpty(m, "subjectId", "subject_id"),
+			SubjectName:  subName,
+			Teacher:      extractPortalTeacher(m),
+			Room:         firstNonEmpty(m, "room", "cabinet"),
+			Topic:        firstNonEmpty(m, "topic", "title"),
+		})
+	}
+	return out
+}
+
+func extractPortalTeacher(m map[string]any) string {
+	if t := firstNonEmpty(m, "teacherName", "teacher_name", "teacher"); t != "" {
+		return t
+	}
+	if tm := asMap(m["teacher"]); tm != nil {
+		if t := firstNonEmpty(tm, "fullName", "full_name", "name", "shortName"); t != "" {
+			return t
+		}
+		full := strings.TrimSpace(firstNonEmpty(tm, "lastName", "lastname") + " " + firstNonEmpty(tm, "firstName", "firstname") + " " + firstNonEmpty(tm, "middleName", "middlename"))
+		if full != "" {
+			return full
+		}
+	}
+	if ts := asSlice(m["teachers"]); len(ts) > 0 {
+		if s, ok := ts[0].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		if tm := asMap(ts[0]); tm != nil {
+			return firstNonEmpty(tm, "fullName", "full_name", "name")
+		}
+	}
+	return ""
+}
+
+func parseOptionalFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case string:
+		var f float64
+		_, _ = fmt.Sscanf(strings.ReplaceAll(strings.TrimSpace(x), ",", "."), "%f", &f)
+		return f
+	default:
+		return 0
+	}
+}
+
+func parseBoolAny(v any) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	if s, ok := v.(string); ok {
+		return strings.EqualFold(strings.TrimSpace(s), "true") || strings.TrimSpace(s) == "1"
+	}
+	return false
 }
 
 func parseDnevnikRUHomeworks(raw jsontext.Value) []ExternalHomework {
@@ -396,7 +584,7 @@ func (p *EljurProvider) FetchBundle(ctx context.Context, profile ExternalProfile
 	bundle := SyncBundle{
 		Provider:     ProviderEljur,
 		Profile:      profile,
-		AcademicYear: fmt.Sprintf("%d/%d", dateFrom.Year(), dateFrom.Year()+1),
+		AcademicYear: domain.DefaultAcademicYear(dateFrom),
 		FetchedAt:    now,
 		DateFrom:     dateFrom.Format("2006-01-02"),
 		DateTo:       dateTo.Format("2006-01-02"),
@@ -418,7 +606,56 @@ func (p *EljurProvider) FetchBundle(ctx context.Context, profile ExternalProfile
 	bundle.Attendance = att
 	bundle.Remarks = rem
 	bundle.Subjects = subs
+	if rawFinals, fErr := doPortalGetJSON(ctx, p.client, p.getBaseURL(), "/apiv3/getmarks", q, nil, opts.Session.Cookies, opts.Session.UserAgent); fErr == nil {
+		bundle.FinalGrades = parseEljurFinalGrades(rawFinals)
+	}
 	return bundle, nil
+}
+
+func parseEljurFinalGrades(raw jsontext.Value) []ExternalFinalGrade {
+	root, err := decodeJSONMap(raw)
+	if err != nil {
+		return nil
+	}
+	resp := asMap(root["response"])
+	if resp == nil {
+		resp = root
+	}
+	result := asMap(resp["result"])
+	students := asMap(result["students"])
+	var out []ExternalFinalGrade
+	for _, sAny := range students {
+		sm := asMap(sAny)
+		if sm == nil {
+			continue
+		}
+		for idx, lAny := range asSlice(sm["lessons"]) {
+			lm := asMap(lAny)
+			if lm == nil {
+				continue
+			}
+			subName := firstNonEmpty(lm, "name", "subject")
+			for _, fKey := range []string{"final", "result", "period_mark"} {
+				rawVal := firstNonEmpty(lm, fKey)
+				if rawVal == "" {
+					continue
+				}
+				kind, vals, _ := classifySPBEstimateMultiple(rawVal, "", "")
+				if kind == "grade" && len(vals) > 0 {
+					out = append(out, ExternalFinalGrade{
+						ExternalID:  fmt.Sprintf("ej-fg-%s-%d-%s", subName, idx, fKey),
+						SubjectName: subName,
+						Kind:        "period",
+						Value100:    vals[0],
+						RawValue:    rawVal,
+						Comment:     firstNonEmpty(lm, "period"),
+					})
+					break
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseEljurDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, []ExternalLesson, []ExternalAttendance, []ExternalRemark, []ExternalSubject) {
@@ -463,7 +700,7 @@ func parseEljurDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, [
 				if subName == "" {
 					continue
 				}
-				teacher := firstNonEmpty(lm, "teacher", "teacher_name", "teacherName")
+				teacher := extractPortalTeacher(lm)
 				if !seenSub[subName] {
 					seenSub[subName] = true
 					subs = append(subs, ExternalSubject{ExternalID: "ej-" + strings.ToLower(subName), Name: subName, Teacher: teacher})
@@ -672,17 +909,18 @@ func (p *NetCityProvider) FetchBundle(ctx context.Context, profile ExternalProfi
 	if err != nil {
 		return SyncBundle{}, err
 	}
-	g, hw, ls, att, rem, subs := parseNetCityDiary(raw)
+	g, hw, ls, att, rem, subs, finals := parseNetCityDiaryFull(raw)
 	return SyncBundle{
 		Provider:     ProviderNetCity,
 		Profile:      profile,
-		AcademicYear: fmt.Sprintf("%d/%d", dateFrom.Year(), dateFrom.Year()+1),
+		AcademicYear: domain.DefaultAcademicYear(dateFrom),
 		Grades:       g,
 		Homeworks:    hw,
 		Lessons:      ls,
 		Attendance:   att,
 		Remarks:      rem,
 		Subjects:     subs,
+		FinalGrades:  finals,
 		FetchedAt:    now,
 		DateFrom:     dateFrom.Format("2006-01-02"),
 		DateTo:       dateTo.Format("2006-01-02"),
@@ -690,9 +928,14 @@ func (p *NetCityProvider) FetchBundle(ctx context.Context, profile ExternalProfi
 }
 
 func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, []ExternalLesson, []ExternalAttendance, []ExternalRemark, []ExternalSubject) {
+	g, hw, ls, att, rem, subs, _ := parseNetCityDiaryFull(raw)
+	return g, hw, ls, att, rem, subs
+}
+
+func parseNetCityDiaryFull(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, []ExternalLesson, []ExternalAttendance, []ExternalRemark, []ExternalSubject, []ExternalFinalGrade) {
 	root, err := decodeJSONMap(raw)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	var (
 		grades []ExternalGrade
@@ -701,8 +944,9 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 		att    []ExternalAttendance
 		rems   []ExternalRemark
 		subs   []ExternalSubject
+		finals []ExternalFinalGrade
 	)
-	seenSub := map[string]bool{}
+	seenSub := map[string]int{}
 	for _, wdAny := range asSlice(root["weekDays"]) {
 		wd := asMap(wdAny)
 		if wd == nil {
@@ -718,15 +962,12 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 			if subName == "" {
 				continue
 			}
-			teacher := firstNonEmpty(lm, "teacherName", "teacher_name", "teacher")
-			if teacher == "" {
-				if tMap := asMap(lm["teacher"]); tMap != nil {
-					teacher = firstNonEmpty(tMap, "name", "fullName", "full_name")
-				}
-			}
-			if !seenSub[subName] {
-				seenSub[subName] = true
+			teacher := extractPortalTeacher(lm)
+			if si, exists := seenSub[subName]; !exists {
+				seenSub[subName] = len(subs)
 				subs = append(subs, ExternalSubject{ExternalID: "nc-" + strings.ToLower(subName), Name: subName, Teacher: teacher})
+			} else if subs[si].Teacher == "" && teacher != "" {
+				subs[si].Teacher = teacher
 			}
 			lid := firstNonEmpty(lm, "classmeetingId", fmt.Sprintf("nc-l-%s-%s", dateStr, firstNonEmpty(lm, "number")))
 			ls = append(ls, ExternalLesson{
@@ -756,11 +997,14 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 				markMap := asMap(am["mark"])
 				if markMap != nil {
 					rawVal := firstNonEmpty(markMap, "mark", "value")
-					comment := firstNonEmpty(markMap, "comment", "commentText")
-					kind, vals, attKind := classifySPBEstimateMultiple(rawVal, "", "")
+					comment := firstNonEmpty(markMap, "comment", "commentText", "teacherComment")
+					kind, vals, attKind := classifySPBEstimateMultiple(rawVal, firstNonEmpty(am, "typeName"), "")
 					if kind == "grade" {
 						wt, ok := extractEstimateWeight(am, nil)
 						if !ok {
+							wt = parseOptionalFloat(am["assignWeight"])
+						}
+						if wt <= 0 {
 							wt = 1.0
 						}
 						for vi, v := range vals {
@@ -770,6 +1014,7 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 								Value100:    v,
 								RawValue:    rawVal,
 								Weight:      wt,
+								TypeName:    firstNonEmpty(am, "typeName"),
 								Comment:     comment,
 								Date:        dateStr,
 							})
@@ -796,7 +1041,31 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 			}
 		}
 	}
-	return grades, hws, ls, att, rems, subs
+	for fi, fmAny := range asSlice(root["finalMarks"]) {
+		fm := asMap(fmAny)
+		if fm == nil {
+			continue
+		}
+		rawVal := firstNonEmpty(fm, "mark", "value")
+		kind, vals, _ := classifySPBEstimateMultiple(rawVal, "", "")
+		if kind != "grade" || len(vals) == 0 {
+			continue
+		}
+		fgKind := "period"
+		if parseBoolAny(fm["isYear"]) {
+			fgKind = "year"
+		}
+		finals = append(finals, ExternalFinalGrade{
+			ExternalID:  firstNonEmpty(fm, "id", fmt.Sprintf("nc-fg-%d", fi)),
+			SubjectName: firstNonEmpty(fm, "subjectName", "subject"),
+			Kind:        fgKind,
+			PeriodIndex: parseInt(fm["periodIndex"]),
+			Value100:    vals[0],
+			RawValue:    rawVal,
+			Comment:     firstNonEmpty(fm, "periodName"),
+		})
+	}
+	return grades, hws, ls, att, rems, subs, finals
 }
 
 func (p *NetCityProvider) DumpAnonymized(ctx context.Context, _ ExternalProfile, opts FetchOptions) (map[string]any, error) {

@@ -30,7 +30,7 @@ var sqliteBusyRetries = [...]time.Duration{
 
 // SQLiteStore persists diary data, persistent undo_log (with diff_json metadata), Telegram bot
 // tables, external e-diary sync tables, final grades, activities, and homework attachments in SQLite
-// (PRAGMA user_version = 20) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
+// (PRAGMA user_version = 22) using WAL mode, BEGIN DEFERRED reads, and BEGIN IMMEDIATE atomic writes.
 type SQLiteStore struct {
 	mu           sync.Mutex
 	db           *sql.DB
@@ -156,8 +156,8 @@ func OpenSQLite(path, defaultLang string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 && path != ":memory:" {
-		// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21; safely quarantine older (< v18) or future incompatible DBs.
+	if ver, vErr := s.schemaVersion(); vErr == nil && ver != 0 && ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 && ver != 21 && path != ":memory:" {
+		// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21 -> v22; safely quarantine older (< v18) or future incompatible DBs.
 		_ = db.Close()
 		if _, qErr := QuarantineCorrupted(path); qErr != nil {
 			return nil, fmt.Errorf("quarantine incompatible schema v%d database: %w", ver, qErr)
@@ -253,7 +253,7 @@ func OpenSQLiteReadOnly(path string) (*SQLiteStore, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: %s", ErrUninitializedDB, path)
 	}
-	if ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 {
+	if ver != domain.CurrentSchemaVersion && ver != 18 && ver != 19 && ver != 20 && ver != 21 {
 		_ = s.Close()
 		return nil, fmt.Errorf("%w: found schema v%d, expected v%d",
 			ErrUnsupportedSchema, ver, domain.CurrentSchemaVersion)
@@ -434,16 +434,28 @@ func (s *SQLiteStore) initSchema() error {
 		if err := s.migrateV19ToV20(); err != nil {
 			return err
 		}
-		return s.migrateV20ToV21()
+		if err := s.migrateV20ToV21(); err != nil {
+			return err
+		}
+		return s.migrateV21ToV22()
 	}
 	if ver == 19 {
 		if err := s.migrateV19ToV20(); err != nil {
 			return err
 		}
-		return s.migrateV20ToV21()
+		if err := s.migrateV20ToV21(); err != nil {
+			return err
+		}
+		return s.migrateV21ToV22()
 	}
 	if ver == 20 {
-		return s.migrateV20ToV21()
+		if err := s.migrateV20ToV21(); err != nil {
+			return err
+		}
+		return s.migrateV21ToV22()
+	}
+	if ver == 21 {
+		return s.migrateV21ToV22()
 	}
 	if ver != 0 && ver != domain.CurrentSchemaVersion {
 		return fmt.Errorf("%w: found schema v%d, expected v%d",
@@ -513,6 +525,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS grades (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -527,6 +540,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS final_grades (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -540,6 +554,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS remarks (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -552,6 +567,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS attendance (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -564,6 +580,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS homeworks (
 			id                   INTEGER PRIMARY KEY,
+			sync_uid             TEXT NOT NULL DEFAULT '',
 			academic_year        TEXT NOT NULL,
 			subject_id           INTEGER NOT NULL DEFAULT 0,
 			subject              TEXT NOT NULL,
@@ -595,6 +612,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS schedule (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			day           INTEGER NOT NULL,
 			start_time    TEXT NOT NULL,
@@ -625,6 +643,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS activities (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT    NOT NULL DEFAULT '',
 			academic_year TEXT    NOT NULL DEFAULT '',
 			title         TEXT    NOT NULL,
 			category      TEXT    NOT NULL DEFAULT 'club',
@@ -639,6 +658,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS exams (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -668,6 +688,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS review_cards (
 			id                   INTEGER PRIMARY KEY,
+			sync_uid             TEXT NOT NULL DEFAULT '',
 			academic_year        TEXT NOT NULL,
 			subject_id           INTEGER NOT NULL DEFAULT 0,
 			subject              TEXT NOT NULL,
@@ -697,6 +718,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS study_sessions (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			subject_id    INTEGER NOT NULL DEFAULT 0,
 			subject       TEXT NOT NULL,
@@ -710,6 +732,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS reading_items (
 			id               INTEGER PRIMARY KEY,
+			sync_uid         TEXT NOT NULL DEFAULT '',
 			academic_year    TEXT NOT NULL,
 			subject          TEXT NOT NULL DEFAULT '',
 			title            TEXT NOT NULL,
@@ -727,6 +750,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS pinned_timeboxes (
 			id            INTEGER PRIMARY KEY,
+			sync_uid      TEXT NOT NULL DEFAULT '',
 			academic_year TEXT NOT NULL,
 			date          TEXT NOT NULL,
 			start_min     INTEGER NOT NULL DEFAULT 0,
@@ -752,6 +776,7 @@ func (s *SQLiteStore) initSchema() error {
 		);`,
 		`CREATE TABLE IF NOT EXISTS weekly_reviews (
 			id               INTEGER PRIMARY KEY,
+			sync_uid         TEXT NOT NULL DEFAULT '',
 			academic_year    TEXT NOT NULL,
 			week_start       TEXT NOT NULL,
 			completed_at     TEXT NOT NULL,
@@ -766,10 +791,12 @@ func (s *SQLiteStore) initSchema() error {
 			UNIQUE(academic_year, week_start)
 		);`,
 		`CREATE TABLE IF NOT EXISTS sync_tombstones (
-			entity_type TEXT NOT NULL,
-			entity_id   INTEGER NOT NULL,
-			deleted_at  TEXT NOT NULL,
-			PRIMARY KEY (entity_type, entity_id)
+			entity_type   TEXT NOT NULL,
+			tombstone_key TEXT NOT NULL,
+			entity_id     INTEGER NOT NULL DEFAULT 0,
+			entity_uid    TEXT NOT NULL DEFAULT '',
+			deleted_at    TEXT NOT NULL,
+			PRIMARY KEY (entity_type, tombstone_key)
 		);`,
 		`CREATE TABLE IF NOT EXISTS undo_log (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1003,8 +1030,77 @@ func (s *SQLiteStore) migrateV20ToV21() error {
 		);`); err != nil {
 			return fmt.Errorf("migrate v20->v21 create vapid_keys: %w", classifySQLiteErr(err))
 		}
-		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+		if _, err := tx.Exec(`PRAGMA user_version = 21;`); err != nil {
 			return fmt.Errorf("migrate v20->v21 set user_version: %w", classifySQLiteErr(err))
+		}
+		return nil
+	})
+}
+
+// migrateV21ToV22 adds collision-free sync_uid UUID columns to all synced entity tables
+// and rebuilds sync_tombstones with (entity_type, tombstone_key) primary key so offline
+// creations and deletions on separate devices never collide on integer ID=1.
+func (s *SQLiteStore) migrateV21ToV22() error {
+	stmts := []string{
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA busy_timeout = 5000;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`PRAGMA foreign_keys = ON;`,
+	}
+	for _, q := range stmts {
+		if err := s.execWithBusyRetry(func() error { _, e := s.db.Exec(q); return e }); err != nil {
+			return fmt.Errorf("migrate v21->v22 pragma: %w", classifySQLiteErr(err))
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.withImmediateTxLocked(func(tx *connTx) error {
+		tables := []string{
+			"grades", "final_grades", "remarks", "attendance", "homeworks",
+			"schedule", "activities", "exams", "review_cards", "study_sessions",
+			"reading_items", "pinned_timeboxes", "weekly_reviews",
+		}
+		for _, tbl := range tables {
+			cols, err := tableColumnsTx(tx, tbl)
+			if err != nil {
+				return fmt.Errorf("migrate v21->v22 inspect %s: %w", tbl, classifySQLiteErr(err))
+			}
+			if len(cols) > 0 && !cols["sync_uid"] {
+				if _, err := tx.Exec(`ALTER TABLE ` + tbl + ` ADD COLUMN sync_uid TEXT NOT NULL DEFAULT '';`); err != nil {
+					return fmt.Errorf("migrate v21->v22 add sync_uid to %s: %w", tbl, classifySQLiteErr(err))
+				}
+			}
+		}
+
+		tbCols, err := tableColumnsTx(tx, "sync_tombstones")
+		if err != nil {
+			return fmt.Errorf("migrate v21->v22 inspect sync_tombstones: %w", classifySQLiteErr(err))
+		}
+		if !tbCols["tombstone_key"] {
+			if _, err := tx.Exec(`CREATE TABLE sync_tombstones_v22 (
+				entity_type   TEXT NOT NULL,
+				tombstone_key TEXT NOT NULL,
+				entity_id     INTEGER NOT NULL DEFAULT 0,
+				entity_uid    TEXT NOT NULL DEFAULT '',
+				deleted_at    TEXT NOT NULL,
+				PRIMARY KEY (entity_type, tombstone_key)
+			);`); err != nil {
+				return fmt.Errorf("migrate v21->v22 create sync_tombstones_v22: %w", classifySQLiteErr(err))
+			}
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO sync_tombstones_v22(entity_type, tombstone_key, entity_id, entity_uid, deleted_at)
+				SELECT entity_type, 'id:' || entity_id, entity_id, '', deleted_at FROM sync_tombstones;`); err != nil {
+				return fmt.Errorf("migrate v21->v22 copy sync_tombstones: %w", classifySQLiteErr(err))
+			}
+			if _, err := tx.Exec(`DROP TABLE sync_tombstones;`); err != nil {
+				return fmt.Errorf("migrate v21->v22 drop old sync_tombstones: %w", classifySQLiteErr(err))
+			}
+			if _, err := tx.Exec(`ALTER TABLE sync_tombstones_v22 RENAME TO sync_tombstones;`); err != nil {
+				return fmt.Errorf("migrate v21->v22 rename sync_tombstones: %w", classifySQLiteErr(err))
+			}
+		}
+
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d;`, domain.CurrentSchemaVersion)); err != nil {
+			return fmt.Errorf("migrate v21->v22 set user_version: %w", classifySQLiteErr(err))
 		}
 		return nil
 	})
@@ -1102,6 +1198,7 @@ func (s *SQLiteStore) saveLocked(d *domain.Diary) error {
 	}
 	d.SchemaVersion = domain.CurrentSchemaVersion
 	d.UpdatedAt = time.Now()
+	d.EnsureSyncUIDs()
 
 	var committedRev int64
 	err := s.withImmediateTxLocked(func(tx *connTx) error {
@@ -1247,6 +1344,7 @@ func (s *SQLiteStore) UpdateLabeled(origin string, fn func(*domain.Diary) (strin
 
 		base.SchemaVersion = domain.CurrentSchemaVersion
 		base.UpdatedAt = time.Now()
+		base.EnsureSyncUIDs()
 		newRev := dbRev + 1
 		if newRev < 1 {
 			newRev = 1
@@ -1529,6 +1627,7 @@ func (s *SQLiteStore) RestoreUndo(opts RestoreUndoOptions) (RestoreUndoResult, e
 
 		snap.SchemaVersion = domain.CurrentSchemaVersion
 		snap.UpdatedAt = now
+		snap.EnsureSyncUIDs()
 		newRev := dbRev + 1
 		if newRev < 1 {
 			newRev = 1

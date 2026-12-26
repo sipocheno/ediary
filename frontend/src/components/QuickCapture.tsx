@@ -139,7 +139,11 @@ export function QuickCaptureApp({ lang }: { lang: Lang }) {
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col justify-between bg-[var(--bg)] p-4 text-[var(--text)] select-none">
+    <div
+      role="dialog"
+      aria-label={ru ? "Быстрый захват" : "Quick Capture"}
+      className="flex h-screen w-screen flex-col justify-between bg-[var(--bg)] p-4 text-[var(--text)] select-none"
+    >
       <div className="drag-region flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
           <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />

@@ -30,7 +30,7 @@ jobs:
         run: mkdir -p site/public && cp frontend/public/icon.svg site/public/icon.svg
       - name: Install & build landing site
         working-directory: site
-        run: bun install && bun run check
+        run: bun install --frozen-lockfile && bun run check
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

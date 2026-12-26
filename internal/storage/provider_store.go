@@ -482,6 +482,7 @@ func (s *SQLiteStore) ApplyProviderSync(accountID int64, origin, label string, f
 
 		base.SchemaVersion = domain.CurrentSchemaVersion
 		base.UpdatedAt = now
+		base.EnsureSyncUIDs()
 		diff := domain.DiaryDiff{}
 		if undoSnap != nil {
 			diff = domain.DiffDiaries(base, undoSnap)

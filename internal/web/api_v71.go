@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"ediary/internal/domain"
+	"ediary/internal/notify"
 	"ediary/internal/relay"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 	"ediary/internal/syncdiscover"
 )
@@ -49,6 +52,54 @@ func (s *Server) registerV71Routes() {
 
 	// Native BiometricPrompt unlock trigger (Android)
 	s.mux.HandleFunc("POST /api/v1/privacy/biometric", s.requireAuth(s.handleBiometricUnlock))
+
+	// Grade change history feed & evening digest preview/send
+	s.mux.HandleFunc("GET /api/v1/grades/changes", s.requireAuth(s.handleGetGradeChanges))
+	s.mux.HandleFunc("GET /api/v1/notifications/digest", s.requireAuth(s.handleGetDigestPreview))
+	s.mux.HandleFunc("POST /api/v1/notifications/digest/send", s.requireAuth(s.handleSendDigest))
+}
+
+func (s *Server) handleGetGradeChanges(w http.ResponseWriter, r *http.Request) {
+	subject := strings.TrimSpace(r.URL.Query().Get("subject"))
+	changes := service.ListGradeChanges(s.store.Path(), subject)
+	writeJSON(w, http.StatusOK, map[string]any{"changes": changes})
+}
+
+func (s *Server) handleGetDigestPreview(w http.ResponseWriter, _ *http.Request) {
+	d, _, _ := s.store.Reload()
+	lang := "ru"
+	if d != nil && d.Settings.Language != "" {
+		lang = d.Settings.Language
+	}
+	cfg := s.currentConfig()
+	now := s.now()
+	inQuiet := cfg.Desktop.QuietHoursEnabled && service.IsInQuietHours(now, cfg.Desktop.QuietHoursStart, cfg.Desktop.QuietHoursEnd)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"text":           service.BuildTomorrowDigest(d, now, lang),
+		"in_quiet_hours": inQuiet,
+		"quiet_start":    cfg.Desktop.QuietHoursStart,
+		"quiet_end":      cfg.Desktop.QuietHoursEnd,
+		"digest_time":    cfg.Desktop.EveningDigestTime,
+	})
+}
+
+func (s *Server) handleSendDigest(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.currentConfig()
+	now := s.now()
+	if cfg.Desktop.QuietHoursEnabled && service.IsInQuietHours(now, cfg.Desktop.QuietHoursStart, cfg.Desktop.QuietHoursEnd) {
+		writeJSON(w, http.StatusOK, map[string]any{"sent": false, "suppressed": "quiet_hours"})
+		return
+	}
+	d, _, _ := s.store.Reload()
+	lang := "ru"
+	if d != nil && d.Settings.Language != "" {
+		lang = d.Settings.Language
+	}
+	text := service.BuildTomorrowDigest(d, now, lang)
+	if text != "" {
+		_ = notify.Send("ediary", text)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sent": text != "", "text": text})
 }
 
 func (s *Server) handleBiometricUnlock(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +123,9 @@ func (s *Server) handleBiometricUnlock(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncDiscover(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
 	defer cancel()
 	peers := syncdiscover.Discover(ctx, 2*time.Second)
@@ -82,11 +136,12 @@ func (s *Server) handleSyncDiscover(w http.ResponseWriter, r *http.Request) {
 }
 
 type blobManifestItem struct {
-	SHA256   string `json:"sha256"`
-	HWID     int    `json:"hw_id"`
-	Name     string `json:"name"`
-	MimeType string `json:"mime_type"`
-	Size     int64  `json:"size_bytes"`
+	SHA256     string `json:"sha256"`
+	HWID       int    `json:"hw_id"`
+	Name       string `json:"name"`
+	MimeType   string `json:"mime_type"`
+	Size       int64  `json:"size_bytes"`
+	SourceKind string `json:"source_kind,omitempty"`
 }
 
 type hwAttachmentStore interface {
@@ -101,12 +156,36 @@ func (s *Server) attachmentStore() (hwAttachmentStore, bool) {
 	return nil, false
 }
 
-func (s *Server) handleSyncBlobsManifest(w http.ResponseWriter, _ *http.Request) {
-	as, ok := s.attachmentStore()
+func (s *Server) attachmentStoreForProfile(profileID string) (hwAttachmentStore, func(), bool) {
+	if strings.TrimSpace(profileID) == "" {
+		if sq := s.sqliteStore(); sq != nil {
+			return sq, func() {}, true
+		}
+		return nil, func() {}, false
+	}
+	st, closeFn, err := s.openSyncProfileStore(profileID, "")
+	if err != nil {
+		return nil, func() {}, false
+	}
+	if sq, ok := st.(*storage.SQLiteStore); ok {
+		return sq, closeFn, true
+	}
+	if sw, ok := st.(*storage.SwitchableStore); ok {
+		if sq, ok2 := sw.Inner().(*storage.SQLiteStore); ok2 {
+			return sq, closeFn, true
+		}
+	}
+	closeFn()
+	return nil, func() {}, false
+}
+
+func (s *Server) handleSyncBlobsManifest(w http.ResponseWriter, r *http.Request) {
+	as, closeFn, ok := s.attachmentStoreForProfile(r.URL.Query().Get("profile_id"))
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"blobs": []blobManifestItem{}})
 		return
 	}
+	defer closeFn()
 	list, err := as.ListAttachments(0)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -126,11 +205,12 @@ func (s *Server) handleSyncBlobsManifest(w http.ResponseWriter, _ *http.Request)
 		}
 		seen[h] = true
 		out = append(out, blobManifestItem{
-			SHA256:   h,
-			HWID:     a.HomeworkID,
-			Name:     a.Name,
-			MimeType: a.MimeType,
-			Size:     int64(len(data)),
+			SHA256:     h,
+			HWID:       a.HomeworkID,
+			Name:       a.Name,
+			MimeType:   a.MimeType,
+			Size:       int64(len(data)),
+			SourceKind: a.SourceKind,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"blobs": out})
@@ -142,11 +222,12 @@ func (s *Server) handleSyncBlobGet(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid sha256")
 		return
 	}
-	as, ok := s.attachmentStore()
+	as, closeFn, ok := s.attachmentStoreForProfile(r.URL.Query().Get("profile_id"))
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "attachments unavailable")
 		return
 	}
+	defer closeFn()
 	list, err := as.ListAttachments(0)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -159,7 +240,15 @@ func (s *Server) handleSyncBlobGet(w http.ResponseWriter, r *http.Request) {
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) == want {
-			w.Header().Set("Content-Type", a.MimeType)
+			safeMime := "application/octet-stream"
+			switch strings.ToLower(strings.TrimSpace(strings.Split(a.MimeType, ";")[0])) {
+			case "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain":
+				safeMime = strings.ToLower(strings.TrimSpace(strings.Split(a.MimeType, ";")[0]))
+			}
+			w.Header().Set("Content-Type", safeMime)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("Content-Disposition", `attachment; filename="blob"`)
 			w.Header().Set("X-Blob-Name", a.Name)
 			w.Header().Set("X-Blob-HW-ID", strconv.Itoa(a.HomeworkID))
 			w.WriteHeader(http.StatusOK)
@@ -176,11 +265,12 @@ func (s *Server) handleSyncBlobPut(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid sha256")
 		return
 	}
-	as, ok := s.attachmentStore()
+	as, closeFn, ok := s.attachmentStoreForProfile(r.URL.Query().Get("profile_id"))
 	if !ok {
 		writeJSONError(w, http.StatusNotImplemented, "attachments unavailable")
 		return
 	}
+	defer closeFn()
 	defer r.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(r.Body, storage.DefaultAttachmentMaxFileBytes+1))
 	if err != nil || int64(len(data)) > storage.DefaultAttachmentMaxFileBytes {
@@ -201,7 +291,11 @@ func (s *Server) handleSyncBlobPut(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	att, err := as.SaveAttachment(hwID, name, mimeType, "", "sync", data, 0, 0)
+	sourceKind := strings.TrimSpace(r.URL.Query().Get("source_kind"))
+	if sourceKind != "deferred-ocr" {
+		sourceKind = "sync"
+	}
+	att, err := as.SaveAttachment(hwID, name, mimeType, "", sourceKind, data, 0, 0)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -251,7 +345,34 @@ func (s *Server) handleRelayStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func isSafeSHA256Hex(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := h[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateRelayURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return "", errors.New("Неверный URL релея (ожидается https://...)")
+	}
+	if u.Scheme == "http" && !isPrivateOrLocalHost(u.Hostname()) {
+		return "", errors.New("Релей через интернет должен использовать HTTPS")
+	}
+	return strings.TrimRight(strings.TrimSpace(raw), "/"), nil
+}
+
 func (s *Server) handleRelayPairCreate(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	var req struct {
 		RelayURL string `json:"relay_url"`
 	}
@@ -259,26 +380,35 @@ func (s *Server) handleRelayPairCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Укажите URL релея")
 		return
 	}
+	reqURL, err := validateRelayURL(req.RelayURL)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	relayURL, creds, lastSeq := s.loadRelayCreds()
-	if relayURL != strings.TrimSpace(req.RelayURL) || creds.VaultID == "" || creds.SyncKeyHex == "" {
+	createdNew := false
+	if relayURL != reqURL || creds.VaultID == "" || creds.SyncKeyHex == "" {
 		vid, key, err := relay.GenerateVaultCredentials()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		relayURL = strings.TrimSpace(req.RelayURL)
+		relayURL = reqURL
 		creds = relay.VaultCredentials{VaultID: vid, SyncKeyHex: key}
 		lastSeq = 0
-		if err := s.saveRelayCreds(relayURL, creds, lastSeq); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+		createdNew = true
 	}
 	client := relay.NewClient(relayURL)
 	paired, err := client.CreatePairing(r.Context(), creds)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if createdNew {
+		if err := s.saveRelayCreds(relayURL, creds, lastSeq); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -290,6 +420,9 @@ func (s *Server) handleRelayPairCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRelayPairClaim(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	var req struct {
 		RelayURL string `json:"relay_url"`
 		Code     string `json:"code"`
@@ -298,24 +431,32 @@ func (s *Server) handleRelayPairClaim(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Укажите URL релея и 6-значный код")
 		return
 	}
-	client := relay.NewClient(req.RelayURL)
+	reqURL, err := validateRelayURL(req.RelayURL)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	client := relay.NewClient(reqURL)
 	creds, err := client.ClaimPairing(r.Context(), req.Code)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if err := s.saveRelayCreds(req.RelayURL, creds, 0); err != nil {
+	if err := s.saveRelayCreds(reqURL, creds, 0); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"vault_id":  creds.VaultID,
-		"relay_url": strings.TrimSpace(req.RelayURL),
+		"relay_url": reqURL,
 	})
 }
 
 func (s *Server) handleRelaySync(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	relayURL, creds, lastSeq := s.loadRelayCreds()
 	if relayURL == "" || creds.VaultID == "" || creds.SyncKeyHex == "" {
 		writeJSONError(w, http.StatusBadRequest, "Сначала привяжите релей (6-значный код)")
@@ -334,7 +475,7 @@ func (s *Server) handleRelaySync(w http.ResponseWriter, r *http.Request) {
 			for _, raw := range deltas {
 				var remote domain.Diary
 				if uErr := json.Unmarshal(raw, &remote); uErr != nil {
-					continue
+					return fmt.Errorf("corrupt relay delta: %w", uErr)
 				}
 				m, rep := storage.MergeDiariesLWW(local, &remote, s.now())
 				if m != nil {
@@ -371,7 +512,10 @@ func (s *Server) handleRelaySync(w http.ResponseWriter, r *http.Request) {
 	if pushedSeq > newSeq {
 		newSeq = pushedSeq
 	}
-	_ = s.saveRelayCreds(relayURL, creds, newSeq)
+	if err := s.saveRelayCreds(relayURL, creds, newSeq); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	s.ForceReloadSSE()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
@@ -393,12 +537,17 @@ func (s *Server) handleRelayDisconnect(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pulled, pushed int) {
-	as, ok := s.attachmentStore()
+func (s *Server) syncBlobsWithPeerForProfile(ctx context.Context, baseURL, tok, localProfileID, remoteProfileID, expectedFingerprint string) (pulled, pushed int) {
+	as, closeFn, ok := s.attachmentStoreForProfile(localProfileID)
 	if !ok {
 		return 0, 0
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	defer closeFn()
+	rq := ""
+	if strings.TrimSpace(remoteProfileID) != "" {
+		rq = "?profile_id=" + url.QueryEscape(strings.TrimSpace(remoteProfileID))
+	}
+	client, _ := newPeerHTTPClient(expectedFingerprint)
 	doReq := func(method, urlStr string, body io.Reader, contentType string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, urlStr, body)
 		if err != nil {
@@ -426,7 +575,7 @@ func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pu
 	}
 
 	// Fetch remote manifest.
-	resp, err := doReq(http.MethodGet, baseURL+"/api/v1/sync/blobs/manifest", nil, "")
+	resp, err := doReq(http.MethodGet, baseURL+"/api/v1/sync/blobs/manifest"+rq, nil, "")
 	if err != nil {
 		return 0, 0
 	}
@@ -443,11 +592,15 @@ func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pu
 	}
 	remoteSet := make(map[string]bool, len(mf.Blobs))
 	for _, b := range mf.Blobs {
-		remoteSet[b.SHA256] = true
-		if _, have := localByHash[b.SHA256]; have {
+		bh := strings.ToLower(strings.TrimSpace(b.SHA256))
+		if !isSafeSHA256Hex(bh) {
 			continue
 		}
-		gResp, gErr := doReq(http.MethodGet, baseURL+"/api/v1/sync/blobs/"+b.SHA256, nil, "")
+		remoteSet[bh] = true
+		if _, have := localByHash[bh]; have {
+			continue
+		}
+		gResp, gErr := doReq(http.MethodGet, baseURL+"/api/v1/sync/blobs/"+bh+rq, nil, "")
 		if gErr != nil || gResp.StatusCode != http.StatusOK {
 			if gResp != nil {
 				_ = gResp.Body.Close()
@@ -457,10 +610,14 @@ func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pu
 		data, _ := io.ReadAll(io.LimitReader(gResp.Body, storage.DefaultAttachmentMaxFileBytes+1))
 		_ = gResp.Body.Close()
 		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != b.SHA256 {
+		if hex.EncodeToString(sum[:]) != bh {
 			continue
 		}
-		if _, sErr := as.SaveAttachment(b.HWID, b.Name, b.MimeType, "", "sync", data, 0, 0); sErr == nil {
+		srcKind := "sync"
+		if b.SourceKind == "deferred-ocr" {
+			srcKind = "deferred-ocr"
+		}
+		if _, sErr := as.SaveAttachment(b.HWID, b.Name, b.MimeType, "", srcKind, data, 0, 0); sErr == nil {
 			pulled++
 		}
 	}
@@ -472,7 +629,16 @@ func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pu
 		if err != nil {
 			continue
 		}
-		putURL := fmt.Sprintf("%s/api/v1/sync/blobs/%s?hw_id=%d&name=%s", baseURL, h, a.HomeworkID, url.QueryEscape(a.Name))
+		pq := url.Values{}
+		pq.Set("hw_id", strconv.Itoa(a.HomeworkID))
+		pq.Set("name", a.Name)
+		if a.SourceKind == "deferred-ocr" {
+			pq.Set("source_kind", "deferred-ocr")
+		}
+		if strings.TrimSpace(remoteProfileID) != "" {
+			pq.Set("profile_id", strings.TrimSpace(remoteProfileID))
+		}
+		putURL := fmt.Sprintf("%s/api/v1/sync/blobs/%s?%s", baseURL, h, pq.Encode())
 		pResp, pErr := doReq(http.MethodPut, putURL, bytes.NewReader(data), a.MimeType)
 		if pErr == nil {
 			if pResp.StatusCode >= 200 && pResp.StatusCode < 300 {
@@ -485,6 +651,9 @@ func (s *Server) syncBlobsWithPeer(ctx context.Context, baseURL, tok string) (pu
 }
 
 func (s *Server) handleSyncAllProviders(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	ps := s.providerStore()
 	if ps == nil || s.desktop.Scheduler == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "synced": 0, "new_grades": 0, "new_remarks": 0})
@@ -496,8 +665,10 @@ func (s *Server) handleSyncAllProviders(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	synced := 0
+	failed := 0
 	newGrades := 0
 	newRemarks := 0
+	var errs []string
 	for _, a := range accts {
 		if !a.Enabled {
 			continue
@@ -507,14 +678,19 @@ func (s *Server) handleSyncAllProviders(w http.ResponseWriter, r *http.Request) 
 			synced++
 			newGrades += len(res.NewGrades)
 			newRemarks += res.AddedRemarks
+		} else {
+			failed++
+			errs = append(errs, sErr.Error())
 		}
 	}
 	if synced > 0 {
 		s.ForceReloadSSE()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
+		"ok":          failed == 0,
 		"synced":      synced,
+		"failed":      failed,
+		"errors":      errs,
 		"new_grades":  newGrades,
 		"new_remarks": newRemarks,
 	})

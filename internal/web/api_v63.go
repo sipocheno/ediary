@@ -18,6 +18,9 @@ func (s *Server) registerV63Routes() {
 	// Local offline system OCR (Apple Vision / Windows WinRT / Tesseract)
 	s.mux.HandleFunc("GET /api/v1/ocr/status", s.requireAuth(s.handleOCRStatus))
 	s.mux.HandleFunc("POST /api/v1/ocr/recognize", s.requireAuth(s.handleOCRRecognize))
+	s.mux.HandleFunc("POST /api/v1/ocr/models/download", s.requireAuth(s.handleOCRDownloadModels))
+	s.mux.HandleFunc("DELETE /api/v1/ocr/models", s.requireAuth(s.handleOCRDeleteModels))
+	s.mux.HandleFunc("POST /api/v1/ocr/process-deferred", s.requireAuth(s.handleOCRProcessDeferred))
 
 	// Smart homework parser & 1-click actions (all undo-logged in BEGIN IMMEDIATE tx)
 	s.mux.HandleFunc("POST /api/v1/homeworks/parse", s.requireAuth(s.handleParseHomework))
@@ -40,7 +43,7 @@ func (s *Server) handlePrintHTML(w http.ResponseWriter, r *http.Request) {
 		Title string `json:"title"`
 		HTML  string `json:"html"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.HTML) == "" {
+	if err := decodeJSONBodyLimit(r, &req, 2<<20); err != nil || strings.TrimSpace(req.HTML) == "" {
 		writeJSONError(w, http.StatusBadRequest, "html is required")
 		return
 	}
@@ -62,7 +65,117 @@ func (s *Server) handleOCRStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), ocr.DefaultTimeout)
 	defer cancel()
 	st := s.ocrRecognizer().Status(ctx)
-	writeJSON(w, http.StatusOK, st)
+	pending := 0
+	if sq := s.sqliteStore(); sq != nil {
+		if list, err := sq.ListAttachments(0); err == nil {
+			for _, a := range list {
+				if strings.HasPrefix(strings.ToLower(a.MimeType), "image/") && a.SourceKind == "deferred-ocr" {
+					pending++
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":            st.Available,
+		"engine":               st.Engine,
+		"languages":            st.Languages,
+		"hint":                 st.Hint,
+		"deferred_queue_count": pending,
+	})
+}
+
+func (s *Server) handleOCRDownloadModels(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
+	var req struct {
+		Languages []string `json:"languages"`
+	}
+	_ = decodeJSONBody(r, &req)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*ocr.DefaultTimeout)
+	defer cancel()
+	if err := ocr.DownloadAndroidModels(ctx, req.Languages); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleOCRDeleteModels(w http.ResponseWriter, _ *http.Request) {
+	if err := ocr.DeleteAndroidModels(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleOCRProcessDeferred runs local PC OCR across synced image attachments queued from mobile.
+func (s *Server) handleOCRProcessDeferred(w http.ResponseWriter, r *http.Request) {
+	rec := s.ocrRecognizer()
+	st := rec.Status(r.Context())
+	if !st.Available {
+		writeJSONError(w, http.StatusServiceUnavailable, ocr.ErrUnavailable.Error())
+		return
+	}
+	sq := s.sqliteStore()
+	if sq == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"processed": 0, "skipped": 0})
+		return
+	}
+	list, err := sq.ListAttachments(0)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	processed, skipped := 0, 0
+	now := s.now()
+	for _, a := range list {
+		if !strings.HasPrefix(strings.ToLower(a.MimeType), "image/") || a.SourceKind != "deferred-ocr" {
+			continue
+		}
+		_, raw, rErr := sq.ReadAttachment(a.ID)
+		if rErr != nil {
+			skipped++
+			continue
+		}
+		res, oErr := ocr.RecognizeWithLogging(r.Context(), rec, raw, a.MimeType)
+		if oErr != nil || strings.TrimSpace(res.Text) == "" {
+			skipped++
+			continue
+		}
+		text := strings.TrimSpace(res.Text)
+		updatedHW := false
+		_, uErr := s.store.UpdateWithMeta(domain.OriginWeb, fmt.Sprintf("Deferred OCR attachment #%d", a.ID), func(d *domain.Diary) error {
+			for i := range d.Homeworks {
+				if d.Homeworks[i].ID == a.HomeworkID && d.Homeworks[i].AcademicYear == d.ActiveYear() {
+					if strings.TrimSpace(d.Homeworks[i].Notes) == "" {
+						d.Homeworks[i].Notes = text
+					} else if !strings.Contains(d.Homeworks[i].Notes, text) {
+						d.Homeworks[i].Notes += "\n\n" + text
+					}
+					d.Homeworks[i].UpdatedAt = now.UTC()
+					updatedHW = true
+					break
+				}
+			}
+			return nil
+		})
+		if uErr == nil && updatedHW {
+			_ = sq.UpdateAttachmentSourceKind(a.ID, "ocr-done")
+			processed++
+		} else {
+			skipped++
+		}
+	}
+	if processed > 0 {
+		s.notifyChange()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"processed": processed,
+		"skipped":   skipped,
+		"engine":    st.Engine,
+	})
 }
 
 func (s *Server) handleOCRRecognize(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +237,7 @@ func (s *Server) handleOCRRecognize(w http.ResponseWriter, r *http.Request) {
 			Subject      string `json:"subject"`
 			DueDate      string `json:"due_date"`
 		}
-		if err := decodeJSONBody(r, &req); err != nil {
+		if err := decodeJSONBodyLimit(r, &req, 24<<20); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 			return
 		}

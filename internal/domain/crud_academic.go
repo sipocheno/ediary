@@ -331,13 +331,14 @@ func (d *Diary) ToggleGradeDraftByID(id int, now time.Time) bool {
 func (d *Diary) DeleteGradeByID(id int, now time.Time) bool {
 	for i := range d.Grades {
 		if d.Grades[i].ID == id {
+			uid := d.Grades[i].SyncUID
 			d.Grades = slices.Delete(d.Grades, i, i+1)
 			for j := range d.ReviewCards {
 				if d.ReviewCards[j].SourceGradeID == id {
 					d.ReviewCards[j].SourceGradeID = 0
 				}
 			}
-			d.RecordTombstone("grade", id, now)
+			d.RecordTombstoneUID("grade", id, uid, now)
 			d.touch(now)
 			return true
 		}
@@ -495,7 +496,7 @@ func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
 	if len(gSet) > 0 {
 		d.Grades = slices.DeleteFunc(d.Grades, func(g Grade) bool {
 			if _, ok := gSet[g.ID]; ok {
-				d.RecordTombstone("grade", g.ID, now)
+				d.RecordTombstoneUID("grade", g.ID, g.SyncUID, now)
 				return true
 			}
 			return false
@@ -504,7 +505,7 @@ func (d *Diary) DeleteGradesBulk(gradeIDs, remarkIDs []int, now time.Time) int {
 	if len(rSet) > 0 {
 		d.Remarks = slices.DeleteFunc(d.Remarks, func(r Remark) bool {
 			if _, ok := rSet[r.ID]; ok {
-				d.RecordTombstone("remark", r.ID, now)
+				d.RecordTombstoneUID("remark", r.ID, r.SyncUID, now)
 				return true
 			}
 			return false
@@ -719,8 +720,9 @@ func (d *Diary) ToggleRemarkResolvedByID(id int, now time.Time) bool {
 func (d *Diary) DeleteRemarkByID(id int, now time.Time) bool {
 	for i := range d.Remarks {
 		if d.Remarks[i].ID == id {
+			uid := d.Remarks[i].SyncUID
 			d.Remarks = slices.Delete(d.Remarks, i, i+1)
-			d.RecordTombstone("remark", id, now)
+			d.RecordTombstoneUID("remark", id, uid, now)
 			d.touch(now)
 			return true
 		}
@@ -855,8 +857,9 @@ func (d *Diary) CycleAttendanceKindByID(id int, now time.Time) bool {
 func (d *Diary) DeleteAttendanceByID(id int, now time.Time) bool {
 	for i := range d.Attendance {
 		if d.Attendance[i].ID == id {
+			uid := d.Attendance[i].SyncUID
 			d.Attendance = slices.Delete(d.Attendance, i, i+1)
-			d.RecordTombstone("attendance", id, now)
+			d.RecordTombstoneUID("attendance", id, uid, now)
 			d.touch(now)
 			return true
 		}

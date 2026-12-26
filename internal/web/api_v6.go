@@ -60,6 +60,11 @@ func (s *Server) currentConfig() config.Config {
 	return s.cfg
 }
 
+// IsOfflineMode reports whether network features and auto-refresh are paused by the user.
+func (s *Server) IsOfflineMode() bool {
+	return s.currentConfig().OfflineMode
+}
+
 // SyncConfig updates the server's in-memory configuration after an external change
 // (for example, when the desktop shell switches to an isolated synced profile).
 func (s *Server) SyncConfig(cfg config.Config) {
@@ -167,6 +172,7 @@ func (s *Server) handleGetAppInfo(w http.ResponseWriter, r *http.Request) {
 		"academic_mode":     academicMode,
 		"enabled_modules":   cfg.EnabledModules,
 		"check_updates":     cfg.CheckUpdates,
+		"offline_mode":      cfg.OfflineMode,
 		"privacy_mode":      cfg.PrivacyMode,
 		"has_pin":           cfg.PinHash != "",
 		"has_recovery":      cfg.PinRecoveryHash != "",
@@ -462,27 +468,34 @@ func (s *Server) handleGetAppConfig(w http.ResponseWriter, _ *http.Request) {
 		"attendance_warn_threshold": safe.AttendanceWarnThreshold,
 		"auto_backup_daily":         safe.AutoBackupDaily,
 		"check_updates":             safe.CheckUpdates,
+		"offline_mode":              safe.OfflineMode,
 		"confirm_destructive":       safe.ConfirmDestructive,
 	})
 }
 
 func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		UIMode             *string         `json:"ui_mode"`
-		EnabledModules     map[string]bool `json:"enabled_modules"`
-		Theme              *string         `json:"theme"`
-		Language           *string         `json:"language"`
-		Owner              *string         `json:"owner"`
-		PeriodMode         *string         `json:"period_mode"`
-		OnboardingDone     *bool           `json:"onboarding_done"`
-		AutoBackupDaily    *bool           `json:"auto_backup_daily"`
-		CheckUpdates       *bool           `json:"check_updates"`
-		PrivacyMode        *bool           `json:"privacy_mode"`
-		MinimizeToTray     *bool           `json:"minimize_to_tray"`
-		Notifications      *bool           `json:"notifications"`
-		QuickCaptureHotkey *string         `json:"quick_capture_hotkey"`
-		FocusGoalDailyMin  *int            `json:"focus_goal_daily_min"`
-		FocusGoalWeekMin   *int            `json:"focus_goal_weekly_min"`
+		UIMode               *string         `json:"ui_mode"`
+		EnabledModules       map[string]bool `json:"enabled_modules"`
+		Theme                *string         `json:"theme"`
+		Language             *string         `json:"language"`
+		Owner                *string         `json:"owner"`
+		PeriodMode           *string         `json:"period_mode"`
+		OnboardingDone       *bool           `json:"onboarding_done"`
+		AutoBackupDaily      *bool           `json:"auto_backup_daily"`
+		CheckUpdates         *bool           `json:"check_updates"`
+		OfflineMode          *bool           `json:"offline_mode"`
+		PrivacyMode          *bool           `json:"privacy_mode"`
+		MinimizeToTray       *bool           `json:"minimize_to_tray"`
+		Notifications        *bool           `json:"notifications"`
+		QuietHoursEnabled    *bool           `json:"quiet_hours_enabled"`
+		QuietHoursStart      *string         `json:"quiet_hours_start"`
+		QuietHoursEnd        *string         `json:"quiet_hours_end"`
+		EveningDigestEnabled *bool           `json:"evening_digest_enabled"`
+		EveningDigestTime    *string         `json:"evening_digest_time"`
+		QuickCaptureHotkey   *string         `json:"quick_capture_hotkey"`
+		FocusGoalDailyMin    *int            `json:"focus_goal_daily_min"`
+		FocusGoalWeekMin     *int            `json:"focus_goal_weekly_min"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
@@ -513,6 +526,9 @@ func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 		if req.CheckUpdates != nil {
 			c.CheckUpdates = *req.CheckUpdates
 		}
+		if req.OfflineMode != nil {
+			c.OfflineMode = *req.OfflineMode
+		}
 		if req.PrivacyMode != nil {
 			c.PrivacyMode = *req.PrivacyMode
 		}
@@ -521,6 +537,21 @@ func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Notifications != nil {
 			c.Desktop.Notifications = *req.Notifications
+		}
+		if req.QuietHoursEnabled != nil {
+			c.Desktop.QuietHoursEnabled = *req.QuietHoursEnabled
+		}
+		if req.QuietHoursStart != nil {
+			c.Desktop.QuietHoursStart = strings.TrimSpace(*req.QuietHoursStart)
+		}
+		if req.QuietHoursEnd != nil {
+			c.Desktop.QuietHoursEnd = strings.TrimSpace(*req.QuietHoursEnd)
+		}
+		if req.EveningDigestEnabled != nil {
+			c.Desktop.EveningDigestEnabled = *req.EveningDigestEnabled
+		}
+		if req.EveningDigestTime != nil {
+			c.Desktop.EveningDigestTime = strings.TrimSpace(*req.EveningDigestTime)
 		}
 		if req.QuickCaptureHotkey != nil {
 			hk := strings.TrimSpace(*req.QuickCaptureHotkey)
@@ -584,6 +615,7 @@ func (s *Server) handlePatchAppConfig(w http.ResponseWriter, r *http.Request) {
 		"ok":              true,
 		"ui_mode":         cfg.UIMode,
 		"theme":           cfg.Theme,
+		"offline_mode":    cfg.OfflineMode,
 		"enabled_modules": cfg.EnabledModules,
 		"desktop":         cfg.Desktop,
 	})
@@ -595,9 +627,34 @@ func (s *Server) handleGetProviders(w http.ResponseWriter, _ *http.Request) {
 	if ps := s.providerStore(); ps != nil {
 		accounts, _ = ps.ListProviderAccounts()
 	}
+	now := s.now()
+	type accountView struct {
+		storage.ProviderAccount
+		TokenExpiresAt    string `json:"token_expires_at,omitempty"`
+		TokenExpiringSoon bool   `json:"token_expiring_soon,omitzero"`
+		SessionExpired    bool   `json:"session_expired,omitzero"`
+	}
+	views := make([]accountView, 0, len(accounts))
+	for _, a := range accounts {
+		v := accountView{ProviderAccount: a, SessionExpired: a.Status == "expired"}
+		if s.secrets != nil {
+			if tok, _, _, _, err := s.secrets.GetProviderToken(a.Provider); err == nil && tok != "" {
+				exp := providers.ExtractJWTExpiry(tok)
+				if !exp.IsZero() {
+					v.TokenExpiresAt = exp.Format(time.RFC3339)
+					if !now.Before(exp) {
+						v.SessionExpired = true
+					} else if exp.Sub(now) <= 24*time.Hour {
+						v.TokenExpiringSoon = true
+					}
+				}
+			}
+		}
+		views = append(views, v)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers":    descs,
-		"accounts":     accounts,
+		"accounts":     views,
 		"desktop_mode": s.desktop.DesktopMode,
 	})
 }
@@ -900,6 +957,14 @@ func (s *Server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleSyncProviderAccount(w http.ResponseWriter, r *http.Request) {
+	if s.IsOfflineMode() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":      false,
+			"offline": true,
+			"error":   "Офлайн-режим включён — выключите его для синхронизации",
+		})
+		return
+	}
 	ps := s.providerStore()
 	if ps == nil {
 		writeJSONError(w, http.StatusNotImplemented, "Хранилище подключений недоступно")

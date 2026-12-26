@@ -75,12 +75,17 @@ type WebConfig struct {
 
 // DesktopConfig stores native desktop shell preferences editable from Settings.
 type DesktopConfig struct {
-	LaunchAtLogin      bool   `json:"launch_at_login,omitzero"`
-	MinimizeToTray     bool   `json:"minimize_to_tray"`
-	Notifications      bool   `json:"notifications"`
-	LanAccess          bool   `json:"lan_access,omitzero"`
-	LanPort            int    `json:"lan_port,omitzero"`
-	QuickCaptureHotkey string `json:"quick_capture_hotkey,omitempty"`
+	LaunchAtLogin        bool   `json:"launch_at_login,omitzero"`
+	MinimizeToTray       bool   `json:"minimize_to_tray"`
+	Notifications        bool   `json:"notifications"`
+	LanAccess            bool   `json:"lan_access,omitzero"`
+	LanPort              int    `json:"lan_port,omitzero"`
+	QuickCaptureHotkey   string `json:"quick_capture_hotkey,omitempty"`
+	QuietHoursEnabled    bool   `json:"quiet_hours_enabled,omitzero"`
+	QuietHoursStart      string `json:"quiet_hours_start,omitempty"`
+	QuietHoursEnd        string `json:"quiet_hours_end,omitempty"`
+	EveningDigestEnabled bool   `json:"evening_digest_enabled,omitzero"`
+	EveningDigestTime    string `json:"evening_digest_time,omitempty"`
 }
 
 // ProviderConfig stores per-provider sync preferences and optional fallback credentials
@@ -97,12 +102,17 @@ type ProviderConfig struct {
 // DefaultDesktopConfig returns beginner-friendly desktop defaults.
 func DefaultDesktopConfig() DesktopConfig {
 	return DesktopConfig{
-		LaunchAtLogin:      false,
-		MinimizeToTray:     true,
-		Notifications:      true,
-		LanAccess:          false,
-		LanPort:            8765,
-		QuickCaptureHotkey: "CmdOrCtrl+Shift+E",
+		LaunchAtLogin:        false,
+		MinimizeToTray:       true,
+		Notifications:        true,
+		LanAccess:            false,
+		LanPort:              8765,
+		QuickCaptureHotkey:   "CmdOrCtrl+Shift+E",
+		QuietHoursEnabled:    false,
+		QuietHoursStart:      "22:00",
+		QuietHoursEnd:        "07:30",
+		EveningDigestEnabled: false,
+		EveningDigestTime:    "19:30",
 	}
 }
 
@@ -115,6 +125,15 @@ type ProfileEntry struct {
 	AcademicMode string `json:"academic_mode,omitempty"` // "school" | "university"
 	Provider     string `json:"provider,omitempty"`
 	DBPath       string `json:"db_path"`
+}
+
+// CalDAVConfig stores non-secret two-way CalDAV sync settings (password lives in secrets.Store).
+type CalDAVConfig struct {
+	Enabled    bool   `json:"enabled,omitzero"`
+	URL        string `json:"url,omitempty"`
+	Username   string `json:"username,omitempty"`
+	LastSyncAt string `json:"last_sync_at,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
 }
 
 // Config holds user-customizable defaults loaded from and saved to ~/.config/ediary/config.json.
@@ -137,6 +156,7 @@ type Config struct {
 	AutoBackupDaily         bool                      `json:"auto_backup_daily,omitzero"`
 	CloudSyncDir            string                    `json:"cloud_sync_dir,omitempty"`
 	CheckUpdates            bool                      `json:"check_updates"`
+	OfflineMode             bool                      `json:"offline_mode,omitzero"`
 	PrivacyMode             bool                      `json:"privacy_mode,omitzero"`
 	PinHash                 string                    `json:"pin_hash,omitempty"`
 	PinRecoveryHash         string                    `json:"pin_recovery_hash,omitempty"`
@@ -144,6 +164,7 @@ type Config struct {
 	Telegram                TelegramConfig            `json:"telegram"`
 	Web                     WebConfig                 `json:"web"`
 	Desktop                 DesktopConfig             `json:"desktop"`
+	CalDAV                  CalDAVConfig              `json:"caldav,omitzero"`
 	Providers               map[string]ProviderConfig `json:"providers,omitempty"`
 }
 
@@ -801,6 +822,7 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		AutoBackupDaily         *bool              `json:"auto_backup_daily"`
 		CloudSyncDir            *string            `json:"cloud_sync_dir"`
 		CheckUpdates            *bool              `json:"check_updates"`
+		OfflineMode             *bool              `json:"offline_mode"`
 		PrivacyMode             *bool              `json:"privacy_mode"`
 		PinHash                 *string            `json:"pin_hash"`
 		PinRecoveryHash         *string            `json:"pin_recovery_hash"`
@@ -824,13 +846,25 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 			CalendarToken *string `json:"calendar_token"`
 		} `json:"web"`
 		Desktop *struct {
-			LaunchAtLogin      *bool   `json:"launch_at_login"`
-			MinimizeToTray     *bool   `json:"minimize_to_tray"`
-			Notifications      *bool   `json:"notifications"`
-			LanAccess          *bool   `json:"lan_access"`
-			LanPort            *int    `json:"lan_port"`
-			QuickCaptureHotkey *string `json:"quick_capture_hotkey"`
+			LaunchAtLogin        *bool   `json:"launch_at_login"`
+			MinimizeToTray       *bool   `json:"minimize_to_tray"`
+			Notifications        *bool   `json:"notifications"`
+			LanAccess            *bool   `json:"lan_access"`
+			LanPort              *int    `json:"lan_port"`
+			QuickCaptureHotkey   *string `json:"quick_capture_hotkey"`
+			QuietHoursEnabled    *bool   `json:"quiet_hours_enabled"`
+			QuietHoursStart      *string `json:"quiet_hours_start"`
+			QuietHoursEnd        *string `json:"quiet_hours_end"`
+			EveningDigestEnabled *bool   `json:"evening_digest_enabled"`
+			EveningDigestTime    *string `json:"evening_digest_time"`
 		} `json:"desktop"`
+		CalDAV *struct {
+			Enabled    *bool   `json:"enabled"`
+			URL        *string `json:"url"`
+			Username   *string `json:"username"`
+			LastSyncAt *string `json:"last_sync_at"`
+			LastError  *string `json:"last_error"`
+		} `json:"caldav"`
 		Providers map[string]ProviderConfig `json:"providers"`
 	}
 	trimmed := bytes.TrimSpace(raw)
@@ -1053,6 +1087,9 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 	if parsed.PrivacyMode != nil {
 		cfg.PrivacyMode = *parsed.PrivacyMode
 	}
+	if parsed.OfflineMode != nil {
+		cfg.OfflineMode = *parsed.OfflineMode
+	}
 	if parsed.PinHash != nil {
 		cfg.PinHash = strings.TrimSpace(*parsed.PinHash)
 	}
@@ -1077,6 +1114,38 @@ func parseStrictWithWarnings(raw []byte) (Config, []string, error) {
 		}
 		if dsk.QuickCaptureHotkey != nil {
 			cfg.Desktop.QuickCaptureHotkey = strings.TrimSpace(*dsk.QuickCaptureHotkey)
+		}
+		if dsk.QuietHoursEnabled != nil {
+			cfg.Desktop.QuietHoursEnabled = *dsk.QuietHoursEnabled
+		}
+		if dsk.QuietHoursStart != nil {
+			cfg.Desktop.QuietHoursStart = strings.TrimSpace(*dsk.QuietHoursStart)
+		}
+		if dsk.QuietHoursEnd != nil {
+			cfg.Desktop.QuietHoursEnd = strings.TrimSpace(*dsk.QuietHoursEnd)
+		}
+		if dsk.EveningDigestEnabled != nil {
+			cfg.Desktop.EveningDigestEnabled = *dsk.EveningDigestEnabled
+		}
+		if dsk.EveningDigestTime != nil {
+			cfg.Desktop.EveningDigestTime = strings.TrimSpace(*dsk.EveningDigestTime)
+		}
+	}
+	if parsed.CalDAV != nil {
+		if parsed.CalDAV.Enabled != nil {
+			cfg.CalDAV.Enabled = *parsed.CalDAV.Enabled
+		}
+		if parsed.CalDAV.URL != nil {
+			cfg.CalDAV.URL = strings.TrimSpace(*parsed.CalDAV.URL)
+		}
+		if parsed.CalDAV.Username != nil {
+			cfg.CalDAV.Username = strings.TrimSpace(*parsed.CalDAV.Username)
+		}
+		if parsed.CalDAV.LastSyncAt != nil {
+			cfg.CalDAV.LastSyncAt = strings.TrimSpace(*parsed.CalDAV.LastSyncAt)
+		}
+		if parsed.CalDAV.LastError != nil {
+			cfg.CalDAV.LastError = strings.TrimSpace(*parsed.CalDAV.LastError)
 		}
 	}
 	if len(parsed.Providers) > 0 {

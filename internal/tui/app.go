@@ -18,7 +18,7 @@ import (
 	"ediary/internal/storage"
 )
 
-const Version = "7.1.0"
+const Version = "7.2.0"
 
 const (
 	layoutLeftPad = 2

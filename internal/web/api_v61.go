@@ -390,9 +390,10 @@ func (s *Server) handleUploadHWAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Name     string `json:"name"`
-		MimeType string `json:"mime_type"`
-		DataB64  string `json:"data_b64"`
+		Name       string `json:"name"`
+		MimeType   string `json:"mime_type"`
+		DataB64    string `json:"data_b64"`
+		SourceKind string `json:"source_kind"`
 	}
 	// Allow up to ~21 MiB JSON payload so 15 MiB base64-encoded files fit cleanly.
 	defer r.Body.Close()
@@ -419,7 +420,11 @@ func (s *Server) handleUploadHWAttachment(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "invalid base64 payload")
 		return
 	}
-	att, err := sq.SaveAttachment(id, req.Name, req.MimeType, "", "user", raw, storage.DefaultAttachmentMaxFileBytes, storage.DefaultAttachmentMaxCacheBytes)
+	srcKind := "user"
+	if strings.TrimSpace(req.SourceKind) == "deferred-ocr" {
+		srcKind = "deferred-ocr"
+	}
+	att, err := sq.SaveAttachment(id, req.Name, req.MimeType, "", srcKind, raw, storage.DefaultAttachmentMaxFileBytes, storage.DefaultAttachmentMaxCacheBytes)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -529,6 +534,15 @@ func (s *Server) handleProviderClearCookies(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleCheckUpdates(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1"
+	if s.currentConfig().OfflineMode && !force {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available":       false,
+			"offline":         true,
+			"current_version": s.desktop.Version,
+			"latest_version":  s.desktop.Version,
+		})
+		return
+	}
 	if s.desktop.OnCheckUpdates != nil {
 		writeJSON(w, http.StatusOK, s.desktop.OnCheckUpdates(force))
 		return

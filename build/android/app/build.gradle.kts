@@ -25,8 +25,8 @@ android {
         applicationId = "io.github.sipocheno.ediary"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70100
-        versionName = "7.1.0"
+        versionCode = 70200
+        versionName = "7.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -36,7 +36,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(keystoreFile!!)
+                storeFile = keystoreFile?.let { file(it) }
                 storePassword = keystorePassword
                 keyAlias = keyAliasEnv
                 keyPassword = keyPasswordEnv
@@ -73,15 +73,9 @@ android {
         }
     }
 
-    sourceSets {
-        getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs")
-        }
-    }
-
     packaging {
         jniLibs {
-            keepDebugSymbols += listOf("*/arm64-v8a/libwails.so", "*/x86_64/libwails.so")
+            useLegacyPackaging = false
         }
     }
 
@@ -106,4 +100,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 }

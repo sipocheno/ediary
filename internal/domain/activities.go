@@ -20,6 +20,7 @@ const (
 // stored separately from synced school lessons so provider sync never overwrites or conflicts with it.
 type Activity struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	Title        string    `json:"title"`
 	Category     string    `json:"category"` // tutor | course | club | olympiad | sport | other
@@ -229,8 +230,9 @@ func (d *Diary) DeleteActivityByID(id int, now time.Time) bool {
 	now = resolveNow(now)
 	for i := range d.Activities {
 		if d.Activities[i].ID == id {
+			uid := d.Activities[i].SyncUID
 			d.Activities = slices.Delete(d.Activities, i, i+1)
-			d.RecordTombstone("activity", id, now)
+			d.RecordTombstoneUID("activity", id, uid, now)
 			d.touch(now)
 			return true
 		}

@@ -484,6 +484,9 @@ func (s *DefaultStore) SetProviderToken(provider, token, cookies, userAgent stri
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.locked {
+		return "", ErrLocked
+	}
 
 	backend := "file"
 	if !s.disableRing {
@@ -515,7 +518,11 @@ func (s *DefaultStore) SetProviderToken(provider, token, cookies, userAgent stri
 			Cookies:   cookies,
 			UserAgent: userAgent,
 		}
-		if err := s.saveSecretFile(sf); err == nil {
+		if err := s.saveSecretFile(sf); err != nil {
+			if errors.Is(err, ErrLocked) {
+				return "", ErrLocked
+			}
+		} else {
 			return backend, nil
 		}
 	}
@@ -617,6 +624,9 @@ func (s *DefaultStore) SetSecret(key, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.locked {
+		return "", ErrLocked
+	}
 	backend := "file"
 	if !s.disableRing {
 		if err := s.keyringSet(s.service, key, value); err == nil {
@@ -629,7 +639,11 @@ func (s *DefaultStore) SetSecret(key, value string) (string, error) {
 			sf.Secrets = make(map[string]string)
 		}
 		sf.Secrets[key] = value
-		if err := s.saveSecretFile(sf); err == nil {
+		if err := s.saveSecretFile(sf); err != nil {
+			if errors.Is(err, ErrLocked) {
+				return "", ErrLocked
+			}
+		} else {
 			return backend, nil
 		}
 	}

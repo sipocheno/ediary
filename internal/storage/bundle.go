@@ -157,9 +157,10 @@ func ExportBundle(opts ExportBundleOptions) (data []byte, filename string, manif
 		if rawCfg, err := os.ReadFile(opts.ConfigPath); err == nil {
 			if opts.SanitizeConfig != nil {
 				clean, sErr := opts.SanitizeConfig(rawCfg)
-				if sErr == nil {
-					rawCfg = clean
+				if sErr != nil {
+					return nil, "", BundleManifest{}, fmt.Errorf("sanitize config for bundle: %w", sErr)
 				}
+				rawCfg = clean
 			}
 			if err := addFile("config.json", rawCfg); err != nil {
 				return nil, "", BundleManifest{}, err
@@ -289,6 +290,11 @@ func extractValidatedBundle(raw []byte, passphrase string) (BundleManifest, map[
 			return BundleManifest{}, nil, fmt.Errorf("checksum mismatch for %q", rel)
 		}
 	}
+	for rel := range files {
+		if _, declared := manifest.Files[rel]; !declared {
+			return BundleManifest{}, nil, fmt.Errorf("bundle contains undeclared file %q", rel)
+		}
+	}
 	manifest.Encrypted = encrypted
 	return manifest, files, nil
 }
@@ -369,11 +375,13 @@ func RestoreBundle(opts RestoreBundleOptions) (BundleManifest, string, error) {
 			}
 			dst = opts.ConfigPath
 		case rel == baseName || strings.HasSuffix(strings.ToLower(rel), ".db"):
-			// Place main DB at opts.BaseDBPath if it isn't under profiles/.
+			// Place main DB at opts.BaseDBPath; nested DBs only allowed directly under profiles/.
 			if !strings.Contains(rel, "/") {
 				dst = opts.BaseDBPath
-			} else {
+			} else if strings.HasPrefix(rel, "profiles/") && strings.Count(rel, "/") == 1 {
 				dst = filepath.Join(baseDir, filepath.FromSlash(rel))
+			} else {
+				continue
 			}
 		case strings.HasPrefix(rel, "attachments/") || strings.HasPrefix(rel, "profiles/attachments/"):
 			dst = filepath.Join(baseDir, filepath.FromSlash(rel))

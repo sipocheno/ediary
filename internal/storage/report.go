@@ -865,6 +865,11 @@ func buildICSBytes(d *domain.Diary, now time.Time, tr i18n.Catalog) []byte {
 		writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.Report.ICSReminderDesc), escapeICS(summary)))
 		writeICSLine(&b, "TRIGGER:-P1D")
 		writeICSLine(&b, "END:VALARM")
+		writeICSLine(&b, "BEGIN:VALARM")
+		writeICSLine(&b, "ACTION:DISPLAY")
+		writeICSLine(&b, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.Report.ICSReminderDesc), escapeICS(summary)))
+		writeICSLine(&b, "TRIGGER:-PT2H")
+		writeICSLine(&b, "END:VALARM")
 		writeICSLine(&b, "END:VEVENT")
 	}
 
@@ -994,6 +999,38 @@ func BuildLiveICSBytes(d *domain.Diary, includeReading bool, now time.Time, tr i
 		if act.Notes != "" {
 			writeICSLine(&extra, fmt.Sprintf("DESCRIPTION:%s", escapeICS(act.Notes)))
 		}
+		writeICSLine(&extra, "BEGIN:VALARM")
+		writeICSLine(&extra, "ACTION:DISPLAY")
+		writeICSLine(&extra, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.Report.ICSReminderDesc), escapeICS(act.Title)))
+		writeICSLine(&extra, "TRIGGER:-PT1H")
+		writeICSLine(&extra, "END:VALARM")
+		writeICSLine(&extra, "END:VEVENT")
+	}
+
+	// University session exams from Subject.SessionDate with VALARM reminders.
+	for _, sub := range d.SubjectsForYear(year) {
+		if strings.TrimSpace(sub.SessionDate) == "" {
+			continue
+		}
+		sessDate, err := time.Parse("2006-01-02", strings.TrimSpace(sub.SessionDate))
+		if err != nil {
+			continue
+		}
+		summary := fmt.Sprintf("[Session] %s", sub.Name)
+		writeICSLine(&extra, "BEGIN:VEVENT")
+		writeICSLine(&extra, fmt.Sprintf("UID:ediary-session-%d@ediary.local", sub.ID))
+		writeICSLine(&extra, fmt.Sprintf("DTSTAMP:%s", dtStamp))
+		writeICSLine(&extra, fmt.Sprintf("DTSTART;VALUE=DATE:%s", sessDate.Format("20060102")))
+		writeICSLine(&extra, fmt.Sprintf("DTEND;VALUE=DATE:%s", sessDate.AddDate(0, 0, 1).Format("20060102")))
+		writeICSLine(&extra, fmt.Sprintf("SUMMARY:%s", escapeICS(summary)))
+		if sub.SessionRoom != "" {
+			writeICSLine(&extra, fmt.Sprintf("LOCATION:%s %s", escapeICS(tr.Dash.RoomShort), escapeICS(sub.SessionRoom)))
+		}
+		writeICSLine(&extra, "BEGIN:VALARM")
+		writeICSLine(&extra, "ACTION:DISPLAY")
+		writeICSLine(&extra, fmt.Sprintf("DESCRIPTION:%s: %s", escapeICS(tr.Report.ICSReminderDesc), escapeICS(summary)))
+		writeICSLine(&extra, "TRIGGER:-P1D")
+		writeICSLine(&extra, "END:VALARM")
 		writeICSLine(&extra, "END:VEVENT")
 	}
 

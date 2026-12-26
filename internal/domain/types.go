@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 21).
-	// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21; older (< v18) DBs are quarantined.
-	CurrentSchemaVersion = 21
+	// CurrentSchemaVersion identifies the SQLite/JSON schema (user_version = 22).
+	// Forward migrations are maintained starting from v18 -> v19 -> v20 -> v21 -> v22; older (< v18) DBs are quarantined.
+	CurrentSchemaVersion = 22
 
 	WeekdayCount   = 6 // Monday (0) through Saturday (5)
 	MinWeight      = 0.1
@@ -989,6 +989,7 @@ func (s *Settings) Normalize(now time.Time) {
 // Grade represents a single numeric/fractional weighted academic mark stored in hundredths (Value100).
 type Grade struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id"`
 	Subject      string    `json:"subject"`
@@ -1018,6 +1019,7 @@ type GradeInput struct {
 // Remark represents a teacher remark (!) stored separately from grades so it never affects averages.
 type Remark struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id"`
 	Subject      string    `json:"subject"`
@@ -1043,6 +1045,7 @@ type RemarkInput struct {
 // Attendance represents an absence or tardiness record stored separately from grades.
 type Attendance struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id"`
 	Subject      string    `json:"subject"`
@@ -1122,6 +1125,7 @@ type Subtask struct {
 // estimated effort, tags, material link, and subtask checklist.
 type Homework struct {
 	ID                  int       `json:"id"`
+	SyncUID             string    `json:"sync_uid,omitempty"`
 	AcademicYear        string    `json:"academic_year"`
 	SubjectID           int       `json:"subject_id"`
 	Subject             string    `json:"subject"`
@@ -1185,6 +1189,7 @@ func (h Homework) SubtaskProgress() (done, total int) {
 // Exam represents a year-scoped upcoming test, quiz, or exam with a countdown.
 type Exam struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id"`
 	Subject      string    `json:"subject"`
@@ -1311,6 +1316,7 @@ type MockAttemptInput struct {
 // ReviewCard is an error-journal / SM-2 v2 spaced repetition flashcard (supports Cloze {{ans}} / {{ans::hint}}).
 type ReviewCard struct {
 	ID                int       `json:"id"`
+	SyncUID           string    `json:"sync_uid,omitempty"`
 	AcademicYear      string    `json:"academic_year"`
 	SubjectID         int       `json:"subject_id,omitzero"`
 	Subject           string    `json:"subject"`
@@ -1358,6 +1364,7 @@ type ReviewCardInput struct {
 // Lesson represents a weekly or bi-weekly class slot (0=every week, 1=odd/numerator, 2=even/denominator).
 type Lesson struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	Day          int       `json:"day"`        // 0=Mon .. 5=Sat
 	StartTime    string    `json:"start_time"` // HH:MM
@@ -1391,6 +1398,7 @@ type EffectiveLesson struct {
 // An empty Subject represents general (non-subject-specific) study.
 type StudySession struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id,omitzero"`
 	Subject      string    `json:"subject"`
@@ -1464,6 +1472,7 @@ func (s PeriodSnapshot) YearConfig(fallback YearConfig) YearConfig {
 // WeeklyReview records a completed Guided Weekly Review session for an ISO week.
 type WeeklyReview struct {
 	ID              int       `json:"id"`
+	SyncUID         string    `json:"sync_uid,omitempty"`
 	AcademicYear    string    `json:"academic_year"`
 	WeekStart       string    `json:"week_start"` // YYYY-MM-DD (Monday of ISO week)
 	CompletedAt     time.Time `json:"completed_at"`
@@ -1481,6 +1490,7 @@ type WeeklyReview struct {
 type SyncTombstone struct {
 	EntityType string    `json:"entity_type"`
 	EntityID   int       `json:"entity_id"`
+	EntityUID  string    `json:"entity_uid,omitempty"`
 	DeletedAt  time.Time `json:"deleted_at"`
 }
 
@@ -1500,6 +1510,7 @@ type WeeklyReviewInput struct {
 // ReadingItem tracks a textbook, course, PDF, or lecture note series for Reading Pacer.
 type ReadingItem struct {
 	ID             int       `json:"id"`
+	SyncUID        string    `json:"sync_uid,omitempty"`
 	AcademicYear   string    `json:"academic_year"`
 	Subject        string    `json:"subject"`
 	Title          string    `json:"title"`
@@ -1536,6 +1547,7 @@ type ReadingItemInput struct {
 // PinnedTimebox represents a user-pinned time slot on the daily timeline (drag-and-drop timeboxing).
 type PinnedTimebox struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	Date         string    `json:"date"`      // YYYY-MM-DD
 	StartMin     int       `json:"start_min"` // 0..1439 minutes from midnight

@@ -1,3 +1,5 @@
+//go:build !android
+
 package main
 
 import (
@@ -450,10 +452,13 @@ func runSyncCLI(opts cliOptions, dbPath string, nowFn func() time.Time, stdout, 
 	if opts.syncDir != "" {
 		pass := opts.passphrase
 		if pass == "" {
+			pass = os.Getenv("EDIARY_SYNC_PASS")
+		}
+		if pass == "" {
 			pass = os.Getenv("EDIARY_BACKUP_PASS")
 		}
 		if strings.TrimSpace(pass) == "" {
-			fmt.Fprintf(stderr, "Error: -sync requires -pass or EDIARY_BACKUP_PASS\n")
+			fmt.Fprintf(stderr, "Error: -sync requires -pass or EDIARY_SYNC_PASS\n")
 			return 1
 		}
 		rep, sErr := storage.SyncEncryptedDir(store, opts.syncDir, pass, opts.dryRun, now)
@@ -889,7 +894,7 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 			}
 			fmt.Fprintf(stdout, "Backup created: %s\n", out)
 		}
-		if opts.quickAdd == "" && opts.importPath == "" {
+		if opts.quickAdd == "" && opts.importPath == "" && opts.importCards == "" {
 			return 0
 		}
 	}
@@ -919,7 +924,7 @@ func runWriteCLI(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 		}
 		fmt.Fprintf(stdout, "Imported cards (%s): Added %d, Skipped %d, Errors %d\n",
 			rep.Format, rep.Added, rep.Skipped, rep.Errors)
-		if opts.quickAdd == "" && opts.importPath == "" {
+		if opts.quickAdd == "" && opts.importPath == "" && opts.importCards == "" {
 			return 0
 		}
 	}
@@ -1162,6 +1167,9 @@ func runServices(opts cliOptions, dbPath string, appCfg config.Config, nowFn fun
 			Token:  webTok,
 			NowFn:  nowFn,
 			ShowQR: opts.webQR,
+			Desktop: web.DesktopHooks{
+				ConfigPath: opts.configPath,
+			},
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "Error initializing Web server: %v\n", err)

@@ -13,11 +13,11 @@ func TestMergeDiariesLWW_ThreeDevicesAndTombstones(t *testing.T) {
 	makeBase := func() *domain.Diary {
 		d := domain.NewEmptyDiary("Alice", domain.DefaultSettings(t0), domain.DefaultYearConfig("2026/2027"), t0)
 		d.Grades = []domain.Grade{
-			{ID: 1, AcademicYear: "2026/2027", Subject: "Math", Value100: 400, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0},
-			{ID: 2, AcademicYear: "2026/2027", Subject: "Physics", Value100: 300, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0},
+			{ID: 1, SyncUID: "uid-g1", AcademicYear: "2026/2027", Subject: "Math", Value100: 400, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0},
+			{ID: 2, SyncUID: "uid-g2", AcademicYear: "2026/2027", Subject: "Physics", Value100: 300, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0},
 		}
 		d.Homeworks = []domain.Homework{
-			{ID: 10, AcademicYear: "2026/2027", Subject: "Math", Task: "Old task", DueDate: "2026-12-22", UpdatedAt: t0},
+			{ID: 10, SyncUID: "uid-hw10", AcademicYear: "2026/2027", Subject: "Math", Task: "Old task", DueDate: "2026-12-22", UpdatedAt: t0},
 		}
 		return d
 	}
@@ -31,10 +31,10 @@ func TestMergeDiariesLWW_ThreeDevicesAndTombstones(t *testing.T) {
 	devA.Grades[0].UpdatedAt = t0.Add(10 * time.Minute)
 
 	// Device B deletes grade #2 via tombstone at t0 + 5m, adds grade #3
-	devB.Grades = devB.Grades[:1]
 	devB.RecordTombstone("grade", 2, t0.Add(5*time.Minute))
+	devB.Grades = devB.Grades[:1]
 	devB.Grades = append(devB.Grades, domain.Grade{
-		ID: 3, AcademicYear: "2026/2027", Subject: "History", Value100: 500, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0.Add(7 * time.Minute),
+		ID: 3, SyncUID: "uid-g3", AcademicYear: "2026/2027", Subject: "History", Value100: 500, Weight: 1, Period: 1, Date: t0, UpdatedAt: t0.Add(7 * time.Minute),
 	})
 
 	// Device C has clock skew (+30m) and edits homework #10
@@ -113,8 +113,8 @@ func FuzzMergeDiariesLWW_IdempotentAndTombstoneSafe(f *testing.F) {
 
 		dA := domain.NewEmptyDiary("A", domain.DefaultSettings(base), domain.DefaultYearConfig("2026/2027"), base)
 		dB := domain.NewEmptyDiary("B", domain.DefaultSettings(base), domain.DefaultYearConfig("2026/2027"), base)
-		dA.Grades = []domain.Grade{{ID: 1, AcademicYear: "2026/2027", Subject: "Math", Value100: valA, Weight: 1, Period: 1, Date: base, UpdatedAt: tA}}
-		dB.Grades = []domain.Grade{{ID: 1, AcademicYear: "2026/2027", Subject: "Math", Value100: valB, Weight: 1, Period: 1, Date: base, UpdatedAt: tB}}
+		dA.Grades = []domain.Grade{{ID: 1, SyncUID: "fuzz-g1", AcademicYear: "2026/2027", Subject: "Math", Value100: valA, Weight: 1, Period: 1, Date: base, UpdatedAt: tA}}
+		dB.Grades = []domain.Grade{{ID: 1, SyncUID: "fuzz-g1", AcademicYear: "2026/2027", Subject: "Math", Value100: valB, Weight: 1, Period: 1, Date: base, UpdatedAt: tB}}
 		if doDel {
 			dB.RecordTombstone("grade", 1, tDel)
 		}

@@ -1,3 +1,5 @@
+//go:build !android
+
 package main
 
 import (
@@ -22,6 +24,7 @@ import (
 	"ediary/internal/domain"
 	"ediary/internal/storage"
 	"ediary/internal/tui"
+	"ediary/internal/web"
 )
 
 type doctorCheck struct {
@@ -132,10 +135,10 @@ func runDoctor(dbPath, cfgPath, format string, netCheck bool, stdout, stderr io.
 				add("sqlite_schema", "fail", err.Error())
 			} else if ver == domain.CurrentSchemaVersion {
 				add("sqlite_schema", "ok", fmt.Sprintf("user_version = %d", ver))
-			} else if ver == 14 || ver == 13 {
+			} else if ver >= 18 && ver < domain.CurrentSchemaVersion {
 				add("sqlite_schema", "warn", fmt.Sprintf("user_version = %d (compatible; will auto-migrate to %d on write)", ver, domain.CurrentSchemaVersion))
 			} else {
-				add("sqlite_schema", "fail", fmt.Sprintf("unsupported user_version = %d (expected %d)", ver, domain.CurrentSchemaVersion))
+				add("sqlite_schema", "fail", fmt.Sprintf("unsupported user_version = %d (expected %d; older <18 DBs are quarantined)", ver, domain.CurrentSchemaVersion))
 			}
 			_ = db.Close()
 		}
@@ -206,7 +209,7 @@ func runDoctor(dbPath, cfgPath, format string, netCheck bool, stdout, stderr io.
 	if webAddr == "" {
 		webAddr = config.DefaultWebAddr
 	}
-	if host, _, ok := strings.Cut(webAddr, ":"); ok && host != "" && host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]" {
+	if !web.IsLoopbackListenAddr(webAddr) {
 		add("web_bind", "warn", fmt.Sprintf("web.addr=%s is non-loopback; use HTTPS reverse proxy or firewall", webAddr))
 	} else {
 		add("web_bind", "ok", fmt.Sprintf("web.addr=%s (loopback)", webAddr))

@@ -306,12 +306,21 @@ func (c *Checker) Download(ctx context.Context, info UpdateInfo) (DownloadProgre
 }
 
 // Install launches the downloaded installer/image or replaces the current AppImage when writable.
-// If installation is not possible without elevated privileges, it returns the release fallback URL.
+// Security invariant: only executes the SHA-256-verified artifact recorded by this Checker.
 func (c *Checker) Install(filePath string) error {
+	p := c.Progress()
+	verifiedPath := strings.TrimSpace(p.FilePath)
+	if !p.Verified || p.State != "ready" || verifiedPath == "" {
+		return fmt.Errorf("update artifact has not been downloaded and verified")
+	}
 	filePath = strings.TrimSpace(filePath)
 	if filePath == "" {
-		return fmt.Errorf("missing update file path")
+		filePath = verifiedPath
 	}
+	if filepath.Clean(filePath) != filepath.Clean(verifiedPath) {
+		return fmt.Errorf("refusing to install unverified file path")
+	}
+	filePath = verifiedPath
 	if _, err := os.Stat(filePath); err != nil {
 		return err
 	}

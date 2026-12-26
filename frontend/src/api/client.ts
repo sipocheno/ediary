@@ -1,8 +1,12 @@
 export class APIError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  data?: Record<string, unknown>;
+  constructor(status: number, message: string, code?: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -44,13 +48,19 @@ export async function api<T = unknown>(
   });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    let code: string | undefined;
+    let payload: Record<string, unknown> | undefined;
     try {
-      const data = (await res.json()) as { error?: string };
-      if (data?.error) msg = data.error;
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data && typeof data === "object") {
+        payload = data;
+        if (typeof data.error === "string" && data.error) msg = data.error;
+        if (typeof data.code === "string" && data.code) code = data.code;
+      }
     } catch {
       // ignore non-JSON error bodies
     }
-    throw new APIError(res.status, msg);
+    throw new APIError(res.status, msg, code, payload);
   }
   const text = await res.text();
   if (!text) return {} as T;
@@ -78,6 +88,7 @@ export interface AppInfo {
   academic_mode?: "school" | "university";
   enabled_modules?: Record<string, boolean>;
   check_updates?: boolean;
+  offline_mode?: boolean;
   privacy_mode?: boolean;
   has_pin?: boolean;
   has_recovery?: boolean;
@@ -92,6 +103,11 @@ export interface AppInfo {
     lan_url?: string;
     lan_qr?: string;
     quick_capture_hotkey?: string;
+    quiet_hours_enabled?: boolean;
+    quiet_hours_start?: string;
+    quiet_hours_end?: string;
+    evening_digest_enabled?: boolean;
+    evening_digest_time?: string;
   };
   providers_count: number;
 }
@@ -138,6 +154,9 @@ export interface ProviderAccount {
   status: string;
   last_sync_at?: string;
   last_error?: string;
+  token_expires_at?: string;
+  token_expiring_soon?: boolean;
+  session_expired?: boolean;
 }
 
 export interface ExternalProfile {

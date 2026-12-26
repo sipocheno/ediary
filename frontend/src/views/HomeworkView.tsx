@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import {
   CalendarPlus,
+  Camera,
   Check,
   CheckSquare,
   ExternalLink,
@@ -14,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import { hasNativeOfflineOCR, runNativeOfflineOCR } from "../utils/platform";
 import type { Catalog, Lang } from "../i18n/catalog";
 import { groupHomeworks } from "../utils/grades";
 import { EmptyState, Modal } from "../components/Modal";
@@ -65,6 +67,48 @@ interface OCRModalState {
 }
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_IMAGE_DIM = 2048;
+
+async function compressImageIfNeeded(file: File): Promise<File> {
+  if (!file.type.startsWith("image/") || file.type === "image/gif" || file.type === "image/svg+xml") {
+    return file;
+  }
+  if (file.size < 450 * 1024) {
+    return file;
+  }
+  try {
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("decode failed"));
+        el.src = imgUrl;
+      });
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      if (longest === 0) return file;
+      const scale = longest > MAX_IMAGE_DIM ? MAX_IMAGE_DIM / longest : 1;
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.82),
+      );
+      if (!blob || blob.size >= file.size) return file;
+      const outName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+      return new File([blob], outName, { type: "image/jpeg" });
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+  } catch {
+    return file;
+  }
+}
 
 function toLocalISO(d: Date): string {
   const y = d.getFullYear();
@@ -171,8 +215,8 @@ export function HomeworkView({
 
   useEffect(() => {
     api<OCRStatus>("/api/v1/ocr/status")
-      .then((st) => setOcrStatus(st))
-      .catch(() => setOcrStatus({ available: false }));
+      .then((st) => setOcrStatus(st.available || hasNativeOfflineOCR() ? { ...st, available: true } : st))
+      .catch(() => setOcrStatus({ available: hasNativeOfflineOCR() }));
   }, []);
 
   useEffect(() => {
@@ -193,19 +237,22 @@ export function HomeworkView({
     }
   };
 
-  const uploadAttachmentTo = async (hwId: number, file: File) => {
+  const uploadAttachmentTo = async (hwId: number, rawFile: File) => {
+    const file = await compressImageIfNeeded(rawFile);
     if (file.size > MAX_FILE_BYTES) {
       onToast(tr.homework.fileTooLarge, "error");
       return false;
     }
     try {
       const b64 = await readFileBase64(file);
+      const queueDeferredOCR = file.type.startsWith("image/") && !ocrStatus.available;
       await api(`/api/v1/homeworks/${hwId}/attachments`, {
         method: "POST",
         body: JSON.stringify({
           name: file.name || `file-${Date.now()}`,
           mime_type: file.type || "application/octet-stream",
           data_b64: b64,
+          source_kind: queueDeferredOCR ? "deferred-ocr" : "user",
         }),
       });
       return true;
@@ -234,6 +281,27 @@ export function HomeworkView({
     if (ocrBusyKey) return;
     setOcrBusyKey(key);
     try {
+      if (hasNativeOfflineOCR()) {
+        const blobRes = await fetch(`/api/v1/attachments/${att.id}`, { credentials: "same-origin" });
+        const blob = await blobRes.blob();
+        const b64 = await readFileBase64(new File([blob], att.name || "img.jpg", { type: blob.type || att.mime_type }));
+        const native = await runNativeOfflineOCR(b64);
+        const parsed = await api<HomeworkParseResult>("/api/v1/homeworks/parse", {
+          method: "POST",
+          body: JSON.stringify({ text: native.text, subject: subjectName, due_date: due }),
+        }).catch(() => undefined);
+        setOcrModal({
+          open: true,
+          hwId,
+          subject: subjectName,
+          dueDate: due,
+          text: native.text,
+          engine: native.engine,
+          parsed,
+          fromForm: false,
+        });
+        return;
+      }
       const res = await api<OCRRecognizeResponse>("/api/v1/ocr/recognize", {
         method: "POST",
         body: JSON.stringify({
@@ -267,6 +335,24 @@ export function HomeworkView({
     if (ocrBusyKey) return;
     setOcrBusyKey(key);
     try {
+      if (hasNativeOfflineOCR()) {
+        const b64 = await readFileBase64(pf.file);
+        const native = await runNativeOfflineOCR(b64);
+        const parsed = await api<HomeworkParseResult>("/api/v1/homeworks/parse", {
+          method: "POST",
+          body: JSON.stringify({ text: native.text, subject: subject.trim(), due_date: dueDate.trim() }),
+        }).catch(() => undefined);
+        setOcrModal({
+          open: true,
+          subject: subject.trim(),
+          dueDate: dueDate.trim(),
+          text: native.text,
+          engine: native.engine,
+          parsed,
+          fromForm: true,
+        });
+        return;
+      }
       const fd = new FormData();
       fd.append("image", pf.file, pf.file.name || "image.png");
       if (subject.trim()) fd.append("subject", subject.trim());
@@ -1042,6 +1128,25 @@ export function HomeworkView({
                 }}
               />
             </label>
+            <div className="flex justify-center">
+              <label className="btn btn-secondary cursor-pointer !text-xs">
+                <Camera className="h-3.5 w-3.5" />
+                {lang === "ru" ? "Снять на камеру" : "Take photo"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    if (files.length > 0) {
+                      void uploadManyTo(attModal.id, attModal.subject, files, true, attModal.dueDate);
+                    }
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
 
             {attachments.length === 0 ? (
               <p className="py-3 text-center text-xs text-[var(--muted)]">
@@ -1309,19 +1414,35 @@ export function HomeworkView({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[var(--muted)]">{tr.homework.dropOrPasteHint}</span>
-              <label className="btn btn-ghost cursor-pointer !px-2 !py-1 !text-xs">
-                <Paperclip className="h-3.5 w-3.5" />
-                {tr.homework.attachFile}
-                <input
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    queuePendingFiles(Array.from(e.target.files ?? []));
-                    e.target.value = "";
-                  }}
-                />
-              </label>
+              <div className="flex items-center gap-1.5">
+                <label className="btn btn-ghost cursor-pointer !px-2 !py-1 !text-xs">
+                  <Camera className="h-3.5 w-3.5" />
+                  {lang === "ru" ? "Камера" : "Camera"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      queuePendingFiles(Array.from(e.target.files ?? []));
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <label className="btn btn-ghost cursor-pointer !px-2 !py-1 !text-xs">
+                  <Paperclip className="h-3.5 w-3.5" />
+                  {tr.homework.attachFile}
+                  <input
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      queuePendingFiles(Array.from(e.target.files ?? []));
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
             </div>
             {pendingFiles.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-2">

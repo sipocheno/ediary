@@ -18,6 +18,7 @@ const (
 // so it NEVER distorts current weighted averages, GPA, or What-If calculations.
 type FinalGrade struct {
 	ID           int       `json:"id"`
+	SyncUID      string    `json:"sync_uid,omitempty"`
 	AcademicYear string    `json:"academic_year"`
 	SubjectID    int       `json:"subject_id,omitzero"`
 	Subject      string    `json:"subject"`
@@ -336,8 +337,9 @@ func (d *Diary) DeleteFinalGradeByID(id int, now time.Time) bool {
 	year := d.ActiveYear()
 	for i := range d.FinalGrades {
 		if d.FinalGrades[i].ID == id && d.FinalGrades[i].AcademicYear == year {
+			uid := d.FinalGrades[i].SyncUID
 			d.FinalGrades = slices.Delete(d.FinalGrades, i, i+1)
-			d.RecordTombstone("final_grade", id, now)
+			d.RecordTombstoneUID("final_grade", id, uid, now)
 			d.touch(now)
 			return true
 		}

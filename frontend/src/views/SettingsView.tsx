@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { RelaySyncPanel } from "../components/RelaySyncPanel";
+import { CalDAVSyncPanel } from "../components/CalDAVSyncPanel";
 import {
   CheckCircle2,
   Copy,
@@ -7,8 +8,10 @@ import {
   Download,
   History,
   Laptop,
+  QrCode,
   RefreshCw,
   RotateCcw,
+  ScanText,
   Send,
   Smartphone,
   Terminal,
@@ -18,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  APIError,
   type AppInfo,
   type ExternalProfile,
   type ProviderAccount,
@@ -26,7 +30,13 @@ import {
 import type { Catalog, Lang } from "../i18n/catalog";
 import { BUILTIN_THEMES } from "../themes/themes";
 import { isIOSNeedsInstall, isPushSupported, isSecureOriginForPWA, subscribeWebPush, unsubscribeWebPush } from "../utils/push";
-import { isMobileNative } from "../utils/platform";
+import {
+  clearNativePortalCookies,
+  hasNativeQRScanner,
+  isMobileNative,
+  syncNativeOfflineMode,
+  triggerNativeQRScan,
+} from "../utils/platform";
 import { Modal, ToggleSwitch } from "../components/Modal";
 
 type SettingsTab =
@@ -97,8 +107,44 @@ export function SettingsView({
   });
   const [peerSyncing, setPeerSyncing] = useState(false);
   const [peerResult, setPeerResult] = useState("");
+  const [peerFPs, setPeerFPs] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("ediary_peer_tls_fps");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [fpMismatch, setFpMismatch] = useState<{ host: string; expected: string; observed: string } | null>(null);
+  const savePeerFP = (host: string, fp: string) => {
+    setPeerFPs((prev) => {
+      const next = { ...prev };
+      if (fp) next[host] = fp;
+      else delete next[host];
+      try {
+        localStorage.setItem("ediary_peer_tls_fps", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  const peerHostKey = (raw: string): string => {
+    try {
+      const u = new URL(raw.trim());
+      return u.origin.toLowerCase();
+    } catch {
+      return "";
+    }
+  };
   const [discovering, setDiscovering] = useState(false);
   const [discoveredPeers, setDiscoveredPeers] = useState<Array<{ name: string; url: string; version?: string }>>([]);
+  const [syncLocalProfile, setSyncLocalProfile] = useState(activeProfileId ?? appInfo.active_profile_id ?? "local");
+  const [syncRemoteProfile, setSyncRemoteProfile] = useState("");
+  const [remoteProfiles, setRemoteProfiles] = useState<Array<{ id: string; name: string; kind: string }>>([]);
+  const [loadingRemoteProfiles, setLoadingRemoteProfiles] = useState(false);
+  const [ocrQueueCount, setOcrQueueCount] = useState(0);
+  const [ocrBusy, setOcrBusy] = useState(false);
   const [lan, setLan] = useState({
     enabled: appInfo.desktop.lan_access,
     url: appInfo.desktop.lan_url ?? "",
@@ -148,6 +194,12 @@ export function SettingsView({
     return () => window.removeEventListener("beforeinstallprompt", onBIP);
   }, []);
 
+  useEffect(() => {
+    api<{ deferred_queue_count?: number }>("/api/v1/ocr/status")
+      .then((res) => setOcrQueueCount(res.deferred_queue_count ?? 0))
+      .catch(() => {});
+  }, []);
+
   const checkAccessibility = async () => {
     try {
       const res = await api<{ supported: boolean; trusted: boolean; os: string }>("/api/v1/desktop/accessibility");
@@ -184,6 +236,10 @@ export function SettingsView({
   useEffect(() => {
     setOwner(appInfo.owner);
   }, [appInfo.owner]);
+
+  useEffect(() => {
+    setSyncLocalProfile(activeProfileId ?? appInfo.active_profile_id ?? "local");
+  }, [activeProfileId, appInfo.active_profile_id]);
 
   useEffect(() => {
     if (tab === "providers") void loadProviders();
@@ -491,6 +547,118 @@ export function SettingsView({
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
               <div>
                 <div className="text-xs font-medium">
+                  {lang === "ru" ? "Офлайн-режим" : "Offline mode"}
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Отключает автообновление при запуске, фоновую синхронизацию и сетевые проверки."
+                    : "Disables auto-refresh on launch, background sync, and network checks."}
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(appInfo.offline_mode)}
+                onChange={(v) => {
+                  syncNativeOfflineMode(v);
+                  void patchConfig({ offline_mode: v });
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+              <div>
+                <div className="text-xs font-medium">
+                  {lang === "ru" ? "Распознавание фото ДЗ (OCR)" : "Homework photo OCR"}
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {hideDesktopOnly
+                    ? lang === "ru"
+                      ? "Загрузите компактные модели RU/EN (~8 МБ) или отправьте фото на ПК через синхронизацию."
+                      : "Download compact RU/EN models (~8 MB) or queue photos for PC OCR after sync."
+                    : ocrQueueCount > 0
+                      ? lang === "ru"
+                        ? `В очереди с телефона: ${ocrQueueCount} фото`
+                        : `Queued from phone: ${ocrQueueCount} photos`
+                      : lang === "ru"
+                        ? "Фото с телефона распознаются локально после синхронизации."
+                        : "Photos synced from phone are recognized locally on this PC."}
+                </div>
+              </div>
+              {hideDesktopOnly ? (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={ocrBusy}
+                    className="btn btn-secondary !py-1 !text-xs"
+                    onClick={async () => {
+                      setOcrBusy(true);
+                      try {
+                        await api("/api/v1/ocr/models/download", {
+                          method: "POST",
+                          body: JSON.stringify({ languages: ["rus", "eng"] }),
+                        });
+                        onToast(lang === "ru" ? "Модели RU/EN загружены" : "RU/EN models downloaded", "ok");
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                      } finally {
+                        setOcrBusy(false);
+                      }
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {lang === "ru" ? "Скачать RU/EN" : "Download RU/EN"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ocrBusy}
+                    className="btn btn-ghost !py-1 !text-xs"
+                    onClick={async () => {
+                      setOcrBusy(true);
+                      try {
+                        await api("/api/v1/ocr/models", { method: "DELETE" });
+                        onToast(lang === "ru" ? "Модели удалены" : "Models removed", "ok");
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                      } finally {
+                        setOcrBusy(false);
+                      }
+                    }}
+                  >
+                    {tr.delete}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={ocrBusy || ocrQueueCount === 0}
+                  className="btn btn-secondary !py-1 !text-xs"
+                  onClick={async () => {
+                    setOcrBusy(true);
+                    try {
+                      const res = await api<{ processed?: number; skipped?: number }>("/api/v1/ocr/process-deferred", {
+                        method: "POST",
+                      });
+                      setOcrQueueCount(res.skipped ?? 0);
+                      onReloadDiary();
+                      onToast(
+                        lang === "ru"
+                          ? `Распознано фото: ${res.processed ?? 0}`
+                          : `Processed photos: ${res.processed ?? 0}`,
+                        "ok",
+                      );
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    } finally {
+                      setOcrBusy(false);
+                    }
+                  }}
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  {lang === "ru" ? "Распознать очередь" : "Process queue"}
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+              <div>
+                <div className="text-xs font-medium">
                   {lang === "ru" ? "Формат обучения" : "Academic mode"}
                 </div>
                 <div className="text-[11px] text-[var(--muted)]">
@@ -730,6 +898,7 @@ export function SettingsView({
                     type="button"
                     className="btn btn-ghost !text-xs"
                     onClick={async () => {
+                      clearNativePortalCookies();
                       await api(`/api/v1/providers/${acct.provider}/clear-cookies`, { method: "POST" }).catch(() => {});
                       void connectProvider(acct.provider);
                     }}
@@ -896,6 +1065,87 @@ export function SettingsView({
               checked={appInfo.desktop.notifications}
               onChange={(v) => void patchConfig({ notifications: v })}
             />
+          </div>
+          <div className="space-y-3 py-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-sm font-medium">
+                  {lang === "ru" ? "Тихие часы" : "Quiet hours"}
+                </div>
+                <div className="text-xs text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Не присылать уведомления ночью (например, 22:00 – 07:30)."
+                    : "Suppress notifications overnight (e.g. 22:00 – 07:30)."}
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(appInfo.desktop.quiet_hours_enabled)}
+                onChange={(v) => void patchConfig({ quiet_hours_enabled: v })}
+              />
+            </div>
+            {appInfo.desktop.quiet_hours_enabled && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="time"
+                  className="input !w-28 tabular-nums"
+                  value={appInfo.desktop.quiet_hours_start ?? "22:00"}
+                  onChange={(e) => void patchConfig({ quiet_hours_start: e.target.value })}
+                />
+                <span className="text-[var(--muted)]">—</span>
+                <input
+                  type="time"
+                  className="input !w-28 tabular-nums"
+                  value={appInfo.desktop.quiet_hours_end ?? "07:30"}
+                  onChange={(e) => void patchConfig({ quiet_hours_end: e.target.value })}
+                />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div>
+                <div className="text-sm font-medium">
+                  {lang === "ru" ? "Вечерний дайджест на завтра" : "Evening digest for tomorrow"}
+                </div>
+                <div className="text-xs text-[var(--muted)]">
+                  {lang === "ru"
+                    ? "Краткая сводка уроков, ДЗ и контрольных на следующий день."
+                    : "Short summary of tomorrow's lessons, homework, and exams."}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {appInfo.desktop.evening_digest_enabled && (
+                  <input
+                    type="time"
+                    aria-label={lang === "ru" ? "Время вечернего дайджеста" : "Evening digest time"}
+                    className="input !w-auto !py-1 !text-xs tabular-nums"
+                    value={appInfo.desktop.evening_digest_time ?? "19:30"}
+                    onChange={(e) => void patchConfig({ evening_digest_time: e.target.value })}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary !py-1 !text-xs"
+                  onClick={async () => {
+                    try {
+                      const res = await api<{ text?: string; suppressed?: string }>("/api/v1/notifications/digest/send", { method: "POST" });
+                      onToast(
+                        res.suppressed
+                          ? lang === "ru" ? "Тихие часы активны — уведомление отложено" : "Quiet hours active — suppressed"
+                          : res.text || (lang === "ru" ? "Дайджест отправлен" : "Digest sent"),
+                        "ok",
+                      );
+                    } catch {
+                      onToast(tr.errors.generic, "error");
+                    }
+                  }}
+                >
+                  {lang === "ru" ? "Предпросмотр" : "Send test"}
+                </button>
+                <ToggleSwitch
+                  checked={Boolean(appInfo.desktop.evening_digest_enabled)}
+                  onChange={(v) => void patchConfig({ evening_digest_enabled: v })}
+                />
+              </div>
+            </div>
           </div>
           <div className="flex items-center justify-between gap-4 py-4">
             <div className="text-sm font-medium">{tr.settings.checkUpdates}</div>
@@ -1180,6 +1430,8 @@ export function SettingsView({
                   onChange={(e) => {
                     const next = e.target.value;
                     setPeerURL(next);
+                    setFpMismatch(null);
+                    setPeerResult("");
                     try {
                       localStorage.setItem("ediary_peer_url", next);
                     } catch {
@@ -1188,6 +1440,48 @@ export function SettingsView({
                   }}
                 />
               </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(appInfo.profiles?.length ?? 0) > 1 && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-[var(--muted)]">
+                      {lang === "ru" ? "Локальный профиль" : "Local profile"}
+                    </span>
+                    <select
+                      className="input !py-1.5 !text-xs"
+                      value={syncLocalProfile}
+                      onChange={(e) => setSyncLocalProfile(e.target.value)}
+                    >
+                      {(appInfo.profiles ?? []).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {remoteProfiles.length > 0 && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-[var(--muted)]">
+                      {lang === "ru" ? "Профиль на ПК" : "PC profile"}
+                    </span>
+                    <select
+                      className="input !py-1.5 !text-xs"
+                      value={syncRemoteProfile}
+                      onChange={(e) => setSyncRemoteProfile(e.target.value)}
+                    >
+                      <option value="">{lang === "ru" ? "Активный на ПК" : "Active on PC"}</option>
+                      {remoteProfiles.map((rp) => (
+                        <option key={rp.id} value={rp.id}>
+                          {rp.name}
+                        </option>
+                      ))}
+                      <option value={syncLocalProfile}>
+                        {lang === "ru" ? "+ Создать отдельный профиль на ПК" : "+ Create matching profile on PC"}
+                      </option>
+                    </select>
+                  </label>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1196,17 +1490,33 @@ export function SettingsView({
                   onClick={async () => {
                     setPeerSyncing(true);
                     setPeerResult("");
+                    setFpMismatch(null);
                     try {
+                      const hostKey = peerHostKey(peerURL);
+                      const expectedFP = hostKey ? peerFPs[hostKey] || "" : "";
+                      const hasRemotePick = Boolean(syncRemoteProfile);
+                      const createRemote =
+                        hasRemotePick && !remoteProfiles.some((rp) => rp.id === syncRemoteProfile);
                       const res = await api<{
                         ok: boolean;
+                        tls_fingerprint?: string;
                         local?: { merged?: number; updated?: number; deleted?: number };
                         remote?: { merged?: number; updated?: number; deleted?: number };
                         blobs_pulled?: number;
                         blobs_pushed?: number;
                       }>("/api/v1/sync/peer", {
                         method: "POST",
-                        body: JSON.stringify({ url: peerURL.trim() }),
+                        body: JSON.stringify({
+                          url: peerURL.trim(),
+                          local_profile_id: syncLocalProfile || undefined,
+                          remote_profile_id: syncRemoteProfile || undefined,
+                          create_remote: createRemote,
+                          expected_fingerprint: expectedFP || undefined,
+                        }),
                       });
+                      if (hostKey && res.tls_fingerprint && !expectedFP) {
+                        savePeerFP(hostKey, res.tls_fingerprint);
+                      }
                       const lAdd = (res.local?.merged ?? 0) + (res.local?.updated ?? 0);
                       const rAdd = (res.remote?.merged ?? 0) + (res.remote?.updated ?? 0);
                       const bp = res.blobs_pulled ?? 0;
@@ -1220,6 +1530,14 @@ export function SettingsView({
                       onReloadDiary();
                       onToast(msg, "ok");
                     } catch (err) {
+                      if (err instanceof APIError && err.code === "tls_fingerprint_mismatch") {
+                        const hostKey = peerHostKey(peerURL);
+                        setFpMismatch({
+                          host: hostKey,
+                          expected: String(err.data?.expected_fingerprint ?? ""),
+                          observed: String(err.data?.observed_fingerprint ?? ""),
+                        });
+                      }
                       const msg = err instanceof Error ? err.message : tr.errors.generic;
                       setPeerResult(msg);
                       onToast(msg, "error");
@@ -1236,6 +1554,77 @@ export function SettingsView({
                     : lang === "ru"
                       ? "Синхронизировать с ПК"
                       : "Sync with PC"}
+                </button>
+                {hasNativeQRScanner() && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary w-full justify-center sm:w-auto"
+                    onClick={() => {
+                      triggerNativeQRScan((scanned) => {
+                        const clean = scanned.trim();
+                        if (!clean) return;
+                        setPeerURL(clean);
+                        try {
+                          localStorage.setItem("ediary_peer_url", clean);
+                        } catch {
+                          // ignore
+                        }
+                        onToast(lang === "ru" ? "QR-код отсканирован" : "QR code scanned", "ok");
+                      });
+                    }}
+                  >
+                    <QrCode className="h-4 w-4" />
+                    {lang === "ru" ? "Сканировать QR" : "Scan QR"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary w-full justify-center sm:w-auto"
+                  disabled={loadingRemoteProfiles || !peerURL.trim()}
+                  onClick={async () => {
+                    setLoadingRemoteProfiles(true);
+                    try {
+                      const hostKey = peerHostKey(peerURL);
+                      const res = await api<{
+                        tls_fingerprint?: string;
+                        profiles?: Array<{ id: string; name: string; kind: string }>;
+                      }>("/api/v1/sync/peer/profiles", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          url: peerURL.trim(),
+                          expected_fingerprint: (hostKey && peerFPs[hostKey]) || undefined,
+                        }),
+                      });
+                      if (hostKey && res.tls_fingerprint && !peerFPs[hostKey]) {
+                        savePeerFP(hostKey, res.tls_fingerprint);
+                      }
+                      const list = res.profiles ?? [];
+                      setRemoteProfiles(list);
+                      const exact = list.find((rp) => rp.id === syncLocalProfile);
+                      if (exact) setSyncRemoteProfile(exact.id);
+                      onToast(
+                        lang === "ru"
+                          ? `Найдено профилей на ПК: ${list.length}`
+                          : `Found PC profiles: ${list.length}`,
+                        "ok",
+                      );
+                    } catch (err) {
+                      if (err instanceof APIError && err.code === "tls_fingerprint_mismatch") {
+                        setFpMismatch({
+                          host: peerHostKey(peerURL),
+                          expected: String(err.data?.expected_fingerprint ?? ""),
+                          observed: String(err.data?.observed_fingerprint ?? ""),
+                        });
+                      }
+                      onToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+                    } finally {
+                      setLoadingRemoteProfiles(false);
+                    }
+                  }}
+                >
+                  {loadingRemoteProfiles
+                    ? lang === "ru" ? "Загрузка..." : "Loading..."
+                    : lang === "ru" ? "Выбрать профиль ПК" : "Select PC profile"}
                 </button>
                 <button
                   type="button"
@@ -1269,7 +1658,15 @@ export function SettingsView({
                       type="button"
                       className="flex w-full items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-left text-xs hover:border-[var(--accent)]"
                       onClick={() => {
-                        setPeerURL(dp.url + "/#token=");
+                        const nextURL = dp.url + "/#token=";
+                        setPeerURL(nextURL);
+                        setFpMismatch(null);
+                        setPeerResult("");
+                        try {
+                          localStorage.setItem("ediary_peer_url", nextURL);
+                        } catch {
+                          // ignore
+                        }
                         onToast(lang === "ru" ? "Адрес подставлен — добавьте токен с экрана ПК" : "Address filled — append token from PC", "ok");
                       }}
                     >
@@ -1279,12 +1676,70 @@ export function SettingsView({
                   ))}
                 </div>
               )}
+              {fpMismatch && (
+                <div className="space-y-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs">
+                  <div className="font-semibold text-[var(--danger)]">
+                    {lang === "ru"
+                      ? "Сертификат сервера изменился!"
+                      : "Server TLS certificate changed!"}
+                  </div>
+                  <div className="space-y-1 font-mono text-[11px] break-all text-[var(--muted)]">
+                    <div>{lang === "ru" ? "Ожидался:" : "Expected:"} {fpMismatch.expected.slice(0, 24)}…</div>
+                    <div>{lang === "ru" ? "Получен:" : "Received:"} {fpMismatch.observed.slice(0, 24)}…</div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-secondary !py-1 !text-xs"
+                      onClick={() => {
+                        if (fpMismatch.host && fpMismatch.observed) {
+                          savePeerFP(fpMismatch.host, fpMismatch.observed);
+                        }
+                        setFpMismatch(null);
+                        onToast(lang === "ru" ? "Новый отпечаток сохранён — повторите синхронизацию" : "New fingerprint trusted — retry sync", "ok");
+                      }}
+                    >
+                      {lang === "ru" ? "Доверять новому сертификату" : "Trust new certificate"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost !py-1 !text-xs"
+                      onClick={() => setFpMismatch(null)}
+                    >
+                      {tr.cancel}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {(() => {
+                const hk = peerHostKey(peerURL);
+                const pinned = hk ? peerFPs[hk] : "";
+                if (!pinned) return null;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-[11px] text-[var(--muted)]">
+                    <span className="truncate font-mono" title={pinned}>
+                      TLS TOFU: {pinned.slice(0, 16)}…
+                    </span>
+                    <button
+                      type="button"
+                      className="text-[var(--accent)] hover:underline"
+                      onClick={() => {
+                        savePeerFP(hk, "");
+                        onToast(lang === "ru" ? "Отпечаток сертификата сброшен" : "Certificate pin cleared");
+                      }}
+                    >
+                      {lang === "ru" ? "Сбросить" : "Reset pin"}
+                    </button>
+                  </div>
+                );
+              })()}
               {peerResult && (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]">
                   {peerResult}
                 </div>
               )}
               <RelaySyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
+          <CalDAVSyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
             </div>
           ) : (
             <>
@@ -1426,6 +1881,7 @@ export function SettingsView({
             )}
           </div>
           <RelaySyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
+          <CalDAVSyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
             </>
           )}
         </div>

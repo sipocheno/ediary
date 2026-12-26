@@ -42,6 +42,7 @@ type DiaryDiff struct {
 	HWDelta              int  `json:"hw,omitzero"`
 	ExamsDelta           int  `json:"exams,omitzero"`
 	LessonsDelta         int  `json:"lessons,omitzero"`
+	ActivitiesDelta      int  `json:"activities,omitzero"`
 	OverridesDelta       int  `json:"overrides,omitzero"`
 	BellsDelta           int  `json:"bells,omitzero"`
 	SubjectsDelta        int  `json:"subjects,omitzero"`
@@ -62,7 +63,7 @@ type DiaryDiff struct {
 
 func (d DiaryDiff) HasCountDeltas() bool {
 	return d.GradesDelta != 0 || d.FinalGradesDelta != 0 || d.RemarksDelta != 0 || d.AttendanceDelta != 0 ||
-		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.OverridesDelta != 0 ||
+		d.HWDelta != 0 || d.ExamsDelta != 0 || d.LessonsDelta != 0 || d.ActivitiesDelta != 0 || d.OverridesDelta != 0 ||
 		d.BellsDelta != 0 || d.SubjectsDelta != 0 || d.HolidaysDelta != 0 || d.RangesDelta != 0 ||
 		d.PrepTracksDelta != 0 || d.ReviewCardsDelta != 0 || d.SessionsDelta != 0 ||
 		d.SnapshotsDelta != 0 || d.WeeklyReviewsDelta != 0 || d.ReadingItemsDelta != 0 || d.PinnedTimeboxesDelta != 0 || d.TombstonesDelta != 0 || d.YearsDelta != 0
@@ -82,6 +83,11 @@ func subjectsEqual(a, b []Subject) bool {
 			a[i].Color != b[i].Color || a[i].Credits != b[i].Credits ||
 			a[i].TargetGrade100 != b[i].TargetGrade100 || a[i].SyllabusMode != b[i].SyllabusMode ||
 			a[i].DropLowest != b[i].DropLowest || a[i].Notes != b[i].Notes ||
+			a[i].AttestationType != b[i].AttestationType || a[i].MaxPoints != b[i].MaxPoints ||
+			a[i].BRSPass != b[i].BRSPass || a[i].BRSGood != b[i].BRSGood ||
+			a[i].BRSExcellent != b[i].BRSExcellent || a[i].RetakesCount != b[i].RetakesCount ||
+			a[i].SessionDate != b[i].SessionDate || a[i].SessionRoom != b[i].SessionRoom ||
+			!slices.Equal(a[i].Checkpoints, b[i].Checkpoints) ||
 			!maps.Equal(a[i].CategoryWeights, b[i].CategoryWeights) ||
 			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
 			return false
@@ -95,7 +101,7 @@ func gradesEqual(a, b []Grade) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Value100 != b[i].Value100 || a[i].Weight != b[i].Weight ||
 			a[i].Period != b[i].Period || a[i].Category != b[i].Category ||
@@ -112,7 +118,7 @@ func finalGradesEqual(a, b []FinalGrade) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Kind != b[i].Kind || a[i].Period != b[i].Period ||
 			a[i].Value100 != b[i].Value100 || a[i].RawValue != b[i].RawValue ||
@@ -129,7 +135,7 @@ func remarksEqual(a, b []Remark) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Period != b[i].Period || a[i].Text != b[i].Text ||
 			a[i].Topic != b[i].Topic ||
@@ -145,7 +151,7 @@ func attendanceEqual(a, b []Attendance) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Period != b[i].Period || a[i].Kind != b[i].Kind ||
 			a[i].Lessons != b[i].Lessons || a[i].Reason != b[i].Reason ||
@@ -161,7 +167,7 @@ func homeworksEqual(a, b []Homework) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Task != b[i].Task || a[i].DueDate != b[i].DueDate ||
 			a[i].Priority != b[i].Priority || a[i].Done != b[i].Done ||
@@ -179,7 +185,7 @@ func examsEqual(a, b []Exam) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Title != b[i].Title || a[i].Kind != b[i].Kind ||
 			a[i].Date != b[i].Date || a[i].Room != b[i].Room ||
@@ -223,7 +229,7 @@ func reviewCardsEqual(a, b []ReviewCard) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Deck != b[i].Deck || !slices.Equal(a[i].Tags, b[i].Tags) ||
 			a[i].Prompt != b[i].Prompt || a[i].Answer != b[i].Answer ||
@@ -247,7 +253,7 @@ func sessionsEqual(a, b []StudySession) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].SubjectID != b[i].SubjectID || a[i].Subject != b[i].Subject ||
 			a[i].Minutes != b[i].Minutes || a[i].Notes != b[i].Notes ||
 			a[i].TargetKind != b[i].TargetKind || a[i].TargetID != b[i].TargetID ||
@@ -280,12 +286,29 @@ func weeklyReviewsEqual(a, b []WeeklyReview) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID || a[i].AcademicYear != b[i].AcademicYear ||
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
 			a[i].WeekStart != b[i].WeekStart || !a[i].CompletedAt.Equal(b[i].CompletedAt) ||
 			a[i].HealthScore != b[i].HealthScore || a[i].FocusMinutes != b[i].FocusMinutes ||
 			a[i].GradesCount != b[i].GradesCount || a[i].DoneHomeworks != b[i].DoneHomeworks ||
 			a[i].OverdueResolved != b[i].OverdueResolved || a[i].WinNote != b[i].WinNote ||
 			a[i].FocusNote != b[i].FocusNote {
+			return false
+		}
+	}
+	return true
+}
+
+func activitiesEqual(a, b []Activity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].SyncUID != b[i].SyncUID || a[i].AcademicYear != b[i].AcademicYear ||
+			a[i].Title != b[i].Title || a[i].Category != b[i].Category || a[i].Day != b[i].Day ||
+			a[i].StartTime != b[i].StartTime || a[i].EndTime != b[i].EndTime ||
+			a[i].Location != b[i].Location || a[i].Color != b[i].Color ||
+			a[i].Notes != b[i].Notes || a[i].Enabled != b[i].Enabled ||
+			!a[i].UpdatedAt.Equal(b[i].UpdatedAt) {
 			return false
 		}
 	}
@@ -308,6 +331,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 		HWDelta:              len(target.Homeworks) - len(base.Homeworks),
 		ExamsDelta:           len(target.Exams) - len(base.Exams),
 		LessonsDelta:         len(target.Schedule) - len(base.Schedule),
+		ActivitiesDelta:      len(target.Activities) - len(base.Activities),
 		OverridesDelta:       len(target.ScheduleOverrides) - len(base.ScheduleOverrides),
 		BellsDelta:           len(target.BellSchedule) - len(base.BellSchedule),
 		SubjectsDelta:        len(target.Subjects) - len(base.Subjects),
@@ -334,6 +358,7 @@ func DiffDiaries(base, target *Diary) DiaryDiff {
 			!homeworksEqual(base.Homeworks, target.Homeworks) ||
 			!examsEqual(base.Exams, target.Exams) ||
 			!slices.Equal(base.Schedule, target.Schedule) ||
+			!activitiesEqual(base.Activities, target.Activities) ||
 			!slices.Equal(base.ScheduleOverrides, target.ScheduleOverrides) ||
 			!slices.Equal(base.BellSchedule, target.BellSchedule) ||
 			!slices.Equal(base.Holidays, target.Holidays) ||

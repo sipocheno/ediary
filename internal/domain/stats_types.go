@@ -280,19 +280,19 @@ type SubjectStat struct {
 	PeriodGrade100     int                 `json:"period_grade_100"`
 	Tier               int                 `json:"tier"`
 	PersonalGoal100    int                 `json:"personal_goal_100,omitzero"`
-	Credits            float64             `json:"credits,omitempty"`
-	GoalMet            bool                `json:"goal_met,omitempty"`
-	GoalNeedTop        int                 `json:"goal_need_top,omitempty"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable
+	Credits            float64             `json:"credits,omitzero"`
+	GoalMet            bool                `json:"goal_met,omitzero"`
+	GoalNeedTop        int                 `json:"goal_need_top,omitzero"` // 0 = met/unset, >0 = top marks needed, -1 = unreachable
 	Min100             int                 `json:"min_100"`
 	Max100             int                 `json:"max_100"`
 	Trend100           []int               `json:"trend_100"`
 	Targets            []TargetRequirement `json:"targets"`
-	HasDrift           bool                `json:"has_drift,omitempty"`
-	Recent30dAvg       float64             `json:"recent_30d_avg,omitempty"`
-	PriorAvg           float64             `json:"prior_avg,omitempty"`
-	Drift30d           float64             `json:"drift_30d,omitempty"`
+	HasDrift           bool                `json:"has_drift,omitzero"`
+	Recent30dAvg       float64             `json:"recent_30d_avg,omitzero"`
+	PriorAvg           float64             `json:"prior_avg,omitzero"`
+	Drift30d           float64             `json:"drift_30d,omitzero"`
 	Anomalies          []GradeAnomaly      `json:"anomalies,omitempty"`
-	Frozen             bool                `json:"frozen,omitempty"`
+	Frozen             bool                `json:"frozen,omitzero"`
 }
 
 // PeriodCell holds the aggregated weighted average and final mark for one subject in one period.
@@ -305,7 +305,7 @@ type PeriodCell struct {
 	Tier           int     `json:"tier"`
 	GradingScale   string  `json:"grading_scale,omitempty"`
 	HasData        bool    `json:"has_data"`
-	Frozen         bool    `json:"frozen,omitempty"`
+	Frozen         bool    `json:"frozen,omitzero"`
 }
 
 // AnnualSubjectRow summarizes all active periods (2, 3, or 4) and separated annual averages.
@@ -313,13 +313,13 @@ type AnnualSubjectRow struct {
 	Subject         string       `json:"subject"`
 	Periods         []PeriodCell `json:"periods"`
 	FilledCount     int          `json:"filled_count"`
-	HasAnnual       bool         `json:"has_annual,omitempty"`
+	HasAnnual       bool         `json:"has_annual,omitzero"`
 	AnnualAvg       float64      `json:"annual_avg"`
 	AnnualGrade100  int          `json:"annual_grade_100"`
 	AnnualTier      int          `json:"annual_tier"`
 	YearWeighted    float64      `json:"year_weighted"`
-	PersonalGoal100 int          `json:"personal_goal_100,omitempty"`
-	Credits         float64      `json:"credits,omitempty"`
+	PersonalGoal100 int          `json:"personal_goal_100,omitzero"`
+	Credits         float64      `json:"credits,omitzero"`
 }
 
 // WeeklyPoint holds weekly and cumulative weighted averages for a single calendar week.

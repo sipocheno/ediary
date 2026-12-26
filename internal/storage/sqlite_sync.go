@@ -60,6 +60,27 @@ func tableColumnsTx(tx *connTx, table string) (map[string]bool, error) {
 	return cols, rows.Err()
 }
 
+func loadSyncUIDMapTx(tx *connTx, table string) map[int]string {
+	cols, err := tableColumnsTx(tx, table)
+	if err != nil || !cols["sync_uid"] {
+		return nil
+	}
+	rows, err := tx.Query("SELECT id, sync_uid FROM " + table + " WHERE sync_uid != ''")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := make(map[int]string)
+	for rows.Next() {
+		var id int
+		var uid string
+		if rows.Scan(&id, &uid) == nil && uid != "" {
+			out[id] = uid
+		}
+	}
+	return out
+}
+
 func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm *domain.Diary, rev int64, found bool, err error) {
 	var owner, settingsJSON, timerJSON, updatedStr string
 	err = tx.QueryRow(`SELECT owner, settings_json, active_timer_json, updated_at, diary_revision FROM config WHERE id = 1`).Scan(
@@ -741,16 +762,28 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 	}
 
-	// sync_tombstones (schema v18)
-	if rows, err := tx.Query(`SELECT entity_type, entity_id, deleted_at FROM sync_tombstones ORDER BY entity_type ASC, entity_id ASC`); err != nil {
+	// sync_tombstones (schema v18..v22)
+	tbCols, _ := tableColumnsTx(tx, "sync_tombstones")
+	tbHasUID := tbCols["entity_uid"]
+	tbQ := `SELECT entity_type, entity_id, deleted_at FROM sync_tombstones ORDER BY entity_type ASC, entity_id ASC`
+	if tbHasUID {
+		tbQ = `SELECT entity_type, entity_id, entity_uid, deleted_at FROM sync_tombstones ORDER BY entity_type ASC, entity_id ASC`
+	}
+	if rows, err := tx.Query(tbQ); err != nil {
 		return nil, nil, 0, false, err
 	} else {
 		defer rows.Close()
 		for rows.Next() {
 			var tb domain.SyncTombstone
 			var delStr string
-			if err := rows.Scan(&tb.EntityType, &tb.EntityID, &delStr); err != nil {
-				return nil, nil, 0, false, err
+			var scanErr error
+			if tbHasUID {
+				scanErr = rows.Scan(&tb.EntityType, &tb.EntityID, &tb.EntityUID, &delStr)
+			} else {
+				scanErr = rows.Scan(&tb.EntityType, &tb.EntityID, &delStr)
+			}
+			if scanErr != nil {
+				return nil, nil, 0, false, scanErr
 			}
 			if t, err := parseStoredTime(delStr); err == nil {
 				tb.DeletedAt = t
@@ -759,6 +792,73 @@ func loadDiaryTx(tx *connTx, now time.Time) (diary *domain.Diary, rawBeforeNorm 
 		}
 		if err := rows.Err(); err != nil {
 			return nil, nil, 0, false, err
+		}
+	}
+
+	// Populate sync_uid columns (schema v22; gracefully empty on read-only v18..v21 DBs).
+	if m := loadSyncUIDMapTx(tx, "grades"); len(m) > 0 {
+		for i := range d.Grades {
+			d.Grades[i].SyncUID = m[d.Grades[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "final_grades"); len(m) > 0 {
+		for i := range d.FinalGrades {
+			d.FinalGrades[i].SyncUID = m[d.FinalGrades[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "remarks"); len(m) > 0 {
+		for i := range d.Remarks {
+			d.Remarks[i].SyncUID = m[d.Remarks[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "attendance"); len(m) > 0 {
+		for i := range d.Attendance {
+			d.Attendance[i].SyncUID = m[d.Attendance[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "homeworks"); len(m) > 0 {
+		for i := range d.Homeworks {
+			d.Homeworks[i].SyncUID = m[d.Homeworks[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "schedule"); len(m) > 0 {
+		for i := range d.Schedule {
+			d.Schedule[i].SyncUID = m[d.Schedule[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "activities"); len(m) > 0 {
+		for i := range d.Activities {
+			d.Activities[i].SyncUID = m[d.Activities[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "exams"); len(m) > 0 {
+		for i := range d.Exams {
+			d.Exams[i].SyncUID = m[d.Exams[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "review_cards"); len(m) > 0 {
+		for i := range d.ReviewCards {
+			d.ReviewCards[i].SyncUID = m[d.ReviewCards[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "study_sessions"); len(m) > 0 {
+		for i := range d.StudySessions {
+			d.StudySessions[i].SyncUID = m[d.StudySessions[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "weekly_reviews"); len(m) > 0 {
+		for i := range d.WeeklyReviews {
+			d.WeeklyReviews[i].SyncUID = m[d.WeeklyReviews[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "reading_items"); len(m) > 0 {
+		for i := range d.ReadingItems {
+			d.ReadingItems[i].SyncUID = m[d.ReadingItems[i].ID]
+		}
+	}
+	if m := loadSyncUIDMapTx(tx, "pinned_timeboxes"); len(m) > 0 {
+		for i := range d.PinnedTimeboxes {
+			d.PinnedTimeboxes[i].SyncUID = m[d.PinnedTimeboxes[i].ID]
 		}
 	}
 
@@ -1062,16 +1162,17 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.FinalGrades, cur.FinalGrades, tableSyncSpec[domain.FinalGrade, int]{
 		key: func(f domain.FinalGrade) int { return f.ID },
 		equal: func(a, b domain.FinalGrade) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.SubjectID == b.SubjectID &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear && a.SubjectID == b.SubjectID &&
 				a.Subject == b.Subject && a.Kind == b.Kind && a.Period == b.Period &&
 				a.Value100 == b.Value100 && a.RawValue == b.RawValue && a.Source == b.Source &&
 				a.Comment == b.Comment && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM final_grades WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO final_grades(id, academic_year, subject_id, subject, kind, period, value_100, raw_value, source, comment, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO final_grades(id, sync_uid, academic_year, subject_id, subject, kind, period, value_100, raw_value, source, comment, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1087,7 +1188,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !f.UpdatedAt.IsZero() {
 				upd = f.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{f.ID, f.AcademicYear, f.SubjectID, f.Subject, f.Kind, f.Period, f.Value100, f.RawValue, f.Source, f.Comment, upd}, nil
+			return []any{f.ID, f.SyncUID, f.AcademicYear, f.SubjectID, f.Subject, f.Kind, f.Period, f.Value100, f.RawValue, f.Source, f.Comment, upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1115,7 +1216,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Grades, cur.Grades, tableSyncSpec[domain.Grade, int]{
 		key: func(g domain.Grade) int { return g.ID },
 		equal: func(a, b domain.Grade) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Value100 == b.Value100 && domain.NormalizeWeight(a.Weight) == domain.NormalizeWeight(b.Weight) &&
 				a.Period == b.Period && a.Category == b.Category &&
@@ -1123,9 +1224,10 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		},
 		deleteSQL:  `DELETE FROM grades WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO grades(id, academic_year, subject_id, subject, value_100, weight, period, category, comment, draft, date, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO grades(id, sync_uid, academic_year, subject_id, subject, value_100, weight, period, category, comment, draft, date, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1143,7 +1245,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = g.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				g.ID, g.AcademicYear, g.SubjectID, g.Subject, g.Value100,
+				g.ID, g.SyncUID, g.AcademicYear, g.SubjectID, g.Subject, g.Value100,
 				domain.NormalizeWeight(g.Weight), g.Period, domain.NormalizeGradeCategory(g.Category),
 				g.Comment, boolToInt(g.Draft), g.Date.Format(time.RFC3339Nano), upd,
 			}, nil
@@ -1155,15 +1257,16 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Remarks, cur.Remarks, tableSyncSpec[domain.Remark, int]{
 		key: func(r domain.Remark) int { return r.ID },
 		equal: func(a, b domain.Remark) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Period == b.Period && a.Text == b.Text && a.Topic == b.Topic && a.Resolved == b.Resolved && a.Date.Equal(b.Date) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM remarks WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO remarks(id, academic_year, subject_id, subject, period, text, topic, resolved, date, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO remarks(id, sync_uid, academic_year, subject_id, subject, period, text, topic, resolved, date, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1178,7 +1281,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !r.UpdatedAt.IsZero() {
 				upd = r.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{r.ID, r.AcademicYear, r.SubjectID, r.Subject, r.Period, r.Text, r.Topic, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano), upd}, nil
+			return []any{r.ID, r.SyncUID, r.AcademicYear, r.SubjectID, r.Subject, r.Period, r.Text, r.Topic, boolToInt(r.Resolved), r.Date.Format(time.RFC3339Nano), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1187,16 +1290,17 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Attendance, cur.Attendance, tableSyncSpec[domain.Attendance, int]{
 		key: func(a domain.Attendance) int { return a.ID },
 		equal: func(a, b domain.Attendance) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Period == b.Period && a.Kind == b.Kind && a.Lessons == b.Lessons &&
 				a.Reason == b.Reason && a.Date.Equal(b.Date) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM attendance WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO attendance(id, academic_year, subject_id, subject, period, kind, lessons, reason, date, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO attendance(id, sync_uid, academic_year, subject_id, subject, period, kind, lessons, reason, date, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1211,7 +1315,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !a.UpdatedAt.IsZero() {
 				upd = a.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{a.ID, a.AcademicYear, a.SubjectID, a.Subject, a.Period, a.Kind, a.Lessons, a.Reason, a.Date.Format(time.RFC3339Nano), upd}, nil
+			return []any{a.ID, a.SyncUID, a.AcademicYear, a.SubjectID, a.Subject, a.Period, a.Kind, a.Lessons, a.Reason, a.Date.Format(time.RFC3339Nano), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1220,7 +1324,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Homeworks, cur.Homeworks, tableSyncSpec[domain.Homework, int]{
 		key: func(h domain.Homework) int { return h.ID },
 		equal: func(a, b domain.Homework) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Task == b.Task && a.DueDate == b.DueDate && a.Priority == b.Priority &&
 				a.Done == b.Done && a.Recurrence == b.Recurrence && a.EstMinutes == b.EstMinutes &&
@@ -1229,9 +1333,10 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		},
 		deleteSQL:  `DELETE FROM homeworks WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO homeworks(id, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, dismissed_assessment, subtasks, created, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO homeworks(id, sync_uid, academic_year, subject_id, subject, task, due_date, priority, done, recurrence, est_minutes, tags, link, notes, dismissed_assessment, subtasks, created, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid             = excluded.sync_uid,
 				academic_year        = excluded.academic_year,
 				subject_id           = excluded.subject_id,
 				subject              = excluded.subject,
@@ -1270,7 +1375,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = h.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				h.ID, h.AcademicYear, h.SubjectID, h.Subject, h.Task, h.DueDate,
+				h.ID, h.SyncUID, h.AcademicYear, h.SubjectID, h.Subject, h.Task, h.DueDate,
 				boolToInt(h.Priority), boolToInt(h.Done), domain.NormalizeRecurrence(h.Recurrence),
 				h.EstMinutes, tagsJSON, h.Link, h.Notes, boolToInt(h.DismissedAssessment), subJSON, h.Created.Format(time.RFC3339Nano), upd,
 			}, nil
@@ -1280,13 +1385,19 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	}
 
 	if err := syncTableTx(tx, prev.Schedule, cur.Schedule, tableSyncSpec[domain.Lesson, int]{
-		key:        func(l domain.Lesson) int { return l.ID },
-		equal:      func(a, b domain.Lesson) bool { return a == b },
+		key: func(l domain.Lesson) int { return l.ID },
+		equal: func(a, b domain.Lesson) bool {
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
+				a.Day == b.Day && a.StartTime == b.StartTime && a.SubjectID == b.SubjectID &&
+				a.Subject == b.Subject && a.Room == b.Room && a.WeekParity == b.WeekParity &&
+				a.UpdatedAt.Equal(b.UpdatedAt)
+		},
 		deleteSQL:  `DELETE FROM schedule WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO schedule(id, academic_year, day, start_time, subject_id, subject, room, week_parity, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO schedule(id, sync_uid, academic_year, day, start_time, subject_id, subject, room, week_parity, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				day           = excluded.day,
 				start_time    = excluded.start_time,
@@ -1300,7 +1411,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !l.UpdatedAt.IsZero() {
 				upd = l.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{l.ID, l.AcademicYear, l.Day, l.StartTime, l.SubjectID, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity), upd}, nil
+			return []any{l.ID, l.SyncUID, l.AcademicYear, l.Day, l.StartTime, l.SubjectID, l.Subject, l.Room, domain.NormalizeWeekParity(l.WeekParity), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1350,16 +1461,17 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Activities, cur.Activities, tableSyncSpec[domain.Activity, int]{
 		key: func(a domain.Activity) int { return a.ID },
 		equal: func(a, b domain.Activity) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear && a.Title == b.Title &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear && a.Title == b.Title &&
 				a.Category == b.Category && a.Day == b.Day && a.StartTime == b.StartTime &&
 				a.EndTime == b.EndTime && a.Location == b.Location && a.Color == b.Color &&
 				a.Notes == b.Notes && a.Enabled == b.Enabled && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM activities WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO activities(id, academic_year, title, category, day, start_time, end_time, location, color, notes, enabled, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO activities(id, sync_uid, academic_year, title, category, day, start_time, end_time, location, color, notes, enabled, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				title         = excluded.title,
 				category      = excluded.category,
@@ -1376,7 +1488,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !a.UpdatedAt.IsZero() {
 				upd = a.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{a.ID, a.AcademicYear, a.Title, a.Category, a.Day, a.StartTime, a.EndTime, a.Location, a.Color, a.Notes, boolToInt(a.Enabled), upd}, nil
+			return []any{a.ID, a.SyncUID, a.AcademicYear, a.Title, a.Category, a.Day, a.StartTime, a.EndTime, a.Location, a.Color, a.Notes, boolToInt(a.Enabled), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1385,16 +1497,17 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.Exams, cur.Exams, tableSyncSpec[domain.Exam, int]{
 		key: func(ex domain.Exam) int { return ex.ID },
 		equal: func(a, b domain.Exam) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Title == b.Title && a.Kind == b.Kind && a.Date == b.Date &&
 				a.Room == b.Room && a.Notes == b.Notes && a.Prepared == b.Prepared && a.Created.Equal(b.Created) && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM exams WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO exams(id, academic_year, subject_id, subject, title, kind, date, room, notes, prepared, created, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO exams(id, sync_uid, academic_year, subject_id, subject, title, kind, date, room, notes, prepared, created, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1411,7 +1524,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !ex.UpdatedAt.IsZero() {
 				upd = ex.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{ex.ID, ex.AcademicYear, ex.SubjectID, ex.Subject, ex.Title, ex.Kind, ex.Date, ex.Room, ex.Notes, boolToInt(ex.Prepared), ex.Created.Format(time.RFC3339Nano), upd}, nil
+			return []any{ex.ID, ex.SyncUID, ex.AcademicYear, ex.SubjectID, ex.Subject, ex.Title, ex.Kind, ex.Date, ex.Room, ex.Notes, boolToInt(ex.Prepared), ex.Created.Format(time.RFC3339Nano), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1485,7 +1598,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.ReviewCards, cur.ReviewCards, tableSyncSpec[domain.ReviewCard, int]{
 		key: func(rc domain.ReviewCard) int { return rc.ID },
 		equal: func(a, b domain.ReviewCard) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Deck == b.Deck && slices.Equal(a.Tags, b.Tags) &&
 				a.Prompt == b.Prompt && a.Answer == b.Answer &&
@@ -1501,9 +1614,10 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		},
 		deleteSQL:  `DELETE FROM review_cards WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO review_cards(id, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO review_cards(id, sync_uid, academic_year, subject_id, subject, deck, tags, prompt, answer, source_grade_id, source_exam_id, source_prep_track_id, source_mock_id, exam_track_id, topic_id, interval_days, ease_factor, repetitions, lapses, total_reviews, next_review, last_review, created_at, updated_at, scheduler, stability, difficulty, card_state)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid             = excluded.sync_uid,
 				academic_year        = excluded.academic_year,
 				subject_id           = excluded.subject_id,
 				subject              = excluded.subject,
@@ -1548,7 +1662,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = rc.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				rc.ID, rc.AcademicYear, rc.SubjectID, rc.Subject, rc.Deck, tagsJSON, rc.Prompt, rc.Answer,
+				rc.ID, rc.SyncUID, rc.AcademicYear, rc.SubjectID, rc.Subject, rc.Deck, tagsJSON, rc.Prompt, rc.Answer,
 				rc.SourceGradeID, rc.SourceExamID, rc.SourcePrepTrackID, rc.SourceMockID,
 				rc.ExamTrackID, rc.TopicID, rc.IntervalDays, rc.EaseFactor, rc.Repetitions,
 				rc.Lapses, rc.TotalReviews, rc.NextReview, lastStr, rc.CreatedAt.Format(time.RFC3339Nano), upd,
@@ -1562,7 +1676,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.StudySessions, cur.StudySessions, tableSyncSpec[domain.StudySession, int]{
 		key: func(s domain.StudySession) int { return s.ID },
 		equal: func(a, b domain.StudySession) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.SubjectID == b.SubjectID && a.Subject == b.Subject &&
 				a.Minutes == b.Minutes && a.Notes == b.Notes &&
 				a.TargetKind == b.TargetKind && a.TargetID == b.TargetID &&
@@ -1570,9 +1684,10 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		},
 		deleteSQL:  `DELETE FROM study_sessions WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO study_sessions(id, academic_year, subject_id, subject, minutes, notes, target_kind, target_id, target_title, completed_at, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO study_sessions(id, sync_uid, academic_year, subject_id, subject, minutes, notes, target_kind, target_id, target_title, completed_at, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				subject_id    = excluded.subject_id,
 				subject       = excluded.subject,
@@ -1588,7 +1703,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 			if !s.UpdatedAt.IsZero() {
 				upd = s.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			return []any{s.ID, s.AcademicYear, s.SubjectID, s.Subject, s.Minutes, s.Notes, s.TargetKind, s.TargetID, s.TargetTitle, s.CompletedAt.Format(time.RFC3339Nano), upd}, nil
+			return []any{s.ID, s.SyncUID, s.AcademicYear, s.SubjectID, s.Subject, s.Minutes, s.Notes, s.TargetKind, s.TargetID, s.TargetTitle, s.CompletedAt.Format(time.RFC3339Nano), upd}, nil
 		},
 	}); err != nil {
 		return err
@@ -1643,7 +1758,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.WeeklyReviews, cur.WeeklyReviews, tableSyncSpec[domain.WeeklyReview, int]{
 		key: func(wr domain.WeeklyReview) int { return wr.ID },
 		equal: func(a, b domain.WeeklyReview) bool {
-			return a.ID == b.ID && a.AcademicYear == b.AcademicYear &&
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
 				a.WeekStart == b.WeekStart && a.CompletedAt.Equal(b.CompletedAt) &&
 				a.HealthScore == b.HealthScore && a.FocusMinutes == b.FocusMinutes &&
 				a.GradesCount == b.GradesCount && a.DoneHomeworks == b.DoneHomeworks &&
@@ -1652,9 +1767,10 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 		},
 		deleteSQL:  `DELETE FROM weekly_reviews WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO weekly_reviews(id, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO weekly_reviews(id, sync_uid, academic_year, week_start, completed_at, health_score, focus_minutes, grades_count, done_homeworks, overdue_resolved, win_note, focus_note, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid         = excluded.sync_uid,
 				academic_year    = excluded.academic_year,
 				week_start       = excluded.week_start,
 				completed_at     = excluded.completed_at,
@@ -1672,7 +1788,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = wr.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				wr.ID, wr.AcademicYear, wr.WeekStart, wr.CompletedAt.Format(time.RFC3339Nano),
+				wr.ID, wr.SyncUID, wr.AcademicYear, wr.WeekStart, wr.CompletedAt.Format(time.RFC3339Nano),
 				wr.HealthScore, wr.FocusMinutes, wr.GradesCount, wr.DoneHomeworks,
 				wr.OverdueResolved, wr.WinNote, wr.FocusNote, upd,
 			}, nil
@@ -1684,13 +1800,20 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.ReadingItems, cur.ReadingItems, tableSyncSpec[domain.ReadingItem, int]{
 		key: func(r domain.ReadingItem) int { return r.ID },
 		equal: func(a, b domain.ReadingItem) bool {
-			return a == b
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
+				a.Subject == b.Subject && a.Title == b.Title && a.Kind == b.Kind &&
+				a.UnitLabel == b.UnitLabel && a.TotalUnits == b.TotalUnits &&
+				a.CompletedUnits == b.CompletedUnits && a.DueDate == b.DueDate &&
+				a.ExamTrackID == b.ExamTrackID && a.EstMinPerUnit == b.EstMinPerUnit &&
+				a.Status == b.Status && a.Link == b.Link && a.Notes == b.Notes &&
+				a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM reading_items WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO reading_items(id, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO reading_items(id, sync_uid, academic_year, subject, title, kind, unit_label, total_units, completed_units, due_date, exam_track_id, est_min_per_unit, status, link, notes, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid         = excluded.sync_uid,
 				academic_year    = excluded.academic_year,
 				subject          = excluded.subject,
 				title            = excluded.title,
@@ -1711,7 +1834,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = r.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				r.ID, r.AcademicYear, r.Subject, r.Title, r.Kind, r.UnitLabel, r.TotalUnits,
+				r.ID, r.SyncUID, r.AcademicYear, r.Subject, r.Title, r.Kind, r.UnitLabel, r.TotalUnits,
 				r.CompletedUnits, r.DueDate, r.ExamTrackID, r.EstMinPerUnit, r.Status, r.Link, r.Notes, upd,
 			}, nil
 		},
@@ -1722,13 +1845,17 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 	if err := syncTableTx(tx, prev.PinnedTimeboxes, cur.PinnedTimeboxes, tableSyncSpec[domain.PinnedTimebox, int]{
 		key: func(p domain.PinnedTimebox) int { return p.ID },
 		equal: func(a, b domain.PinnedTimebox) bool {
-			return a == b
+			return a.ID == b.ID && a.SyncUID == b.SyncUID && a.AcademicYear == b.AcademicYear &&
+				a.Date == b.Date && a.StartMin == b.StartMin && a.DurationMin == b.DurationMin &&
+				a.Kind == b.Kind && a.RefID == b.RefID && a.Subject == b.Subject &&
+				a.Title == b.Title && a.UpdatedAt.Equal(b.UpdatedAt)
 		},
 		deleteSQL:  `DELETE FROM pinned_timeboxes WHERE id = ?`,
 		deleteArgs: func(k int) []any { return []any{k} },
-		upsertSQL: `INSERT INTO pinned_timeboxes(id, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		upsertSQL: `INSERT INTO pinned_timeboxes(id, sync_uid, academic_year, date, start_min, duration_min, kind, ref_id, subject, title, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				sync_uid      = excluded.sync_uid,
 				academic_year = excluded.academic_year,
 				date          = excluded.date,
 				start_min     = excluded.start_min,
@@ -1744,7 +1871,7 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 				upd = p.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
 			return []any{
-				p.ID, p.AcademicYear, p.Date, p.StartMin, p.DurationMin, p.Kind, p.RefID, p.Subject, p.Title, upd,
+				p.ID, p.SyncUID, p.AcademicYear, p.Date, p.StartMin, p.DurationMin, p.Kind, p.RefID, p.Subject, p.Title, upd,
 			}, nil
 		},
 	}); err != nil {
@@ -1753,23 +1880,31 @@ func syncAllTablesTx(tx *connTx, prev, cur *domain.Diary) error {
 
 	type tombstoneKey struct {
 		typ string
-		id  int
+		key string
+	}
+	tKeyFor := func(tb domain.SyncTombstone) string {
+		if tb.EntityUID != "" {
+			return "uid:" + tb.EntityUID
+		}
+		return fmt.Sprintf("id:%d", tb.EntityID)
 	}
 	return syncTableTx(tx, prev.Tombstones, cur.Tombstones, tableSyncSpec[domain.SyncTombstone, tombstoneKey]{
 		key: func(tb domain.SyncTombstone) tombstoneKey {
-			return tombstoneKey{typ: tb.EntityType, id: tb.EntityID}
+			return tombstoneKey{typ: tb.EntityType, key: tKeyFor(tb)}
 		},
 		equal: func(a, b domain.SyncTombstone) bool {
-			return a.EntityType == b.EntityType && a.EntityID == b.EntityID && a.DeletedAt.Equal(b.DeletedAt)
+			return a.EntityType == b.EntityType && a.EntityID == b.EntityID && a.EntityUID == b.EntityUID && a.DeletedAt.Equal(b.DeletedAt)
 		},
-		deleteSQL:  `DELETE FROM sync_tombstones WHERE entity_type = ? AND entity_id = ?`,
-		deleteArgs: func(k tombstoneKey) []any { return []any{k.typ, k.id} },
-		upsertSQL: `INSERT INTO sync_tombstones(entity_type, entity_id, deleted_at)
-			VALUES(?, ?, ?)
-			ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+		deleteSQL:  `DELETE FROM sync_tombstones WHERE entity_type = ? AND tombstone_key = ?`,
+		deleteArgs: func(k tombstoneKey) []any { return []any{k.typ, k.key} },
+		upsertSQL: `INSERT INTO sync_tombstones(entity_type, tombstone_key, entity_id, entity_uid, deleted_at)
+			VALUES(?, ?, ?, ?, ?)
+			ON CONFLICT(entity_type, tombstone_key) DO UPDATE SET
+				entity_id  = excluded.entity_id,
+				entity_uid = excluded.entity_uid,
 				deleted_at = excluded.deleted_at`,
 		upsertArgs: func(tb domain.SyncTombstone) ([]any, error) {
-			return []any{tb.EntityType, tb.EntityID, tb.DeletedAt.UTC().Format(time.RFC3339Nano)}, nil
+			return []any{tb.EntityType, tKeyFor(tb), tb.EntityID, tb.EntityUID, tb.DeletedAt.UTC().Format(time.RFC3339Nano)}, nil
 		},
 	})
 }

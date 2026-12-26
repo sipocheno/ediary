@@ -290,7 +290,8 @@ func (s *Server) handlePrivacySetPIN(w http.ResponseWriter, r *http.Request) {
 	if ds, ok := s.secrets.(*secrets.DefaultStore); ok {
 		if strings.TrimSpace(req.NewPIN) == "" {
 			if err := ds.ChangePIN(req.CurrentPIN, ""); err != nil {
-				logging.Logf("warn", "privacy", "failed decrypting secrets.json on PIN clear: %v", err)
+				writeJSONError(w, http.StatusForbidden, "Не удалось расшифровать хранилище секретов: "+err.Error())
+				return
 			}
 		} else if curCfg.PinHash == "" {
 			if err := ds.EnableEncryption(req.NewPIN); err != nil {
@@ -532,7 +533,7 @@ func (s *Server) handleBundlePreview(w http.ResponseWriter, r *http.Request) {
 		DataB64    string `json:"data_b64"`
 		Passphrase string `json:"passphrase"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.DataB64) == "" {
+	if err := decodeJSONBodyLimit(r, &req, 64<<20); err != nil || strings.TrimSpace(req.DataB64) == "" {
 		writeJSONError(w, http.StatusBadRequest, "data_b64 is required")
 		return
 	}
@@ -554,7 +555,7 @@ func (s *Server) handleBundleRestore(w http.ResponseWriter, r *http.Request) {
 		DataB64    string `json:"data_b64"`
 		Passphrase string `json:"passphrase"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.DataB64) == "" {
+	if err := decodeJSONBodyLimit(r, &req, 64<<20); err != nil || strings.TrimSpace(req.DataB64) == "" {
 		writeJSONError(w, http.StatusBadRequest, "data_b64 is required")
 		return
 	}
@@ -577,14 +578,16 @@ func (s *Server) handleBundleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reload config and diary store in place so the user sees restored data immediately.
+	targetDB := s.bundleBaseDBPath()
 	if s.desktop.ConfigPath != "" {
 		if _, err := os.Stat(s.desktop.ConfigPath); err == nil {
 			reloaded := config.LoadFrom(s.desktop.ConfigPath)
 			s.SyncConfig(reloaded)
+			targetDB = reloaded.ResolveActiveDBPath(targetDB, reloaded.ActiveProfileID == "")
 		}
 	}
 	if sw, ok := s.store.(*storage.SwitchableStore); ok {
-		if next, oErr := storage.OpenSQLite(s.bundleBaseDBPath(), "ru"); oErr == nil {
+		if next, oErr := storage.OpenSQLite(targetDB, "ru"); oErr == nil {
 			_ = sw.Switch(next)
 		}
 	} else {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -36,7 +37,12 @@ type PairingCreated struct {
 func NewClient(baseURL string) *Client {
 	return &Client{
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		HTTP:    &http.Client{Timeout: 20 * time.Second},
+		HTTP: &http.Client{
+			Timeout: 20 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -44,7 +50,12 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 20 * time.Second}
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (c *Client) endpoint(path string) (string, error) {
@@ -175,7 +186,10 @@ func (c *Client) ClaimPairing(ctx context.Context, code string) (VaultCredential
 
 // Head returns the current sequence number for vaultID on the relay.
 func (c *Client) Head(ctx context.Context, vaultID string) (int64, error) {
-	ep, err := c.endpoint("/v1/vault/" + vaultID + "/head")
+	if !validVaultID(vaultID) {
+		return 0, errors.New("invalid vault_id")
+	}
+	ep, err := c.endpoint("/v1/vault/" + url.PathEscape(vaultID) + "/head")
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +221,10 @@ func (c *Client) PushDelta(ctx context.Context, creds VaultCredentials, plaintex
 	if err != nil || len(key) != 32 {
 		return 0, errors.New("sync_key must be 32-byte hex")
 	}
-	ep, err := c.endpoint("/v1/vault/" + creds.VaultID + "/push")
+	if !validVaultID(creds.VaultID) {
+		return 0, errors.New("invalid vault_id")
+	}
+	ep, err := c.endpoint("/v1/vault/" + url.PathEscape(creds.VaultID) + "/push")
 	if err != nil {
 		return 0, err
 	}
@@ -257,7 +274,10 @@ func (c *Client) PullDeltas(ctx context.Context, creds VaultCredentials, sinceSe
 	if err != nil || len(key) != 32 {
 		return nil, sinceSeq, errors.New("sync_key must be 32-byte hex")
 	}
-	ep, err := c.endpoint(fmt.Sprintf("/v1/vault/%s/deltas?since=%d", creds.VaultID, sinceSeq))
+	if !validVaultID(creds.VaultID) {
+		return nil, sinceSeq, errors.New("invalid vault_id")
+	}
+	ep, err := c.endpoint(fmt.Sprintf("/v1/vault/%s/deltas?since=%d", url.PathEscape(creds.VaultID), sinceSeq))
 	if err != nil {
 		return nil, sinceSeq, err
 	}

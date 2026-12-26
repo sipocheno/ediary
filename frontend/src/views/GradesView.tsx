@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertCircle, Calculator, Info, Plus, Printer, RotateCcw, Trash2 } from "lucide-react";
+import { AlertCircle, Calculator, History, Info, Plus, Printer, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import type { Catalog, Lang } from "../i18n/catalog";
 import {
@@ -102,6 +102,16 @@ export function GradesView({
   const [finalEdit, setFinalEdit] = useState<{ subject: string; kind: "period" | "year"; period: number; raw: string } | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
   const [printPeriod, setPrintPeriod] = useState(0);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [changesSubject, setChangesSubject] = useState("");
+  const [changes, setChanges] = useState<Array<{
+    subject: string;
+    old_val: string;
+    new_val?: string;
+    date: string;
+    deleted?: boolean;
+    recorded_at: string;
+  }>>([]);
 
   const validPeriod = period <= periods.length ? period : 0;
 
@@ -281,6 +291,20 @@ export function GradesView({
             }}
           >
             <Printer className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary !px-2.5 !py-1.5 !text-xs"
+            aria-label={lang === "ru" ? "История изменений оценок" : "Grade change history"}
+            title={lang === "ru" ? "История изменений оценок" : "Grade change history"}
+            onClick={() => {
+              setChangesOpen(true);
+              void api<{ changes?: typeof changes }>("/api/v1/grades/changes")
+                .then((res) => setChanges(res.changes ?? []))
+                .catch(() => setChanges([]));
+            }}
+          >
+            <History className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -1027,6 +1051,45 @@ export function GradesView({
               {lang === "ru" ? "Открыть для печати" : "Print / PDF"}
             </button>
           </div>
+        </div>
+      </Modal>
+      <Modal
+        open={changesOpen}
+        title={lang === "ru" ? "История изменений оценок" : "Grade change history"}
+        onClose={() => setChangesOpen(false)}
+      >
+        <div className="space-y-3">
+          <input
+            className="input !py-1.5 !text-xs"
+            placeholder={lang === "ru" ? "Фильтр по предмету…" : "Filter by subject…"}
+            value={changesSubject}
+            onChange={(e) => setChangesSubject(e.target.value)}
+          />
+          {changes.filter((c) => !changesSubject.trim() || c.subject.toLowerCase().includes(changesSubject.trim().toLowerCase())).length === 0 ? (
+            <p className="py-4 text-center text-xs text-[var(--muted)]">
+              {lang === "ru"
+                ? "Изменений пока не зафиксировано. Здесь появятся оценки, исправленные или удалённые учителем после синхронизации."
+                : "No grade edits recorded yet. Teacher edits or deletions detected during sync will appear here."}
+            </p>
+          ) : (
+            <ul className="max-h-72 divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
+              {changes
+                .filter((c) => !changesSubject.trim() || c.subject.toLowerCase().includes(changesSubject.trim().toLowerCase()))
+                .map((c, idx) => (
+                  <li key={`${c.subject}-${c.date}-${idx}`} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">{c.subject}</div>
+                      <div className="text-[11px] text-[var(--muted)] tabular-nums">{c.date}</div>
+                    </div>
+                    <span className="shrink-0 font-mono tabular-nums">
+                      {c.deleted
+                        ? `${c.old_val} → ×`
+                        : `${c.old_val} → ${c.new_val ?? "?"}`}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+          )}
         </div>
       </Modal>
     </div>

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,9 +85,45 @@ func NewServer(dataDir string) *Server {
 	}
 	if s.dataDir != "" {
 		_ = os.MkdirAll(s.dataDir, 0o700)
+		s.loadPersistedVaults()
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) loadPersistedVaults() {
+	entries, err := os.ReadDir(s.dataDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !validVaultID(e.Name()) {
+			continue
+		}
+		vdir := filepath.Join(s.dataDir, e.Name())
+		files, err := os.ReadDir(vdir)
+		if err != nil {
+			continue
+		}
+		var frames []DeltaFrame
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+				continue
+			}
+			raw, rErr := os.ReadFile(filepath.Join(vdir, f.Name()))
+			if rErr != nil {
+				continue
+			}
+			var df DeltaFrame
+			if json.Unmarshal(raw, &df) == nil && df.VaultID == e.Name() && df.Seq > 0 {
+				frames = append(frames, df)
+			}
+		}
+		if len(frames) > 0 {
+			sort.Slice(frames, func(i, j int) bool { return frames[i].Seq < frames[j].Seq })
+			s.vaults[e.Name()] = frames
+		}
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -221,18 +258,33 @@ func (s *Server) handlePairCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Compute Argon2id outside s.mu to prevent blocking all relay requests.
+	slotIDBytes := make([]byte, 8)
+	_, _ = rand.Read(slotIDBytes)
+	hash := argon2.IDKey([]byte(code), salt, 1, 16*1024, 1, 32)
+	ip := clientIP(r)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	// Prune expired slots.
+	if !s.checkAndBumpIPFail(ip) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+	// Prune expired slots and cap total active pairings.
 	for k, sl := range s.pairings {
 		if now.After(sl.ExpiresAt) || sl.Burned {
 			delete(s.pairings, k)
 		}
 	}
-	slotIDBytes := make([]byte, 8)
-	_, _ = rand.Read(slotIDBytes)
-	hash := argon2.IDKey([]byte(code), salt, 1, 16*1024, 1, 32)
+	if _, exists := s.pairings[code]; exists {
+		writeJSONError(w, http.StatusConflict, "pairing code already active")
+		return
+	}
+	if len(s.pairings) >= 1000 {
+		writeJSONError(w, http.StatusServiceUnavailable, "too many active pairing slots")
+		return
+	}
 	s.pairings[code] = &PairingSlot{
 		SlotID:    hex.EncodeToString(slotIDBytes),
 		CodeHash:  hash,
@@ -269,6 +321,18 @@ func (s *Server) handlePairClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	slot, ok := s.pairings[code]
 	if !ok || slot.Burned || now.After(slot.ExpiresAt) {
+		// Bump failure counter across active slots to prevent brute-forcing 6-digit codes.
+		for k, sl := range s.pairings {
+			if now.After(sl.ExpiresAt) || sl.Burned {
+				delete(s.pairings, k)
+				continue
+			}
+			sl.Attempts++
+			if sl.Attempts >= MaxPairAttempts*10 {
+				sl.Burned = true
+				delete(s.pairings, k)
+			}
+		}
 		writeJSONError(w, http.StatusNotFound, "pairing code invalid or expired")
 		return
 	}
@@ -411,6 +475,9 @@ func (s *Server) handleVaultPush(w http.ResponseWriter, r *http.Request) {
 }
 
 func persistVaultFrame(dir string, f DeltaFrame) error {
+	if !validVaultID(f.VaultID) {
+		return errors.New("invalid vault id")
+	}
 	vdir := filepath.Join(dir, f.VaultID)
 	if err := os.MkdirAll(vdir, 0o700); err != nil {
 		return err
@@ -419,7 +486,12 @@ func persistVaultFrame(dir string, f DeltaFrame) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(vdir, fmt.Sprintf("%012d.json", f.Seq)), raw, 0o600)
+	target := filepath.Join(vdir, fmt.Sprintf("%012d.json", f.Seq))
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

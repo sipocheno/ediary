@@ -264,6 +264,20 @@ func (s *SQLiteStore) ReadAttachment(id int64) (HWAttachment, []byte, error) {
 	return a, raw, nil
 }
 
+// UpdateAttachmentSourceKind updates the source_kind tag (e.g. deferred-ocr -> ocr-done).
+func (s *SQLiteStore) UpdateAttachmentSourceKind(id int64, sourceKind string) error {
+	if s.readOnly {
+		return errors.New("store is read-only")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.withImmediateTxLocked(func(tx *connTx) error {
+		_, err := tx.Exec(`UPDATE hw_attachments SET source_kind = ? WHERE id = ?`, strings.TrimSpace(sourceKind), id)
+		return err
+	})
+	return classifySQLiteErr(err)
+}
+
 // DeleteAttachment removes the metadata row and cached file from disk.
 func (s *SQLiteStore) DeleteAttachment(id int64) error {
 	if s.readOnly {

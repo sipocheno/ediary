@@ -32,6 +32,22 @@ export function CommandPalette({
     if (open) setQuery("");
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prev?.focus();
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const q = query.trim().toLowerCase();
@@ -64,7 +80,12 @@ export function CommandPalette({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="card w-full max-w-xl overflow-hidden shadow-[var(--shadow-md)]">
+      <div
+        className="card w-full max-w-xl overflow-hidden shadow-[var(--shadow-md)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={tr.palette.placeholder}
+      >
         <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--muted)]" />
           <input

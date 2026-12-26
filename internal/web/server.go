@@ -170,7 +170,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "7.1.0"
+		ver = "7.2.0"
 	}
 	opts.Desktop.Version = ver
 
@@ -313,6 +313,7 @@ func (s *Server) registerRoutes() {
 	s.registerV63Routes()
 	s.registerV7Routes()
 	s.registerV71Routes()
+	s.registerV72Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))
@@ -715,6 +716,10 @@ func isLoopbackHost(hostport string) bool {
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {
+	return decodeJSONBodyLimit(r, dst, 1<<20)
+}
+
+func decodeJSONBodyLimit(r *http.Request, dst any, maxBytes int64) error {
 	defer r.Body.Close()
-	return json.UnmarshalRead(io.LimitReader(r.Body, 1<<20), dst)
+	return json.UnmarshalRead(io.LimitReader(r.Body, maxBytes), dst)
 }

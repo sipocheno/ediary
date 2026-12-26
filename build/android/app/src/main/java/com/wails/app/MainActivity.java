@@ -37,12 +37,17 @@ import android.app.NotificationManager;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+
+import com.journeyapps.barcodescanner.ScanContract;
+import com.journeyapps.barcodescanner.ScanOptions;
 
 import org.json.JSONObject;
 
@@ -92,6 +97,10 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> webViewFileChooserCallback;
     private File pendingCaptureFile;
     private boolean pendingCaptureIsVideo;
+    private File pendingWebViewCameraFile;
+    private static final int WEBVIEW_CAMERA_REQUEST = 7005;
+    private static final int WEBVIEW_CAMERA_PERMISSION_REQUEST = 7011;
+    private ActivityResultLauncher<ScanOptions> qrScanLauncher;
 
     // System-event sources (battery/power, screen lock, network). Registered in
     // onCreate, torn down in onDestroy. Each forwards a "system:*" event to JS
@@ -120,6 +129,38 @@ public class MainActivity extends AppCompatActivity {
         // Initialize the native Go library
         bridge = new WailsBridge(this);
         bridge.initialize();
+
+        qrScanLauncher = registerForActivityResult(new ScanContract(), result -> {
+            if (webView == null) return;
+            String contents = result.getContents();
+            String escaped = contents != null ? JSONObject.quote(contents) : "\"\"";
+            webView.post(() -> {
+                if (webView != null && !isDestroyed()) {
+                    webView.evaluateJavascript(
+                            "window.__ediaryOnQRScanned && window.__ediaryOnQRScanned(" + escaped + ")", null);
+                }
+            });
+        });
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView != null) {
+                    webView.evaluateJavascript("Boolean(window.__ediaryHandleBack && window.__ediaryHandleBack())", res -> {
+                        if ("true".equals(res)) {
+                            return;
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                        } else {
+                            moveTaskToBack(true);
+                        }
+                    });
+                    return;
+                }
+                moveTaskToBack(true);
+            }
+        });
 
         // Set up WebView
         setupWebView();
@@ -176,6 +217,27 @@ public class MainActivity extends AppCompatActivity {
         // Set up WebView client to intercept requests
         webView.setWebViewClient(new WebViewClient() {
             @Nullable
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri == null) return true;
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                boolean isLocal = WAILS_HOST.equals(host)
+                        || "127.0.0.1".equals(host)
+                        || "localhost".equals(host)
+                        || (devServer != null && scheme.equals(devServer.getScheme()) && uri.getAuthority().equals(devServer.getAuthority()));
+                if (isLocal) {
+                    return false;
+                }
+                if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme)) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    } catch (Exception ignored) { }
+                }
+                return true;
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 // Handle wails.localhost requests
@@ -272,6 +334,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Add JavaScript interface for Go communication
         webView.addJavascriptInterface(new WailsJSBridge(bridge, webView), "wails");
+        webView.addJavascriptInterface(new EdiaryAndroidBridge(), "ediaryAndroid");
 
         // A WebChromeClient is required for HTML <input type="file"> elements to
         // work; without onShowFileChooser the WebView silently ignores clicks on
@@ -299,6 +362,11 @@ public class MainActivity extends AppCompatActivity {
                     webViewFileChooserCallback.onReceiveValue(null);
                 }
                 webViewFileChooserCallback = filePathCallback;
+
+                if (fileChooserParams.isCaptureEnabled()) {
+                    launchWebViewCameraCapture();
+                    return true;
+                }
 
                 Intent intent = fileChooserParams.createIntent();
                 try {
@@ -351,9 +419,122 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void launchWebViewCameraCapture() {
+        if (checkSelfPermission("android.permission.CAMERA") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.CAMERA"}, WEBVIEW_CAMERA_PERMISSION_REQUEST);
+            return;
+        }
+        try {
+            File dir = new File(getCacheDir(), "captures");
+            if (!dir.exists()) dir.mkdirs();
+            pendingWebViewCameraFile = new File(dir, "hw_" + System.currentTimeMillis() + ".jpg");
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", pendingWebViewCameraFile);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(intent, WEBVIEW_CAMERA_REQUEST);
+        } catch (Exception e) {
+            Log.e(TAG, "launchWebViewCameraCapture failed", e);
+            pendingWebViewCameraFile = null;
+            if (webViewFileChooserCallback != null) {
+                webViewFileChooserCallback.onReceiveValue(null);
+                webViewFileChooserCallback = null;
+            }
+        }
+    }
+
+    public void launchQRScanner() {
+        runOnUiThread(() -> {
+            if (qrScanLauncher == null) return;
+            ScanOptions opts = new ScanOptions();
+            opts.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
+            opts.setPrompt("Наведите камеру на QR-код синхронизации ediary на ПК");
+            opts.setBeepEnabled(false);
+            opts.setOrientationLocked(false);
+            qrScanLauncher.launch(opts);
+        });
+    }
+
+    private final class EdiaryAndroidBridge {
+        @android.webkit.JavascriptInterface
+        public boolean isNativeAndroid() {
+            return true;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void scanQR() {
+            launchQRScanner();
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setOfflineMode(boolean enabled) {
+            getSharedPreferences("ediary_bg", MODE_PRIVATE).edit()
+                    .putBoolean("offline_mode", enabled)
+                    .apply();
+        }
+
+        @android.webkit.JavascriptInterface
+        public void clearPortalCookies() {
+            runOnUiThread(() ->
+                    io.github.sipocheno.ediary.PortalAuthActivity.clearAllCookies(MainActivity.this));
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean hasOfflineOCR() {
+            return io.github.sipocheno.ediary.AndroidOCR.INSTANCE.isAvailable(MainActivity.this);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void recognizeOCR(String imageB64, String callbackId) {
+            new Thread(() -> {
+                try {
+                    String text = io.github.sipocheno.ediary.AndroidOCR.INSTANCE
+                            .recognizeBase64(MainActivity.this, imageB64);
+                    String resJson = new JSONObject()
+                            .put("ok", true)
+                            .put("text", text)
+                            .put("engine", "Tesseract4Android (Offline)")
+                            .toString();
+                    runOnUiThread(() -> {
+                        if (webView != null && !isDestroyed()) {
+                            webView.evaluateJavascript(
+                                    "window.__ediaryOnOCR && window.__ediaryOnOCR("
+                                            + JSONObject.quote(callbackId) + ","
+                                            + resJson + ")", null);
+                        }
+                    });
+                } catch (Throwable e) {
+                    try {
+                        String errJson = new JSONObject()
+                                .put("ok", false)
+                                .put("error", e.getMessage() != null ? e.getMessage() : "OCR error")
+                                .toString();
+                        runOnUiThread(() -> {
+                            if (webView != null && !isDestroyed()) {
+                                webView.evaluateJavascript(
+                                        "window.__ediaryOnOCR && window.__ediaryOnOCR("
+                                                + JSONObject.quote(callbackId) + ","
+                                                + errJson + ")", null);
+                            }
+                        });
+                    } catch (Exception ignored) { }
+                }
+            }).start();
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == WEBVIEW_CAMERA_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                launchWebViewCameraCapture();
+            } else if (webViewFileChooserCallback != null) {
+                webViewFileChooserCallback.onReceiveValue(null);
+                webViewFileChooserCallback = null;
+            }
+            return;
+        }
         if (requestCode == CAMERA_PERMISSION_REQUEST) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 launchCameraCapture(pendingCaptureIsVideo);
@@ -558,6 +739,36 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private static String extractTokenValues(String cookies) {
+        if (cookies == null || cookies.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (String part : cookies.split(";")) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            String k = trimmed.substring(0, eq).trim().toLowerCase();
+            String v = trimmed.substring(eq + 1).trim();
+            if (v.isEmpty()) continue;
+            if ("x-jwt-token".equals(k) || "aupd_token".equals(k) || "token".equals(k)
+                    || "dnevnik_auth".equals(k) || "jwt".equals(k)) {
+                if (out.length() > 0) out.append(',');
+                out.append(v);
+            }
+        }
+        return out.toString();
+    }
+
+    private void launchPortalAuthActivity(String provider, String targetUrl, String domainHint, String ignoreTokens) {
+        Intent intent = new Intent(this, io.github.sipocheno.ediary.PortalAuthActivity.class);
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_PROVIDER, provider != null ? provider : "spb");
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_URL, targetUrl);
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_DOMAIN, domainHint != null ? domainHint : "");
+        if (ignoreTokens != null && !ignoreTokens.isEmpty()) {
+            intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_IGNORE_TOKENS, ignoreTokens);
+        }
+        startActivityForResult(intent, PORTAL_AUTH_REQUEST);
+    }
+
     public void openPortalAuth(String provider, String targetUrl, String domainHint, String callbackUrl, String authToken) {
         pendingAuthCallback = callbackUrl;
         pendingAuthToken = authToken;
@@ -571,11 +782,68 @@ public class MainActivity extends AppCompatActivity {
                     .putString("token", authToken)
                     .apply();
         }
-        Intent intent = new Intent(this, io.github.sipocheno.ediary.PortalAuthActivity.class);
-        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_PROVIDER, provider != null ? provider : "spb");
-        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_URL, targetUrl);
-        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_DOMAIN, domainHint != null ? domainHint : "");
-        startActivityForResult(intent, PORTAL_AUTH_REQUEST);
+        // Mirror desktop behavior: first try persisted cookies silently so valid sessions sign in instantly.
+        final String prov = provider != null ? provider : "spb";
+        final String dom = domainHint != null ? domainHint : "";
+        final String existingCookies = io.github.sipocheno.ediary.PortalAuthActivity
+                .collectSavedPortalCookies(this, prov, dom);
+        final String staleTokens = extractTokenValues(existingCookies);
+        if (!staleTokens.isEmpty() && callbackUrl != null && !callbackUrl.isEmpty()) {
+            new Thread(() -> {
+                try {
+                    java.net.URL u = new java.net.URL(callbackUrl);
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(12000);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    if (authToken != null && !authToken.isEmpty()) {
+                        conn.setRequestProperty("Authorization", "Bearer " + authToken);
+                    }
+                    conn.setDoOutput(true);
+                    JSONObject body = new JSONObject();
+                    body.put("input", existingCookies);
+                    body.put("auto_connect", true);
+                    byte[] bytes = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(bytes);
+                    }
+                    int code = conn.getResponseCode();
+                    InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                    StringBuilder respBuf = new StringBuilder();
+                    if (is != null) {
+                        byte[] tmp = new byte[4096];
+                        int n;
+                        while ((n = is.read(tmp)) != -1) {
+                            respBuf.append(new String(tmp, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        is.close();
+                    }
+                    conn.disconnect();
+                    if (code >= 200 && code < 300) {
+                        JSONObject parsed = new JSONObject(respBuf.toString());
+                        boolean connected = parsed.optBoolean("connected", false);
+                        org.json.JSONArray profiles = parsed.optJSONArray("profiles");
+                        if (!connected && profiles != null && profiles.length() > 1) {
+                            String base = callbackUrl;
+                            int apiIdx = base.indexOf("/api/v1/");
+                            if (apiIdx > 0) base = base.substring(0, apiIdx);
+                            final String finalBase = base;
+                            runOnUiThread(() -> showProfilePicker(prov, finalBase, authToken, profiles));
+                        } else {
+                            runOnUiThread(() ->
+                                    android.widget.Toast.makeText(this, "Вход выполнен", android.widget.Toast.LENGTH_SHORT).show());
+                        }
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to PortalAuthActivity using preserved ESIA cookies.
+                }
+                runOnUiThread(() -> launchPortalAuthActivity(prov, targetUrl, dom, staleTokens));
+            }).start();
+            return;
+        }
+        launchPortalAuthActivity(prov, targetUrl, dom, "");
     }
 
     private void showProfilePicker(String provider, String baseUrl, String tok, org.json.JSONArray profiles) {
@@ -704,6 +972,22 @@ public class MainActivity extends AppCompatActivity {
             }
             return;
         }
+        if (requestCode == WEBVIEW_CAMERA_REQUEST) {
+            if (webViewFileChooserCallback == null) {
+                return;
+            }
+            Uri[] results = null;
+            if (resultCode == RESULT_OK && pendingWebViewCameraFile != null
+                    && pendingWebViewCameraFile.exists() && pendingWebViewCameraFile.length() > 0) {
+                Uri contentUri = FileProvider.getUriForFile(
+                        this, getPackageName() + ".fileprovider", pendingWebViewCameraFile);
+                results = new Uri[]{ contentUri };
+            }
+            pendingWebViewCameraFile = null;
+            webViewFileChooserCallback.onReceiveValue(results);
+            webViewFileChooserCallback = null;
+            return;
+        }
         if (requestCode == PHOTO_CAPTURE_REQUEST || requestCode == VIDEO_CAPTURE_REQUEST) {
             handleCaptureResult(resultCode, data);
             return;
@@ -736,8 +1020,17 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             if (results == null) {
-                // Fallback for pickers that report the result differently.
-                results = FileChooserParams.parseResult(resultCode, data);
+                // Fallback for pickers that report the result differently, still enforcing URI safety.
+                Uri[] parsed = FileChooserParams.parseResult(resultCode, data);
+                if (parsed != null) {
+                    List<Uri> safeParsed = new ArrayList<>();
+                    for (Uri uri : parsed) {
+                        if (isFileChooserUriSafe(uri)) safeParsed.add(uri);
+                    }
+                    if (!safeParsed.isEmpty()) {
+                        results = safeParsed.toArray(new Uri[0]);
+                    }
+                }
             }
             webViewFileChooserCallback.onReceiveValue(results);
             webViewFileChooserCallback = null;
@@ -1150,23 +1443,5 @@ public class MainActivity extends AppCompatActivity {
                 "ediary_remarks", "Замечания", NotificationManager.IMPORTANCE_DEFAULT));
         nm.createNotificationChannel(new NotificationChannel(
                 "ediary_reminders", "Напоминания о ДЗ и уроках", NotificationManager.IMPORTANCE_LOW));
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (webView != null) {
-            webView.evaluateJavascript("Boolean(window.__ediaryHandleBack && window.__ediaryHandleBack())", res -> {
-                if ("true".equals(res)) {
-                    return;
-                }
-                if (webView.canGoBack()) {
-                    webView.goBack();
-                } else {
-                    moveTaskToBack(true);
-                }
-            });
-            return;
-        }
-        super.onBackPressed();
     }
 }

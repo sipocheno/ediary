@@ -27,7 +27,7 @@ interface ReleaseInfo {
 }
 
 const REPO = "sipocheno/ediary";
-const FALLBACK_VERSION = "7.1.0";
+const FALLBACK_VERSION = "7.2.0";
 const FALLBACK_URL = `https://github.com/${REPO}/releases/latest`;
 
 const THEMES: Array<{ id: SiteTheme; label: string; dot: string }> = [
@@ -519,7 +519,7 @@ export function App() {
           {/* Feature ledger */}
           <section className="border-t border-[var(--border)] pt-12">
             <h2 className="mb-4 text-xl font-semibold tracking-tight">
-              {ru ? "Ключевые особенности v7.0" : "Key highlights in v7.0"}
+              {ru ? "Ключевые особенности v7.2" : "Key highlights in v7.2"}
             </h2>
             <div className="surface-panel divide-y divide-[var(--border)] text-sm">
               {[

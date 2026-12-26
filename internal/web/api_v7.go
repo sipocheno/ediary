@@ -3,11 +3,14 @@ package web
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -51,11 +54,250 @@ func (s *Server) registerV7Routes() {
 	s.mux.HandleFunc("GET /api/v1/diagnostics/crashes", s.requireAuth(s.handleDiagnosticsCrashes))
 
 	// Direct PC <-> Android bidirectional LWW diary sync (zero external server needed)
+	s.mux.HandleFunc("GET /api/v1/sync/profiles", s.requireAuth(s.handleSyncProfiles))
+	s.mux.HandleFunc("POST /api/v1/sync/peer/profiles", s.requireAuth(s.handleSyncPeerProfiles))
 	s.mux.HandleFunc("POST /api/v1/sync/merge", s.requireAuth(s.handleSyncMerge))
 	s.mux.HandleFunc("POST /api/v1/sync/peer", s.requireAuth(s.handleSyncPeer))
 
 	// Native browser opener for external links inside Wails v3 desktop WebView
 	s.mux.HandleFunc("POST /api/v1/open-url", s.requireAuth(s.handleOpenURL))
+}
+
+func (s *Server) rejectIfOffline(w http.ResponseWriter) bool {
+	if !s.IsOfflineMode() {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"ok":      false,
+		"offline": true,
+		"error":   "Офлайн-режим включён — выключите его для синхронизации",
+	})
+	return true
+}
+
+func (s *Server) openSyncProfileStore(profileID, createName string) (storage.Store, func(), error) {
+	id := strings.TrimSpace(profileID)
+	cfg := s.currentConfig()
+	list, activeID := s.listProfilesWithDefault(cfg)
+	if id == "" || id == activeID {
+		return s.store, func() {}, nil
+	}
+	for _, p := range list {
+		if p.ID == id {
+			curAbs, _ := filepath.Abs(s.store.Path())
+			targetAbs, _ := filepath.Abs(p.DBPath)
+			if p.DBPath == "" || p.DBPath == ":memory:" || curAbs == targetAbs {
+				return s.store, func() {}, nil
+			}
+			st, err := storage.OpenSQLite(p.DBPath, "ru")
+			if err != nil {
+				return nil, func() {}, err
+			}
+			return st, func() { _ = st.Close() }, nil
+		}
+	}
+	if strings.TrimSpace(createName) == "" {
+		return nil, func() {}, fmt.Errorf("profile %q not found", id)
+	}
+	base := s.baseDBPath()
+	if base == "" || base == ":memory:" {
+		return s.store, func() {}, nil
+	}
+	cleanID := strings.NewReplacer("/", "-", "\\", "-", " ", "-", "..", "-").Replace(id)
+	dbPath := filepath.Join(filepath.Dir(base), "profiles", cleanID+".db")
+	st, err := storage.OpenSQLite(dbPath, "ru")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	entry := config.ProfileEntry{
+		ID:     cleanID,
+		Name:   strings.TrimSpace(createName),
+		Kind:   "synced",
+		DBPath: dbPath,
+	}
+	s.updateConfig(func(c *config.Config) {
+		for i := range c.Profiles {
+			if c.Profiles[i].ID == cleanID {
+				c.Profiles[i] = entry
+				return
+			}
+		}
+		c.Profiles = append(c.Profiles, entry)
+	})
+	return st, func() { _ = st.Close() }, nil
+}
+
+func (s *Server) handleSyncProfiles(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.currentConfig()
+	list, activeID := s.listProfilesWithDefault(cfg)
+	type syncProfileMeta struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Kind         string `json:"kind"`
+		AcademicMode string `json:"academic_mode,omitempty"`
+		Provider     string `json:"provider,omitempty"`
+	}
+	out := make([]syncProfileMeta, 0, len(list))
+	for _, p := range list {
+		out = append(out, syncProfileMeta{
+			ID:           p.ID,
+			Name:         p.Name,
+			Kind:         p.Kind,
+			AcademicMode: p.AcademicMode,
+			Provider:     p.Provider,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_profile_id": activeID,
+		"profiles":          out,
+	})
+}
+
+func parsePeerURLAndToken(raw string) (baseURL string, tok string, err error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", "", errors.New("Неверный адрес ПК (ожидается http://IP:PORT/#token=...)")
+	}
+	if parsed.Fragment != "" {
+		if fq, qErr := url.ParseQuery(parsed.Fragment); qErr == nil {
+			tok = fq.Get("token")
+		}
+		if tok == "" && strings.HasPrefix(parsed.Fragment, "token=") {
+			tok = strings.TrimPrefix(parsed.Fragment, "token=")
+		}
+	}
+	if tok == "" {
+		tok = parsed.Query().Get("token")
+	}
+	return parsed.Scheme + "://" + parsed.Host, tok, nil
+}
+
+func isPrivateOrLocalHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "localhost" || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".ts.net") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	// Allow Tailscale / CGNAT 100.64.0.0/10 range.
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return true
+	}
+	return false
+}
+
+func validatePeerSecurity(raw string, allowInsecureWAN bool) (baseURL string, tok string, err error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", "", errors.New("Неверный адрес ПК (ожидается http://IP:PORT/#token=...)")
+	}
+	if parsed.Scheme == "http" && !allowInsecureWAN && !isPrivateOrLocalHost(parsed.Hostname()) {
+		return "", "", errors.New("Незашифрованный HTTP разрешён только в локальной сети (Wi-Fi/Tailscale). Для интернета используйте HTTPS.")
+	}
+	baseURL, tok, err = parsePeerURLAndToken(raw)
+	return baseURL, tok, err
+}
+
+func newPeerHTTPClient(expectedFingerprint string) (*http.Client, func() string) {
+	wantFP := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(expectedFingerprint), ":", ""))
+	var observedFP string
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	tr := &http.Transport{
+		DialContext:         dialer.DialContext,
+		TLSHandshakeTimeout: 5 * time.Second,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) > 0 {
+					sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+					observedFP = hex.EncodeToString(sum[:])
+					if wantFP != "" && observedFP != wantFP {
+						return fmt.Errorf("TLS certificate fingerprint mismatch (got %s)", observedFP)
+					}
+				}
+				return nil
+			},
+		},
+	}
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			// Never follow redirects across hosts while carrying Authorization: Bearer token.
+			return http.ErrUseLastResponse
+		},
+	}
+	return client, func() string { return observedFP }
+}
+
+func (s *Server) handleSyncPeerProfiles(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
+	var req struct {
+		URL                 string `json:"url"`
+		AllowInsecureWAN    bool   `json:"allow_insecure_wan"`
+		ExpectedFingerprint string `json:"expected_fingerprint"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.URL) == "" {
+		writeJSONError(w, http.StatusBadRequest, "Укажите адрес синхронизации ПК")
+		return
+	}
+	baseURL, tok, err := validatePeerSecurity(req.URL, req.AllowInsecureWAN)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, baseURL+"/api/v1/sync/profiles", nil)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	client, getFP := newPeerHTTPClient(req.ExpectedFingerprint)
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		if obs := getFP(); obs != "" && strings.TrimSpace(req.ExpectedFingerprint) != "" &&
+			!strings.EqualFold(obs, strings.ReplaceAll(strings.TrimSpace(req.ExpectedFingerprint), ":", "")) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":                   false,
+				"code":                 "tls_fingerprint_mismatch",
+				"observed_fingerprint": obs,
+				"expected_fingerprint": strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.ExpectedFingerprint), ":", "")),
+				"error":                "Сертификат сервера изменился! Возможна подмена сети (MITM) или перевыпуск сертификата.",
+			})
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "Не удалось получить список профилей ПК")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		writeJSONError(w, http.StatusUnauthorized, "Неверный токен синхронизации")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("ПК вернул ошибку (%d)", resp.StatusCode))
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Неверный ответ от ПК при синхронизации")
+		return
+	}
+	if fp := getFP(); fp != "" {
+		parsed["tls_fingerprint"] = fp
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, parsed)
 }
 
 func (s *Server) handleSyncMerge(w http.ResponseWriter, r *http.Request) {
@@ -66,11 +308,28 @@ func (s *Server) handleSyncMerge(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid diary snapshot")
 		return
 	}
+	profileID := strings.TrimSpace(r.URL.Query().Get("profile_id"))
+	if profileID == "" {
+		profileID = strings.TrimSpace(r.Header.Get("X-Ediary-Profile-ID"))
+	}
+	createName := ""
+	if r.URL.Query().Get("create") == "1" {
+		createName = strings.TrimSpace(r.URL.Query().Get("profile_name"))
+		if createName == "" {
+			createName = profileID
+		}
+	}
+	targetStore, closeFn, err := s.openSyncProfileStore(profileID, createName)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	defer closeFn()
 	var (
 		mergedOut *domain.Diary
 		rep       storage.SyncReport
 	)
-	_, err := s.store.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
+	_, err = targetStore.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
 		m, rpt := storage.MergeDiariesLWW(local, &remote, s.now())
 		if m != nil {
 			*local = *m
@@ -85,40 +344,60 @@ func (s *Server) handleSyncMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ForceReloadSSE()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"report": rep,
-		"diary":  mergedOut,
+		"ok":         true,
+		"profile_id": profileID,
+		"report":     rep,
+		"diary":      mergedOut,
 	})
 }
 
 func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
+	if s.rejectIfOffline(w) {
+		return
+	}
 	var req struct {
-		URL string `json:"url"`
+		URL                 string `json:"url"`
+		LocalProfileID      string `json:"local_profile_id"`
+		RemoteProfileID     string `json:"remote_profile_id"`
+		CreateRemote        bool   `json:"create_remote"`
+		AllowInsecureWAN    bool   `json:"allow_insecure_wan"`
+		ExpectedFingerprint string `json:"expected_fingerprint"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.URL) == "" {
 		writeJSONError(w, http.StatusBadRequest, "Укажите адрес синхронизации ПК")
 		return
 	}
-	parsed, err := url.Parse(strings.TrimSpace(req.URL))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		writeJSONError(w, http.StatusBadRequest, "Неверный адрес ПК (ожидается http://IP:PORT/#token=...)")
+	baseURL, tok, err := validatePeerSecurity(req.URL, req.AllowInsecureWAN)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	tok := ""
-	if parsed.Fragment != "" {
-		if fq, qErr := url.ParseQuery(parsed.Fragment); qErr == nil {
-			tok = fq.Get("token")
-		}
-		if tok == "" && strings.HasPrefix(parsed.Fragment, "token=") {
-			tok = strings.TrimPrefix(parsed.Fragment, "token=")
-		}
+	localStore, closeLocal, err := s.openSyncProfileStore(req.LocalProfileID, "")
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
 	}
-	if tok == "" {
-		tok = parsed.Query().Get("token")
-	}
-	endpoint := parsed.Scheme + "://" + parsed.Host + "/api/v1/sync/merge"
+	defer closeLocal()
 
-	localDiary, _, err := s.store.Reload()
+	endpoint := baseURL + "/api/v1/sync/merge"
+	q := url.Values{}
+	if rid := strings.TrimSpace(req.RemoteProfileID); rid != "" {
+		q.Set("profile_id", rid)
+		if req.CreateRemote {
+			q.Set("create", "1")
+			for _, p := range s.currentConfig().Profiles {
+				if p.ID == strings.TrimSpace(req.LocalProfileID) {
+					q.Set("profile_name", p.Name)
+					break
+				}
+			}
+		}
+	}
+	if len(q) > 0 {
+		endpoint += "?" + q.Encode()
+	}
+
+	localDiary, _, err := localStore.Reload()
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -137,9 +416,20 @@ func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
 	if tok != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+tok)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	client, getFP := newPeerHTTPClient(req.ExpectedFingerprint)
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		if obs := getFP(); obs != "" && strings.TrimSpace(req.ExpectedFingerprint) != "" &&
+			!strings.EqualFold(obs, strings.ReplaceAll(strings.TrimSpace(req.ExpectedFingerprint), ":", "")) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":                   false,
+				"code":                 "tls_fingerprint_mismatch",
+				"observed_fingerprint": obs,
+				"expected_fingerprint": strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.ExpectedFingerprint), ":", "")),
+				"error":                "Сертификат сервера изменился! Возможна подмена сети (MITM) или перевыпуск сертификата.",
+			})
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, "Не удалось связаться с ПК — проверьте, что оба устройства в одной сети Wi-Fi и синхронизация включена.")
 		return
 	}
@@ -163,7 +453,7 @@ func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var localRep storage.SyncReport
-	_, err = s.store.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
+	_, err = localStore.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
 		m, rpt := storage.MergeDiariesLWW(local, peerRes.Diary, s.now())
 		if m != nil {
 			*local = *m
@@ -177,13 +467,16 @@ func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ForceReloadSSE()
 	// Sync missing attachment blobs (homework photos) bidirectionally via SHA-256 manifest.
-	blobsPulled, blobsPushed := s.syncBlobsWithPeer(r.Context(), parsed.Scheme+"://"+parsed.Host, tok)
+	blobsPulled, blobsPushed := s.syncBlobsWithPeerForProfile(r.Context(), baseURL, tok, req.LocalProfileID, req.RemoteProfileID, req.ExpectedFingerprint)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"remote":       peerRes.Report,
-		"local":        localRep,
-		"blobs_pulled": blobsPulled,
-		"blobs_pushed": blobsPushed,
+		"ok":                true,
+		"local_profile_id":  req.LocalProfileID,
+		"remote_profile_id": req.RemoteProfileID,
+		"tls_fingerprint":   getFP(),
+		"remote":            peerRes.Report,
+		"local":             localRep,
+		"blobs_pulled":      blobsPulled,
+		"blobs_pushed":      blobsPushed,
 	})
 }
 
@@ -358,7 +651,7 @@ func (s *Server) populateFamilyCard(
 				ProfileName: p.Name,
 				Kind:        "grade",
 				Subject:     g.Subject,
-				Value:       fmt.Sprintf("%.4g", float64(g.Value100)/100.0),
+				Value:       domain.FormatGradeValue(g.Value100, d.EffectiveYearConfig(g.Period).GradingScale),
 				Detail:      g.Comment,
 				Date:        ds,
 			})
@@ -791,6 +1084,10 @@ func (s *Server) handleSubscribePush(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Endpoint) == "" || p256 == "" || auth == "" {
 		writeJSONError(w, http.StatusBadRequest, "endpoint, p256dh, and auth are required")
+		return
+	}
+	if err := webpush.ValidateEndpoint(req.Endpoint); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	sq := s.sqliteStore()

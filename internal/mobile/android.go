@@ -20,6 +20,8 @@ import (
 	"ediary/internal/config"
 	"ediary/internal/crash"
 	"ediary/internal/logging"
+	"ediary/internal/notify"
+	"ediary/internal/ocr"
 	"ediary/internal/providers"
 	"ediary/internal/secrets"
 	"ediary/internal/service"
@@ -47,7 +49,7 @@ func RunAndroid(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.1.0"
+		opts.Version = "7.2.0"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -81,6 +83,7 @@ func RunAndroid(opts Options) error {
 
 	reg := providers.NewDefaultRegistry()
 	sec := secrets.NewDefault(opts.ConfigPath)
+	ocr.SetAndroidModelDir(filepath.Join(dataDir, "ocr-models"))
 
 	var ws *web.Server
 	var scheduler *service.SyncScheduler
@@ -92,6 +95,12 @@ func RunAndroid(opts Options) error {
 			if ws != nil {
 				ws.ForceReloadSSE()
 			}
+		})
+		scheduler.SetOfflineCheck(func() bool {
+			if ws != nil {
+				return ws.IsOfflineMode()
+			}
+			return opts.Config.OfflineMode
 		})
 	}
 
@@ -186,6 +195,14 @@ func RunAndroid(opts Options) error {
 	go func() {
 		_ = ws.Run(ctx, nil)
 	}()
+	digestSched := service.NewDigestScheduler(opts.Store, func() config.Config {
+		if opts.ConfigPath != "" {
+			loaded, _ := config.LoadFromWithStatus(opts.ConfigPath)
+			return loaded
+		}
+		return opts.Config
+	}, opts.NowFn, notify.Send)
+	go digestSched.Start(ctx)
 
 	// Pick initial native status bar color matching active theme.
 	isDark := !strings.Contains(strings.ToLower(opts.Config.Theme), "light") &&

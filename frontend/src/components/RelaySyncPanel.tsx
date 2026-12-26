@@ -114,6 +114,8 @@ export function RelaySyncPanel({
       setLastMsg("");
       await loadStatus();
       onToast(ru ? "Релей отключён" : "Relay disconnected");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : ru ? "Не удалось отключить релей" : "Failed to disconnect relay", "error");
     } finally {
       setBusy(false);
     }

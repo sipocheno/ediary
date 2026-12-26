@@ -1221,13 +1221,22 @@ func deriveScheduleAndBells(
 
 // SyncScheduler runs periodic background synchronization across enabled provider accounts.
 type SyncScheduler struct {
-	mu       sync.Mutex
-	inFlight map[int64]bool
-	store    storage.ProviderStore
-	secrets  secrets.Store
-	registry *providers.Registry
-	nowFn    func() time.Time
-	onResult func(res SyncResult, err error)
+	mu           sync.Mutex
+	inFlight     map[int64]bool
+	store        storage.ProviderStore
+	secrets      secrets.Store
+	registry     *providers.Registry
+	nowFn        func() time.Time
+	onResult     func(res SyncResult, err error)
+	offlineCheck func() bool
+}
+
+// SetOfflineCheck registers an optional callback that pauses scheduled polling
+// when the user has enabled Offline Mode.
+func (s *SyncScheduler) SetOfflineCheck(fn func() bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.offlineCheck = fn
 }
 
 // NewSyncScheduler creates a background poller with duplicate-run protection.
@@ -1271,6 +1280,11 @@ func (s *SyncScheduler) SyncNow(ctx context.Context, accountID int64, dryRun boo
 		Now:                s.nowFn(),
 		AllowDeleteMissing: true,
 	})
+	if err == nil && !dryRun && len(res.ChangedGrades) > 0 {
+		if st, ok := s.store.(storage.Store); ok {
+			_ = AppendGradeChanges(st.Path(), res.Provider, res.ChangedGrades, s.nowFn())
+		}
+	}
 	if s.onResult != nil {
 		s.onResult(res, err)
 	}
@@ -1299,6 +1313,12 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 }
 
 func (s *SyncScheduler) tick(ctx context.Context) {
+	s.mu.Lock()
+	offlineFn := s.offlineCheck
+	s.mu.Unlock()
+	if offlineFn != nil && offlineFn() {
+		return
+	}
 	accounts, err := s.store.ListProviderAccounts()
 	if err != nil {
 		return

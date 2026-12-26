@@ -23,6 +23,9 @@ class SyncWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences("ediary_bg", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("offline_mode", false)) {
+            return@withContext Result.success()
+        }
         val baseUrl = prefs.getString("base_url", "").orEmpty().trimEnd('/')
         val token = prefs.getString("token", "").orEmpty()
         if (baseUrl.isEmpty()) {

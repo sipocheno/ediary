@@ -115,7 +115,7 @@ func decryptSecretsPayload(raw []byte, pin string) (secretFileData, []byte, []by
 	if err := json.Unmarshal(raw, &env); err != nil || !env.Encrypted {
 		return secretFileData{}, nil, nil, ErrWrongPIN
 	}
-	if env.KDF != "argon2id" || env.Time == 0 || env.Memory < 8*1024 || env.Threads == 0 {
+	if env.KDF != "argon2id" || env.Time == 0 || env.Time > 10 || env.Memory < 8*1024 || env.Memory > 512*1024 || env.Threads == 0 || env.Threads > 16 {
 		return secretFileData{}, nil, nil, ErrWrongPIN
 	}
 	salt, err := base64.StdEncoding.DecodeString(env.SaltB64)

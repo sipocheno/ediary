@@ -345,8 +345,9 @@ func (d *Diary) DeleteReadingItemByID(id int, now time.Time) bool {
 	year := d.ActiveYear()
 	for i := range d.ReadingItems {
 		if d.ReadingItems[i].ID == id && d.ReadingItems[i].AcademicYear == year {
+			uid := d.ReadingItems[i].SyncUID
 			d.ReadingItems = slices.Delete(d.ReadingItems, i, i+1)
-			d.RecordTombstone("reading_item", id, now)
+			d.RecordTombstoneUID("reading_item", id, uid, now)
 			d.touch(now)
 			return true
 		}
@@ -446,8 +447,9 @@ func (d *Diary) DeletePinnedTimeboxByID(id int, now time.Time) bool {
 	year := d.ActiveYear()
 	for i := range d.PinnedTimeboxes {
 		if d.PinnedTimeboxes[i].ID == id && d.PinnedTimeboxes[i].AcademicYear == year {
+			uid := d.PinnedTimeboxes[i].SyncUID
 			d.PinnedTimeboxes = slices.Delete(d.PinnedTimeboxes, i, i+1)
-			d.RecordTombstone("pinned_timebox", id, now)
+			d.RecordTombstoneUID("pinned_timebox", id, uid, now)
 			d.touch(now)
 			return true
 		}

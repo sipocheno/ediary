@@ -21,6 +21,7 @@ import {
   Settings,
   Timer,
   Users,
+  Wifi,
   WifiOff,
   X,
 } from "lucide-react";
@@ -88,6 +89,7 @@ import {
   loadOfflineSnapshot,
   saveOfflineSnapshot,
 } from "./utils/offlineCache";
+import { syncNativeOfflineMode } from "./utils/platform";
 
 type TabId =
   | "overview"
@@ -169,7 +171,16 @@ export function App() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [privacyMode, setPrivacyMode] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(false);
   const [pinUnlocked, setPinUnlocked] = useState(false);
+  const [pullDist, setPullDist] = useState(0);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const pullStartY = useRef<number | null>(null);
+  const pullStartX = useRef<number | null>(null);
+  const pullTriggeredHaptic = useRef(false);
+  const lastAutoSyncAt = useRef(0);
+  const launchSynced = useRef(false);
   const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
   const [outboxPending, setOutboxPending] = useState(0);
   const [summary, setSummary] = useState<SummaryPayload | null>(null);
@@ -250,12 +261,17 @@ export function App() {
       setAppInfo(info);
       setLang(info.language === "en" ? "en" : "ru");
       setPrivacyMode(Boolean(info.privacy_mode));
+      const isOff = Boolean(info.offline_mode);
+      setOfflineMode(isOff);
+      syncNativeOfflineMode(isOff);
       applyTheme(info.theme || "auto");
       setAuthError(false);
+      return info;
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         setAuthError(true);
       }
+      return null;
     }
   }, []);
 
@@ -317,15 +333,61 @@ export function App() {
     }
   }, []);
 
+  const triggerSyncAll = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (offlineMode) {
+        if (!opts?.silent) {
+          pushToast(
+            lang === "ru"
+              ? "Офлайн-режим: обновлены локальные данные"
+              : "Offline mode: local data refreshed",
+            "default",
+          );
+        }
+        return false;
+      }
+      if (!navigator.onLine) return false;
+      setSyncing(true);
+      try {
+        await api("/api/v1/providers/sync-all", { method: "POST" });
+        await loadDiary();
+        if (!opts?.silent) {
+          pushToast(tr.syncedJustNow, "ok");
+        }
+        return true;
+      } catch (err) {
+        if (!opts?.silent) {
+          pushToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+        }
+        return false;
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [offlineMode, lang, loadDiary, pushToast, tr.errors.generic, tr.syncedJustNow],
+  );
+
   useEffect(() => {
     (async () => {
       await bootstrapHashAuth();
-      await loadInfo();
+      const info = await loadInfo();
       if (!isCaptureWindow) {
         await loadDiary();
-        api<NonNullable<typeof updateInfo>>("/api/v1/updates")
-          .then(setUpdateInfo)
-          .catch(() => {});
+        const isOff = Boolean(info?.offline_mode);
+        if (!isOff && navigator.onLine) {
+          api<NonNullable<typeof updateInfo>>("/api/v1/updates")
+            .then(setUpdateInfo)
+            .catch(() => {});
+          if ((info?.providers_count ?? 0) > 0 && !launchSynced.current) {
+            launchSynced.current = true;
+            lastAutoSyncAt.current = Date.now();
+            setSyncing(true);
+            api("/api/v1/providers/sync-all", { method: "POST" })
+              .then(() => loadDiary())
+              .catch(() => {})
+              .finally(() => setSyncing(false));
+          }
+        }
       }
     })();
   }, [loadInfo, loadDiary, isCaptureWindow]);
@@ -341,15 +403,49 @@ export function App() {
   }, [themeSetting]);
 
   const handleTogglePrivacy = useCallback(() => {
-    setPrivacyMode((prev) => {
-      const next = !prev;
-      void api("/api/v1/privacy/toggle", {
-        method: "POST",
-        body: JSON.stringify({ enabled: next }),
-      }).catch(() => {});
-      return next;
-    });
-  }, []);
+    const next = !privacyMode;
+    setPrivacyMode(next);
+    void api("/api/v1/privacy/toggle", {
+      method: "POST",
+      body: JSON.stringify({ enabled: next }),
+    }).catch(() => {});
+  }, [privacyMode]);
+
+  const handleToggleOffline = useCallback(() => {
+    const next = !offlineMode;
+    setOfflineMode(next);
+    syncNativeOfflineMode(next);
+    setAppInfo((prev) => (prev ? { ...prev, offline_mode: next } : prev));
+    void api("/api/v1/config", {
+      method: "PATCH",
+      body: JSON.stringify({ offline_mode: next }),
+    })
+      .then(() => {
+        pushToast(
+          next
+            ? lang === "ru"
+              ? "Офлайн-режим включён — сеть и автообновление выключены"
+              : "Offline mode enabled — network and auto-refresh paused"
+            : lang === "ru"
+              ? "Офлайн-режим выключен — синхронизация активна"
+              : "Online mode restored — sync active",
+          next ? "default" : "ok",
+        );
+        if (!next && navigator.onLine && accounts.length > 0) {
+          lastAutoSyncAt.current = Date.now();
+          setSyncing(true);
+          void api("/api/v1/providers/sync-all", { method: "POST" })
+            .then(() => loadDiary())
+            .catch(() => {})
+            .finally(() => setSyncing(false));
+        }
+      })
+      .catch(() => {
+        setOfflineMode(!next);
+        syncNativeOfflineMode(!next);
+        pushToast(tr.errors.generic, "error");
+      });
+  }, [offlineMode, lang, accounts.length, loadDiary, pushToast, tr.errors.generic]);
 
   const handleToggleMode = useCallback(() => {
     const next = appInfo?.ui_mode === "advanced" ? "simple" : "advanced";
@@ -359,23 +455,111 @@ export function App() {
   }, [appInfo?.ui_mode, loadInfo, pushToast, tr.errors.generic]);
 
   const handleQuickSync = useCallback(async () => {
+    if (offlineMode) {
+      await loadDiary();
+      pushToast(
+        lang === "ru"
+          ? "Офлайн-режим: сеть отключена"
+          : "Offline mode: network disabled",
+        "default",
+      );
+      return;
+    }
     const acct = accounts[0];
     if (!acct) {
       setSettingsSubTab("providers");
       setTab("settings");
       return;
     }
-    setSyncing(true);
+    await triggerSyncAll({ silent: false });
+  }, [offlineMode, accounts, loadDiary, lang, pushToast, triggerSyncAll]);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (pullRefreshing) return;
+    setPullRefreshing(true);
     try {
-      await api(`/api/v1/providers/accounts/${acct.id}/sync`, { method: "POST" });
-      await loadDiary();
-      pushToast(tr.syncedJustNow, "ok");
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : tr.errors.generic, "error");
+      await Promise.all([loadInfo(), loadDiary()]);
+      if (!offlineMode && accounts.length > 0 && navigator.onLine) {
+        lastAutoSyncAt.current = Date.now();
+        await triggerSyncAll({ silent: false });
+      } else {
+        pushToast(
+          offlineMode
+            ? lang === "ru"
+              ? "Офлайн-режим: обновлены локальные данные"
+              : "Offline mode: local data refreshed"
+            : lang === "ru"
+              ? "Данные обновлены"
+              : "Refreshed",
+          "ok",
+        );
+      }
     } finally {
-      setSyncing(false);
+      setPullRefreshing(false);
+      setPullDist(0);
     }
-  }, [accounts, loadDiary, pushToast, tr.errors.generic, tr.syncedJustNow]);
+  }, [pullRefreshing, loadInfo, loadDiary, offlineMode, accounts.length, triggerSyncAll, pushToast, lang]);
+
+  const onMainTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLElement>) => {
+      if (pullRefreshing || paletteOpen || moreOpen || aboutOpen) return;
+      const el = mainRef.current;
+      if (!el || el.scrollTop > 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest("input, textarea, select, [role='dialog'], .modal-content, [data-no-ptr]")
+      ) {
+        return;
+      }
+      pullStartY.current = e.touches[0].clientY;
+      pullStartX.current = e.touches[0].clientX;
+      pullTriggeredHaptic.current = false;
+    },
+    [pullRefreshing, paletteOpen, moreOpen, aboutOpen],
+  );
+
+  const onMainTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLElement>) => {
+      if (pullStartY.current === null || pullStartX.current === null || pullRefreshing) return;
+      const el = mainRef.current;
+      if (!el || el.scrollTop > 0) {
+        pullStartY.current = null;
+        setPullDist(0);
+        return;
+      }
+      const dy = e.touches[0].clientY - pullStartY.current;
+      const dx = e.touches[0].clientX - pullStartX.current;
+      if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 1.15) {
+        if (pullDist > 0) setPullDist(0);
+        return;
+      }
+      // Smooth rubber-band damping capped at 92px.
+      const damped = Math.min(92, Math.pow(dy, 0.82) * 1.45);
+      setPullDist(damped);
+      if (damped >= 62 && !pullTriggeredHaptic.current) {
+        pullTriggeredHaptic.current = true;
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // ignore unsupported vibrate
+        }
+      }
+    },
+    [pullRefreshing, pullDist],
+  );
+
+  const onMainTouchEnd = useCallback(() => {
+    if (pullStartY.current === null) return;
+    const dist = pullDist;
+    pullStartY.current = null;
+    pullStartX.current = null;
+    if (dist >= 62) {
+      setPullDist(54);
+      void handlePullRefresh();
+    } else {
+      setPullDist(0);
+    }
+  }, [pullDist, handlePullRefresh]);
 
   // SSE live reload + native macOS Application Menu action handler.
   const isReady = appInfo !== null;
@@ -455,13 +639,26 @@ export function App() {
     };
     const onResume = () => {
       if (document.visibilityState === "visible") {
-        connect();
+        if (!offlineMode) {
+          connect();
+        }
         void loadInfo();
         void loadDiary();
+        if (
+          !offlineMode &&
+          navigator.onLine &&
+          accounts.length > 0 &&
+          Date.now() - lastAutoSyncAt.current > 60_000
+        ) {
+          lastAutoSyncAt.current = Date.now();
+          void triggerSyncAll({ silent: true });
+        }
       }
     };
-    connect();
-    window.addEventListener("online", onResume);
+    if (!offlineMode) {
+      connect();
+      window.addEventListener("online", onResume);
+    }
     document.addEventListener("visibilitychange", onResume);
     return () => {
       window.removeEventListener("online", onResume);
@@ -472,8 +669,11 @@ export function App() {
     isReady,
     authError,
     isCaptureWindow,
+    offlineMode,
+    accounts.length,
     loadInfo,
     loadDiary,
+    triggerSyncAll,
     handleToggleMode,
     handleTogglePrivacy,
     pushToast,
@@ -488,6 +688,10 @@ export function App() {
   useEffect(() => {
     const w = window as { __ediaryHandleBack?: () => boolean };
     w.__ediaryHandleBack = () => {
+      const popModal = (window as { __ediaryPopModalBack?: () => boolean }).__ediaryPopModalBack;
+      if (popModal?.()) {
+        return true;
+      }
       if (paletteOpen) {
         setPaletteOpen(false);
         return true;
@@ -679,18 +883,22 @@ export function App() {
       group: tr.palette.goTo,
       action: () => setTab(n.id),
     })),
-    {
-      id: "nav-attestat",
-      label: lang === "ru" ? "Калькулятор аттестата и медали" : "Certificate & Medal Calculator",
-      group: tr.palette.goTo,
-      action: () => setTab("attestat"),
-    },
-    {
-      id: "nav-remarks",
-      label: lang === "ru" ? "Замечания (!)" : "Remarks (!)",
-      group: tr.palette.goTo,
-      action: () => setTab("remarks"),
-    },
+    ...(!isUniversity
+      ? [
+          {
+            id: "nav-attestat",
+            label: lang === "ru" ? "Калькулятор аттестата и медали" : "Certificate & Medal Calculator",
+            group: tr.palette.goTo,
+            action: () => setTab("attestat" as TabId),
+          },
+          {
+            id: "nav-remarks",
+            label: lang === "ru" ? "Замечания (!)" : "Remarks (!)",
+            group: tr.palette.goTo,
+            action: () => setTab("remarks" as TabId),
+          },
+        ]
+      : []),
     ...advancedNav
       .filter((n) => n.id !== "attestat" && n.id !== "remarks")
       .map((n) => ({
@@ -716,6 +924,18 @@ export function App() {
           : "Hide grades (privacy)",
       group: tr.palette.quickAction,
       action: handleTogglePrivacy,
+    },
+    {
+      id: "act-offline",
+      label: offlineMode
+        ? lang === "ru"
+          ? "Выйти из офлайн-режима"
+          : "Exit offline mode"
+        : lang === "ru"
+          ? "Включить офлайн-режим"
+          : "Enable offline mode",
+      group: tr.palette.quickAction,
+      action: handleToggleOffline,
     },
     {
       id: "act-sync",
@@ -946,8 +1166,35 @@ export function App() {
           )}
         </nav>
 
-        {/* Bottom pinned block: sync status + Settings */}
+        {/* Bottom pinned block: offline toggle + sync status + Settings */}
         <div className="mt-auto shrink-0 space-y-1 border-t border-[var(--border)] p-3">
+          <button
+            type="button"
+            onClick={handleToggleOffline}
+            aria-pressed={offlineMode}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors ${
+              offlineMode
+                ? "border-[var(--warn)]/45 bg-[var(--warn-soft)]/60 text-[var(--warn)]"
+                : "border-[var(--border)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            }`}
+          >
+            <span className="flex items-center gap-2 truncate">
+              {offlineMode ? (
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Wifi className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {offlineMode
+                  ? lang === "ru"
+                    ? "Офлайн-режим"
+                    : "Offline mode"
+                  : lang === "ru"
+                    ? "Онлайн"
+                    : "Online"}
+              </span>
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => void handleQuickSync()}
@@ -956,11 +1203,15 @@ export function App() {
             <span className="flex items-center gap-2 truncate">
               <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${syncing ? "animate-spin" : ""}`} />
               <span className="truncate">
-                {accounts[0]
-                  ? syncing
-                    ? tr.syncing
-                    : accounts[0].display_name
-                  : tr.notConnected}
+                {offlineMode
+                  ? lang === "ru"
+                    ? "Синхронизация выключена"
+                    : "Sync paused"
+                  : accounts[0]
+                    ? syncing
+                      ? tr.syncing
+                      : accounts[0].display_name
+                    : tr.notConnected}
               </span>
             </span>
           </button>
@@ -986,13 +1237,101 @@ export function App() {
         </div>
       </aside>
 
-      {/* Main content: sole vertical scroll container with stable scrollbar gutter */}
+      {/* Main content: sole vertical scroll container with pull-to-refresh */}
       <main
+        ref={mainRef}
+        onTouchStart={onMainTouchStart}
+        onTouchMove={onMainTouchMove}
+        onTouchEnd={onMainTouchEnd}
+        onTouchCancel={onMainTouchEnd}
         className={`main-scroll h-full min-w-0 flex-1 overflow-y-auto px-3 pb-24 sm:px-8 sm:pb-10 ${
           appInfo.desktop_mode ? "pt-10" : "pt-4 sm:pt-6"
         }`}
       >
+        {(pullDist > 0 || pullRefreshing) && (
+          <div
+            aria-live="polite"
+            className="pointer-events-none flex items-center justify-center gap-2 overflow-hidden text-xs font-medium text-[var(--muted)] transition-[height,opacity] duration-150"
+            style={{
+              height: `${pullRefreshing ? 48 : Math.round(pullDist)}px`,
+              opacity: pullRefreshing ? 1 : Math.min(1, pullDist / 48),
+            }}
+          >
+            <RefreshCw
+              className={`h-4 w-4 text-[var(--accent)] ${pullRefreshing ? "animate-spin" : ""}`}
+              style={
+                !pullRefreshing
+                  ? { transform: `rotate(${Math.round((pullDist / 62) * 180)}deg)` }
+                  : undefined
+              }
+            />
+            <span>
+              {pullRefreshing
+                ? lang === "ru"
+                  ? "Обновление…"
+                  : "Refreshing…"
+                : pullDist >= 62
+                  ? lang === "ru"
+                    ? "Отпустите для обновления"
+                    : "Release to refresh"
+                  : lang === "ru"
+                    ? "Потяните для обновления"
+                    : "Pull to refresh"}
+            </span>
+          </div>
+        )}
         <div className="mx-auto max-w-5xl">
+          {offlineMode && (
+            <div className="card mb-4 flex flex-wrap items-center justify-between gap-2 border-[var(--warn)]/45 bg-[var(--warn-soft)]/50 px-4 py-2 text-xs text-[var(--warn)]">
+              <div className="flex items-center gap-2">
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {lang === "ru"
+                    ? "Офлайн-режим включён: автообновление и сетевые функции отключены"
+                    : "Offline mode active: auto-refresh and network features are paused"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary !px-2.5 !py-0.5 !text-[11px]"
+                onClick={handleToggleOffline}
+              >
+                {lang === "ru" ? "Выйти из офлайна" : "Go online"}
+              </button>
+            </div>
+          )}
+          {!offlineMode && accounts.some((a) => a.session_expired || a.status === "expired") && (
+            <div
+              role="alert"
+              className="card mb-4 flex flex-wrap items-center justify-between gap-2 border-[var(--danger)]/45 bg-[var(--danger-soft)]/50 px-4 py-2.5 text-xs text-[var(--danger)]"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{tr.sessionExpired}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary !px-3 !py-1 !text-xs"
+                onClick={() => {
+                  const expired = accounts.find((a) => a.session_expired || a.status === "expired");
+                  if (!expired) return;
+                  void api(`/api/v1/providers/${expired.provider}/connect`, { method: "POST", body: "{}" })
+                    .then(() => {
+                      pushToast(
+                        lang === "ru" ? "Открываем окно входа…" : "Opening sign-in window…",
+                        "default",
+                      );
+                    })
+                    .catch(() => {
+                      setSettingsSubTab("providers");
+                      setTab("settings");
+                    });
+                }}
+              >
+                {tr.signInAgain}
+              </button>
+            </div>
+          )}
           {(offlineSavedAt || outboxPending > 0) && (
             <div className="card mb-4 flex items-center justify-between gap-2 border-[var(--warn)]/40 bg-[var(--warn-soft)]/40 px-4 py-2 text-xs text-[var(--warn)]">
               <div className="flex items-center gap-2">
@@ -1299,6 +1638,45 @@ export function App() {
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  handleToggleOffline();
+                }}
+                aria-pressed={offlineMode}
+                className={`flex min-h-[44px] items-center gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium ${
+                  offlineMode
+                    ? "border-[var(--warn)]/60 bg-[var(--warn-soft)] text-[var(--warn)]"
+                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--text)]"
+                }`}
+              >
+                {offlineMode ? (
+                  <WifiOff className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Wifi className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                )}
+                <span>
+                  {offlineMode
+                    ? lang === "ru"
+                      ? "Офлайн (вкл)"
+                      : "Offline (on)"
+                    : lang === "ru"
+                      ? "Офлайн-режим"
+                      : "Offline mode"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void handlePullRefresh();
+                }}
+                className="flex min-h-[44px] items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-left text-xs font-medium"
+              >
+                <RefreshCw className={`h-4 w-4 shrink-0 text-[var(--accent)] ${syncing ? "animate-spin" : ""}`} />
+                <span>{tr.syncNow}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

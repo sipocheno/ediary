@@ -80,17 +80,33 @@ func (d *Diary) touch(now time.Time) {
 }
 
 // RecordTombstone logs a deleted entity for deterministic LWW multi-device sync.
+// Automatically attaches the matching entity's SyncUID when present in the diary.
 func (d *Diary) RecordTombstone(entityType string, id int, now time.Time) {
 	if d == nil || id <= 0 {
+		return
+	}
+	d.RecordTombstoneUID(entityType, id, d.findSyncUID(entityType, id), now)
+}
+
+// RecordTombstoneUID logs a deleted entity with an explicit SyncUID for collision-free LWW sync.
+func (d *Diary) RecordTombstoneUID(entityType string, id int, uid string, now time.Time) {
+	if d == nil || (id <= 0 && strings.TrimSpace(uid) == "") {
 		return
 	}
 	et := strings.ToLower(strings.TrimSpace(entityType))
 	if et == "" {
 		return
 	}
+	uid = strings.TrimSpace(uid)
 	ts := resolveNow(now).UTC()
 	for i := range d.Tombstones {
-		if d.Tombstones[i].EntityType == et && d.Tombstones[i].EntityID == id {
+		match := false
+		if uid != "" && d.Tombstones[i].EntityUID != "" {
+			match = d.Tombstones[i].EntityType == et && d.Tombstones[i].EntityUID == uid
+		} else {
+			match = d.Tombstones[i].EntityType == et && d.Tombstones[i].EntityID == id && d.Tombstones[i].EntityUID == uid
+		}
+		if match {
 			if ts.After(d.Tombstones[i].DeletedAt) {
 				d.Tombstones[i].DeletedAt = ts
 			}
@@ -100,8 +116,93 @@ func (d *Diary) RecordTombstone(entityType string, id int, now time.Time) {
 	d.Tombstones = append(d.Tombstones, SyncTombstone{
 		EntityType: et,
 		EntityID:   id,
+		EntityUID:  uid,
 		DeletedAt:  ts,
 	})
+}
+
+func (d *Diary) findSyncUID(entityType string, id int) string {
+	switch strings.ToLower(strings.TrimSpace(entityType)) {
+	case "grade":
+		for _, x := range d.Grades {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "final_grade":
+		for _, x := range d.FinalGrades {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "remark":
+		for _, x := range d.Remarks {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "attendance":
+		for _, x := range d.Attendance {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "homework":
+		for _, x := range d.Homeworks {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "lesson":
+		for _, x := range d.Schedule {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "activity":
+		for _, x := range d.Activities {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "exam":
+		for _, x := range d.Exams {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "review_card":
+		for _, x := range d.ReviewCards {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "study_session":
+		for _, x := range d.StudySessions {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "weekly_review":
+		for _, x := range d.WeeklyReviews {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "reading_item":
+		for _, x := range d.ReadingItems {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	case "pinned_timebox":
+		for _, x := range d.PinnedTimeboxes {
+			if x.ID == id {
+				return x.SyncUID
+			}
+		}
+	}
+	return ""
 }
 
 // NewEmptyDiary creates a clean personal diary initialized with the user's chosen settings and default bells.
@@ -1175,18 +1276,15 @@ func (d *Diary) Normalize(now time.Time) {
 		d.WeeklyReviews = nil
 	}
 
-	// 17. SyncTombstones (latest deletion timestamp per entity_type + entity_id)
-	type tsKey struct {
-		typ string
-		id  int
-	}
-	tsMap := make(map[tsKey]SyncTombstone, len(d.Tombstones))
+	// 17. SyncTombstones (latest deletion timestamp per entity_type + entity_uid/entity_id)
+	tsMap := make(map[string]SyncTombstone, len(d.Tombstones))
 	for _, tb := range d.Tombstones {
 		tb.EntityType = strings.ToLower(strings.TrimSpace(tb.EntityType))
-		if tb.EntityType == "" || tb.EntityID <= 0 || tb.DeletedAt.IsZero() {
+		tb.EntityUID = strings.TrimSpace(tb.EntityUID)
+		if tb.EntityType == "" || (tb.EntityID <= 0 && tb.EntityUID == "") || tb.DeletedAt.IsZero() {
 			continue
 		}
-		k := tsKey{typ: tb.EntityType, id: tb.EntityID}
+		k := tb.Key()
 		if prev, exists := tsMap[k]; !exists || tb.DeletedAt.After(prev.DeletedAt) {
 			tsMap[k] = tb
 		}
@@ -1198,6 +1296,9 @@ func (d *Diary) Normalize(now time.Time) {
 		}
 		slices.SortFunc(d.Tombstones, func(a, b SyncTombstone) int {
 			if c := cmp.Compare(a.EntityType, b.EntityType); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.EntityUID, b.EntityUID); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.EntityID, b.EntityID)
@@ -1287,4 +1388,7 @@ func (d *Diary) Normalize(now time.Time) {
 			d.viewYear = d.Settings.OperationalYear
 		}
 	}
+
+	// Ensure every synced record has a stable UUID v4 sync_uid.
+	d.EnsureSyncUIDs()
 }

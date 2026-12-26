@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -204,10 +205,73 @@ func EncryptPayload(plaintext []byte, sub Subscription) ([]byte, error) {
 	return out, nil
 }
 
+// ValidateEndpoint verifies that a Web Push endpoint uses HTTPS and does not target
+// loopback, private, link-local, or unspecified IP addresses.
+func ValidateEndpoint(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("push endpoint must be a valid https:// URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return errors.New("push endpoint cannot target localhost")
+	}
+	if ip := net.ParseIP(host); ip != nil && isBlockedPushIP(ip) {
+		return errors.New("push endpoint cannot target private or loopback addresses")
+	}
+	return nil
+}
+
+func isBlockedPushIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return true
+	}
+	return false
+}
+
+func newSafePushHTTPClient() *http.Client {
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if isBlockedPushIP(ip.IP) {
+					return nil, errors.New("blocked push endpoint IP")
+				}
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("push endpoint resolved to no IPs")
+			}
+			return d.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // Send encrypts msg and sends a Web Push POST request to sub.Endpoint.
+// When client is nil, strict HTTPS + non-private/loopback IP validation is enforced.
 func Send(ctx context.Context, client *http.Client, sub Subscription, keys VAPIDKeys, subject string, msg Message) (int, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		if err := ValidateEndpoint(sub.Endpoint); err != nil {
+			return 0, err
+		}
+		client = newSafePushHTTPClient()
 	}
 	payload, err := json.Marshal(msg)
 	if err != nil {

@@ -18,7 +18,7 @@
       "--accent-soft": "#e2eee9",
       "--ok": "#256d45",
       "--ok-soft": "#deefe5",
-      "--warn": "#945f18",
+      "--warn": "#8c5915",
       "--warn-soft": "#f4ead5",
       "--danger": "#a63a3e",
       "--danger-soft": "#f6e0e1"
@@ -145,7 +145,7 @@
       "--ok-soft": "#2c301c",
       "--warn": "#fabd2f",
       "--warn-soft": "#382d18",
-      "--danger": "#fb4934",
+      "--danger": "#fc5844",
       "--danger-soft": "#391e1b"
     }
   },
@@ -343,9 +343,9 @@
       "--accent-soft": "#dceaf0",
       "--ok": "#286983",
       "--ok-soft": "#dceaf0",
-      "--warn": "#a66412",
+      "--warn": "#8f540d",
       "--warn-soft": "#f4e6d0",
-      "--danger": "#a94b63",
+      "--danger": "#9c4058",
       "--danger-soft": "#f5dde3"
     }
   },
@@ -441,7 +441,7 @@
       "--accent": "#2aa198",
       "--accent-text": "#001e26",
       "--accent-soft": "#093c41",
-      "--ok": "#859900",
+      "--ok": "#8ca100",
       "--ok-soft": "#1f3010",
       "--warn": "#d4a626",
       "--warn-soft": "#2f2b10",

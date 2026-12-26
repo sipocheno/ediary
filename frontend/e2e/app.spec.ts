@@ -220,4 +220,46 @@ test.describe.serial("ediary v6.3.0 E2E", () => {
     );
     expect(matched.length).toBe(1);
   });
+
+  test("10. mobile viewport 390x844 bottom nav, grades cards, and teachers page", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await authenticate(page);
+    await expect(page.locator("nav").last()).toBeVisible({ timeout: 10_000 });
+    await page.locator("nav").last().getByRole("button", { name: /Оценки|Grades/i }).click();
+    await expect(page.getByRole("heading", { name: /Оценки|Grades/i })).toBeVisible();
+    await page.locator("nav").last().getByRole("button", { name: /Ещё|More/i }).click();
+    await page.getByRole("button", { name: /Учителя|Teachers/i }).click();
+    await expect(page.getByRole("heading", { name: /Учителя|Teachers/i })).toBeVisible();
+  });
+
+  test("11. university BRS mode and family overview screen render cleanly", async ({ page }) => {
+    await authenticate(page);
+    await expect(page.locator("aside")).toBeVisible({ timeout: 10_000 });
+    const createRes = await page.request.post("/api/v1/profiles", {
+      data: { name: "Студент E2E", academic_mode: "university" },
+    });
+    expect(createRes.ok(), await createRes.text()).toBeTruthy();
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator("aside").getByRole("button", { name: /БРС и сессия|BRS & Session/i })).toBeVisible();
+    await expect(page.locator("aside").getByRole("button", { name: /Семья|Family/i })).toBeVisible();
+    await page.locator("aside").getByRole("button", { name: /Семья|Family/i }).click();
+    await expect(page.locator("main").getByText(/Студент E2E/).first()).toBeVisible();
+    await page.locator("aside").getByRole("button", { name: /БРС и сессия|BRS & Session/i }).click();
+    await expect(page.getByRole("heading", { name: /БРС|BRS/i })).toBeVisible();
+  });
+
+  test("12. settings sync shows CalDAV panel and Escape closes modals", async ({ page }) => {
+    await authenticate(page);
+    await expect(page.locator("aside")).toBeVisible({ timeout: 10_000 });
+    await page.locator("aside").getByRole("button", { name: /Настройки|Settings/i }).click();
+    await page.getByRole("button", { name: /ПК ↔ Android|PC ↔ Android/i }).first().click();
+    await expect(page.getByRole("heading", { name: /CalDAV/i })).toBeVisible();
+
+    // Open command palette via keyboard shortcut / button and close with Escape.
+    await page.locator("aside").getByRole("button", { name: /Поиск|Search/i }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
 });

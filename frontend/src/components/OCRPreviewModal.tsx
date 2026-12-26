@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "../api/client";
+import { hasNativeOfflineOCR, runNativeOfflineOCR } from "../utils/platform";
 import type { Catalog, Lang } from "../i18n/catalog";
 import { Modal } from "./Modal";
 
@@ -161,31 +162,57 @@ export function OCRPreviewModal({
   }, [open, startEmpty, initialText, initialParsed, engine, ocrStatus.engine, subject, dueDate]);
 
   const recognizeFile = async (file: File) => {
-    if (!ocrStatus.available) {
+    const canNative = hasNativeOfflineOCR();
+    if (!ocrStatus.available && !canNative) {
       onToast(ocrStatus.hint || tr.homework.ocrUnavailable, "error");
       return;
     }
     setScanning(true);
     try {
-      const fd = new FormData();
-      fd.append("image", file, file.name || "photo.png");
-      if (targetSubject.trim()) fd.append("subject", targetSubject.trim());
-      if (targetDue.trim()) fd.append("due_date", targetDue.trim());
-      const res = await fetch("/api/v1/ocr/recognize", {
-        method: "POST",
-        credentials: "same-origin",
-        body: fd,
-      });
-      const data = (await res.json()) as OCRRecognizeResponse & { error?: string };
-      if (!res.ok) {
-        onToast(data.error || ocrStatus.hint || tr.homework.ocrUnavailable, "error");
-        return;
+      let nextText = "";
+      let nextEngine = ocrStatus.engine || "Local OCR";
+      let nextParsed: HomeworkParseResult | null = null;
+      if (canNative) {
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error("Read error"));
+          reader.readAsDataURL(file);
+        });
+        const native = await runNativeOfflineOCR(b64);
+        nextText = native.text;
+        nextEngine = native.engine;
+        nextParsed = await api<HomeworkParseResult>("/api/v1/homeworks/parse", {
+          method: "POST",
+          body: JSON.stringify({
+            text: nextText,
+            subject: targetSubject.trim(),
+            due_date: targetDue.trim(),
+          }),
+        }).catch(() => null);
+      } else {
+        const fd = new FormData();
+        fd.append("image", file, file.name || "photo.png");
+        if (targetSubject.trim()) fd.append("subject", targetSubject.trim());
+        if (targetDue.trim()) fd.append("due_date", targetDue.trim());
+        const res = await fetch("/api/v1/ocr/recognize", {
+          method: "POST",
+          credentials: "same-origin",
+          body: fd,
+        });
+        const data = (await res.json()) as OCRRecognizeResponse & { error?: string };
+        if (!res.ok) {
+          onToast(data.error || ocrStatus.hint || tr.homework.ocrUnavailable, "error");
+          return;
+        }
+        nextText = data.text ?? "";
+        nextEngine = data.engine || nextEngine;
+        nextParsed = data.parsed ?? null;
       }
-      const nextText = data.text ?? "";
       setText(nextText);
-      setActiveEngine(data.engine || ocrStatus.engine || "Local OCR");
-      setParsed(data.parsed ?? null);
-      const subs = data.parsed?.suggested_subtasks ?? [];
+      setActiveEngine(nextEngine);
+      setParsed(nextParsed);
+      const subs = nextParsed?.suggested_subtasks ?? [];
       setSelected(subs.map(() => true));
       setShowSubtasks(subs.length >= 2);
       setPhase("result");

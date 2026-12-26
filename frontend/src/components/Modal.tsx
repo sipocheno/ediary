@@ -1,5 +1,21 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const modalBackStack: Array<() => void> = [];
+
+if (typeof window !== "undefined") {
+  (window as { __ediaryPopModalBack?: () => boolean }).__ediaryPopModalBack = () => {
+    const fn = modalBackStack.pop();
+    if (fn) {
+      fn();
+      return true;
+    }
+    return false;
+  };
+}
 
 export function Modal({
   open,
@@ -14,17 +30,49 @@ export function Modal({
   children: ReactNode;
   maxWidth?: string;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const node = dialogRef.current;
+    if (node) {
+      const first = node.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      if (first) first.focus();
+      else node.focus();
+    }
+    const popClose = () => onCloseRef.current();
+    modalBackStack.push(popClose);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const items = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const idx = modalBackStack.lastIndexOf(popClose);
+      if (idx >= 0) modalBackStack.splice(idx, 1);
+      prevFocused?.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
   return (
@@ -35,7 +83,9 @@ export function Modal({
       }}
     >
       <div
-        className={`card w-full ${maxWidth} max-h-[88vh] overflow-y-auto p-6 shadow-[var(--shadow-md)]`}
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`card w-full ${maxWidth} max-h-[88vh] overflow-y-auto p-6 shadow-[var(--shadow-md)] focus:outline-none`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -97,10 +147,15 @@ export function ToastStack({
 }) {
   if (toasts.length === 0) return null;
   return (
-    <div className="fixed right-4 bottom-20 z-50 flex flex-col gap-2 sm:bottom-5">
+    <div
+      className="fixed right-4 bottom-20 z-50 flex flex-col gap-2 sm:bottom-5"
+      aria-live="polite"
+      aria-relevant="additions"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
+          role={t.tone === "error" ? "alert" : "status"}
           className="card flex items-center gap-3 px-4 py-2.5 text-sm shadow-[var(--shadow-md)]"
           style={{
             borderColor:
@@ -142,19 +197,22 @@ export function ToggleSwitch({
   checked,
   onChange,
   disabled,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
+  ariaLabel?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50"
+      className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50"
       style={{ background: checked ? "var(--accent)" : "var(--border)" }}
     >
       <span

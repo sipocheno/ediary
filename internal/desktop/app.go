@@ -54,7 +54,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.1.0"
+		opts.Version = "7.2.0"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -430,7 +430,8 @@ func Run(opts Options) error {
 			if rebuildTrayMenu != nil {
 				rebuildTrayMenu()
 			}
-			if err != nil || !getCfg().Desktop.Notifications {
+			curCfg := getCfg()
+			if err != nil || !curCfg.Desktop.Notifications || (curCfg.Desktop.QuietHoursEnabled && service.IsInQuietHours(time.Now(), curCfg.Desktop.QuietHoursStart, curCfg.Desktop.QuietHoursEnd)) {
 				if err != nil {
 					logging.Logf("error", "sync", "background sync failed: %v", err)
 				}
@@ -545,6 +546,7 @@ func Run(opts Options) error {
 				Version:     opts.Version,
 				DesktopMode: false,
 				ConfigPath:  opts.ConfigPath,
+				BaseDBPath:  opts.BaseDBPath,
 				Secrets:     sec,
 				Registry:    reg,
 				Scheduler:   scheduler,
@@ -802,7 +804,8 @@ func Run(opts Options) error {
 				return nil
 			},
 			OnCheckUpdates: func(force bool) any {
-				if !force && !getCfg().CheckUpdates {
+				cur := getCfg()
+				if !force && (cur.OfflineMode || !cur.CheckUpdates) {
 					return updater.UpdateInfo{Available: false, CurrentVersion: opts.Version, LatestVersion: opts.Version}
 				}
 				return updChecker.Check(context.Background(), force)
@@ -1018,8 +1021,13 @@ func Run(opts Options) error {
 	schedCtx, cancelSched := context.WithCancel(context.Background())
 	defer cancelSched()
 	if scheduler != nil {
+		scheduler.SetOfflineCheck(func() bool {
+			return getCfg().OfflineMode
+		})
 		go scheduler.Start(schedCtx)
 	}
+	digestSched := service.NewDigestScheduler(opts.Store, getCfg, opts.NowFn, notify.Send)
+	go digestSched.Start(schedCtx)
 
 	localURL = "http://" + ln.Addr().String() + "/"
 
@@ -1309,7 +1317,7 @@ func Run(opts Options) error {
 
 	helpMenu := appMenu.AddSubmenu("Справка")
 	helpMenu.Add("Руководство пользователя").OnClick(func(_ *application.Context) {
-		_ = notify.OpenURL("https://github.com/" + updater.DefaultRepo + "/blob/main/USER_GUIDE.md")
+		_ = notify.OpenURL("https://sipocheno.github.io/ediary/#/docs/getting-started")
 	})
 	helpMenu.Add("Сообщить о проблеме…").OnClick(func(_ *application.Context) {
 		_ = notify.OpenURL(web.BuildIssueURL(opts.Version))

@@ -6,8 +6,8 @@ Only the latest major release receives security fixes:
 
 | Version | Supported |
 | :--- | :--- |
-| `7.0.x` | Yes |
-| `< 7.0` | No |
+| `7.2.x` | Yes |
+| `< 7.2` | No |
 
 ## Reporting a Vulnerability
 
@@ -36,7 +36,8 @@ ediary is a **local-first** desktop and CLI academic diary. Your academic data s
 - **Local Web / LAN API protections:** Cryptographically random 256-bit Bearer token exchanged for an `HttpOnly`, `SameSite=Strict` session cookie; CSRF origin checks; strict CSP; `sw.js` **never** caches `/api/*` responses.
 - **Redacted logs & crash reports:** Both rotating logs (`logs/ediary.log`) and crash reports (`crashes/crash-*.log`) automatically scrub JWTs, Bearer headers, cookies, bot tokens, PINs, passwords, and common PII keys with `[REDACTED]`.
 - **Privacy Mode:** Blurs grades, averages, and remarks in the main UI, masks numeric grades in OS notifications, and hides sensitive details from the tray menu.
-- **Local offline OCR:** Image recognition runs completely offline on-device (Apple Vision, Windows.Media.Ocr, or local Tesseract). Recognized text and raw image bytes are never logged.
+- **Local offline OCR:** Image recognition runs completely offline on-device (Apple Vision, Windows.Media.Ocr, Tesseract on desktop/CLI, or Tesseract4Android on Android). Recognized text and raw image bytes are never logged.
+- **CalDAV & peer-sync hardening:** CalDAV app passwords stay in `secrets.json` (never `diary.db`), CalDAV enforces same-origin XML `<D:href>` and HTTPS outside LAN, Web Push rejects private/loopback endpoints (including post-DNS), updates strictly execute only the SHA-256-verified artifact, and HTTPS peer sync supports TOFU TLS certificate fingerprint pinning.
 
 ### Out of Scope / Honest Limitations
 - **Privacy Mode blur is visual only:** It protects against shoulder-surfing in class or screen sharing — it does **not** encrypt `diary.db` on disk or prevent inspection by someone with access to your OS user account.

@@ -182,7 +182,10 @@ export async function compressImageBlob(file: File, maxDim = 1600, quality = 0.8
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
+    if (!ctx) {
+      bmp.close();
+      return file;
+    }
     ctx.drawImage(bmp, 0, 0, width, height);
     bmp.close();
     const out = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", quality));
