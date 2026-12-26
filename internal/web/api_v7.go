@@ -1,11 +1,15 @@
 package web
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -46,8 +50,130 @@ func (s *Server) registerV7Routes() {
 	// Crash reports & Safe Mode diagnostics
 	s.mux.HandleFunc("GET /api/v1/diagnostics/crashes", s.requireAuth(s.handleDiagnosticsCrashes))
 
+	// Direct PC <-> Android bidirectional LWW diary sync (zero external server needed)
+	s.mux.HandleFunc("POST /api/v1/sync/merge", s.requireAuth(s.handleSyncMerge))
+	s.mux.HandleFunc("POST /api/v1/sync/peer", s.requireAuth(s.handleSyncPeer))
+
 	// Native browser opener for external links inside Wails v3 desktop WebView
 	s.mux.HandleFunc("POST /api/v1/open-url", s.requireAuth(s.handleOpenURL))
+}
+
+func (s *Server) handleSyncMerge(w http.ResponseWriter, r *http.Request) {
+	var remote domain.Diary
+	if err := decodeJSONBody(r, &remote); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid diary snapshot")
+		return
+	}
+	var (
+		mergedOut *domain.Diary
+		rep       storage.SyncReport
+	)
+	_, err := s.store.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
+		m, rpt := storage.MergeDiariesLWW(local, &remote, s.now())
+		if m != nil {
+			*local = *m
+			mergedOut = m.Clone()
+		}
+		rep = rpt
+		return nil
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.ForceReloadSSE()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"report": rep,
+		"diary":  mergedOut,
+	})
+}
+
+func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.URL) == "" {
+		writeJSONError(w, http.StatusBadRequest, "Укажите адрес синхронизации ПК")
+		return
+	}
+	parsed, err := url.Parse(strings.TrimSpace(req.URL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeJSONError(w, http.StatusBadRequest, "Неверный адрес ПК (ожидается http://IP:PORT/#token=...)")
+		return
+	}
+	tok := ""
+	if frag := parsed.Fragment; strings.HasPrefix(frag, "token=") {
+		tok = strings.TrimPrefix(frag, "token=")
+	}
+	if tok == "" {
+		tok = parsed.Query().Get("token")
+	}
+	endpoint := parsed.Scheme + "://" + parsed.Host + "/api/v1/sync/merge"
+
+	localDiary, _, err := s.store.Reload()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	payload, err := json.Marshal(localDiary)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Не удалось связаться с ПК — проверьте, что оба устройства в одной сети Wi-Fi и синхронизация включена.")
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		writeJSONError(w, http.StatusUnauthorized, "Неверный токен синхронизации — скопируйте адрес с ПК заново.")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("ПК вернул ошибку (%d)", resp.StatusCode))
+		return
+	}
+	var peerRes struct {
+		OK     bool               `json:"ok"`
+		Report storage.SyncReport `json:"report"`
+		Diary  *domain.Diary      `json:"diary"`
+	}
+	if err := json.Unmarshal(body, &peerRes); err != nil || peerRes.Diary == nil {
+		writeJSONError(w, http.StatusBadGateway, "Неверный ответ от ПК при синхронизации")
+		return
+	}
+	var localRep storage.SyncReport
+	_, err = s.store.UpdateWithMeta(domain.OriginSync, "PC/Android LWW sync", func(local *domain.Diary) error {
+		m, rpt := storage.MergeDiariesLWW(local, peerRes.Diary, s.now())
+		if m != nil {
+			*local = *m
+		}
+		localRep = rpt
+		return nil
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.ForceReloadSSE()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"remote": peerRes.Report,
+		"local":  localRep,
+	})
 }
 
 func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {

@@ -306,7 +306,167 @@ export function GradesView({
           }
         />
       ) : mode === "subjects" ? (
-        <div className="card overflow-x-auto">
+        <>
+          {/* Mobile readable card layout (zero horizontal scroll) */}
+          <div className="space-y-2.5 sm:hidden">
+            {bySubject.map(([sub, bucket]) => {
+              const list = bucket.grades;
+              const rems = bucket.remarks;
+              const avg = computeWeightedAverage(list);
+              const isWhatIf = whatIfSubject === sub;
+              const projected = isWhatIf
+                ? computeWeightedAverage([
+                    ...list,
+                    ...whatIfMarks.map((m) => ({ value_100: m * 100, weight: 1 })),
+                  ])
+                : avg;
+              const targetPeriod = validPeriod || periods[0]?.index || 1;
+              const periodFinal = finalFor(sub, "period", targetPeriod);
+              const yearFinal = finalFor(sub, "year", 0);
+              const subFinals = deduplicatedFinalGrades
+                .filter(
+                  (fg) =>
+                    fg.subject.toLowerCase() === sub.toLowerCase() &&
+                    fg.kind === "period",
+                )
+                .sort((a, b) => a.period - b.period);
+              const displayFinal =
+                validPeriod === 0 ? subFinals[subFinals.length - 1] ?? periodFinal : periodFinal;
+              return (
+                <div key={`m-${sub}`} className="card p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSubjectCard(sub)}
+                      className="min-w-0 flex-1 text-left text-[15px] font-semibold leading-snug hover:text-[var(--accent)]"
+                    >
+                      {sub}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openBreakdown(sub)}
+                      className={`shrink-0 rounded-md px-2.5 py-1 text-sm font-bold tabular-nums ${
+                        avg > 0 ? gradeColorClass(Math.round(avg * 100)) : "bg-[var(--surface-2)] text-[var(--muted)]"
+                      }`}
+                    >
+                      {formatAvg(avg)}
+                    </button>
+                  </div>
+
+                  <div className="privacy-sensitive flex flex-wrap gap-1.5">
+                    {list.map((g, i) => (
+                      <span
+                        key={g.id ?? i}
+                        className={`inline-flex h-8 min-w-[32px] items-center justify-center gap-0.5 rounded-md px-2 text-[14px] font-semibold tabular-nums ${gradeColorClass(g.value_100)} ${
+                          g.draft ? "border border-dashed border-current opacity-80" : ""
+                        }`}
+                      >
+                        {formatGradeVal(g.value_100)}
+                        {g.weight !== 1 && (
+                          <span className="text-[10px] font-medium opacity-80">×{g.weight}</span>
+                        )}
+                      </span>
+                    ))}
+                    {rems.map((rm) => (
+                      <button
+                        key={`m-rm-${rm.id}`}
+                        type="button"
+                        onClick={() => setSelectedRemark(rm)}
+                        className="inline-flex h-8 min-w-[32px] items-center justify-center rounded-md bg-[var(--warn-soft)] px-2 text-[14px] font-bold text-[var(--warn)]"
+                      >
+                        !
+                      </button>
+                    ))}
+                  </div>
+
+                  {isWhatIf && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)] p-2">
+                      {[5, 4, 3, 2].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setWhatIfMarks((prev) => [...prev, m])}
+                          className={`btn !min-h-[34px] !px-3 !py-1 !text-xs font-semibold tabular-nums ${gradeColorClass(m * 100)}`}
+                        >
+                          +{m}
+                        </button>
+                      ))}
+                      {whatIfMarks.length > 0 && (
+                        <>
+                          <span className="ml-1 text-xs font-semibold tabular-nums">
+                            → {formatAvg(projected)}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost !p-1.5"
+                            onClick={() => setWhatIfMarks([])}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFinalEdit({
+                            subject: sub,
+                            kind: "period",
+                            period: displayFinal?.period || targetPeriod,
+                            raw: displayFinal?.raw_value ?? "",
+                          })
+                        }
+                        className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 tabular-nums"
+                      >
+                        <span className="text-[var(--muted)]">{activePeriodLabel}: </span>
+                        <strong>{displayFinal?.raw_value ?? "—"}</strong>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFinalEdit({
+                            subject: sub,
+                            kind: "year",
+                            period: 0,
+                            raw: yearFinal?.raw_value ?? "",
+                          })
+                        }
+                        className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 tabular-nums"
+                      >
+                        <span className="text-[var(--muted)]">{tr.grades.year}: </span>
+                        <strong>{yearFinal?.raw_value ?? "—"}</strong>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn !min-h-[30px] !px-2.5 !py-1 !text-[11px] ${
+                        isWhatIf ? "btn-primary" : "btn-ghost"
+                      }`}
+                      onClick={() => {
+                        if (isWhatIf) {
+                          setWhatIfSubject(null);
+                          setWhatIfMarks([]);
+                        } else {
+                          setWhatIfSubject(sub);
+                          setWhatIfMarks([]);
+                        }
+                      }}
+                    >
+                      <Calculator className="h-3 w-3" />
+                      {tr.grades.whatIf}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop 6-column table */}
+          <div className="card hidden overflow-x-auto sm:block">
           <table className="w-full min-w-[640px] border-collapse text-sm">
             <thead>
               <tr className="border-b border-[var(--border)] text-left text-xs text-[var(--muted)]">
@@ -538,7 +698,8 @@ export function GradesView({
               })}
             </tbody>
           </table>
-        </div>
+          </div>
+        </>
       ) : (
         <div className="card divide-y divide-[var(--border)]">
           {[

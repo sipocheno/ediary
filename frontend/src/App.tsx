@@ -988,8 +988,8 @@ export function App() {
 
       {/* Main content: sole vertical scroll container with stable scrollbar gutter */}
       <main
-        className={`main-scroll h-full min-w-0 flex-1 overflow-y-auto px-4 pb-24 sm:px-8 sm:pb-10 ${
-          appInfo.desktop_mode ? "pt-10" : "pt-6"
+        className={`main-scroll h-full min-w-0 flex-1 overflow-y-auto px-3 pb-24 sm:px-8 sm:pb-10 ${
+          appInfo.desktop_mode ? "pt-10" : "pt-4 sm:pt-6"
         }`}
       >
         <div className="mx-auto max-w-5xl">

@@ -87,6 +87,15 @@ export function SettingsView({
   const [mesContour, setMesContour] = useState("https://school.mos.ru");
   const [mesCustomURL, setMesCustomURL] = useState("");
   const [profiles, setProfiles] = useState<ExternalProfile[]>([]);
+  const [peerURL, setPeerURL] = useState(() => {
+    try {
+      return localStorage.getItem("ediary_peer_url") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [peerSyncing, setPeerSyncing] = useState(false);
+  const [peerResult, setPeerResult] = useState("");
   const [lan, setLan] = useState({
     enabled: appInfo.desktop.lan_access,
     url: appInfo.desktop.lan_url ?? "",
@@ -363,7 +372,7 @@ export function SettingsView({
     { id: "general", label: tr.settings.tabs.general, icon: Wrench },
     { id: "providers", label: tr.settings.tabs.providers, icon: RefreshCw },
     ...(!hideDesktopOnly ? [{ id: "desktop" as SettingsTab, label: tr.settings.tabs.desktop, icon: Laptop }] : []),
-    ...(!hideDesktopOnly ? [{ id: "phone" as SettingsTab, label: tr.settings.tabs.phone, icon: Smartphone }] : []),
+    { id: "phone", label: lang === "ru" ? "ПК ↔ Android" : "PC ↔ Android", icon: Smartphone },
     { id: "telegram", label: tr.settings.tabs.telegram, icon: Send },
     { id: "data", label: tr.settings.tabs.data, icon: Database },
     ...(!hideDesktopOnly ? [{ id: "dev" as SettingsTab, label: tr.settings.tabs.dev, icon: Terminal }] : []),
@@ -1139,49 +1148,138 @@ export function SettingsView({
 
       {tab === "phone" && (
         <div className="card space-y-4 p-5">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="font-semibold">{tr.settings.lanTitle}</h2>
-              <p className="mt-1 text-sm text-[var(--muted)]">{tr.settings.lanDesc}</p>
-            </div>
-            <ToggleSwitch checked={lan.enabled} onChange={(v) => void toggleLAN(v)} />
-          </div>
-          {lan.enabled && lan.qr && (
-            <div className="flex flex-col items-center gap-3 rounded-2xl bg-[var(--surface-2)] p-6">
-              <img src={lan.qr} alt="LAN QR" className="h-52 w-52 rounded-xl bg-white p-2 shadow" />
-              <div className="text-xs text-[var(--muted)]">{tr.settings.lanReady}</div>
-              <code className="max-w-full truncate rounded-lg bg-[var(--surface)] px-3 py-1.5 text-xs">
-                {lan.url}
-              </code>
-            </div>
-          )}
-          <details className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--muted)]">
-            <summary className="cursor-pointer font-medium text-[var(--text)]">
-              {lang === "ru"
-                ? "Доступ из школы (вне домашнего Wi-Fi)"
-                : "Access from school (outside home Wi-Fi)"}
-            </summary>
-            <p className="mt-2 leading-relaxed">
-              {lang === "ru"
-                ? "В школе PWA открывает последний снимок и позволяет отмечать ДЗ офлайн (очередь автоматически синхронизируется при возвращении в сеть). Для живого доступа без проброса портов установите бесплатный Tailscale."
-                : "At school, the PWA opens your latest snapshot and queues homework changes offline (syncing automatically when back online). For live access without port forwarding, install free Tailscale."}
-            </p>
-          </details>
-
-          <div className="border-t border-[var(--border)] pt-4 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          {hideDesktopOnly ? (
+            <div className="space-y-4">
               <div>
-                <div className="text-sm font-semibold">
-                  {lang === "ru" ? "Уведомления на телефоне (Web Push)" : "Mobile Notifications (Web Push)"}
-                </div>
-                <div className="text-xs text-[var(--muted)]">
+                <h2 className="font-semibold">
+                  {lang === "ru" ? "Синхронизация с ПК" : "Sync with Desktop App"}
+                </h2>
+                <p className="mt-1 text-sm text-[var(--muted)]">
                   {lang === "ru"
-                    ? "Пуши о новых оценках, замечаниях и дедлайнах прямо в PWA — без @BotFather."
-                    : "Push alerts for new grades, remarks, and deadlines right in the PWA — no Telegram bot required."}
-                </div>
+                    ? "Включите синхронизацию в настройках ediary на ПК (ПК ↔ Android), скопируйте адрес подключения и вставьте ниже. Оба устройства должны быть в одной сети Wi-Fi."
+                    : "Enable sync in ediary Desktop Settings (PC ↔ Android), copy the sync address, and paste it below. Both devices must share the same Wi-Fi network."}
+                </p>
               </div>
-              <div className="flex gap-2">
-                <button
+              <label className="block space-y-1.5 text-xs">
+                <span className="text-[var(--muted)]">
+                  {lang === "ru" ? "Адрес синхронизации ПК" : "Desktop sync address"}
+                </span>
+                <input
+                  type="text"
+                  className="input w-full font-mono text-xs"
+                  placeholder="http://192.168.1.10:8765/#token=..."
+                  value={peerURL}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPeerURL(next);
+                    try {
+                      localStorage.setItem("ediary_peer_url", next);
+                    } catch {
+                      // ignore storage quota errors
+                    }
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary w-full justify-center sm:w-auto"
+                disabled={peerSyncing || !peerURL.trim()}
+                onClick={async () => {
+                  setPeerSyncing(true);
+                  setPeerResult("");
+                  try {
+                    const res = await api<{
+                      ok: boolean;
+                      local?: { merged?: number; updated?: number; deleted?: number };
+                      remote?: { merged?: number; updated?: number; deleted?: number };
+                    }>("/api/v1/sync/peer", {
+                      method: "POST",
+                      body: JSON.stringify({ url: peerURL.trim() }),
+                    });
+                    const lAdd = (res.local?.merged ?? 0) + (res.local?.updated ?? 0);
+                    const rAdd = (res.remote?.merged ?? 0) + (res.remote?.updated ?? 0);
+                    const msg =
+                      lang === "ru"
+                        ? `Синхронизировано: получено ${lAdd}, отправлено ${rAdd}`
+                        : `Synced: received ${lAdd}, sent ${rAdd}`;
+                    setPeerResult(msg);
+                    onReloadDiary();
+                    onToast(msg, "ok");
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : tr.errors.generic;
+                    setPeerResult(msg);
+                    onToast(msg, "error");
+                  } finally {
+                    setPeerSyncing(false);
+                  }
+                }}
+              >
+                <RefreshCw className={`h-4 w-4 ${peerSyncing ? "animate-spin" : ""}`} />
+                {peerSyncing
+                  ? lang === "ru"
+                    ? "Синхронизация..."
+                    : "Syncing..."
+                  : lang === "ru"
+                    ? "Синхронизировать с ПК"
+                    : "Sync with PC"}
+              </button>
+              {peerResult && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]">
+                  {peerResult}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="font-semibold">
+                    {lang === "ru" ? "Синхронизация с приложением Android" : "Android App Sync"}
+                  </h2>
+                  <p className="mt-1 text-sm text-[var(--muted)]">
+                    {lang === "ru"
+                      ? "Включите приём подключений по Wi-Fi, скопируйте адрес ниже и вставьте его в приложении ediary на Android (Настройки → ПК ↔ Android). Оценки, ДЗ, заметки, расписание и учителя объединяются в обе стороны без потери данных."
+                      : "Enable Wi-Fi sync, copy the address below, and paste it into the ediary Android app (Settings → PC ↔ Android). Grades, homework, notes, schedule, and teachers merge both ways safely."}
+                  </p>
+                </div>
+                <ToggleSwitch checked={lan.enabled} onChange={(v) => void toggleLAN(v)} />
+              </div>
+              {lan.enabled && lan.url && (
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-5">
+                  {lan.qr && (
+                    <img src={lan.qr} alt="Sync QR" className="h-44 w-44 rounded-lg bg-white p-2" />
+                  )}
+                  <code className="max-w-full break-all rounded-md bg-[var(--surface)] px-3 py-2 font-mono text-xs">
+                    {lan.url}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary !py-1.5 !text-xs"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(lan.url);
+                      onToast(lang === "ru" ? "Адрес синхронизации скопирован" : "Sync address copied", "ok");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {lang === "ru" ? "Копировать адрес для Android" : "Copy address for Android"}
+                  </button>
+                </div>
+              )}
+
+              <div className="border-t border-[var(--border)] pt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold">
+                      {lang === "ru" ? "Уведомления на телефоне (Web Push)" : "Mobile Notifications (Web Push)"}
+                    </div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {lang === "ru"
+                        ? "Опционально: пуши в браузерной PWA — без @BotFather."
+                        : "Optional: push alerts in the browser PWA — no Telegram bot required."}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
                   type="button"
                   className="btn btn-primary !py-1.5 !text-xs"
                   onClick={async () => {
@@ -1270,6 +1368,8 @@ export function SettingsView({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       )}
 
