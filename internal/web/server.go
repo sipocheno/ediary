@@ -45,6 +45,7 @@ type DesktopHooks struct {
 	Scheduler                 *service.SyncScheduler
 	OnConfigChanged           func(cfg config.Config)
 	OnOpenNativeAuth          func(providerID string) error
+	OnBiometricAuth           func(reason string) error
 	OnInstallCLI              func() (string, error)
 	OnSetAutostart            func(enabled bool) error
 	IsAutostartEnabled        func() bool
@@ -169,7 +170,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ver := strings.TrimSpace(opts.Desktop.Version)
 	if ver == "" {
-		ver = "7.0.1"
+		ver = "7.1.0"
 	}
 	opts.Desktop.Version = ver
 
@@ -311,6 +312,7 @@ func (s *Server) registerRoutes() {
 	s.registerV62Routes()
 	s.registerV63Routes()
 	s.registerV7Routes()
+	s.registerV71Routes()
 
 	// Academic API
 	s.mux.HandleFunc("GET /api/v1/summary", s.requireAuth(s.handleGetSummary))

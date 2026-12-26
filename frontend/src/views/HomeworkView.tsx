@@ -590,6 +590,32 @@ export function HomeworkView({
               <div
                 key={hw.id}
                 data-hw-card={hw.id}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (t) {
+                    e.currentTarget.dataset.sx = String(t.clientX);
+                    e.currentTarget.dataset.sy = String(t.clientY);
+                  }
+                }}
+                onTouchEnd={(e) => {
+                  const sx = Number(e.currentTarget.dataset.sx ?? "");
+                  const sy = Number(e.currentTarget.dataset.sy ?? "");
+                  const t = e.changedTouches[0];
+                  if (!t || !Number.isFinite(sx) || !Number.isFinite(sy)) return;
+                  const dx = t.clientX - sx;
+                  const dy = t.clientY - sy;
+                  if (Math.abs(dx) < 85 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+                  if (dx > 0) {
+                    onToggleHW(hw.id);
+                  } else {
+                    void api(`/api/v1/homeworks/${hw.id}`, { method: "DELETE" })
+                      .then(() => {
+                        onReload();
+                        onToast(lang === "ru" ? "Задание удалено" : "Homework deleted", "default", onUndo);
+                      })
+                      .catch(() => {});
+                  }
+                }}
                 onDragOver={(e) => {
                   e.preventDefault();
                   if (cardDragId !== hw.id) setCardDragId(hw.id);

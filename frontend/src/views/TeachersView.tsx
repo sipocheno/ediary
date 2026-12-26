@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Pencil, Search, UserRound, Users, X } from "lucide-react";
+import { AlertCircle, CheckSquare, GraduationCap, MapPin, Pencil, Search, UserRound, Users, X } from "lucide-react";
 import { api } from "../api/client";
 import type { Lang } from "../i18n/catalog";
 import { computeWeightedAverage, type GradeItem } from "../utils/grades";
+import type { LessonItem } from "./ScheduleView";
 
 interface SubjectRow {
   id: number;
@@ -19,11 +20,15 @@ interface SubjectRow {
 export function TeachersView({
   lang,
   grades,
+  lessons = [],
+  onOpenTab,
   onReload,
   onToast,
 }: {
   lang: Lang;
   grades: GradeItem[];
+  lessons?: LessonItem[];
+  onOpenTab?: (tab: "grades" | "homework" | "remarks") => void;
   onReload: () => void;
   onToast: (msg: string, tone?: "default" | "ok" | "error") => void;
 }) {
@@ -33,6 +38,7 @@ export function TeachersView({
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<SubjectRow | null>(null);
   const [teacherDraft, setTeacherDraft] = useState("");
+  const [notesDraft, setNotesDraft] = useState("");
   const [saving, setSaving] = useState(false);
 
   const loadSubjects = async () => {
@@ -49,6 +55,17 @@ export function TeachersView({
   useEffect(() => {
     void loadSubjects();
   }, []);
+
+  const roomBySubject = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const l of lessons) {
+      const r = (l.room ?? "").trim();
+      if (!r) continue;
+      const key = l.subject.trim().toLowerCase();
+      if (!map.has(key)) map.set(key, r);
+    }
+    return map;
+  }, [lessons]);
 
   const statsBySubject = useMemo(() => {
     const map = new Map<string, GradeItem[]>();
@@ -79,7 +96,8 @@ export function TeachersView({
       const match =
         !q ||
         s.name.toLowerCase().includes(q) ||
-        t.toLowerCase().includes(q);
+        t.toLowerCase().includes(q) ||
+        (s.notes ?? "").toLowerCase().includes(q);
       if (!match) continue;
       if (!t) {
         noTeacher.push(s);
@@ -106,6 +124,7 @@ export function TeachersView({
   const openEdit = (s: SubjectRow) => {
     setEditing(s);
     setTeacherDraft((s.teacher ?? "").trim());
+    setNotesDraft((s.notes ?? "").trim());
   };
 
   const saveTeacher = async () => {
@@ -121,13 +140,13 @@ export function TeachersView({
           syllabus_mode: editing.syllabus_mode ?? "",
           category_weights: editing.category_weights ?? {},
           drop_lowest: editing.drop_lowest ?? 0,
-          notes: editing.notes ?? "",
+          notes: notesDraft.trim(),
         }),
       });
       setEditing(null);
       await loadSubjects();
       onReload();
-      onToast(ru ? "Учитель сохранён" : "Teacher saved", "ok");
+      onToast(ru ? "Сохранено" : "Saved", "ok");
     } catch (err) {
       onToast(
         err instanceof Error ? err.message : ru ? "Не удалось сохранить" : "Save failed",
@@ -138,21 +157,17 @@ export function TeachersView({
     }
   };
 
-  const formatAvg = (subjectName: string) => {
-    return statsBySubject.get(subjectName.trim().toLowerCase()) ?? null;
-  };
+  const formatAvg = (subjectName: string) => statsBySubject.get(subjectName.trim().toLowerCase()) ?? null;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            {ru ? "Учителя" : "Teachers"}
-          </h1>
+          <h1 className="text-xl font-semibold tracking-tight">{ru ? "Учителя" : "Teachers"}</h1>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {ru
-              ? "Преподаватели по предметам — подтягиваются автоматически из электронного дневника, также можно редактировать вручную."
-              : "Teachers grouped by subject — synced automatically from your school portal or editable manually."}
+              ? "Преподаватели, кабинеты, контакты и часы консультаций по каждому предмету."
+              : "Teachers, rooms, contacts, and office hours grouped by subject."}
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
@@ -171,7 +186,7 @@ export function TeachersView({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={ru ? "Поиск по учителю или предмету..." : "Search by teacher or subject..."}
+          placeholder={ru ? "Поиск по учителю, предмету или заметке..." : "Search teacher, subject, or note..."}
           className="input w-full pl-9"
         />
       </div>
@@ -183,12 +198,10 @@ export function TeachersView({
       ) : grouped.length === 0 && unassigned.length === 0 ? (
         <div className="card flex flex-col items-center gap-2 p-8 text-center">
           <Users className="h-8 w-8 text-[var(--muted)]" />
-          <div className="text-sm font-medium">
-            {ru ? "Учителя не найдены" : "No teachers found"}
-          </div>
+          <div className="text-sm font-medium">{ru ? "Учителя не найдены" : "No teachers found"}</div>
           <p className="max-w-md text-xs text-[var(--muted)]">
             {ru
-              ? "Синхронизируйте дневник с порталом школы, чтобы загрузить имена учителей автоматически, либо добавьте предметы."
+              ? "Синхронизируйте дневник с порталом школы, чтобы загрузить имена учителей автоматически, либо добавьте вручную."
               : "Sync with your school portal to populate teacher names automatically."}
           </p>
         </div>
@@ -197,50 +210,78 @@ export function TeachersView({
           {grouped.length > 0 && (
             <div className="grid gap-3 md:grid-cols-2">
               {grouped.map((entry) => (
-                <div key={entry.teacher} className="card p-4">
-                  <div className="mb-3 flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-2)] text-[var(--accent)]">
-                      <UserRound className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold">{entry.teacher}</div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {entry.subjects.length}{" "}
-                        {ru
-                          ? entry.subjects.length === 1
-                            ? "предмет"
-                            : "предмета"
-                          : entry.subjects.length === 1
-                            ? "subject"
-                            : "subjects"}
+                <div key={entry.teacher} className="card flex flex-col justify-between p-4">
+                  <div>
+                    <div className="mb-3 flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-2)] text-[var(--accent)]">
+                        <UserRound className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold">{entry.teacher}</div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {entry.subjects.length}{" "}
+                          {ru
+                            ? entry.subjects.length === 1 ? "предмет" : "предмета"
+                            : entry.subjects.length === 1 ? "subject" : "subjects"}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
-                    {entry.subjects.map((s) => {
-                      const st = formatAvg(s.name);
-                      return (
-                        <div key={s.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                          <span className="truncate font-medium">{s.name}</span>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {st && (
-                              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--muted)] tabular-nums">
-                                {st.avg} ({st.count})
-                              </span>
+                    <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+                      {entry.subjects.map((s) => {
+                        const st = formatAvg(s.name);
+                        const room = roomBySubject.get(s.name.trim().toLowerCase());
+                        return (
+                          <div key={s.id} className="space-y-1 py-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium">{s.name}</span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {room && (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] tabular-nums">
+                                    <MapPin className="h-2.5 w-2.5" />
+                                    {room}
+                                  </span>
+                                )}
+                                {st && (
+                                  <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--muted)] tabular-nums">
+                                    {st.avg} ({st.count})
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(s)}
+                                  className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                                  title={ru ? "Изменить" : "Edit"}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            {s.notes && (
+                              <div className="text-[11px] leading-snug text-[var(--muted)]">
+                                {s.notes}
+                              </div>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => openEdit(s)}
-                              className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                              title={ru ? "Изменить учителя" : "Edit teacher"}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
+                  {onOpenTab && (
+                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2.5">
+                      <button type="button" onClick={() => onOpenTab("grades")} className="btn btn-ghost !px-2 !py-1 !text-[11px]">
+                        <GraduationCap className="h-3 w-3" />
+                        {ru ? "Оценки" : "Grades"}
+                      </button>
+                      <button type="button" onClick={() => onOpenTab("homework")} className="btn btn-ghost !px-2 !py-1 !text-[11px]">
+                        <CheckSquare className="h-3 w-3" />
+                        {ru ? "ДЗ" : "Homework"}
+                      </button>
+                      <button type="button" onClick={() => onOpenTab("remarks")} className="btn btn-ghost !px-2 !py-1 !text-[11px]">
+                        <AlertCircle className="h-3 w-3" />
+                        {ru ? "Замечания" : "Remarks"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -254,9 +295,17 @@ export function TeachersView({
               <div className="divide-y divide-[var(--border)]">
                 {unassigned.map((s) => {
                   const st = formatAvg(s.name);
+                  const room = roomBySubject.get(s.name.trim().toLowerCase());
                   return (
                     <div key={s.id} className="flex items-center justify-between gap-3 py-2 text-xs">
-                      <span className="truncate font-medium">{s.name}</span>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium">{s.name}</span>
+                        {room && (
+                          <span className="shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--muted)] tabular-nums">
+                            {ru ? "каб." : "rm."} {room}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {st && (
                           <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--muted)] tabular-nums">
@@ -307,9 +356,18 @@ export function TeachersView({
                 onChange={(e) => setTeacherDraft(e.target.value)}
                 placeholder={ru ? "Иванова Мария Петровна" : "Jane Smith"}
                 autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveTeacher();
-                }}
+              />
+            </label>
+            <label className="block space-y-1.5 text-xs">
+              <span className="text-[var(--muted)]">
+                {ru ? "Заметка / контакты / консультации" : "Notes / email / office hours"}
+              </span>
+              <textarea
+                rows={3}
+                className="input w-full resize-none"
+                value={notesDraft}
+                onChange={(e) => setNotesDraft(e.target.value)}
+                placeholder={ru ? "Каб. 304, консультации по чт 15:30" : "Room 304, Tue 15:30"}
               />
             </label>
             <div className="flex justify-end gap-2">

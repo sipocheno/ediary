@@ -1145,6 +1145,8 @@ export function App() {
               <TeachersView
                 lang={lang}
                 grades={grades}
+                lessons={lessons}
+                onOpenTab={(next) => setTab(next)}
                 onReload={() => void loadDiary()}
                 onToast={(msg, tone) => pushToast(msg, tone)}
               />

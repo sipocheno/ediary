@@ -655,7 +655,7 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connected := false
-	if req.AutoConnect && len(profiles) > 0 {
+	if req.AutoConnect && len(profiles) == 1 {
 		if ps := s.providerStore(); ps != nil {
 			p := profiles[0]
 			acct, uErr := ps.UpsertProviderAccount(storage.ProviderAccount{

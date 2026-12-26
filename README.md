@@ -1,12 +1,12 @@
 # ediary — Local-First Academic Diary & Study Planner
 
-**ediary v7.0.1** is a free, local-first desktop app for school students, university students, and parents. Grades, schedules, homework, chalkboard photos, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
+**ediary v7.1.0** is a free, local-first desktop app for school students, university students, and parents. Grades, schedules, homework, chalkboard photos, and study progress stay privately on your computer — **no cloud accounts, no subscriptions, no ads**.
 
 - **Website & Downloads:** https://sipocheno.github.io/ediary/
 - **Full Documentation (RU/EN):** https://sipocheno.github.io/ediary/#/docs/getting-started
 - **Security & Threat Model:** [SECURITY.md](SECURITY.md)
 
-## Highlights (v7.0.1)
+## Highlights (v7.1.0)
 
 - **Calm, native-feeling redesign:** hairline `1px` surfaces, tabular numerals, refined paper light & graphite dark themes, zero clutter or marketing bloat across both the app and the documentation site.
 - **School, University & Family modes:**
@@ -25,10 +25,10 @@ Download the installer for your platform from the [website](https://sipocheno.gi
 
 | Platform | Asset |
 | :--- | :--- |
-| **macOS (Apple Silicon / Intel)** | `ediary-v7.0.1-darwin-arm64.dmg` / `ediary-v7.0.1-darwin-amd64.dmg` |
-| **Windows (64-bit)** | `ediary-v7.0.1-windows-amd64-setup.exe` / `ediary-v7.0.1-windows-amd64-desktop.exe` |
-| **Linux (64-bit)** | `ediary-v7.0.1-linux-amd64.AppImage` / `ediary-v7.0.1-linux-amd64.deb` / `ediary-v7.0.1-linux-amd64-desktop.tar.gz` |
-| **Android (8.0+ / API 26+)** | `ediary-v7.0.1-android-arm64.apk` / `ediary-v7.0.1-android-universal.apk` |
+| **macOS (Apple Silicon / Intel)** | `ediary-v7.1.0-darwin-arm64.dmg` / `ediary-v7.1.0-darwin-amd64.dmg` |
+| **Windows (64-bit)** | `ediary-v7.1.0-windows-amd64-setup.exe` / `ediary-v7.1.0-windows-amd64-desktop.exe` |
+| **Linux (64-bit)** | `ediary-v7.1.0-linux-amd64.AppImage` / `ediary-v7.1.0-linux-amd64.deb` / `ediary-v7.1.0-linux-amd64-desktop.tar.gz` |
+| **Android (8.0+ / API 26+)** | `ediary-v7.1.0-android-arm64.apk` / `ediary-v7.1.0-android-universal.apk` |
 
 Or use the quick install scripts (automatically removes macOS Gatekeeper quarantine):
 

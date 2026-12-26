@@ -49,9 +49,9 @@ export const DOC_PAGES: DocPage[] = [
           type: "ul",
           items: [
             "macOS (Apple Silicon / Intel): скачайте .dmg, откройте и перетащите ediary.app в папку «Программы» (Applications).",
-            "Windows (x64): запустите ediary-v7.0.1-windows-amd64-setup.exe (или портативный -desktop.exe).",
+            "Windows (x64): запустите ediary-v7.1.0-windows-amd64-setup.exe (или портативный -desktop.exe).",
             "Linux (x64): используйте портативный .AppImage, пакет .deb (sudo dpkg -i ...) либо архив .tar.gz.",
-            "Android (8.0+ / API 26+): скачайте ediary-v7.0.1-android-arm64.apk (или universal.apk) и установите напрямую на телефон.",
+            "Android (8.0+ / API 26+): скачайте ediary-v7.1.0-android-arm64.apk (или universal.apk) и установите напрямую на телефон.",
           ],
         },
         { type: "h2", id: "scripts", text: "Быстрые скрипты (без карантина macOS)" },
@@ -93,9 +93,9 @@ export const DOC_PAGES: DocPage[] = [
           type: "ul",
           items: [
             "macOS (Apple Silicon / Intel): open the .dmg and drag ediary.app into Applications.",
-            "Windows (x64): run ediary-v7.0.1-windows-amd64-setup.exe (or portable -desktop.exe).",
+            "Windows (x64): run ediary-v7.1.0-windows-amd64-setup.exe (or portable -desktop.exe).",
             "Linux (x64): launch the portable .AppImage, install .deb (sudo dpkg -i ...), or unpack .tar.gz.",
-            "Android (8.0+ / API 26+): download ediary-v7.0.1-android-arm64.apk (or universal.apk) and install directly.",
+            "Android (8.0+ / API 26+): download ediary-v7.1.0-android-arm64.apk (or universal.apk) and install directly.",
           ],
         },
         { type: "h2", id: "scripts", text: "Quick Install Scripts" },

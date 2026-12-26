@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { KeyRound, Lock } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Fingerprint, KeyRound, Lock } from "lucide-react";
 import { api } from "../api/client";
 import type { Lang } from "../i18n/catalog";
+import { isMobileNative } from "../utils/platform";
 
 export function PrivacyPinGate({
   lang,
@@ -16,6 +17,35 @@ export function PrivacyPinGate({
   const [recoveryCode, setRecoveryCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const canBiometric = isMobileNative();
+
+  useEffect(() => {
+    if (!canBiometric) return;
+    const onBio = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; error?: string }>).detail;
+      if (detail?.ok) {
+        onUnlock();
+      } else if (detail?.error) {
+        setError(detail.error);
+      }
+    };
+    window.addEventListener("common:biometric", onBio);
+    return () => window.removeEventListener("common:biometric", onBio);
+  }, [canBiometric, onUnlock]);
+
+  const triggerBiometric = async () => {
+    setError("");
+    try {
+      await api("/api/v1/privacy/biometric", {
+        method: "POST",
+        body: JSON.stringify({
+          reason: ru ? "Разблокировать ediary" : "Unlock ediary",
+        }),
+      });
+    } catch {
+      setError(ru ? "Биометрия недоступна" : "Biometrics unavailable");
+    }
+  };
 
   const submitPin = async () => {
     if (!pin.trim() || busy) return;
@@ -99,6 +129,16 @@ export function PrivacyPinGate({
             >
               {ru ? "Разблокировать" : "Unlock"}
             </button>
+            {canBiometric && (
+              <button
+                type="button"
+                className="btn btn-secondary w-full justify-center"
+                onClick={() => void triggerBiometric()}
+              >
+                <Fingerprint className="h-4 w-4" />
+                {ru ? "Войти по биометрии" : "Use biometrics"}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost w-full !py-1 !text-xs text-[var(--muted)]"

@@ -107,6 +107,11 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         createEdiaryNotificationChannels();
+        scheduleEdiaryBackgroundSync();
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 7021);
+        }
         setContentView(R.layout.activity_main);
 
         String devURL = WailsBridge.devServerURL(this);
@@ -144,7 +149,6 @@ public class MainActivity extends AppCompatActivity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
@@ -557,11 +561,76 @@ public class MainActivity extends AppCompatActivity {
     public void openPortalAuth(String provider, String targetUrl, String domainHint, String callbackUrl, String authToken) {
         pendingAuthCallback = callbackUrl;
         pendingAuthToken = authToken;
+        if (callbackUrl != null && !callbackUrl.isEmpty() && authToken != null && !authToken.isEmpty()) {
+            // Persist local API endpoint for SyncWorker background checks.
+            String base = callbackUrl;
+            int apiIdx = base.indexOf("/api/v1/");
+            if (apiIdx > 0) base = base.substring(0, apiIdx);
+            getSharedPreferences("ediary_bg", MODE_PRIVATE).edit()
+                    .putString("base_url", base)
+                    .putString("token", authToken)
+                    .apply();
+        }
         Intent intent = new Intent(this, io.github.sipocheno.ediary.PortalAuthActivity.class);
         intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_PROVIDER, provider != null ? provider : "spb");
         intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_URL, targetUrl);
         intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_DOMAIN, domainHint != null ? domainHint : "");
         startActivityForResult(intent, PORTAL_AUTH_REQUEST);
+    }
+
+    private void showProfilePicker(String provider, String baseUrl, String tok, org.json.JSONArray profiles) {
+        String[] labels = new String[profiles.length()];
+        for (int i = 0; i < profiles.length(); i++) {
+            org.json.JSONObject p = profiles.optJSONObject(i);
+            String name = p != null ? p.optString("full_name", "Ученик " + (i + 1)) : ("Ученик " + (i + 1));
+            String cls = p != null ? p.optString("class_name", "") : "";
+            String school = p != null ? p.optString("school", "") : "";
+            StringBuilder sb = new StringBuilder(name);
+            if (!cls.isEmpty()) sb.append(" · ").append(cls);
+            if (!school.isEmpty()) sb.append("\n").append(school);
+            labels[i] = sb.toString();
+        }
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Выберите ученика")
+                .setCancelable(false)
+                .setItems(labels, (dialog, which) -> {
+                    org.json.JSONObject p = profiles.optJSONObject(which);
+                    if (p == null) return;
+                    new Thread(() -> {
+                        try {
+                            java.net.URL u = new java.net.URL(baseUrl + "/api/v1/providers/accounts");
+                            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+                            conn.setRequestMethod("POST");
+                            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                            if (tok != null && !tok.isEmpty()) {
+                                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                            }
+                            conn.setDoOutput(true);
+                            JSONObject req = new JSONObject();
+                            req.put("provider", provider);
+                            req.put("external_account_id", p.optString("external_id"));
+                            req.put("display_name", p.optString("full_name"));
+                            req.put("school", p.optString("school", ""));
+                            req.put("class_name", p.optString("class_name", ""));
+                            req.put("sync_now", true);
+                            byte[] bytes = req.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            try (OutputStream os = conn.getOutputStream()) {
+                                os.write(bytes);
+                            }
+                            int code = conn.getResponseCode();
+                            conn.disconnect();
+                            runOnUiThread(() -> {
+                                String msg = (code >= 200 && code < 300)
+                                        ? "Дневник подключён — загружаем оценки…"
+                                        : "Ошибка подключения профиля (" + code + ")";
+                                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
+                            });
+                        } catch (Exception e) {
+                            Log.e(TAG, "Profile connect failed", e);
+                        }
+                    }).start();
+                })
+                .show();
     }
 
     @Override
@@ -570,6 +639,7 @@ public class MainActivity extends AppCompatActivity {
         if (requestCode == PORTAL_AUTH_REQUEST) {
             if (resultCode == RESULT_OK && data != null) {
                 String cookies = data.getStringExtra(io.github.sipocheno.ediary.PortalAuthActivity.RESULT_COOKIES);
+                String provider = data.getStringExtra(io.github.sipocheno.ediary.PortalAuthActivity.RESULT_PROVIDER);
                 String cb = pendingAuthCallback;
                 String tok = pendingAuthToken;
                 pendingAuthCallback = null;
@@ -593,15 +663,37 @@ public class MainActivity extends AppCompatActivity {
                                 os.write(bytes);
                             }
                             int code = conn.getResponseCode();
+                            InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                            StringBuilder respBuf = new StringBuilder();
+                            if (is != null) {
+                                byte[] tmp = new byte[4096];
+                                int n;
+                                while ((n = is.read(tmp)) != -1) {
+                                    respBuf.append(new String(tmp, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+                                }
+                                is.close();
+                            }
                             Log.i(TAG, "Portal auth callback HTTP " + code);
                             conn.disconnect();
-                            runOnUiThread(() -> {
-                                if (code >= 200 && code < 300) {
-                                    android.widget.Toast.makeText(this, "Дневник подключён — загружаем оценки…", android.widget.Toast.LENGTH_SHORT).show();
+                            if (code >= 200 && code < 300) {
+                                JSONObject parsed = new JSONObject(respBuf.toString());
+                                boolean connected = parsed.optBoolean("connected", false);
+                                org.json.JSONArray profiles = parsed.optJSONArray("profiles");
+                                if (!connected && profiles != null && profiles.length() > 1) {
+                                    String base = cb;
+                                    int apiIdx = base.indexOf("/api/v1/");
+                                    if (apiIdx > 0) base = base.substring(0, apiIdx);
+                                    final String finalBase = base;
+                                    final String finalProv = provider != null ? provider : "spb";
+                                    runOnUiThread(() -> showProfilePicker(finalProv, finalBase, tok, profiles));
                                 } else {
-                                    android.widget.Toast.makeText(this, "Не удалось получить сессию (" + code + "). Попробуйте войти снова.", android.widget.Toast.LENGTH_LONG).show();
+                                    runOnUiThread(() ->
+                                            android.widget.Toast.makeText(this, "Дневник подключён — загружаем оценки…", android.widget.Toast.LENGTH_SHORT).show());
                                 }
-                            });
+                            } else {
+                                runOnUiThread(() ->
+                                        android.widget.Toast.makeText(this, "Не удалось получить сессию (" + code + "). Попробуйте войти снова.", android.widget.Toast.LENGTH_LONG).show());
+                            }
                         } catch (Exception e) {
                             Log.e(TAG, "Portal auth callback failed", e);
                             runOnUiThread(() ->
@@ -1024,6 +1116,28 @@ public class MainActivity extends AppCompatActivity {
         }
         if (webView != null) {
             webView.destroy();
+        }
+    }
+
+    private void scheduleEdiaryBackgroundSync() {
+        try {
+            androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
+                    .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
+                    .build();
+            androidx.work.PeriodicWorkRequest req =
+                    new androidx.work.PeriodicWorkRequest.Builder(
+                            io.github.sipocheno.ediary.SyncWorker.class,
+                            30, java.util.concurrent.TimeUnit.MINUTES)
+                            .setConstraints(constraints)
+                            .build();
+            androidx.work.WorkManager.getInstance(getApplicationContext())
+                    .enqueueUniquePeriodicWork(
+                            "ediary_bg_sync",
+                            androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+                            req);
+        } catch (Exception e) {
+            Log.w(TAG, "WorkManager schedule failed", e);
         }
     }
 

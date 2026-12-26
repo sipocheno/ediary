@@ -30,6 +30,7 @@ import (
 	"ediary/internal/secrets"
 	"ediary/internal/service"
 	"ediary/internal/storage"
+	"ediary/internal/syncdiscover"
 	"ediary/internal/updater"
 	"ediary/internal/web"
 )
@@ -53,7 +54,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("storage.Store is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "7.0.1"
+		opts.Version = "7.1.0"
 	}
 	if opts.NowFn == nil {
 		opts.NowFn = time.Now
@@ -97,6 +98,7 @@ func Run(opts Options) error {
 		lanMu          sync.Mutex
 		trayMu         sync.Mutex
 		lanSrv         *http.Server
+		lanBeaconStop  context.CancelFunc
 		lanURL         string
 		lanQR          string
 		lanToken       string
@@ -505,10 +507,15 @@ func Run(opts Options) error {
 	stopLANLocked := func() {
 		lanMu.Lock()
 		srv := lanSrv
+		beaconStop := lanBeaconStop
+		lanBeaconStop = nil
 		lanSrv = nil
 		lanURL = ""
 		lanQR = ""
 		lanMu.Unlock()
+		if beaconStop != nil {
+			beaconStop()
+		}
 		if srv != nil {
 			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -555,13 +562,26 @@ func Run(opts Options) error {
 			Handler:           ws.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		u := fmt.Sprintf("http://127.0.1.1:%d/#token=%s", port, lanToken)
+		u := fmt.Sprintf("http://127.0.0.1:%d/#token=%s", port, lanToken)
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 		if ip := web.DetectLANIP(); ip != "" {
 			u = fmt.Sprintf("http://%s:%d/#token=%s", ip, port, lanToken)
+			baseURL = fmt.Sprintf("http://%s:%d", ip, port)
 		}
+		hostName, _ := os.Hostname()
+		if hostName == "" {
+			hostName = "ediary Desktop"
+		}
+		beaconCtx, beaconCancel := context.WithCancel(context.Background())
+		syncdiscover.StartBeacon(beaconCtx, syncdiscover.Peer{
+			Name:    hostName,
+			URL:     baseURL,
+			Version: opts.Version,
+		})
 		qr, _ := web.EncodeQRDataURL(u, 260)
 		lanMu.Lock()
 		lanSrv = srv
+		lanBeaconStop = beaconCancel
 		lanURL = u
 		lanQR = qr
 		lanMu.Unlock()
@@ -756,7 +776,7 @@ func Run(opts Options) error {
 	localWS, err = web.New(web.Options{
 		Store:  opts.Store,
 		Config: opts.Config,
-		Addr:   "127.0.1.1:0",
+		Addr:   "127.1.0.1:0",
 		NowFn:  opts.NowFn,
 		Desktop: web.DesktopHooks{
 			Version:          opts.Version,
@@ -969,7 +989,7 @@ func Run(opts Options) error {
 	}
 	defer localWS.Close()
 
-	ln, err := net.Listen("tcp", "127.0.1.1:0")
+	ln, err := net.Listen("tcp", "127.1.0.1:0")
 	if err != nil {
 		return err
 	}

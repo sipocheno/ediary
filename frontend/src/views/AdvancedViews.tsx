@@ -262,7 +262,39 @@ export function AdvancedView({
               </div>
             )}
 
-            <div className="card overflow-x-auto">
+            {/* Mobile analytics cards */}
+            <div className="space-y-2 sm:hidden">
+              {stats
+                .slice()
+                .sort((a, b) => (b.average ?? 0) - (a.average ?? 0))
+                .map((s) => (
+                  <div key={`m-${s.subject}`} className="card space-y-2 p-3.5 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">{s.subject}</span>
+                      <span className="font-bold tabular-nums">{formatAvg(s.average ?? 0)}</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent)]"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, ((s.average ?? 0) / scaleMax) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[11px] text-[var(--muted)] tabular-nums">
+                      <span>{tr.grades.marks}: {s.count}</span>
+                      {s.min_100 && s.max_100 && (
+                        <span>{tr.advanced.analyticsMinMax}: {(s.min_100 / 100).toFixed(0)}–{(s.max_100 / 100).toFixed(0)}</span>
+                      )}
+                      {typeof s.avg_weight === "number" && (
+                        <span>{tr.advanced.analyticsAvgWeight}: ×{s.avg_weight.toFixed(2)}</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+
+            <div className="card hidden overflow-x-auto sm:block">
               <table className="w-full min-w-[540px] text-sm">
                 <thead>
                   <tr className="border-b border-[var(--border)] text-left text-xs text-[var(--muted)]">

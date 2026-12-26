@@ -176,10 +176,14 @@ func (s *Server) handleSyncPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ForceReloadSSE()
+	// Sync missing attachment blobs (homework photos) bidirectionally via SHA-256 manifest.
+	blobsPulled, blobsPushed := s.syncBlobsWithPeer(r.Context(), parsed.Scheme+"://"+parsed.Host, tok)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"remote": peerRes.Report,
-		"local":  localRep,
+		"ok":           true,
+		"remote":       peerRes.Report,
+		"local":        localRep,
+		"blobs_pulled": blobsPulled,
+		"blobs_pushed": blobsPushed,
 	})
 }
 

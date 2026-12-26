@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { RelaySyncPanel } from "../components/RelaySyncPanel";
 import {
   CheckCircle2,
   Copy,
@@ -96,6 +97,8 @@ export function SettingsView({
   });
   const [peerSyncing, setPeerSyncing] = useState(false);
   const [peerResult, setPeerResult] = useState("");
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveredPeers, setDiscoveredPeers] = useState<Array<{ name: string; url: string; version?: string }>>([]);
   const [lan, setLan] = useState({
     enabled: appInfo.desktop.lan_access,
     url: appInfo.desktop.lan_url ?? "",
@@ -1185,54 +1188,103 @@ export function SettingsView({
                   }}
                 />
               </label>
-              <button
-                type="button"
-                className="btn btn-primary w-full justify-center sm:w-auto"
-                disabled={peerSyncing || !peerURL.trim()}
-                onClick={async () => {
-                  setPeerSyncing(true);
-                  setPeerResult("");
-                  try {
-                    const res = await api<{
-                      ok: boolean;
-                      local?: { merged?: number; updated?: number; deleted?: number };
-                      remote?: { merged?: number; updated?: number; deleted?: number };
-                    }>("/api/v1/sync/peer", {
-                      method: "POST",
-                      body: JSON.stringify({ url: peerURL.trim() }),
-                    });
-                    const lAdd = (res.local?.merged ?? 0) + (res.local?.updated ?? 0);
-                    const rAdd = (res.remote?.merged ?? 0) + (res.remote?.updated ?? 0);
-                    const msg =
-                      lang === "ru"
-                        ? `Синхронизировано: получено ${lAdd}, отправлено ${rAdd}`
-                        : `Synced: received ${lAdd}, sent ${rAdd}`;
-                    setPeerResult(msg);
-                    onReloadDiary();
-                    onToast(msg, "ok");
-                  } catch (err) {
-                    const msg = err instanceof Error ? err.message : tr.errors.generic;
-                    setPeerResult(msg);
-                    onToast(msg, "error");
-                  } finally {
-                    setPeerSyncing(false);
-                  }
-                }}
-              >
-                <RefreshCw className={`h-4 w-4 ${peerSyncing ? "animate-spin" : ""}`} />
-                {peerSyncing
-                  ? lang === "ru"
-                    ? "Синхронизация..."
-                    : "Syncing..."
-                  : lang === "ru"
-                    ? "Синхронизировать с ПК"
-                    : "Sync with PC"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-primary w-full justify-center sm:w-auto"
+                  disabled={peerSyncing || !peerURL.trim()}
+                  onClick={async () => {
+                    setPeerSyncing(true);
+                    setPeerResult("");
+                    try {
+                      const res = await api<{
+                        ok: boolean;
+                        local?: { merged?: number; updated?: number; deleted?: number };
+                        remote?: { merged?: number; updated?: number; deleted?: number };
+                        blobs_pulled?: number;
+                        blobs_pushed?: number;
+                      }>("/api/v1/sync/peer", {
+                        method: "POST",
+                        body: JSON.stringify({ url: peerURL.trim() }),
+                      });
+                      const lAdd = (res.local?.merged ?? 0) + (res.local?.updated ?? 0);
+                      const rAdd = (res.remote?.merged ?? 0) + (res.remote?.updated ?? 0);
+                      const bp = res.blobs_pulled ?? 0;
+                      const bpu = res.blobs_pushed ?? 0;
+                      const blobNote = bp + bpu > 0 ? (lang === "ru" ? ` · фото +${bp}/↑${bpu}` : ` · files +${bp}/↑${bpu}`) : "";
+                      const msg =
+                        lang === "ru"
+                          ? `Синхронизировано: получено ${lAdd}, отправлено ${rAdd}${blobNote}`
+                          : `Synced: received ${lAdd}, sent ${rAdd}${blobNote}`;
+                      setPeerResult(msg);
+                      onReloadDiary();
+                      onToast(msg, "ok");
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : tr.errors.generic;
+                      setPeerResult(msg);
+                      onToast(msg, "error");
+                    } finally {
+                      setPeerSyncing(false);
+                    }
+                  }}
+                >
+                  <RefreshCw className={`h-4 w-4 ${peerSyncing ? "animate-spin" : ""}`} />
+                  {peerSyncing
+                    ? lang === "ru"
+                      ? "Синхронизация..."
+                      : "Syncing..."
+                    : lang === "ru"
+                      ? "Синхронизировать с ПК"
+                      : "Sync with PC"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary w-full justify-center sm:w-auto"
+                  disabled={discovering}
+                  onClick={async () => {
+                    setDiscovering(true);
+                    try {
+                      const res = await api<{ peers?: Array<{ name: string; url: string; version?: string }> }>("/api/v1/sync/discover");
+                      setDiscoveredPeers(res.peers ?? []);
+                      if (!res.peers?.length) {
+                        onToast(lang === "ru" ? "ПК в локальной сети не найден" : "No desktop peers found on Wi-Fi");
+                      }
+                    } catch {
+                      onToast(tr.errors.generic, "error");
+                    } finally {
+                      setDiscovering(false);
+                    }
+                  }}
+                >
+                  {discovering
+                    ? lang === "ru" ? "Поиск..." : "Scanning..."
+                    : lang === "ru" ? "Найти ПК в Wi-Fi" : "Discover PC on Wi-Fi"}
+                </button>
+              </div>
+              {discoveredPeers.length > 0 && (
+                <div className="space-y-1.5">
+                  {discoveredPeers.map((dp) => (
+                    <button
+                      key={dp.url}
+                      type="button"
+                      className="flex w-full items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-left text-xs hover:border-[var(--accent)]"
+                      onClick={() => {
+                        setPeerURL(dp.url + "/#token=");
+                        onToast(lang === "ru" ? "Адрес подставлен — добавьте токен с экрана ПК" : "Address filled — append token from PC", "ok");
+                      }}
+                    >
+                      <span className="font-medium">{dp.name}</span>
+                      <code className="text-[11px] text-[var(--muted)]">{dp.url}</code>
+                    </button>
+                  ))}
+                </div>
+              )}
               {peerResult && (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]">
                   {peerResult}
                 </div>
               )}
+              <RelaySyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
             </div>
           ) : (
             <>
@@ -1373,6 +1425,7 @@ export function SettingsView({
               </div>
             )}
           </div>
+          <RelaySyncPanel lang={lang} onReloadDiary={onReloadDiary} onToast={onToast} />
             </>
           )}
         </div>
