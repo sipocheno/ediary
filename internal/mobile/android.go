@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"ediary/internal/logging"
 	"ediary/internal/providers"
 	"ediary/internal/secrets"
+	"ediary/internal/service"
 	"ediary/internal/storage"
 	"ediary/internal/web"
 )
@@ -80,6 +82,34 @@ func RunAndroid(opts Options) error {
 	reg := providers.NewDefaultRegistry()
 	sec := secrets.NewDefault(opts.ConfigPath)
 
+	var ws *web.Server
+	var scheduler *service.SyncScheduler
+	if ps, ok := opts.Store.(storage.ProviderStore); ok && ps != nil {
+		scheduler = service.NewSyncScheduler(ps, sec, reg, opts.NowFn, func(res service.SyncResult, err error) {
+			if err != nil {
+				logging.Logf("error", "android-sync", "sync failed: %v", err)
+			}
+			if ws != nil {
+				ws.ForceReloadSSE()
+			}
+		})
+	}
+
+	cookieDomainFor := func(providerID string) string {
+		switch providerID {
+		case providers.ProviderMES:
+			return "school.mos.ru"
+		case providers.ProviderDnevnikRU:
+			return "dnevnik.ru"
+		case providers.ProviderEljur:
+			return "eljur.ru"
+		case providers.ProviderNetCity:
+			return "egov66.ru"
+		default:
+			return "petersburgedu.ru"
+		}
+	}
+
 	// Start authenticated loopback server so the exact same React UI runs natively on Android.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -88,7 +118,7 @@ func RunAndroid(opts Options) error {
 	localAddr := ln.Addr().String()
 	_ = ln.Close()
 
-	ws, err := web.New(web.Options{
+	ws, err = web.New(web.Options{
 		Store:  opts.Store,
 		Config: opts.Config,
 		Addr:   localAddr,
@@ -101,6 +131,7 @@ func RunAndroid(opts Options) error {
 			BaseDBPath:       opts.BaseDBPath,
 			Secrets:          sec,
 			Registry:         reg,
+			Scheduler:        scheduler,
 			OnPrintHTML: func(title, html string) error {
 				// Export printable HTML report via Android Share Sheet instead of desktop browser.
 				cacheDir := filepath.Join(dataDir, "share")
@@ -127,8 +158,16 @@ func RunAndroid(opts Options) error {
 				if targetURL == "" {
 					targetURL = desc.PortalURL
 				}
-				// Dispatch to native Kotlin AuthWebViewActivity via OpenURL.
-				application.Mobile.OpenURL(targetURL)
+				cbURL := fmt.Sprintf("http://%s/api/v1/providers/%s/auth", localAddr, url.PathEscape(providerID))
+				authURI := fmt.Sprintf("ediary-auth://%s?domain=%s&url=%s&cb=%s&tok=%s",
+					url.PathEscape(providerID),
+					url.QueryEscape(cookieDomainFor(providerID)),
+					url.QueryEscape(targetURL),
+					url.QueryEscape(cbURL),
+					url.QueryEscape(ws.Token()),
+				)
+				// Intercepted by WailsBridge.openURL -> in-app PortalAuthActivity (never Chrome).
+				application.Mobile.OpenURL(authURI)
 				return nil
 			},
 		},

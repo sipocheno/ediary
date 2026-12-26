@@ -463,9 +463,10 @@ func parseEljurDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, [
 				if subName == "" {
 					continue
 				}
+				teacher := firstNonEmpty(lm, "teacher", "teacher_name", "teacherName")
 				if !seenSub[subName] {
 					seenSub[subName] = true
-					subs = append(subs, ExternalSubject{ExternalID: "ej-" + strings.ToLower(subName), Name: subName})
+					subs = append(subs, ExternalSubject{ExternalID: "ej-" + strings.ToLower(subName), Name: subName, Teacher: teacher})
 				}
 				lid := fmt.Sprintf("ej-l-%s-%s-%s", dateStr, firstNonEmpty(lm, "num"), subName)
 				ls = append(ls, ExternalLesson{
@@ -475,6 +476,7 @@ func parseEljurDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework, [
 					StartTime:    normalizeSPBTime(firstNonEmpty(lm, "starttime")),
 					EndTime:      normalizeSPBTime(firstNonEmpty(lm, "endtime")),
 					SubjectName:  subName,
+					Teacher:      teacher,
 					Room:         firstNonEmpty(lm, "room"),
 					Topic:        firstNonEmpty(lm, "topic"),
 				})
@@ -716,9 +718,15 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 			if subName == "" {
 				continue
 			}
+			teacher := firstNonEmpty(lm, "teacherName", "teacher_name", "teacher")
+			if teacher == "" {
+				if tMap := asMap(lm["teacher"]); tMap != nil {
+					teacher = firstNonEmpty(tMap, "name", "fullName", "full_name")
+				}
+			}
 			if !seenSub[subName] {
 				seenSub[subName] = true
-				subs = append(subs, ExternalSubject{ExternalID: "nc-" + strings.ToLower(subName), Name: subName})
+				subs = append(subs, ExternalSubject{ExternalID: "nc-" + strings.ToLower(subName), Name: subName, Teacher: teacher})
 			}
 			lid := firstNonEmpty(lm, "classmeetingId", fmt.Sprintf("nc-l-%s-%s", dateStr, firstNonEmpty(lm, "number")))
 			ls = append(ls, ExternalLesson{
@@ -728,6 +736,7 @@ func parseNetCityDiary(raw jsontext.Value) ([]ExternalGrade, []ExternalHomework,
 				StartTime:    normalizeSPBTime(firstNonEmpty(lm, "startTime")),
 				EndTime:      normalizeSPBTime(firstNonEmpty(lm, "endTime")),
 				SubjectName:  subName,
+				Teacher:      teacher,
 				Room:         firstNonEmpty(lm, "room"),
 			})
 			for ai, aAny := range asSlice(lm["assignments"]) {

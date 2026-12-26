@@ -539,6 +539,21 @@ func parseMESSchedule(raw jsontext.Value) ([]ExternalLesson, []ExternalRemark) {
 		id := firstNonEmpty(m, "id", fmt.Sprintf("ls-%d", idx))
 		dateStr := normalizeSPBDate(firstNonEmpty(m, "begin_utc", "date"))
 		subID := firstNonEmpty(m, "subject_id")
+		teacher := firstNonEmpty(m, "teacher_name", "teacher")
+		if teacher == "" {
+			if tMap := asMap(m["teacher"]); tMap != nil {
+				teacher = firstNonEmpty(tMap, "full_name", "name", "fio")
+			}
+		}
+		if teacher == "" {
+			if ts := asSlice(m["teachers"]); len(ts) > 0 {
+				if tMap := asMap(ts[0]); tMap != nil {
+					teacher = firstNonEmpty(tMap, "full_name", "name", "fio")
+				} else {
+					teacher = asString(ts[0])
+				}
+			}
+		}
 		out = append(out, ExternalLesson{
 			ExternalID:   id,
 			Date:         dateStr,
@@ -547,6 +562,7 @@ func parseMESSchedule(raw jsontext.Value) ([]ExternalLesson, []ExternalRemark) {
 			EndTime:      normalizeSPBTime(firstNonEmpty(m, "end_time")),
 			SubjectID:    subID,
 			SubjectName:  subName,
+			Teacher:      teacher,
 			Room:         firstNonEmpty(m, "room_number", "room"),
 		})
 		if remText := firstNonEmpty(m, "remark", "comment", "teacher_comment"); remText != "" {

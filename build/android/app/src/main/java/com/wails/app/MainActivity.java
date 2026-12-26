@@ -65,6 +65,9 @@ public class MainActivity extends AppCompatActivity {
     private static final String WAILS_SCHEME = "https";
     private static final String WAILS_HOST = "wails.localhost";
     private static final int FILE_PICKER_REQUEST = 7001;
+    private static final int PORTAL_AUTH_REQUEST = 7020;
+    private String pendingAuthCallback;
+    private String pendingAuthToken;
 
     private WebView webView;
     private Uri devServer;
@@ -148,7 +151,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportZoom(false);
         webView.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main_container), (v, insets) -> {
             androidx.core.graphics.Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -551,9 +554,64 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    public void openPortalAuth(String provider, String targetUrl, String domainHint, String callbackUrl, String authToken) {
+        pendingAuthCallback = callbackUrl;
+        pendingAuthToken = authToken;
+        Intent intent = new Intent(this, io.github.sipocheno.ediary.PortalAuthActivity.class);
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_PROVIDER, provider != null ? provider : "spb");
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_URL, targetUrl);
+        intent.putExtra(io.github.sipocheno.ediary.PortalAuthActivity.EXTRA_DOMAIN, domainHint != null ? domainHint : "");
+        startActivityForResult(intent, PORTAL_AUTH_REQUEST);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PORTAL_AUTH_REQUEST) {
+            if (resultCode == RESULT_OK && data != null) {
+                String cookies = data.getStringExtra(io.github.sipocheno.ediary.PortalAuthActivity.RESULT_COOKIES);
+                String cb = pendingAuthCallback;
+                String tok = pendingAuthToken;
+                pendingAuthCallback = null;
+                pendingAuthToken = null;
+                if (cookies != null && !cookies.isEmpty() && cb != null && !cb.isEmpty()) {
+                    new Thread(() -> {
+                        try {
+                            java.net.URL u = new java.net.URL(cb);
+                            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();
+                            conn.setRequestMethod("POST");
+                            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                            if (tok != null && !tok.isEmpty()) {
+                                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                            }
+                            conn.setDoOutput(true);
+                            JSONObject body = new JSONObject();
+                            body.put("input", cookies);
+                            body.put("auto_connect", true);
+                            byte[] bytes = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            try (OutputStream os = conn.getOutputStream()) {
+                                os.write(bytes);
+                            }
+                            int code = conn.getResponseCode();
+                            Log.i(TAG, "Portal auth callback HTTP " + code);
+                            conn.disconnect();
+                            runOnUiThread(() -> {
+                                if (code >= 200 && code < 300) {
+                                    android.widget.Toast.makeText(this, "Дневник подключён — загружаем оценки…", android.widget.Toast.LENGTH_SHORT).show();
+                                } else {
+                                    android.widget.Toast.makeText(this, "Не удалось получить сессию (" + code + "). Попробуйте войти снова.", android.widget.Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        } catch (Exception e) {
+                            Log.e(TAG, "Portal auth callback failed", e);
+                            runOnUiThread(() ->
+                                    android.widget.Toast.makeText(this, "Ошибка подключения сессии. Попробуйте снова.", android.widget.Toast.LENGTH_LONG).show());
+                        }
+                    }).start();
+                }
+            }
+            return;
+        }
         if (requestCode == PHOTO_CAPTURE_REQUEST || requestCode == VIDEO_CAPTURE_REQUEST) {
             handleCaptureResult(resultCode, data);
             return;

@@ -931,6 +931,25 @@ func ApplySyncBundle(store storage.ProviderStore, accountID int64, bundle provid
 
 		// 8. Derive weekly schedule & bell schedule from most frequent week + 14-day overrides.
 		if len(bundle.Lessons) > 0 {
+			// Backfill Subject.Teacher from lesson metadata when the portal only returns teachers on lessons.
+			for _, el := range bundle.Lessons {
+				tName := strings.TrimSpace(el.Teacher)
+				if tName == "" {
+					continue
+				}
+				subName := resolveSubjectName(el.SubjectID, el.SubjectName)
+				if subName == "" {
+					continue
+				}
+				for si := range d.Subjects {
+					if d.Subjects[si].AcademicYear == year && strings.EqualFold(d.Subjects[si].Name, subName) && strings.TrimSpace(d.Subjects[si].Teacher) == "" {
+						d.Subjects[si].Teacher = tName
+						d.Subjects[si].UpdatedAt = now
+						res.UpdatedSubjects++
+						break
+					}
+				}
+			}
 			deriveScheduleAndBells(d, year, bundle.Lessons, resolveSubjectName, getLink, &plan, &res, now)
 		}
 

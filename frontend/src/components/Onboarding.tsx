@@ -164,7 +164,7 @@ export function Onboarding({
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] px-4 py-10">
+    <div className="h-full w-full overflow-y-auto overscroll-contain bg-[var(--bg)] px-4 py-10 pb-20">
       <div className="mx-auto max-w-3xl">
         <div className="mb-8 flex items-center justify-between">
           <div className="flex items-center gap-3">

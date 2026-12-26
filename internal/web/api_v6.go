@@ -614,8 +614,9 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Input   string `json:"input"`
-		BaseURL string `json:"base_url"`
+		Input       string `json:"input"`
+		BaseURL     string `json:"base_url"`
+		AutoConnect bool   `json:"auto_connect"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "Неверный формат запроса")
@@ -653,10 +654,40 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "Не удалось сохранить сессию")
 		return
 	}
+	connected := false
+	if req.AutoConnect && len(profiles) > 0 {
+		if ps := s.providerStore(); ps != nil {
+			p := profiles[0]
+			acct, uErr := ps.UpsertProviderAccount(storage.ProviderAccount{
+				Provider:          id,
+				ExternalAccountID: p.ExternalID,
+				DisplayName:       p.FullName,
+				School:            p.School,
+				ClassName:         p.ClassName,
+				Enabled:           true,
+				PollIntervalMin:   30,
+				PauseNight:        true,
+				PauseHolidays:     true,
+				Status:            "connected",
+			})
+			if uErr == nil {
+				connected = true
+				s.ForceReloadSSE()
+				if s.desktop.Scheduler != nil {
+					acctID := acct.ID
+					go func() {
+						_, _ = s.desktop.Scheduler.SyncNow(context.Background(), acctID, false)
+						s.ForceReloadSSE()
+					}()
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"secret_backend": backend,
 		"profiles":       profiles,
+		"connected":      connected,
 	})
 }
 

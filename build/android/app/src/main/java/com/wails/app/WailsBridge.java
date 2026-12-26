@@ -489,11 +489,23 @@ public class WailsBridge {
     }
 
     /**
-     * Open a URL in the system browser.
+     * Open a URL in the system browser, or launch the in-app PortalAuthActivity for ediary-auth:// URIs.
      */
     public void openURL(final String url) {
         mainHandler.post(() -> {
             try {
+                if (url != null && url.startsWith("ediary-auth://") && activity instanceof MainActivity) {
+                    Uri authUri = Uri.parse(url);
+                    String provider = authUri.getHost() != null ? authUri.getHost() : "spb";
+                    String targetUrl = authUri.getQueryParameter("url");
+                    String domain = authUri.getQueryParameter("domain");
+                    String callbackUrl = authUri.getQueryParameter("cb");
+                    String token = authUri.getQueryParameter("tok");
+                    if (targetUrl != null && !targetUrl.isEmpty()) {
+                        ((MainActivity) activity).openPortalAuth(provider, targetUrl, domain, callbackUrl, token);
+                        return;
+                    }
+                }
                 Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                 view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(view);

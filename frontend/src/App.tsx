@@ -67,6 +67,9 @@ const FamilyView = lazy(() =>
 const UniversityView = lazy(() =>
   import("./views/UniversityView").then((m) => ({ default: m.UniversityView })),
 );
+const TeachersView = lazy(() =>
+  import("./views/TeachersView").then((m) => ({ default: m.TeachersView })),
+);
 
 function openExternalURL(url: string): void {
   void api("/api/v1/open-url", {
@@ -93,6 +96,7 @@ type TabId =
   | "grades"
   | "homework"
   | "schedule"
+  | "teachers"
   | "settings"
   | "analytics"
   | "attestat"
@@ -645,6 +649,7 @@ export function App() {
       : []),
     { id: "homework", label: tr.nav.homework, icon: CheckSquare },
     { id: "schedule", label: tr.nav.schedule, icon: CalendarDays },
+    { id: "teachers", label: lang === "ru" ? "Учителя" : "Teachers", icon: Users },
   ];
 
   const advancedNav = useMemo(() => {
@@ -1131,6 +1136,14 @@ export function App() {
                 owner={summary?.summary?.owner ?? appInfo.owner}
                 lessons={lessons}
                 activities={activities}
+                onReload={() => void loadDiary()}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            )}
+            {tab === "teachers" && (
+              <TeachersView
+                lang={lang}
+                grades={grades}
                 onReload={() => void loadDiary()}
                 onToast={(msg, tone) => pushToast(msg, tone)}
               />
